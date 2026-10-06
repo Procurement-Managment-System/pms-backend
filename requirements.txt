@@ -4,4 +4,5 @@ django-cors-headers==4.9.0
 djangorestframework==3.18.1
 psycopg==3.3.6
 psycopg-binary==3.3.6
+python-decouple==3.8
 sqlparse==0.6.0
