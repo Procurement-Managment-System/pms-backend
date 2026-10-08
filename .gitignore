@@ -1,3 +1,5 @@
 .venv
 .env
 db.sqlite3
+user/migrations/__pycache__/
+user/__pycache__/
