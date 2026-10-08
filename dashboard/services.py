@@ -1,14 +1,28 @@
-from django.apps import apps
-from django.contrib.auth import get_user_model
-from django.db.models import Count
-from django.urls import NoReverseMatch, reverse
+from datetime import timedelta
 
-RECENT_ACTIVITY_LIMIT = 10
+from django.apps import apps
+from django.conf import settings
+from django.contrib.auth import get_user_model
+from django.db.models import Count, F, Q
+from django.db.models.functions import Coalesce, TruncDate
+from django.urls import NoReverseMatch, reverse
+from django.utils import timezone
+
+ACTIVITY_DAYS = 30
+USER_ACTIVITY_LIMIT = 3
+RECENT_ADMIN_LIMIT = 10
+
+# Change these labels if your apps use different names.
+ROLE_MODEL = "accounts.Role"
+AUDIT_MODEL = "audit.AuditLog"
+APPROVAL_MATRIX_MODEL = "approvals.ApprovalRule"
+DELEGATION_MODEL = "approvals.Delegation"
+NOTIFICATION_RULE_MODEL = "notifications.NotificationRule"
+CAMPUS_MODEL = "organisations.Campus"
 
 
 def _get_model(label):
-    #Return a model by 'app_label.ModelName', or None if that app isn't built yet.
-    
+    # Return a model by 'app_label.ModelName', or None if that app isn't built yet.
     try:
         return apps.get_model(label)
     except (LookupError, ValueError):
@@ -16,82 +30,179 @@ def _get_model(label):
 
 
 def _url(url_name):
-    # Return the list endpoint URL, or None if it isn't registered yet.
-    
+    # Return the endpoint URL, or None if it isn't registered yet.
     try:
         return reverse(url_name)
     except NoReverseMatch:
         return None
 
 
-def _counts_by(model, field):
-    rows = model.objects.values(field).annotate(total=Count("id"))
-    return {row[field]: row["total"] for row in rows}
-
-
-def users_summary():
-    User = get_user_model()
-    total = User.objects.count()
-    active = User.objects.filter(is_active=True).count()
-    return {
-        "available": True,
-        "total": total,
-        "active": active,
-        "inactive": total - active,
-        "list_url": _url("user-list"),
-    }
-
-
-def _status_summary(model_label, url_name):
+def _count(model_label, **filters):
+    # Count rows in a model, or return None if the model doesn't exist yet.
     model = _get_model(model_label)
     if model is None:
-        return {"available": False, "total": 0, "by_status": {}, "list_url": _url(url_name)}
-    by_status = _counts_by(model, "status")
+        return None
+    return model.objects.filter(**filters).count()
+
+
+def _user_status(user):
+    if user.is_active:
+        return "active"
+    if user.last_login is None:
+        return "pending"
+    return "inactive"
+
+
+def _initials(name):
+    parts = name.split()
+    if not parts:
+        return ""
+    if len(parts) == 1:
+        return parts[0][:2].upper()
+    return (parts[0][0] + parts[-1][0]).upper()
+
+
+def stats_summary():
+    User = get_user_model()
+
+    active_q = Q(is_active=True)
+    pending_q = Q(is_active=False, last_login__isnull=True)
+    inactive_q = Q(is_active=False, last_login__isnull=False)
+
+    counts = User.objects.aggregate(
+        total=Count("id"),
+        active=Count("id", filter=active_q),
+        pending=Count("id", filter=pending_q),
+        inactive=Count("id", filter=inactive_q),
+    )
+
     return {
-        "available": True,
-        "total": sum(by_status.values()),
-        "by_status": by_status,
-        "list_url": _url(url_name),
+        "total_users": counts["total"],
+        "active_users": counts["active"],
+        "pending_activation": counts["pending"],
+        "inactive_users": counts["inactive"],
+        "configured_roles": _count(ROLE_MODEL),
+        "users_url": _url("user-list"),
+        "roles_url": _url("role-list"),
     }
 
 
-def requests_summary():
-    return _status_summary("requisitions.Requisition", "requisition-list")
-
-
-def suppliers_summary():
-    return _status_summary("suppliers.Supplier", "supplier-list")
-
-
-def alerts_summary():
-    model = _get_model("notifications.Notification")
+def system_activity():
+    model = _get_model(AUDIT_MODEL)
     if model is None:
-        return {"available": False, "total": 0, "unread": 0, "list_url": _url("notification-list")}
+        return {
+            "available": False,
+            "days": ACTIVITY_DAYS,
+            "total": 0,
+            "previous_total": 0,
+            "change_percent": None,
+            "series": [],
+            "list_url": _url("auditlog-list"),
+        }
+
+    today = timezone.localdate()
+    start = today - timedelta(days=ACTIVITY_DAYS - 1)
+    previous_start = start - timedelta(days=ACTIVITY_DAYS)
+
+    current = model.objects.filter(created_at__date__gte=start, created_at__date__lte=today)
+    previous_total = model.objects.filter(
+        created_at__date__gte=previous_start, created_at__date__lt=start
+    ).count()
+
+    rows = (
+        current.annotate(day=TruncDate("created_at"))
+        .values("day")
+        .annotate(total=Count("id"))
+        .order_by("day")
+    )
+    per_day = {row["day"]: row["total"] for row in rows}
+
+    series = []
+    for offset in range(ACTIVITY_DAYS):
+        day = start + timedelta(days=offset)
+        series.append({"date": day, "count": per_day.get(day, 0)})
+
+    total = sum(point["count"] for point in series)
+    if previous_total:
+        change_percent = round((total - previous_total) / previous_total * 100)
+    else:
+        change_percent = None
+
     return {
         "available": True,
-        "total": model.objects.count(),
-        "unread": model.objects.filter(is_read=False).count(),
-        "list_url": _url("notification-list"),
+        "days": ACTIVITY_DAYS,
+        "total": total,
+        "previous_total": previous_total,
+        "change_percent": change_percent,
+        "series": series,
+        "list_url": _url("auditlog-list"),
     }
 
 
-def recent_activity():
-    model = _get_model("audit.AuditLog")
+def user_activity():
+    User = get_user_model()
+    users = (
+        User.objects.annotate(last_seen=Coalesce("last_login", "date_joined"))
+        .prefetch_related("groups")
+        .order_by("-last_seen")[:USER_ACTIVITY_LIMIT]
+    )
+
+    items = []
+    for user in users:
+        name = user.get_full_name() or user.get_username()
+        groups = list(user.groups.all())
+        items.append(
+            {
+                "id": user.id,
+                "name": name,
+                "initials": _initials(name),
+                "email": user.email,
+                "role": groups[0].name if groups else None,
+                "status": _user_status(user),
+                "last_seen": user.last_seen,
+            }
+        )
+
+    return {"available": True, "items": items, "list_url": _url("user-list")}
+
+
+def system_configuration():
+    matrix_rules = _count(APPROVAL_MATRIX_MODEL, is_active=True)
+    return {
+        "approval_matrix_enabled": None if matrix_rules is None else matrix_rules > 0,
+        "active_delegations": _count(DELEGATION_MODEL, is_active=True),
+        "active_notification_rules": _count(NOTIFICATION_RULE_MODEL, is_active=True),
+        "campuses": _count(CAMPUS_MODEL),
+        "system_version": getattr(settings, "SYSTEM_VERSION", None),
+    }
+
+
+def recent_admin_activity():
+    model = _get_model(AUDIT_MODEL)
     if model is None:
         return {"available": False, "items": [], "list_url": _url("auditlog-list")}
+
     items = list(
-        model.objects.order_by("-created_at").values("id", "action", "created_at")[
-            :RECENT_ACTIVITY_LIMIT
-        ]
+        model.objects.order_by("-created_at")
+        .values(
+            "id",
+            "created_at",
+            "action",
+            "module",
+            "details",
+            "status",
+            performed_by=F("actor__username"),
+        )[:RECENT_ADMIN_LIMIT]
     )
     return {"available": True, "items": items, "list_url": _url("auditlog-list")}
 
 
 def build_dashboard():
     return {
-        "users": users_summary(),
-        "requests": requests_summary(),
-        "suppliers": suppliers_summary(),
-        "alerts": alerts_summary(),
-        "recent_activity": recent_activity(),
+        "stats": stats_summary(),
+        "system_activity": system_activity(),
+        "user_activity": user_activity(),
+        "system_configuration": system_configuration(),
+        "recent_admin_activity": recent_admin_activity(),
+        "assign_role_url": _url("role-assign"),
     }
