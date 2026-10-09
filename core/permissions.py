@@ -1,0 +1,33 @@
+from rest_framework.permissions import SAFE_METHODS, BasePermission
+
+
+class IsSystemAdmin(BasePermission):
+    """Allow only authenticated staff/superusers."""
+
+    message = "System administrator access is required."
+
+    def has_permission(self, request, view):
+        user = request.user
+        return bool(
+            user
+            and user.is_authenticated
+            and (user.is_staff or user.is_superuser)
+        )
+
+
+class IsAdminOrReadOnly(BasePermission):
+    """Any authenticated user may read; only admins may write.
+
+    This is the interim RBAC check for configuration endpoints. It will be
+    extended to use the organisation role model once ``accounts`` is built.
+    """
+
+    message = "Administrator access is required to change configuration."
+
+    def has_permission(self, request, view):
+        user = request.user
+        if not (user and user.is_authenticated):
+            return False
+        if request.method in SAFE_METHODS:
+            return True
+        return bool(user.is_staff or user.is_superuser)
