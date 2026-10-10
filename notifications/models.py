@@ -1,0 +1,117 @@
+from django.conf import settings
+from django.db import models
+
+
+class NotificationEvent(models.TextChoices):
+    APPROVAL_REQUEST = "approval_request", "Approval Request"
+    RFQ_CLOSING = "rfq_closing", "RFQ Closing"
+    BUDGET_EXHAUSTION = "budget_exhaustion", "Budget Exhaustion"
+    PO_ISSUED = "po_issued", "PO Issued"
+    DELIVERY_EXPECTED = "delivery_expected", "Delivery Expected"
+    DELIVERY_DELAYED = "delivery_delayed", "Delivery Delayed"
+    CONTRACT_EXPIRY = "contract_expiry", "Contract Expiry"
+    SUPPLIER_PERFORMANCE = "supplier_performance", "Supplier Performance"
+    PROCUREMENT_CONFIG_CHANGED = (
+        "procurement_config_changed",
+        "Procurement Configuration Changed",
+    )
+    GENERAL = "general", "General"
+
+
+class NotificationChannel(models.TextChoices):
+    IN_APP = "in_app", "In-App"
+    EMAIL = "email", "Email"
+    SMS = "sms", "SMS"
+
+
+class NotificationTemplate(models.Model):
+    """Editable message template used to render notifications."""
+
+    name = models.CharField(max_length=150)
+    event = models.CharField(max_length=64, choices=NotificationEvent.choices)
+    channel = models.CharField(
+        max_length=16,
+        choices=NotificationChannel.choices,
+        default=NotificationChannel.IN_APP,
+    )
+    subject_template = models.CharField(max_length=255, blank=True)
+    body_template = models.TextField(
+        help_text="Supports {placeholders} that are filled at send time."
+    )
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["event", "name"]
+
+    def __str__(self):
+        return f"{self.name} ({self.get_event_display()})"
+
+
+class NotificationRule(models.Model):
+    """Routes an event to a template and a set of recipient roles."""
+
+    name = models.CharField(max_length=150, blank=True)
+    event = models.CharField(max_length=64, choices=NotificationEvent.choices)
+    template = models.ForeignKey(
+        NotificationTemplate,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="rules",
+    )
+    recipient_roles = models.CharField(
+        max_length=255,
+        blank=True,
+        help_text="Comma-separated role names that should receive this event.",
+    )
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["event", "name"]
+
+    def role_list(self):
+        return [role.strip() for role in self.recipient_roles.split(",") if role.strip()]
+
+    def __str__(self):
+        return self.name or self.get_event_display()
+
+
+class Notification(models.Model):
+    """An individual notification delivered to a user."""
+
+    recipient = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="notifications",
+    )
+    event = models.CharField(
+        max_length=64,
+        choices=NotificationEvent.choices,
+        default=NotificationEvent.GENERAL,
+    )
+    title = models.CharField(max_length=255)
+    message = models.TextField()
+    channel = models.CharField(
+        max_length=16,
+        choices=NotificationChannel.choices,
+        default=NotificationChannel.IN_APP,
+    )
+    related_type = models.CharField(max_length=100, blank=True)
+    related_id = models.CharField(max_length=64, blank=True)
+    is_read = models.BooleanField(default=False)
+    read_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+        indexes = [
+            models.Index(fields=["recipient", "is_read"]),
+            models.Index(fields=["event"]),
+        ]
+
+    def __str__(self):
+        return f"{self.recipient} - {self.title}"

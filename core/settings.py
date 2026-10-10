@@ -51,6 +51,10 @@ INSTALLED_APPS = [
     'corsheaders',
     'rest_framework',
     'drf_spectacular',
+    'audit',
+    'notifications',
+    'approvals',
+    'configuration',
     'user',
     'dashboard',
 ]
@@ -187,6 +191,11 @@ REST_FRAMEWORK = {
 # https://docs.djangoproject.com/en/6.1/topics/email/#topic-email-configuration
 
 EMAIL_BACKEND = 'django.core.mail.backends.console.EmailBackend'
+
+
+# Application version surfaced on the admin dashboard
+
+SYSTEM_VERSION = config('SYSTEM_VERSION', default='1.0.0')
 
 
 # Security (only when running with DEBUG off, e.g. on Render)
