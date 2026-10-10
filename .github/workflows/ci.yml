@@ -8,6 +8,33 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_DB: pms_db
+          POSTGRES_USER: pms_user
+          POSTGRES_PASSWORD: pms_password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U pms_user -d pms_db"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      SECRET_KEY: ci-only-secret-key
+      DEBUG: "True"
+      ALLOWED_HOSTS: localhost,127.0.0.1,testserver
+      CORS_ALLOWED_ORIGINS: http://localhost:5173
+      DB_NAME: pms_db
+      DB_USER: pms_user
+      DB_PASSWORD: pms_password
+      DB_HOST: localhost
+      DB_PORT: "5432"
+
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
