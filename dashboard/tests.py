@@ -1,9 +1,19 @@
+from unittest.mock import patch
+
 from django.contrib.auth import get_user_model
 from rest_framework.test import APITestCase
 
-# Create your tests here.
 User = get_user_model()
 URL = "/api/admin/dashboard/summary/"
+
+SECTIONS = (
+    "stats",
+    "system_activity",
+    "user_activity",
+    "system_configuration",
+    "recent_admin_activity",
+    "assign_role_url",
+)
 
 
 class AdminDashboardTests(APITestCase):
@@ -24,12 +34,25 @@ class AdminDashboardTests(APITestCase):
         self.client.force_authenticate(self.admin)
         response = self.client.get(URL)
         self.assertEqual(response.status_code, 200)
-        for section in ("users", "requests", "suppliers", "alerts", "recent_activity"):
+        for section in SECTIONS:
             self.assertIn(section, response.data)
-        self.assertEqual(response.data["users"]["total"], 2)
+        self.assertEqual(response.data["stats"]["total_users"], 2)
+        self.assertEqual(response.data["stats"]["active_users"], 2)
+        self.assertEqual(len(response.data["user_activity"]["items"]), 2)
 
     def test_unbuilt_sections_are_flagged_not_broken(self):
+        # Simulate apps that haven't been built yet: every model lookup misses.
         self.client.force_authenticate(self.admin)
-        data = self.client.get(URL).data
-        self.assertFalse(data["suppliers"]["available"])
-        self.assertEqual(data["suppliers"]["total"], 0)
+        with patch("dashboard.services._get_model", return_value=None):
+            response = self.client.get(URL)
+
+        self.assertEqual(response.status_code, 200)
+        data = response.data
+        self.assertFalse(data["system_activity"]["available"])
+        self.assertEqual(data["system_activity"]["total"], 0)
+        self.assertEqual(data["system_activity"]["series"], [])
+        self.assertFalse(data["recent_admin_activity"]["available"])
+        self.assertEqual(data["recent_admin_activity"]["items"], [])
+        self.assertIsNone(data["stats"]["configured_roles"])
+        self.assertIsNone(data["system_configuration"]["approval_matrix_enabled"])
+        self.assertIsNone(data["system_configuration"]["campuses"])

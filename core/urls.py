@@ -34,6 +34,6 @@ urlpatterns = [
     path("api/", include("notifications.urls")),
     path("api/", include("audit.urls")),
 
-    path("admin/dashboard/", include("dashboard.urls")),
+    path("api/admin/dashboard/", include("dashboard.urls")),
 
 ]
