@@ -57,4 +57,5 @@ notifications/__pycache__/serializers.cpython-313.pyc
 notifications/__pycache__/urls.cpython-313.pyc
 notifications/__pycache__/views.cpython-313.pyc
 notifications/migrations/__pycache__/0001_initial.cpython-313.pyc
-notifications/migrations/__pycache__/__init__.cpython-313.pyc
+notifications/migrations/__pycache__/__init__.cpython-313.pyc__pycache__/
+*.pyc
