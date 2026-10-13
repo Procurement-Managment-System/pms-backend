@@ -45,6 +45,18 @@ class DepartmentAPITests(APITestCase):
         department.refresh_from_db()
         self.assertEqual(department.head, self.user)
 
+    def test_admin_cannot_assign_nonexistent_department_head(self):
+        department = Department.objects.create(name="Finance", code="FIN")
+        self.client.force_authenticate(self.admin)
+        response = self.client.post(
+            f"/api/departments/{department.id}/assign-head/",
+            {"user_id": 999999},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        department.refresh_from_db()
+        self.assertIsNone(department.head)
+
     def test_delete_deactivates_department_and_records_audit(self):
         department = Department.objects.create(name="Finance", code="FIN")
         self.client.force_authenticate(self.admin)
