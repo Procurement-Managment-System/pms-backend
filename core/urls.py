@@ -23,6 +23,7 @@ from drf_spectacular.views import (
 )
 
 urlpatterns = [
+    path("admin/dashboard/", include("dashboard.urls")),
     path('admin/', admin.site.urls),
     
     path('api/schema/', SpectacularAPIView.as_view(), name='schema'),
@@ -33,7 +34,6 @@ urlpatterns = [
     path("api/", include("approvals.urls")),
     path("api/", include("notifications.urls")),
     path("api/", include("audit.urls")),
-
-    path("admin/dashboard/", include("dashboard.urls")),
+    path("api/", include("departments.urls")),
 
 ]

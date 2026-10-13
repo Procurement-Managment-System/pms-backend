@@ -55,6 +55,7 @@ INSTALLED_APPS = [
     'notifications',
     'approvals',
     'configuration',
+    'departments',
     'user',
     'dashboard',
 ]
