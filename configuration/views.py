@@ -1,9 +1,13 @@
-from drf_spectacular.utils import extend_schema
+from django.db.models import Q
+from django.shortcuts import get_object_or_404
+from drf_spectacular.types import OpenApiTypes
+from drf_spectacular.utils import OpenApiParameter, extend_schema
+from rest_framework import status
+from rest_framework.generics import GenericAPIView
 from rest_framework.response import Response
 from rest_framework.views import APIView
-from rest_framework.viewsets import ModelViewSet
 
-from audit.mixins import AuditedViewSetMixin
+from audit.services import audited_create, audited_delete, audited_update
 from core.permissions import IsAdminOrReadOnly, IsSystemAdmin
 
 from .models import (
@@ -22,17 +26,18 @@ from .serializers import (
 )
 from .services import configuration_overview
 
+MODULE = "configuration"
 
-class SystemSettingViewSet(AuditedViewSetMixin, ModelViewSet):
+IS_ACTIVE = OpenApiParameter(
+    "is_active", bool, description="Filter by active status (true or false)."
+)
+
+
+# ------------------------------------------------------- System settings
+class SystemSettingBase:
     queryset = SystemSetting.objects.select_related("updated_by")
     serializer_class = SystemSettingSerializer
     permission_classes = [IsAdminOrReadOnly]
-    audit_module = "configuration"
-    audit_notify = True
-
-    def audit_save_kwargs(self):
-        user = self.request.user
-        return {"updated_by": user if user.is_authenticated else None}
 
     def get_queryset(self):
         queryset = super().get_queryset()
@@ -44,8 +49,6 @@ class SystemSettingViewSet(AuditedViewSetMixin, ModelViewSet):
             queryset = queryset.filter(is_editable=editable.lower() == "true")
         search = self.request.query_params.get("search")
         if search:
-            from django.db.models import Q
-
             queryset = queryset.filter(
                 Q(key__icontains=search)
                 | Q(label__icontains=search)
@@ -53,13 +56,91 @@ class SystemSettingViewSet(AuditedViewSetMixin, ModelViewSet):
             )
         return queryset
 
+    def updated_by(self):
+        user = self.request.user
+        return user if user.is_authenticated else None
 
-class ProcurementRuleViewSet(AuditedViewSetMixin, ModelViewSet):
+
+class SystemSettingListCreateView(SystemSettingBase, GenericAPIView):
+    @extend_schema(
+        summary="List system settings",
+        parameters=[
+            OpenApiParameter("group", str, description="Filter by setting group."),
+            OpenApiParameter(
+                "is_editable", bool, description="Filter by editable status (true or false)."
+            ),
+            OpenApiParameter(
+                "search", str, description="Search in key, label and description."
+            ),
+        ],
+        responses=SystemSettingSerializer(many=True),
+        tags=["SYSTEM SETTINGS"],
+    )
+    def get(self, request):
+        queryset = self.get_queryset()
+        page = self.paginate_queryset(queryset)
+        if page is not None:
+            return self.get_paginated_response(self.get_serializer(page, many=True).data)
+        return Response(self.get_serializer(queryset, many=True).data)
+
+    @extend_schema(
+        summary="Create a system setting",
+        request=SystemSettingSerializer,
+        responses={201: SystemSettingSerializer},
+        tags=["SYSTEM SETTINGS"],
+    )
+    def post(self, request):
+        serializer = self.get_serializer(data=request.data)
+        if not serializer.is_valid():
+            return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+        audited_create(
+            serializer, request, MODULE, notify=True, updated_by=self.updated_by()
+        )
+        return Response(serializer.data, status=status.HTTP_201_CREATED)
+
+
+class SystemSettingDetailView(SystemSettingBase, GenericAPIView):
+    @extend_schema(
+        summary="Get a system setting",
+        responses=SystemSettingSerializer,
+        tags=["SYSTEM SETTINGS"],
+    )
+    def get(self, request, pk):
+        instance = get_object_or_404(self.get_queryset(), pk=pk)
+        return Response(self.get_serializer(instance).data)
+
+    @extend_schema(
+        summary="Update a system setting",
+        request=SystemSettingSerializer,
+        responses=SystemSettingSerializer,
+        tags=["SYSTEM SETTINGS"],
+    )
+    def patch(self, request, pk):
+        instance = get_object_or_404(self.get_queryset(), pk=pk)
+        serializer = self.get_serializer(instance, data=request.data, partial=True)
+        if not serializer.is_valid():
+            return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+        audited_update(
+            serializer, request, MODULE, notify=True, updated_by=self.updated_by()
+        )
+        return Response(serializer.data, status=status.HTTP_200_OK)
+
+    @extend_schema(
+        summary="Delete a system setting",
+        responses={204: None},
+        tags=["SYSTEM SETTINGS"],
+    )
+    def delete(self, request, pk):
+        instance = get_object_or_404(self.get_queryset(), pk=pk)
+        audited_delete(instance, request, MODULE, notify=True)
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+# ------------------------------------------------------ Procurement rules
+class ProcurementRuleBase:
     queryset = ProcurementRule.objects.all()
     serializer_class = ProcurementRuleSerializer
     permission_classes = [IsAdminOrReadOnly]
-    audit_module = "configuration"
-    audit_notify = True
 
     def get_queryset(self):
         queryset = super().get_queryset()
@@ -72,12 +153,79 @@ class ProcurementRuleViewSet(AuditedViewSetMixin, ModelViewSet):
         return queryset
 
 
-class WorkflowRouteViewSet(AuditedViewSetMixin, ModelViewSet):
+class ProcurementRuleListCreateView(ProcurementRuleBase, GenericAPIView):
+    @extend_schema(
+        summary="List procurement rules",
+        parameters=[
+            IS_ACTIVE,
+            OpenApiParameter(
+                "procurement_method", str, description="Filter by procurement method."
+            ),
+        ],
+        responses=ProcurementRuleSerializer(many=True),
+        tags=["PROCUREMENT RULES"],
+    )
+    def get(self, request):
+        queryset = self.get_queryset()
+        page = self.paginate_queryset(queryset)
+        if page is not None:
+            return self.get_paginated_response(self.get_serializer(page, many=True).data)
+        return Response(self.get_serializer(queryset, many=True).data)
+
+    @extend_schema(
+        summary="Create a procurement rule",
+        request=ProcurementRuleSerializer,
+        responses={201: ProcurementRuleSerializer},
+        tags=["PROCUREMENT RULES"],
+    )
+    def post(self, request):
+        serializer = self.get_serializer(data=request.data)
+        if not serializer.is_valid():
+            return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+        audited_create(serializer, request, MODULE, notify=True)
+        return Response(serializer.data, status=status.HTTP_201_CREATED)
+
+
+class ProcurementRuleDetailView(ProcurementRuleBase, GenericAPIView):
+    @extend_schema(
+        summary="Get a procurement rule",
+        responses=ProcurementRuleSerializer,
+        tags=["PROCUREMENT RULES"],
+    )
+    def get(self, request, pk):
+        instance = get_object_or_404(self.get_queryset(), pk=pk)
+        return Response(self.get_serializer(instance).data)
+
+    @extend_schema(
+        summary="Update a procurement rule",
+        request=ProcurementRuleSerializer,
+        responses=ProcurementRuleSerializer,
+        tags=["PROCUREMENT RULES"],
+    )
+    def patch(self, request, pk):
+        instance = get_object_or_404(self.get_queryset(), pk=pk)
+        serializer = self.get_serializer(instance, data=request.data, partial=True)
+        if not serializer.is_valid():
+            return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+        audited_update(serializer, request, MODULE, notify=True)
+        return Response(serializer.data, status=status.HTTP_200_OK)
+
+    @extend_schema(
+        summary="Delete a procurement rule",
+        responses={204: None},
+        tags=["PROCUREMENT RULES"],
+    )
+    def delete(self, request, pk):
+        instance = get_object_or_404(self.get_queryset(), pk=pk)
+        audited_delete(instance, request, MODULE, notify=True)
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+# --------------------------------------------------------- Workflow routes
+class WorkflowRouteBase:
     queryset = WorkflowRoute.objects.prefetch_related("stages__approval_level")
     serializer_class = WorkflowRouteSerializer
     permission_classes = [IsAdminOrReadOnly]
-    audit_module = "configuration"
-    audit_notify = True
 
     def get_queryset(self):
         queryset = super().get_queryset()
@@ -90,12 +238,79 @@ class WorkflowRouteViewSet(AuditedViewSetMixin, ModelViewSet):
         return queryset
 
 
-class WorkflowRouteStageViewSet(AuditedViewSetMixin, ModelViewSet):
+class WorkflowRouteListCreateView(WorkflowRouteBase, GenericAPIView):
+    @extend_schema(
+        summary="List workflow routes",
+        parameters=[
+            IS_ACTIVE,
+            OpenApiParameter(
+                "requisition_type", str, description="Filter by requisition type."
+            ),
+        ],
+        responses=WorkflowRouteSerializer(many=True),
+        tags=["WORKFLOW ROUTES"],
+    )
+    def get(self, request):
+        queryset = self.get_queryset()
+        page = self.paginate_queryset(queryset)
+        if page is not None:
+            return self.get_paginated_response(self.get_serializer(page, many=True).data)
+        return Response(self.get_serializer(queryset, many=True).data)
+
+    @extend_schema(
+        summary="Create a workflow route",
+        request=WorkflowRouteSerializer,
+        responses={201: WorkflowRouteSerializer},
+        tags=["WORKFLOW ROUTES"],
+    )
+    def post(self, request):
+        serializer = self.get_serializer(data=request.data)
+        if not serializer.is_valid():
+            return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+        audited_create(serializer, request, MODULE, notify=True)
+        return Response(serializer.data, status=status.HTTP_201_CREATED)
+
+
+class WorkflowRouteDetailView(WorkflowRouteBase, GenericAPIView):
+    @extend_schema(
+        summary="Get a workflow route",
+        responses=WorkflowRouteSerializer,
+        tags=["WORKFLOW ROUTES"],
+    )
+    def get(self, request, pk):
+        instance = get_object_or_404(self.get_queryset(), pk=pk)
+        return Response(self.get_serializer(instance).data)
+
+    @extend_schema(
+        summary="Update a workflow route",
+        request=WorkflowRouteSerializer,
+        responses=WorkflowRouteSerializer,
+        tags=["WORKFLOW ROUTES"],
+    )
+    def patch(self, request, pk):
+        instance = get_object_or_404(self.get_queryset(), pk=pk)
+        serializer = self.get_serializer(instance, data=request.data, partial=True)
+        if not serializer.is_valid():
+            return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+        audited_update(serializer, request, MODULE, notify=True)
+        return Response(serializer.data, status=status.HTTP_200_OK)
+
+    @extend_schema(
+        summary="Delete a workflow route",
+        responses={204: None},
+        tags=["WORKFLOW ROUTES"],
+    )
+    def delete(self, request, pk):
+        instance = get_object_or_404(self.get_queryset(), pk=pk)
+        audited_delete(instance, request, MODULE, notify=True)
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+# ---------------------------------------------------- Workflow route stages
+class WorkflowRouteStageBase:
     queryset = WorkflowRouteStage.objects.select_related("route", "approval_level")
     serializer_class = WorkflowRouteStageSerializer
     permission_classes = [IsAdminOrReadOnly]
-    audit_module = "configuration"
-    audit_notify = True
 
     def get_queryset(self):
         queryset = super().get_queryset()
@@ -105,12 +320,76 @@ class WorkflowRouteStageViewSet(AuditedViewSetMixin, ModelViewSet):
         return queryset
 
 
-class EscalationRuleViewSet(AuditedViewSetMixin, ModelViewSet):
+class WorkflowRouteStageListCreateView(WorkflowRouteStageBase, GenericAPIView):
+    @extend_schema(
+        summary="List workflow route stages",
+        parameters=[
+            OpenApiParameter("route", int, description="Filter by workflow route ID.")
+        ],
+        responses=WorkflowRouteStageSerializer(many=True),
+        tags=["WORKFLOW ROUTE STAGES"],
+    )
+    def get(self, request):
+        queryset = self.get_queryset()
+        page = self.paginate_queryset(queryset)
+        if page is not None:
+            return self.get_paginated_response(self.get_serializer(page, many=True).data)
+        return Response(self.get_serializer(queryset, many=True).data)
+
+    @extend_schema(
+        summary="Create a workflow route stage",
+        request=WorkflowRouteStageSerializer,
+        responses={201: WorkflowRouteStageSerializer},
+        tags=["WORKFLOW ROUTE STAGES"],
+    )
+    def post(self, request):
+        serializer = self.get_serializer(data=request.data)
+        if not serializer.is_valid():
+            return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+        audited_create(serializer, request, MODULE, notify=True)
+        return Response(serializer.data, status=status.HTTP_201_CREATED)
+
+
+class WorkflowRouteStageDetailView(WorkflowRouteStageBase, GenericAPIView):
+    @extend_schema(
+        summary="Get a workflow route stage",
+        responses=WorkflowRouteStageSerializer,
+        tags=["WORKFLOW ROUTE STAGES"],
+    )
+    def get(self, request, pk):
+        instance = get_object_or_404(self.get_queryset(), pk=pk)
+        return Response(self.get_serializer(instance).data)
+
+    @extend_schema(
+        summary="Update a workflow route stage",
+        request=WorkflowRouteStageSerializer,
+        responses=WorkflowRouteStageSerializer,
+        tags=["WORKFLOW ROUTE STAGES"],
+    )
+    def patch(self, request, pk):
+        instance = get_object_or_404(self.get_queryset(), pk=pk)
+        serializer = self.get_serializer(instance, data=request.data, partial=True)
+        if not serializer.is_valid():
+            return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+        audited_update(serializer, request, MODULE, notify=True)
+        return Response(serializer.data, status=status.HTTP_200_OK)
+
+    @extend_schema(
+        summary="Delete a workflow route stage",
+        responses={204: None},
+        tags=["WORKFLOW ROUTE STAGES"],
+    )
+    def delete(self, request, pk):
+        instance = get_object_or_404(self.get_queryset(), pk=pk)
+        audited_delete(instance, request, MODULE, notify=True)
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+# --------------------------------------------------------- Escalation rules
+class EscalationRuleBase:
     queryset = EscalationRule.objects.select_related("route", "approval_level")
     serializer_class = EscalationRuleSerializer
     permission_classes = [IsAdminOrReadOnly]
-    audit_module = "configuration"
-    audit_notify = True
 
     def get_queryset(self):
         queryset = super().get_queryset()
@@ -120,14 +399,79 @@ class EscalationRuleViewSet(AuditedViewSetMixin, ModelViewSet):
         return queryset
 
 
+class EscalationRuleListCreateView(EscalationRuleBase, GenericAPIView):
+    @extend_schema(
+        summary="List escalation rules",
+        parameters=[IS_ACTIVE],
+        responses=EscalationRuleSerializer(many=True),
+        tags=["ESCALATION RULES"],
+    )
+    def get(self, request):
+        queryset = self.get_queryset()
+        page = self.paginate_queryset(queryset)
+        if page is not None:
+            return self.get_paginated_response(self.get_serializer(page, many=True).data)
+        return Response(self.get_serializer(queryset, many=True).data)
+
+    @extend_schema(
+        summary="Create an escalation rule",
+        request=EscalationRuleSerializer,
+        responses={201: EscalationRuleSerializer},
+        tags=["ESCALATION RULES"],
+    )
+    def post(self, request):
+        serializer = self.get_serializer(data=request.data)
+        if not serializer.is_valid():
+            return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+        audited_create(serializer, request, MODULE, notify=True)
+        return Response(serializer.data, status=status.HTTP_201_CREATED)
+
+
+class EscalationRuleDetailView(EscalationRuleBase, GenericAPIView):
+    @extend_schema(
+        summary="Get an escalation rule",
+        responses=EscalationRuleSerializer,
+        tags=["ESCALATION RULES"],
+    )
+    def get(self, request, pk):
+        instance = get_object_or_404(self.get_queryset(), pk=pk)
+        return Response(self.get_serializer(instance).data)
+
+    @extend_schema(
+        summary="Update an escalation rule",
+        request=EscalationRuleSerializer,
+        responses=EscalationRuleSerializer,
+        tags=["ESCALATION RULES"],
+    )
+    def patch(self, request, pk):
+        instance = get_object_or_404(self.get_queryset(), pk=pk)
+        serializer = self.get_serializer(instance, data=request.data, partial=True)
+        if not serializer.is_valid():
+            return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+        audited_update(serializer, request, MODULE, notify=True)
+        return Response(serializer.data, status=status.HTTP_200_OK)
+
+    @extend_schema(
+        summary="Delete an escalation rule",
+        responses={204: None},
+        tags=["ESCALATION RULES"],
+    )
+    def delete(self, request, pk):
+        instance = get_object_or_404(self.get_queryset(), pk=pk)
+        audited_delete(instance, request, MODULE, notify=True)
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+# --------------------------------------------------------------- Overview
 class ConfigurationOverviewView(APIView):
     """Single read endpoint returning the configured procurement environment."""
 
     permission_classes = [IsSystemAdmin]
 
     @extend_schema(
-        tags=["Procurement Configuration"],
         summary="Procurement configuration overview",
+        responses=OpenApiTypes.OBJECT,
+        tags=["PROCUREMENT CONFIGURATION"],
     )
     def get(self, request):
         return Response(configuration_overview())
