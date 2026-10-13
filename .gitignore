@@ -1,8 +1,6 @@
-.venv
+.venv/
 .env
 db.sqlite3
 __pycache__/
 *.py[cod]
-user/migrations/__pycache__/
-user/__pycache__/
 staticfiles/
