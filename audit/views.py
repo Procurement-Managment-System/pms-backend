@@ -1,5 +1,9 @@
 from django.db.models import Q
-from rest_framework.viewsets import ReadOnlyModelViewSet
+from django.shortcuts import get_object_or_404
+from drf_spectacular.types import OpenApiTypes
+from drf_spectacular.utils import OpenApiParameter, extend_schema
+from rest_framework.generics import GenericAPIView
+from rest_framework.response import Response
 
 from core.permissions import IsSystemAdmin
 
@@ -7,7 +11,8 @@ from .models import AuditLog
 from .serializers import AuditLogSerializer
 
 
-class AuditLogViewSet(ReadOnlyModelViewSet):
+# -------------------------------------------------------------- Audit logs
+class AuditLogBase:
     """Read-only audit trail browsing (AD-009 extends this view)."""
 
     permission_classes = [IsSystemAdmin]
@@ -53,3 +58,49 @@ class AuditLogViewSet(ReadOnlyModelViewSet):
             queryset = queryset.filter(created_at__date__lte=date_to)
 
         return queryset
+
+
+class AuditLogListView(AuditLogBase, GenericAPIView):
+    @extend_schema(
+        summary="List audit logs",
+        parameters=[
+            OpenApiParameter("module", str, description="Filter by module."),
+            OpenApiParameter("action", str, description="Filter by action."),
+            OpenApiParameter("object_type", str, description="Filter by object type."),
+            OpenApiParameter("object_id", str, description="Filter by object ID."),
+            OpenApiParameter("actor", int, description="Filter by the ID of the user who acted."),
+            OpenApiParameter(
+                "search", str, description="Search in object representation and details."
+            ),
+            OpenApiParameter(
+                "date_from",
+                OpenApiTypes.DATE,
+                description="Only entries on or after this date (YYYY-MM-DD).",
+            ),
+            OpenApiParameter(
+                "date_to",
+                OpenApiTypes.DATE,
+                description="Only entries on or before this date (YYYY-MM-DD).",
+            ),
+        ],
+        responses=AuditLogSerializer(many=True),
+        tags=["AUDIT LOGS"],
+    )
+    def get(self, request):
+        queryset = self.get_queryset()
+        page = self.paginate_queryset(queryset)
+        if page is not None:
+            serializer = self.get_serializer(page, many=True)
+            return self.get_paginated_response(serializer.data)
+        return Response(self.get_serializer(queryset, many=True).data)
+
+
+class AuditLogDetailView(AuditLogBase, GenericAPIView):
+    @extend_schema(
+        summary="Get an audit log entry",
+        responses=AuditLogSerializer,
+        tags=["AUDIT LOGS"],
+    )
+    def get(self, request, pk):
+        instance = get_object_or_404(self.get_queryset(), pk=pk)
+        return Response(self.get_serializer(instance).data)
