@@ -89,3 +89,66 @@ def record_audit(
         ip_address=ip_address,
         user_agent=user_agent,
     )
+
+
+def notify_config_change(instance, verb):
+    # Imported lazily to avoid a circular import between audit and notifications.
+    from notifications.services import notify_staff
+
+    notify_staff(
+        event="procurement_config_changed",
+        title="Procurement configuration updated",
+        message=f"{instance._meta.verbose_name.title()} '{instance}' was {verb}.",
+        related=instance,
+    )
+
+
+def audited_create(serializer, request, module, notify=False, **save_kwargs):
+    from .models import AuditLog
+
+    instance = serializer.save(**save_kwargs)
+    record_audit(
+        action=AuditLog.Action.CREATE,
+        module=module,
+        request=request,
+        instance=instance,
+        details=f"Created {instance._meta.verbose_name}.",
+    )
+    if notify:
+        notify_config_change(instance, "created")
+    return instance
+
+
+def audited_update(serializer, request, module, notify=False, **save_kwargs):
+    from .models import AuditLog
+
+    before = snapshot(serializer.instance)
+    instance = serializer.save(**save_kwargs)
+    after = snapshot(instance)
+    record_audit(
+        action=AuditLog.Action.UPDATE,
+        module=module,
+        request=request,
+        instance=instance,
+        details=f"Updated {instance._meta.verbose_name}.",
+        changes=diff(before, after),
+    )
+    if notify:
+        notify_config_change(instance, "updated")
+    return instance
+
+
+def audited_delete(instance, request, module, notify=False):
+    from .models import AuditLog
+
+    record_audit(
+        action=AuditLog.Action.DELETE,
+        module=module,
+        request=request,
+        instance=instance,
+        details=f"Deleted {instance._meta.verbose_name}.",
+        changes=snapshot(instance),
+    )
+    if notify:
+        notify_config_change(instance, "deleted")
+    instance.delete()
