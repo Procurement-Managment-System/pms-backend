@@ -62,9 +62,14 @@ INSTALLED_APPS = [
     'configuration',
     'departments',
     'reports',
-    'user',
+    'users',
     'dashboard',
+    'suppliers',
 ]
+
+# REQUIRED: use the custom user model instead of the built-in auth.User.
+# Without this, auth.User and users.User clash (fields.E304).
+AUTH_USER_MODEL = 'users.User'
 
 MIDDLEWARE = [
     'django.middleware.security.SecurityMiddleware',
@@ -186,6 +191,8 @@ REST_FRAMEWORK = {
         'rest_framework.authentication.SessionAuthentication',
         'rest_framework.authentication.BasicAuthentication',
     ],
+    # NOTE: AllowAny leaves every endpoint open unless a view overrides it.
+    # Switch to IsAuthenticated before wider deployment.
     'DEFAULT_PERMISSION_CLASSES': [
         'rest_framework.permissions.AllowAny',
     ],

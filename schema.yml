@@ -3,6 +3,22 @@ info:
   title: ''
   version: 0.0.0
 paths:
+  /admin/dashboard/summary/:
+    get:
+      operationId: admin_dashboard_summary_retrieve
+      summary: Admin dashboard summary
+      tags:
+      - Admin Dashboard
+      security:
+      - cookieAuth: []
+      - basicAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Dashboard'
+          description: ''
   /api/admin/dashboard/summary/:
     get:
       operationId: api_admin_dashboard_summary_retrieve
@@ -22,18 +38,13 @@ paths:
   /api/approval-levels/:
     get:
       operationId: api_approval_levels_list
-      description: |-
-        Automatically write audit records for create/update/delete actions.
-
-        Set ``audit_module`` on the viewset. Optionally set ``audit_notify=True``
-        to broadcast an in-app notification to administrators after a change.
       summary: List approval levels
       parameters:
       - in: query
         name: is_active
         schema:
           type: boolean
-        description: Filter by active status (`true` or `false`).
+        description: Filter by active status (true or false).
       - name: page
         required: false
         in: query
@@ -41,7 +52,7 @@ paths:
         schema:
           type: integer
       tags:
-      - Approvals - Levels
+      - APPROVAL LEVELS
       security:
       - cookieAuth: []
       - basicAuth: []
@@ -54,14 +65,9 @@ paths:
           description: ''
     post:
       operationId: api_approval_levels_create
-      description: |-
-        Automatically write audit records for create/update/delete actions.
-
-        Set ``audit_module`` on the viewset. Optionally set ``audit_notify=True``
-        to broadcast an in-app notification to administrators after a change.
       summary: Create an approval level
       tags:
-      - Approvals - Levels
+      - APPROVAL LEVELS
       requestBody:
         content:
           application/json:
@@ -87,11 +93,6 @@ paths:
   /api/approval-levels/{id}/:
     get:
       operationId: api_approval_levels_retrieve
-      description: |-
-        Automatically write audit records for create/update/delete actions.
-
-        Set ``audit_module`` on the viewset. Optionally set ``audit_notify=True``
-        to broadcast an in-app notification to administrators after a change.
       summary: Get an approval level
       parameters:
       - in: path
@@ -100,45 +101,7 @@ paths:
           type: integer
         required: true
       tags:
-      - Approvals - Levels
-      security:
-      - cookieAuth: []
-      - basicAuth: []
-      responses:
-        '200':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ApprovalLevel'
-          description: ''
-    put:
-      operationId: api_approval_levels_update
-      description: |-
-        Automatically write audit records for create/update/delete actions.
-
-        Set ``audit_module`` on the viewset. Optionally set ``audit_notify=True``
-        to broadcast an in-app notification to administrators after a change.
-      summary: Replace an approval level
-      parameters:
-      - in: path
-        name: id
-        schema:
-          type: integer
-        required: true
-      tags:
-      - Approvals - Levels
-      requestBody:
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/ApprovalLevel'
-          application/x-www-form-urlencoded:
-            schema:
-              $ref: '#/components/schemas/ApprovalLevel'
-          multipart/form-data:
-            schema:
-              $ref: '#/components/schemas/ApprovalLevel'
-        required: true
+      - APPROVAL LEVELS
       security:
       - cookieAuth: []
       - basicAuth: []
@@ -151,11 +114,6 @@ paths:
           description: ''
     patch:
       operationId: api_approval_levels_partial_update
-      description: |-
-        Automatically write audit records for create/update/delete actions.
-
-        Set ``audit_module`` on the viewset. Optionally set ``audit_notify=True``
-        to broadcast an in-app notification to administrators after a change.
       summary: Update an approval level
       parameters:
       - in: path
@@ -164,7 +122,7 @@ paths:
           type: integer
         required: true
       tags:
-      - Approvals - Levels
+      - APPROVAL LEVELS
       requestBody:
         content:
           application/json:
@@ -188,11 +146,6 @@ paths:
           description: ''
     delete:
       operationId: api_approval_levels_destroy
-      description: |-
-        Automatically write audit records for create/update/delete actions.
-
-        Set ``audit_module`` on the viewset. Optionally set ``audit_notify=True``
-        to broadcast an in-app notification to administrators after a change.
       summary: Delete an approval level
       parameters:
       - in: path
@@ -201,7 +154,7 @@ paths:
           type: integer
         required: true
       tags:
-      - Approvals - Levels
+      - APPROVAL LEVELS
       security:
       - cookieAuth: []
       - basicAuth: []
@@ -211,18 +164,13 @@ paths:
   /api/approval-rules/:
     get:
       operationId: api_approval_rules_list
-      description: |-
-        Automatically write audit records for create/update/delete actions.
-
-        Set ``audit_module`` on the viewset. Optionally set ``audit_notify=True``
-        to broadcast an in-app notification to administrators after a change.
       summary: List approval rules
       parameters:
       - in: query
         name: is_active
         schema:
           type: boolean
-        description: Filter by active status (`true` or `false`).
+        description: Filter by active status (true or false).
       - in: query
         name: level
         schema:
@@ -240,7 +188,7 @@ paths:
           type: string
         description: Filter by procurement method.
       tags:
-      - Approvals - Rules
+      - APPROVAL RULES
       security:
       - cookieAuth: []
       - basicAuth: []
@@ -253,14 +201,9 @@ paths:
           description: ''
     post:
       operationId: api_approval_rules_create
-      description: |-
-        Automatically write audit records for create/update/delete actions.
-
-        Set ``audit_module`` on the viewset. Optionally set ``audit_notify=True``
-        to broadcast an in-app notification to administrators after a change.
       summary: Create an approval rule
       tags:
-      - Approvals - Rules
+      - APPROVAL RULES
       requestBody:
         content:
           application/json:
@@ -286,11 +229,6 @@ paths:
   /api/approval-rules/{id}/:
     get:
       operationId: api_approval_rules_retrieve
-      description: |-
-        Automatically write audit records for create/update/delete actions.
-
-        Set ``audit_module`` on the viewset. Optionally set ``audit_notify=True``
-        to broadcast an in-app notification to administrators after a change.
       summary: Get an approval rule
       parameters:
       - in: path
@@ -299,45 +237,7 @@ paths:
           type: integer
         required: true
       tags:
-      - Approvals - Rules
-      security:
-      - cookieAuth: []
-      - basicAuth: []
-      responses:
-        '200':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ApprovalRule'
-          description: ''
-    put:
-      operationId: api_approval_rules_update
-      description: |-
-        Automatically write audit records for create/update/delete actions.
-
-        Set ``audit_module`` on the viewset. Optionally set ``audit_notify=True``
-        to broadcast an in-app notification to administrators after a change.
-      summary: Replace an approval rule
-      parameters:
-      - in: path
-        name: id
-        schema:
-          type: integer
-        required: true
-      tags:
-      - Approvals - Rules
-      requestBody:
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/ApprovalRule'
-          application/x-www-form-urlencoded:
-            schema:
-              $ref: '#/components/schemas/ApprovalRule'
-          multipart/form-data:
-            schema:
-              $ref: '#/components/schemas/ApprovalRule'
-        required: true
+      - APPROVAL RULES
       security:
       - cookieAuth: []
       - basicAuth: []
@@ -350,11 +250,6 @@ paths:
           description: ''
     patch:
       operationId: api_approval_rules_partial_update
-      description: |-
-        Automatically write audit records for create/update/delete actions.
-
-        Set ``audit_module`` on the viewset. Optionally set ``audit_notify=True``
-        to broadcast an in-app notification to administrators after a change.
       summary: Update an approval rule
       parameters:
       - in: path
@@ -363,7 +258,7 @@ paths:
           type: integer
         required: true
       tags:
-      - Approvals - Rules
+      - APPROVAL RULES
       requestBody:
         content:
           application/json:
@@ -387,11 +282,6 @@ paths:
           description: ''
     delete:
       operationId: api_approval_rules_destroy
-      description: |-
-        Automatically write audit records for create/update/delete actions.
-
-        Set ``audit_module`` on the viewset. Optionally set ``audit_notify=True``
-        to broadcast an in-app notification to administrators after a change.
       summary: Delete an approval rule
       parameters:
       - in: path
@@ -400,7 +290,7 @@ paths:
           type: integer
         required: true
       tags:
-      - Approvals - Rules
+      - APPROVAL RULES
       security:
       - cookieAuth: []
       - basicAuth: []
@@ -411,15 +301,58 @@ paths:
     get:
       operationId: api_audit_logs_list
       description: Read-only audit trail browsing (AD-009 extends this view).
+      summary: List audit logs
       parameters:
+      - in: query
+        name: action
+        schema:
+          type: string
+        description: Filter by action.
+      - in: query
+        name: actor
+        schema:
+          type: integer
+        description: Filter by the ID of the user who acted.
+      - in: query
+        name: date_from
+        schema:
+          type: string
+          format: date
+        description: Only entries on or after this date (YYYY-MM-DD).
+      - in: query
+        name: date_to
+        schema:
+          type: string
+          format: date
+        description: Only entries on or before this date (YYYY-MM-DD).
+      - in: query
+        name: module
+        schema:
+          type: string
+        description: Filter by module.
+      - in: query
+        name: object_id
+        schema:
+          type: string
+        description: Filter by object ID.
+      - in: query
+        name: object_type
+        schema:
+          type: string
+        description: Filter by object type.
       - name: page
         required: false
         in: query
         description: A page number within the paginated result set.
         schema:
           type: integer
+      - in: query
+        name: search
+        schema:
+          type: string
+        description: Search in object representation and details.
       tags:
-      - api
+      - AUDIT LOGS
       security:
       - cookieAuth: []
       - basicAuth: []
@@ -434,15 +367,15 @@ paths:
     get:
       operationId: api_audit_logs_retrieve
       description: Read-only audit trail browsing (AD-009 extends this view).
+      summary: Get an audit log entry
       parameters:
       - in: path
         name: id
         schema:
           type: integer
-        description: A unique integer value identifying this audit log.
         required: true
       tags:
-      - api
+      - AUDIT LOGS
       security:
       - cookieAuth: []
       - basicAuth: []
@@ -459,21 +392,21 @@ paths:
       description: Single read endpoint returning the configured procurement environment.
       summary: Procurement configuration overview
       tags:
-      - Procurement Configuration
+      - PROCUREMENT CONFIGURATION
       security:
       - cookieAuth: []
       - basicAuth: []
       responses:
         '200':
-          description: No response body
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
   /api/delegations/:
     get:
       operationId: api_delegations_list
-      description: |-
-        Automatically write audit records for create/update/delete actions.
-
-        Set ``audit_module`` on the viewset. Optionally set ``audit_notify=True``
-        to broadcast an in-app notification to administrators after a change.
       summary: List delegations
       parameters:
       - in: query
@@ -490,7 +423,7 @@ paths:
         name: is_active
         schema:
           type: boolean
-        description: Filter by active status (`true` or `false`).
+        description: Filter by active status (true or false).
       - name: page
         required: false
         in: query
@@ -498,7 +431,7 @@ paths:
         schema:
           type: integer
       tags:
-      - Approvals - Delegations
+      - DELEGATIONS
       security:
       - cookieAuth: []
       - basicAuth: []
@@ -511,14 +444,9 @@ paths:
           description: ''
     post:
       operationId: api_delegations_create
-      description: |-
-        Automatically write audit records for create/update/delete actions.
-
-        Set ``audit_module`` on the viewset. Optionally set ``audit_notify=True``
-        to broadcast an in-app notification to administrators after a change.
       summary: Create a delegation
       tags:
-      - Approvals - Delegations
+      - DELEGATIONS
       requestBody:
         content:
           application/json:
@@ -544,11 +472,6 @@ paths:
   /api/delegations/{id}/:
     get:
       operationId: api_delegations_retrieve
-      description: |-
-        Automatically write audit records for create/update/delete actions.
-
-        Set ``audit_module`` on the viewset. Optionally set ``audit_notify=True``
-        to broadcast an in-app notification to administrators after a change.
       summary: Get a delegation
       parameters:
       - in: path
@@ -557,45 +480,7 @@ paths:
           type: integer
         required: true
       tags:
-      - Approvals - Delegations
-      security:
-      - cookieAuth: []
-      - basicAuth: []
-      responses:
-        '200':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Delegation'
-          description: ''
-    put:
-      operationId: api_delegations_update
-      description: |-
-        Automatically write audit records for create/update/delete actions.
-
-        Set ``audit_module`` on the viewset. Optionally set ``audit_notify=True``
-        to broadcast an in-app notification to administrators after a change.
-      summary: Replace a delegation
-      parameters:
-      - in: path
-        name: id
-        schema:
-          type: integer
-        required: true
-      tags:
-      - Approvals - Delegations
-      requestBody:
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/Delegation'
-          application/x-www-form-urlencoded:
-            schema:
-              $ref: '#/components/schemas/Delegation'
-          multipart/form-data:
-            schema:
-              $ref: '#/components/schemas/Delegation'
-        required: true
+      - DELEGATIONS
       security:
       - cookieAuth: []
       - basicAuth: []
@@ -608,11 +493,6 @@ paths:
           description: ''
     patch:
       operationId: api_delegations_partial_update
-      description: |-
-        Automatically write audit records for create/update/delete actions.
-
-        Set ``audit_module`` on the viewset. Optionally set ``audit_notify=True``
-        to broadcast an in-app notification to administrators after a change.
       summary: Update a delegation
       parameters:
       - in: path
@@ -621,7 +501,7 @@ paths:
           type: integer
         required: true
       tags:
-      - Approvals - Delegations
+      - DELEGATIONS
       requestBody:
         content:
           application/json:
@@ -645,11 +525,6 @@ paths:
           description: ''
     delete:
       operationId: api_delegations_destroy
-      description: |-
-        Automatically write audit records for create/update/delete actions.
-
-        Set ``audit_module`` on the viewset. Optionally set ``audit_notify=True``
-        to broadcast an in-app notification to administrators after a change.
       summary: Delete a delegation
       parameters:
       - in: path
@@ -658,7 +533,262 @@ paths:
           type: integer
         required: true
       tags:
-      - Approvals - Delegations
+      - DELEGATIONS
+      security:
+      - cookieAuth: []
+      - basicAuth: []
+      responses:
+        '204':
+          description: No response body
+  /api/department-head-candidates/:
+    get:
+      operationId: department_head_candidates_list
+      description: Lists active users. Supports search by username, name, or email.
+      summary: List department-head candidates
+      parameters:
+      - in: query
+        name: page
+        schema:
+          type: integer
+        description: Page number.
+      - in: query
+        name: search
+        schema:
+          type: string
+        description: Search username, first name, last name, or email.
+      tags:
+      - Departments
+      security:
+      - cookieAuth: []
+      - basicAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DepartmentHeadCandidatePage'
+          description: ''
+  /api/departments/:
+    get:
+      operationId: departments_list
+      description: Lists departments with optional search, ordering, and page parameters.
+      summary: List departments
+      parameters:
+      - in: query
+        name: ordering
+        schema:
+          type: string
+        description: Order by name, code, created_at, or updated_at. Prefix with '-'
+          for descending order.
+      - in: query
+        name: page
+        schema:
+          type: integer
+        description: Page number.
+      - in: query
+        name: search
+        schema:
+          type: string
+        description: Search name, code, description, or department-head name.
+      tags:
+      - Departments
+      security:
+      - cookieAuth: []
+      - basicAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DepartmentPage'
+          description: ''
+    post:
+      operationId: departments_create
+      description: 'POST: validate input, save the department, audit it, and return
+        it.'
+      summary: Create a department
+      tags:
+      - Departments
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Department'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/Department'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/Department'
+        required: true
+      security:
+      - cookieAuth: []
+      - basicAuth: []
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Department'
+          description: ''
+  /api/departments/{id}/:
+    get:
+      operationId: departments_retrieve
+      description: 'GET: look up the requested department and serialize it.'
+      summary: Get a department
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - Departments
+      security:
+      - cookieAuth: []
+      - basicAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Department'
+          description: ''
+    put:
+      operationId: departments_replace
+      description: 'PUT: require and validate a complete department representation.'
+      summary: Replace a department
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - Departments
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Department'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/Department'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/Department'
+        required: true
+      security:
+      - cookieAuth: []
+      - basicAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Department'
+          description: ''
+    patch:
+      operationId: departments_partial_update
+      description: 'PATCH: validate and save only the department fields supplied.'
+      summary: Partially update a department
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - Departments
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PatchedDepartment'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/PatchedDepartment'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/PatchedDepartment'
+      security:
+      - cookieAuth: []
+      - basicAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Department'
+          description: ''
+    delete:
+      operationId: departments_deactivate
+      description: Soft-deletes the department to preserve its history and related
+        records.
+      summary: Deactivate a department
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - Departments
+      security:
+      - cookieAuth: []
+      - basicAuth: []
+      responses:
+        '204':
+          description: No response body
+  /api/departments/{id}/assign-head/:
+    post:
+      operationId: departments_assign_head
+      description: 'POST: validate the user ID, assign the user, audit, and return
+        the department.'
+      summary: Assign a department head
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - Departments
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DepartmentHeadAssignment'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/DepartmentHeadAssignment'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/DepartmentHeadAssignment'
+        required: true
+      security:
+      - cookieAuth: []
+      - basicAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Department'
+          description: ''
+  /api/departments/{id}/remove-head/:
+    delete:
+      operationId: departments_remove_head
+      description: Clear the department's assigned head.
+      summary: Remove a department head
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - Departments
       security:
       - cookieAuth: []
       - basicAuth: []
@@ -668,12 +798,13 @@ paths:
   /api/escalation-rules/:
     get:
       operationId: api_escalation_rules_list
-      description: |-
-        Automatically write audit records for create/update/delete actions.
-
-        Set ``audit_module`` on the viewset. Optionally set ``audit_notify=True``
-        to broadcast an in-app notification to administrators after a change.
+      summary: List escalation rules
       parameters:
+      - in: query
+        name: is_active
+        schema:
+          type: boolean
+        description: Filter by active status (true or false).
       - name: page
         required: false
         in: query
@@ -681,7 +812,7 @@ paths:
         schema:
           type: integer
       tags:
-      - api
+      - ESCALATION RULES
       security:
       - cookieAuth: []
       - basicAuth: []
@@ -694,13 +825,9 @@ paths:
           description: ''
     post:
       operationId: api_escalation_rules_create
-      description: |-
-        Automatically write audit records for create/update/delete actions.
-
-        Set ``audit_module`` on the viewset. Optionally set ``audit_notify=True``
-        to broadcast an in-app notification to administrators after a change.
+      summary: Create an escalation rule
       tags:
-      - api
+      - ESCALATION RULES
       requestBody:
         content:
           application/json:
@@ -726,58 +853,15 @@ paths:
   /api/escalation-rules/{id}/:
     get:
       operationId: api_escalation_rules_retrieve
-      description: |-
-        Automatically write audit records for create/update/delete actions.
-
-        Set ``audit_module`` on the viewset. Optionally set ``audit_notify=True``
-        to broadcast an in-app notification to administrators after a change.
+      summary: Get an escalation rule
       parameters:
       - in: path
         name: id
         schema:
           type: integer
-        description: A unique integer value identifying this escalation rule.
         required: true
       tags:
-      - api
-      security:
-      - cookieAuth: []
-      - basicAuth: []
-      responses:
-        '200':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/EscalationRule'
-          description: ''
-    put:
-      operationId: api_escalation_rules_update
-      description: |-
-        Automatically write audit records for create/update/delete actions.
-
-        Set ``audit_module`` on the viewset. Optionally set ``audit_notify=True``
-        to broadcast an in-app notification to administrators after a change.
-      parameters:
-      - in: path
-        name: id
-        schema:
-          type: integer
-        description: A unique integer value identifying this escalation rule.
-        required: true
-      tags:
-      - api
-      requestBody:
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/EscalationRule'
-          application/x-www-form-urlencoded:
-            schema:
-              $ref: '#/components/schemas/EscalationRule'
-          multipart/form-data:
-            schema:
-              $ref: '#/components/schemas/EscalationRule'
-        required: true
+      - ESCALATION RULES
       security:
       - cookieAuth: []
       - basicAuth: []
@@ -790,20 +874,15 @@ paths:
           description: ''
     patch:
       operationId: api_escalation_rules_partial_update
-      description: |-
-        Automatically write audit records for create/update/delete actions.
-
-        Set ``audit_module`` on the viewset. Optionally set ``audit_notify=True``
-        to broadcast an in-app notification to administrators after a change.
+      summary: Update an escalation rule
       parameters:
       - in: path
         name: id
         schema:
           type: integer
-        description: A unique integer value identifying this escalation rule.
         required: true
       tags:
-      - api
+      - ESCALATION RULES
       requestBody:
         content:
           application/json:
@@ -827,20 +906,15 @@ paths:
           description: ''
     delete:
       operationId: api_escalation_rules_destroy
-      description: |-
-        Automatically write audit records for create/update/delete actions.
-
-        Set ``audit_module`` on the viewset. Optionally set ``audit_notify=True``
-        to broadcast an in-app notification to administrators after a change.
+      summary: Delete an escalation rule
       parameters:
       - in: path
         name: id
         schema:
           type: integer
-        description: A unique integer value identifying this escalation rule.
         required: true
       tags:
-      - api
+      - ESCALATION RULES
       security:
       - cookieAuth: []
       - basicAuth: []
@@ -1295,20 +1369,26 @@ paths:
   /api/procurement-rules/:
     get:
       operationId: api_procurement_rules_list
-      description: |-
-        Automatically write audit records for create/update/delete actions.
-
-        Set ``audit_module`` on the viewset. Optionally set ``audit_notify=True``
-        to broadcast an in-app notification to administrators after a change.
+      summary: List procurement rules
       parameters:
+      - in: query
+        name: is_active
+        schema:
+          type: boolean
+        description: Filter by active status (true or false).
       - name: page
         required: false
         in: query
         description: A page number within the paginated result set.
         schema:
           type: integer
+      - in: query
+        name: procurement_method
+        schema:
+          type: string
+        description: Filter by procurement method.
       tags:
-      - api
+      - PROCUREMENT RULES
       security:
       - cookieAuth: []
       - basicAuth: []
@@ -1321,13 +1401,9 @@ paths:
           description: ''
     post:
       operationId: api_procurement_rules_create
-      description: |-
-        Automatically write audit records for create/update/delete actions.
-
-        Set ``audit_module`` on the viewset. Optionally set ``audit_notify=True``
-        to broadcast an in-app notification to administrators after a change.
+      summary: Create a procurement rule
       tags:
-      - api
+      - PROCUREMENT RULES
       requestBody:
         content:
           application/json:
@@ -1353,58 +1429,15 @@ paths:
   /api/procurement-rules/{id}/:
     get:
       operationId: api_procurement_rules_retrieve
-      description: |-
-        Automatically write audit records for create/update/delete actions.
-
-        Set ``audit_module`` on the viewset. Optionally set ``audit_notify=True``
-        to broadcast an in-app notification to administrators after a change.
+      summary: Get a procurement rule
       parameters:
       - in: path
         name: id
         schema:
           type: integer
-        description: A unique integer value identifying this procurement rule.
         required: true
       tags:
-      - api
-      security:
-      - cookieAuth: []
-      - basicAuth: []
-      responses:
-        '200':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ProcurementRule'
-          description: ''
-    put:
-      operationId: api_procurement_rules_update
-      description: |-
-        Automatically write audit records for create/update/delete actions.
-
-        Set ``audit_module`` on the viewset. Optionally set ``audit_notify=True``
-        to broadcast an in-app notification to administrators after a change.
-      parameters:
-      - in: path
-        name: id
-        schema:
-          type: integer
-        description: A unique integer value identifying this procurement rule.
-        required: true
-      tags:
-      - api
-      requestBody:
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/ProcurementRule'
-          application/x-www-form-urlencoded:
-            schema:
-              $ref: '#/components/schemas/ProcurementRule'
-          multipart/form-data:
-            schema:
-              $ref: '#/components/schemas/ProcurementRule'
-        required: true
+      - PROCUREMENT RULES
       security:
       - cookieAuth: []
       - basicAuth: []
@@ -1417,20 +1450,15 @@ paths:
           description: ''
     patch:
       operationId: api_procurement_rules_partial_update
-      description: |-
-        Automatically write audit records for create/update/delete actions.
-
-        Set ``audit_module`` on the viewset. Optionally set ``audit_notify=True``
-        to broadcast an in-app notification to administrators after a change.
+      summary: Update a procurement rule
       parameters:
       - in: path
         name: id
         schema:
           type: integer
-        description: A unique integer value identifying this procurement rule.
         required: true
       tags:
-      - api
+      - PROCUREMENT RULES
       requestBody:
         content:
           application/json:
@@ -1454,20 +1482,15 @@ paths:
           description: ''
     delete:
       operationId: api_procurement_rules_destroy
-      description: |-
-        Automatically write audit records for create/update/delete actions.
-
-        Set ``audit_module`` on the viewset. Optionally set ``audit_notify=True``
-        to broadcast an in-app notification to administrators after a change.
+      summary: Delete a procurement rule
       parameters:
       - in: path
         name: id
         schema:
           type: integer
-        description: A unique integer value identifying this procurement rule.
         required: true
       tags:
-      - api
+      - PROCUREMENT RULES
       security:
       - cookieAuth: []
       - basicAuth: []
@@ -1624,20 +1647,31 @@ paths:
   /api/system-settings/:
     get:
       operationId: api_system_settings_list
-      description: |-
-        Automatically write audit records for create/update/delete actions.
-
-        Set ``audit_module`` on the viewset. Optionally set ``audit_notify=True``
-        to broadcast an in-app notification to administrators after a change.
+      summary: List system settings
       parameters:
+      - in: query
+        name: group
+        schema:
+          type: string
+        description: Filter by setting group.
+      - in: query
+        name: is_editable
+        schema:
+          type: boolean
+        description: Filter by editable status (true or false).
       - name: page
         required: false
         in: query
         description: A page number within the paginated result set.
         schema:
           type: integer
+      - in: query
+        name: search
+        schema:
+          type: string
+        description: Search in key, label and description.
       tags:
-      - api
+      - SYSTEM SETTINGS
       security:
       - cookieAuth: []
       - basicAuth: []
@@ -1650,13 +1684,9 @@ paths:
           description: ''
     post:
       operationId: api_system_settings_create
-      description: |-
-        Automatically write audit records for create/update/delete actions.
-
-        Set ``audit_module`` on the viewset. Optionally set ``audit_notify=True``
-        to broadcast an in-app notification to administrators after a change.
+      summary: Create a system setting
       tags:
-      - api
+      - SYSTEM SETTINGS
       requestBody:
         content:
           application/json:
@@ -1682,58 +1712,15 @@ paths:
   /api/system-settings/{id}/:
     get:
       operationId: api_system_settings_retrieve
-      description: |-
-        Automatically write audit records for create/update/delete actions.
-
-        Set ``audit_module`` on the viewset. Optionally set ``audit_notify=True``
-        to broadcast an in-app notification to administrators after a change.
+      summary: Get a system setting
       parameters:
       - in: path
         name: id
         schema:
           type: integer
-        description: A unique integer value identifying this System Setting.
         required: true
       tags:
-      - api
-      security:
-      - cookieAuth: []
-      - basicAuth: []
-      responses:
-        '200':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/SystemSetting'
-          description: ''
-    put:
-      operationId: api_system_settings_update
-      description: |-
-        Automatically write audit records for create/update/delete actions.
-
-        Set ``audit_module`` on the viewset. Optionally set ``audit_notify=True``
-        to broadcast an in-app notification to administrators after a change.
-      parameters:
-      - in: path
-        name: id
-        schema:
-          type: integer
-        description: A unique integer value identifying this System Setting.
-        required: true
-      tags:
-      - api
-      requestBody:
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/SystemSetting'
-          application/x-www-form-urlencoded:
-            schema:
-              $ref: '#/components/schemas/SystemSetting'
-          multipart/form-data:
-            schema:
-              $ref: '#/components/schemas/SystemSetting'
-        required: true
+      - SYSTEM SETTINGS
       security:
       - cookieAuth: []
       - basicAuth: []
@@ -1746,20 +1733,15 @@ paths:
           description: ''
     patch:
       operationId: api_system_settings_partial_update
-      description: |-
-        Automatically write audit records for create/update/delete actions.
-
-        Set ``audit_module`` on the viewset. Optionally set ``audit_notify=True``
-        to broadcast an in-app notification to administrators after a change.
+      summary: Update a system setting
       parameters:
       - in: path
         name: id
         schema:
           type: integer
-        description: A unique integer value identifying this System Setting.
         required: true
       tags:
-      - api
+      - SYSTEM SETTINGS
       requestBody:
         content:
           application/json:
@@ -1783,20 +1765,286 @@ paths:
           description: ''
     delete:
       operationId: api_system_settings_destroy
-      description: |-
-        Automatically write audit records for create/update/delete actions.
-
-        Set ``audit_module`` on the viewset. Optionally set ``audit_notify=True``
-        to broadcast an in-app notification to administrators after a change.
+      summary: Delete a system setting
       parameters:
       - in: path
         name: id
         schema:
           type: integer
-        description: A unique integer value identifying this System Setting.
         required: true
       tags:
-      - api
+      - SYSTEM SETTINGS
+      security:
+      - cookieAuth: []
+      - basicAuth: []
+      responses:
+        '204':
+          description: No response body
+  /api/users/:
+    get:
+      operationId: api_users_list
+      summary: List users
+      parameters:
+      - in: query
+        name: is_active
+        schema:
+          type: boolean
+        description: Filter by active status (true or false).
+      - in: query
+        name: page
+        schema:
+          type: integer
+        description: Page number.
+      - in: query
+        name: page_size
+        schema:
+          type: integer
+        description: Page size.
+      - in: query
+        name: role
+        schema:
+          type: string
+        description: Filter by role name or group ID.
+      - in: query
+        name: search
+        schema:
+          type: string
+        description: Search username, first name, last name, or email.
+      - in: query
+        name: status
+        schema:
+          type: string
+        description: 'Filter by status: active, pending, or inactive.'
+      tags:
+      - USERS
+      security:
+      - cookieAuth: []
+      - basicAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedUserList'
+          description: ''
+    post:
+      operationId: api_users_create
+      summary: Create a user
+      tags:
+      - USERS
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/User'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/User'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/User'
+        required: true
+      security:
+      - cookieAuth: []
+      - basicAuth: []
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+          description: ''
+  /api/users/{id}/:
+    get:
+      operationId: api_users_retrieve
+      summary: Get a user
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - USERS
+      security:
+      - cookieAuth: []
+      - basicAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+          description: ''
+    patch:
+      operationId: api_users_partial_update
+      summary: Update a user
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - USERS
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PatchedUser'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/PatchedUser'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/PatchedUser'
+      security:
+      - cookieAuth: []
+      - basicAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+          description: ''
+    delete:
+      operationId: api_users_destroy
+      summary: Deactivate a user (set is_active=False instead of deleting the row)
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - USERS
+      security:
+      - cookieAuth: []
+      - basicAuth: []
+      responses:
+        '204':
+          description: No response body
+  /api/workflow-route-stages/:
+    get:
+      operationId: api_workflow_route_stages_list
+      summary: List workflow route stages
+      parameters:
+      - name: page
+        required: false
+        in: query
+        description: A page number within the paginated result set.
+        schema:
+          type: integer
+      - in: query
+        name: route
+        schema:
+          type: integer
+        description: Filter by workflow route ID.
+      tags:
+      - WORKFLOW ROUTE STAGES
+      security:
+      - cookieAuth: []
+      - basicAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedWorkflowRouteStageList'
+          description: ''
+    post:
+      operationId: api_workflow_route_stages_create
+      summary: Create a workflow route stage
+      tags:
+      - WORKFLOW ROUTE STAGES
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WorkflowRouteStage'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/WorkflowRouteStage'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/WorkflowRouteStage'
+        required: true
+      security:
+      - cookieAuth: []
+      - basicAuth: []
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkflowRouteStage'
+          description: ''
+  /api/workflow-route-stages/{id}/:
+    get:
+      operationId: api_workflow_route_stages_retrieve
+      summary: Get a workflow route stage
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - WORKFLOW ROUTE STAGES
+      security:
+      - cookieAuth: []
+      - basicAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkflowRouteStage'
+          description: ''
+    patch:
+      operationId: api_workflow_route_stages_partial_update
+      summary: Update a workflow route stage
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - WORKFLOW ROUTE STAGES
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PatchedWorkflowRouteStage'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/PatchedWorkflowRouteStage'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/PatchedWorkflowRouteStage'
+      security:
+      - cookieAuth: []
+      - basicAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkflowRouteStage'
+          description: ''
+    delete:
+      operationId: api_workflow_route_stages_destroy
+      summary: Delete a workflow route stage
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - WORKFLOW ROUTE STAGES
       security:
       - cookieAuth: []
       - basicAuth: []
@@ -1806,20 +2054,26 @@ paths:
   /api/workflow-routes/:
     get:
       operationId: api_workflow_routes_list
-      description: |-
-        Automatically write audit records for create/update/delete actions.
-
-        Set ``audit_module`` on the viewset. Optionally set ``audit_notify=True``
-        to broadcast an in-app notification to administrators after a change.
+      summary: List workflow routes
       parameters:
+      - in: query
+        name: is_active
+        schema:
+          type: boolean
+        description: Filter by active status (true or false).
       - name: page
         required: false
         in: query
         description: A page number within the paginated result set.
         schema:
           type: integer
+      - in: query
+        name: requisition_type
+        schema:
+          type: string
+        description: Filter by requisition type.
       tags:
-      - api
+      - WORKFLOW ROUTES
       security:
       - cookieAuth: []
       - basicAuth: []
@@ -1832,13 +2086,9 @@ paths:
           description: ''
     post:
       operationId: api_workflow_routes_create
-      description: |-
-        Automatically write audit records for create/update/delete actions.
-
-        Set ``audit_module`` on the viewset. Optionally set ``audit_notify=True``
-        to broadcast an in-app notification to administrators after a change.
+      summary: Create a workflow route
       tags:
-      - api
+      - WORKFLOW ROUTES
       requestBody:
         content:
           application/json:
@@ -1864,58 +2114,15 @@ paths:
   /api/workflow-routes/{id}/:
     get:
       operationId: api_workflow_routes_retrieve
-      description: |-
-        Automatically write audit records for create/update/delete actions.
-
-        Set ``audit_module`` on the viewset. Optionally set ``audit_notify=True``
-        to broadcast an in-app notification to administrators after a change.
+      summary: Get a workflow route
       parameters:
       - in: path
         name: id
         schema:
           type: integer
-        description: A unique integer value identifying this workflow route.
         required: true
       tags:
-      - api
-      security:
-      - cookieAuth: []
-      - basicAuth: []
-      responses:
-        '200':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/WorkflowRoute'
-          description: ''
-    put:
-      operationId: api_workflow_routes_update
-      description: |-
-        Automatically write audit records for create/update/delete actions.
-
-        Set ``audit_module`` on the viewset. Optionally set ``audit_notify=True``
-        to broadcast an in-app notification to administrators after a change.
-      parameters:
-      - in: path
-        name: id
-        schema:
-          type: integer
-        description: A unique integer value identifying this workflow route.
-        required: true
-      tags:
-      - api
-      requestBody:
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/WorkflowRoute'
-          application/x-www-form-urlencoded:
-            schema:
-              $ref: '#/components/schemas/WorkflowRoute'
-          multipart/form-data:
-            schema:
-              $ref: '#/components/schemas/WorkflowRoute'
-        required: true
+      - WORKFLOW ROUTES
       security:
       - cookieAuth: []
       - basicAuth: []
@@ -1928,20 +2135,15 @@ paths:
           description: ''
     patch:
       operationId: api_workflow_routes_partial_update
-      description: |-
-        Automatically write audit records for create/update/delete actions.
-
-        Set ``audit_module`` on the viewset. Optionally set ``audit_notify=True``
-        to broadcast an in-app notification to administrators after a change.
+      summary: Update a workflow route
       parameters:
       - in: path
         name: id
         schema:
           type: integer
-        description: A unique integer value identifying this workflow route.
         required: true
       tags:
-      - api
+      - WORKFLOW ROUTES
       requestBody:
         content:
           application/json:
@@ -1965,202 +2167,15 @@ paths:
           description: ''
     delete:
       operationId: api_workflow_routes_destroy
-      description: |-
-        Automatically write audit records for create/update/delete actions.
-
-        Set ``audit_module`` on the viewset. Optionally set ``audit_notify=True``
-        to broadcast an in-app notification to administrators after a change.
+      summary: Delete a workflow route
       parameters:
       - in: path
         name: id
         schema:
           type: integer
-        description: A unique integer value identifying this workflow route.
         required: true
       tags:
-      - api
-      security:
-      - cookieAuth: []
-      - basicAuth: []
-      responses:
-        '204':
-          description: No response body
-  /api/workflow-stages/:
-    get:
-      operationId: api_workflow_stages_list
-      description: |-
-        Automatically write audit records for create/update/delete actions.
-
-        Set ``audit_module`` on the viewset. Optionally set ``audit_notify=True``
-        to broadcast an in-app notification to administrators after a change.
-      parameters:
-      - name: page
-        required: false
-        in: query
-        description: A page number within the paginated result set.
-        schema:
-          type: integer
-      tags:
-      - api
-      security:
-      - cookieAuth: []
-      - basicAuth: []
-      responses:
-        '200':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/PaginatedWorkflowRouteStageList'
-          description: ''
-    post:
-      operationId: api_workflow_stages_create
-      description: |-
-        Automatically write audit records for create/update/delete actions.
-
-        Set ``audit_module`` on the viewset. Optionally set ``audit_notify=True``
-        to broadcast an in-app notification to administrators after a change.
-      tags:
-      - api
-      requestBody:
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/WorkflowRouteStage'
-          application/x-www-form-urlencoded:
-            schema:
-              $ref: '#/components/schemas/WorkflowRouteStage'
-          multipart/form-data:
-            schema:
-              $ref: '#/components/schemas/WorkflowRouteStage'
-        required: true
-      security:
-      - cookieAuth: []
-      - basicAuth: []
-      responses:
-        '201':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/WorkflowRouteStage'
-          description: ''
-  /api/workflow-stages/{id}/:
-    get:
-      operationId: api_workflow_stages_retrieve
-      description: |-
-        Automatically write audit records for create/update/delete actions.
-
-        Set ``audit_module`` on the viewset. Optionally set ``audit_notify=True``
-        to broadcast an in-app notification to administrators after a change.
-      parameters:
-      - in: path
-        name: id
-        schema:
-          type: integer
-        description: A unique integer value identifying this workflow route stage.
-        required: true
-      tags:
-      - api
-      security:
-      - cookieAuth: []
-      - basicAuth: []
-      responses:
-        '200':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/WorkflowRouteStage'
-          description: ''
-    put:
-      operationId: api_workflow_stages_update
-      description: |-
-        Automatically write audit records for create/update/delete actions.
-
-        Set ``audit_module`` on the viewset. Optionally set ``audit_notify=True``
-        to broadcast an in-app notification to administrators after a change.
-      parameters:
-      - in: path
-        name: id
-        schema:
-          type: integer
-        description: A unique integer value identifying this workflow route stage.
-        required: true
-      tags:
-      - api
-      requestBody:
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/WorkflowRouteStage'
-          application/x-www-form-urlencoded:
-            schema:
-              $ref: '#/components/schemas/WorkflowRouteStage'
-          multipart/form-data:
-            schema:
-              $ref: '#/components/schemas/WorkflowRouteStage'
-        required: true
-      security:
-      - cookieAuth: []
-      - basicAuth: []
-      responses:
-        '200':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/WorkflowRouteStage'
-          description: ''
-    patch:
-      operationId: api_workflow_stages_partial_update
-      description: |-
-        Automatically write audit records for create/update/delete actions.
-
-        Set ``audit_module`` on the viewset. Optionally set ``audit_notify=True``
-        to broadcast an in-app notification to administrators after a change.
-      parameters:
-      - in: path
-        name: id
-        schema:
-          type: integer
-        description: A unique integer value identifying this workflow route stage.
-        required: true
-      tags:
-      - api
-      requestBody:
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/PatchedWorkflowRouteStage'
-          application/x-www-form-urlencoded:
-            schema:
-              $ref: '#/components/schemas/PatchedWorkflowRouteStage'
-          multipart/form-data:
-            schema:
-              $ref: '#/components/schemas/PatchedWorkflowRouteStage'
-      security:
-      - cookieAuth: []
-      - basicAuth: []
-      responses:
-        '200':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/WorkflowRouteStage'
-          description: ''
-    delete:
-      operationId: api_workflow_stages_destroy
-      description: |-
-        Automatically write audit records for create/update/delete actions.
-
-        Set ``audit_module`` on the viewset. Optionally set ``audit_notify=True``
-        to broadcast an in-app notification to administrators after a change.
-      parameters:
-      - in: path
-        name: id
-        schema:
-          type: integer
-        description: A unique integer value identifying this workflow route stage.
-        required: true
-      tags:
-      - api
+      - WORKFLOW ROUTES
       security:
       - cookieAuth: []
       - basicAuth: []
@@ -2471,6 +2486,133 @@ components:
       - id
       - start_date
       - updated_at
+    Department:
+      type: object
+      properties:
+        id:
+          type: integer
+          readOnly: true
+        name:
+          type: string
+          maxLength: 120
+        code:
+          type: string
+          maxLength: 20
+        description:
+          type: string
+        head:
+          allOf:
+          - $ref: '#/components/schemas/DepartmentHead'
+          readOnly: true
+        head_id:
+          type: integer
+          writeOnly: true
+          nullable: true
+        is_active:
+          type: boolean
+        created_at:
+          type: string
+          format: date-time
+          readOnly: true
+        updated_at:
+          type: string
+          format: date-time
+          readOnly: true
+      required:
+      - code
+      - created_at
+      - head
+      - id
+      - name
+      - updated_at
+    DepartmentHead:
+      type: object
+      properties:
+        id:
+          type: integer
+          readOnly: true
+        username:
+          type: string
+          description: Required. 150 characters or fewer. Letters, digits and @/./+/-/_
+            only.
+          pattern: ^[\w.@+-]+$
+          maxLength: 150
+        first_name:
+          type: string
+          maxLength: 150
+        last_name:
+          type: string
+          maxLength: 150
+        full_name:
+          type: string
+          readOnly: true
+        email:
+          title: Email address
+          oneOf:
+          - type: string
+            format: email
+            maxLength: 254
+          - type: string
+            maxLength: 0
+      required:
+      - full_name
+      - id
+      - username
+    DepartmentHeadAssignment:
+      type: object
+      description: Validates the request body used to assign a department head.
+      properties:
+        user_id:
+          type: integer
+          description: ID of an active user to assign as department head.
+      required:
+      - user_id
+    DepartmentHeadCandidatePage:
+      type: object
+      description: Paginated response returned by the department-head picker endpoint.
+      properties:
+        count:
+          type: integer
+        next:
+          type: string
+          format: uri
+          nullable: true
+        previous:
+          type: string
+          format: uri
+          nullable: true
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/DepartmentHead'
+      required:
+      - count
+      - next
+      - previous
+      - results
+    DepartmentPage:
+      type: object
+      description: Paginated response returned by the department list endpoint.
+      properties:
+        count:
+          type: integer
+        next:
+          type: string
+          format: uri
+          nullable: true
+        previous:
+          type: string
+          format: uri
+          nullable: true
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/Department'
+      required:
+      - count
+      - next
+      - previous
+      - results
     EscalationRule:
       type: object
       properties:
@@ -2924,6 +3066,29 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/SystemSetting'
+    PaginatedUserList:
+      type: object
+      required:
+      - count
+      - results
+      properties:
+        count:
+          type: integer
+          example: 123
+        next:
+          type: string
+          nullable: true
+          format: uri
+          example: http://api.example.org/accounts/?page=4
+        previous:
+          type: string
+          nullable: true
+          format: uri
+          example: http://api.example.org/accounts/?page=2
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/User'
     PaginatedWorkflowRouteList:
       type: object
       required:
@@ -3075,6 +3240,38 @@ components:
           format: date
         reason:
           type: string
+        is_active:
+          type: boolean
+        created_at:
+          type: string
+          format: date-time
+          readOnly: true
+        updated_at:
+          type: string
+          format: date-time
+          readOnly: true
+    PatchedDepartment:
+      type: object
+      properties:
+        id:
+          type: integer
+          readOnly: true
+        name:
+          type: string
+          maxLength: 120
+        code:
+          type: string
+          maxLength: 20
+        description:
+          type: string
+        head:
+          allOf:
+          - $ref: '#/components/schemas/DepartmentHead'
+          readOnly: true
+        head_id:
+          type: integer
+          writeOnly: true
+          nullable: true
         is_active:
           type: boolean
         created_at:
@@ -3283,6 +3480,66 @@ components:
           type: string
           format: date-time
           readOnly: true
+    PatchedUser:
+      type: object
+      properties:
+        id:
+          type: integer
+          readOnly: true
+        username:
+          type: string
+          description: Required. 150 characters or fewer. Letters, digits and @/./+/-/_
+            only.
+          pattern: ^[\w.@+-]+$
+          maxLength: 150
+        email:
+          title: Email address
+          oneOf:
+          - type: string
+            format: email
+            maxLength: 254
+          - type: string
+            maxLength: 0
+        first_name:
+          type: string
+          maxLength: 150
+        last_name:
+          type: string
+          maxLength: 150
+        full_name:
+          type: string
+          readOnly: true
+        password:
+          type: string
+          writeOnly: true
+        role:
+          type: string
+          nullable: true
+        status:
+          type: string
+          readOnly: true
+        is_active:
+          type: boolean
+          title: Active
+          description: Designates whether this user should be treated as active. Unselect
+            this instead of deleting accounts.
+        date_joined:
+          type: string
+          format: date-time
+          readOnly: true
+        last_login:
+          type: string
+          format: date-time
+          readOnly: true
+          nullable: true
+        is_staff:
+          type: boolean
+          writeOnly: true
+          default: false
+        is_superuser:
+          type: boolean
+          writeOnly: true
+          default: false
     PatchedWorkflowRoute:
       type: object
       properties:
@@ -3588,6 +3845,73 @@ components:
       - updated_at
       - updated_by
       - value_type_display
+    User:
+      type: object
+      properties:
+        id:
+          type: integer
+          readOnly: true
+        username:
+          type: string
+          description: Required. 150 characters or fewer. Letters, digits and @/./+/-/_
+            only.
+          pattern: ^[\w.@+-]+$
+          maxLength: 150
+        email:
+          title: Email address
+          oneOf:
+          - type: string
+            format: email
+            maxLength: 254
+          - type: string
+            maxLength: 0
+        first_name:
+          type: string
+          maxLength: 150
+        last_name:
+          type: string
+          maxLength: 150
+        full_name:
+          type: string
+          readOnly: true
+        password:
+          type: string
+          writeOnly: true
+        role:
+          type: string
+          nullable: true
+        status:
+          type: string
+          readOnly: true
+        is_active:
+          type: boolean
+          title: Active
+          description: Designates whether this user should be treated as active. Unselect
+            this instead of deleting accounts.
+        date_joined:
+          type: string
+          format: date-time
+          readOnly: true
+        last_login:
+          type: string
+          format: date-time
+          readOnly: true
+          nullable: true
+        is_staff:
+          type: boolean
+          writeOnly: true
+          default: false
+        is_superuser:
+          type: boolean
+          writeOnly: true
+          default: false
+      required:
+      - date_joined
+      - full_name
+      - id
+      - last_login
+      - status
+      - username
     UserActivity:
       type: object
       properties:
