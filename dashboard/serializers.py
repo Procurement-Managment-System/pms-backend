@@ -30,7 +30,7 @@ class UserActivityItemSerializer(serializers.Serializer):
     id = serializers.IntegerField()
     name = serializers.CharField()
     initials = serializers.CharField()
-    email = serializers.CharField()
+    email = serializers.CharField(allow_blank=True)
     role = serializers.CharField(allow_null=True)
     status = serializers.ChoiceField(choices=["active", "pending", "inactive"])
     last_seen = serializers.DateTimeField()
