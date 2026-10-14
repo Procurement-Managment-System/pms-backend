@@ -3,4 +3,4 @@
 db.sqlite3
 __pycache__/
 *.py[cod]
-staticfiles/
+staticfiles/test-local.sqlite3
