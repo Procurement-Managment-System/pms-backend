@@ -1,0 +1,189 @@
+from django.conf import settings
+from django.core.exceptions import ValidationError
+from django.db import models
+
+from approvals.models import ApprovalLevel, ProcurementMethod
+
+
+class SystemSetting(models.Model):
+    """A single configurable procurement/system parameter."""
+
+    class ValueType(models.TextChoices):
+        STRING = "string", "String"
+        INTEGER = "integer", "Integer"
+        DECIMAL = "decimal", "Decimal"
+        BOOLEAN = "boolean", "Boolean"
+        JSON = "json", "JSON"
+
+    class Group(models.TextChoices):
+        GENERAL = "general", "General"
+        PROCUREMENT = "procurement", "Procurement"
+        APPROVALS = "approvals", "Approvals"
+        NOTIFICATIONS = "notifications", "Notifications"
+        FINANCE = "finance", "Finance"
+        SECURITY = "security", "Security"
+
+    key = models.CharField(max_length=150, unique=True)
+    label = models.CharField(max_length=200)
+    value = models.TextField(blank=True)
+    value_type = models.CharField(
+        max_length=16, choices=ValueType.choices, default=ValueType.STRING
+    )
+    group = models.CharField(
+        max_length=32, choices=Group.choices, default=Group.GENERAL
+    )
+    description = models.TextField(blank=True)
+    is_editable = models.BooleanField(default=True)
+    is_secret = models.BooleanField(default=False)
+    updated_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="settings_updated",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["group", "key"]
+        verbose_name = "System Setting"
+        verbose_name_plural = "System Settings"
+
+    def cast_value(self):
+        if self.value_type == self.ValueType.INTEGER:
+            return int(self.value)
+        if self.value_type == self.ValueType.DECIMAL:
+            from decimal import Decimal
+
+            return Decimal(self.value)
+        if self.value_type == self.ValueType.BOOLEAN:
+            return self.value.strip().lower() in {"1", "true", "yes", "on"}
+        if self.value_type == self.ValueType.JSON:
+            import json
+
+            return json.loads(self.value or "null")
+        return self.value
+
+    def __str__(self):
+        return self.key
+
+
+class ProcurementRule(models.Model):
+    """A procurement rule mapping a value band to a procurement method."""
+
+    name = models.CharField(max_length=150)
+    code = models.CharField(max_length=50, unique=True)
+    description = models.TextField(blank=True)
+    procurement_method = models.CharField(
+        max_length=32, choices=ProcurementMethod.choices
+    )
+    min_amount = models.DecimalField(max_digits=14, decimal_places=2, default=0)
+    max_amount = models.DecimalField(
+        max_digits=14, decimal_places=2, null=True, blank=True
+    )
+    requires_rfq = models.BooleanField(default=False)
+    requires_board_approval = models.BooleanField(default=False)
+    currency = models.CharField(max_length=8, default="UGX")
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["min_amount", "name"]
+
+    def clean(self):
+        if self.max_amount is not None and self.max_amount < self.min_amount:
+            raise ValidationError(
+                {"max_amount": "Maximum amount cannot be less than minimum amount."}
+            )
+
+    def __str__(self):
+        return f"{self.name} ({self.get_procurement_method_display()})"
+
+
+class WorkflowRoute(models.Model):
+    """A named procurement workflow route (branch) for requisitions."""
+
+    class RequisitionType(models.TextChoices):
+        GOODS = "goods", "Goods"
+        SERVICES = "services", "Services"
+        ANY = "any", "Any"
+
+    name = models.CharField(max_length=150)
+    code = models.CharField(max_length=50, unique=True)
+    requisition_type = models.CharField(
+        max_length=16, choices=RequisitionType.choices, default=RequisitionType.ANY
+    )
+    description = models.TextField(blank=True)
+    is_emergency_path = models.BooleanField(default=False)
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["name"]
+
+    def __str__(self):
+        return self.name
+
+
+class WorkflowRouteStage(models.Model):
+    """An ordered approval stage belonging to a workflow route."""
+
+    route = models.ForeignKey(
+        WorkflowRoute, on_delete=models.CASCADE, related_name="stages"
+    )
+    name = models.CharField(max_length=150)
+    order = models.PositiveIntegerField(default=0)
+    approval_level = models.ForeignKey(
+        ApprovalLevel,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="route_stages",
+    )
+    is_parallel = models.BooleanField(default=False)
+    is_required = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["route", "order"]
+        unique_together = ("route", "order")
+
+    def __str__(self):
+        return f"{self.route.name} - {self.order}. {self.name}"
+
+
+class EscalationRule(models.Model):
+    """Escalates a stalled approval stage after a set number of hours."""
+
+    name = models.CharField(max_length=150)
+    route = models.ForeignKey(
+        WorkflowRoute,
+        null=True,
+        blank=True,
+        on_delete=models.CASCADE,
+        related_name="escalation_rules",
+    )
+    approval_level = models.ForeignKey(
+        ApprovalLevel,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="escalation_rules",
+    )
+    escalate_after_hours = models.PositiveIntegerField(default=48)
+    escalate_to_role = models.CharField(max_length=100, blank=True)
+    notify_delegator = models.BooleanField(default=True)
+    description = models.TextField(blank=True)
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["escalate_after_hours", "name"]
+
+    def __str__(self):
+        return self.name

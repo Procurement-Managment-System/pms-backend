@@ -1,0 +1,349 @@
+"""Explicit, documented API request logic for the departments app."""
+
+from django.contrib.auth import get_user_model
+from django.db.models import Q
+from django.shortcuts import get_object_or_404
+from drf_spectacular.utils import OpenApiParameter, extend_schema
+from rest_framework import serializers, status
+from rest_framework.pagination import PageNumberPagination
+from rest_framework.response import Response
+from rest_framework.views import APIView
+
+from audit.models import AuditLog
+from audit.services import diff, record_audit, snapshot
+from core.permissions import IsSystemAdmin
+
+from .models import Department
+from .serializers import (
+    DepartmentHeadCandidatePageSerializer,
+    DepartmentHeadSerializer,
+    DepartmentPageSerializer,
+    DepartmentSerializer,
+)
+
+User = get_user_model()
+
+
+class DepartmentHeadAssignmentSerializer(serializers.Serializer):
+    """Validates the request body used to assign a department head."""
+
+    user_id = serializers.PrimaryKeyRelatedField(
+        source="user",
+        queryset=User.objects.filter(is_active=True),
+        help_text="ID of an active user to assign as department head.",
+    )
+
+
+class DepartmentListCreateView(APIView):
+    """List departments or create one, with each HTTP step shown explicitly."""
+
+    permission_classes = [IsSystemAdmin]
+    ordering_fields = ("name", "code", "created_at", "updated_at")
+
+    @extend_schema(
+        tags=["Departments"],
+        summary="List departments",
+        operation_id="departments_list",
+        description="Lists departments with optional search, ordering, and page parameters.",
+        parameters=[
+            OpenApiParameter("search", str, description="Search name, code, description, or department-head name."),
+            OpenApiParameter("ordering", str, description="Order by name, code, created_at, or updated_at. Prefix with '-' for descending order."),
+            OpenApiParameter("page", int, description="Page number."),
+        ],
+        responses=DepartmentPageSerializer,
+    )
+    def get(self, request):
+        """GET: find, filter, order, paginate, serialize, and return departments."""
+
+        # 1. Start with departments and fetch each head in the same database query.
+        departments = Department.objects.select_related("head").all()
+
+        # 2. If search was supplied, match it against the supported fields.
+        search = request.query_params.get("search", "").strip()
+        if search:
+            departments = departments.filter(
+                Q(name__icontains=search)
+                | Q(code__icontains=search)
+                | Q(description__icontains=search)
+                | Q(head__first_name__icontains=search)
+                | Q(head__last_name__icontains=search)
+            )
+
+        # 3. Accept only documented ordering fields; default to name.
+        requested_ordering = request.query_params.get("ordering", "name")
+        descending = requested_ordering.startswith("-")
+        ordering_field = requested_ordering[1:] if descending else requested_ordering
+        if ordering_field not in self.ordering_fields:
+            ordering_field = "name"
+            descending = False
+        if descending:
+            ordering_field = f"-{ordering_field}"
+        departments = departments.order_by(ordering_field)
+
+        # 4. Paginate before serializing, then return the standard count/next/previous/results shape.
+        paginator = PageNumberPagination()
+        page = paginator.paginate_queryset(departments, request, view=self)
+        serialized_departments = DepartmentSerializer(page, many=True)
+        return paginator.get_paginated_response(serialized_departments.data)
+
+    @extend_schema(
+        tags=["Departments"],
+        summary="Create a department",
+        operation_id="departments_create",
+        request=DepartmentSerializer,
+        responses={201: DepartmentSerializer},
+    )
+    def post(self, request):
+        """POST: validate input, save the department, audit it, and return it."""
+
+        # 1. Pass the submitted JSON into the serializer.
+        serializer = DepartmentSerializer(data=request.data)
+
+        # 2. Validate required fields, field lengths, uniqueness, and normalization.
+        #    Invalid data automatically returns HTTP 400 with field error details.
+        serializer.is_valid(raise_exception=True)
+
+        # 3. Save the validated data to the Department table.
+        department = serializer.save()
+
+        # 4. Record who created the department and which object was created.
+        record_audit(
+            action=AuditLog.Action.CREATE,
+            module="departments",
+            request=request,
+            instance=department,
+            details="Created department.",
+        )
+
+        # 5. Return the saved department as JSON with HTTP 201 Created.
+        return Response(serializer.data, status=status.HTTP_201_CREATED)
+
+
+class DepartmentDetailView(APIView):
+    """Retrieve, update, or deactivate one department."""
+
+    permission_classes = [IsSystemAdmin]
+
+    def get_department(self, pk):
+        """Look up one department or let Django REST Framework return HTTP 404."""
+
+        return get_object_or_404(Department.objects.select_related("head"), pk=pk)
+
+    @extend_schema(
+        tags=["Departments"],
+        summary="Get a department",
+        operation_id="departments_retrieve",
+        responses=DepartmentSerializer,
+    )
+    def get(self, request, pk):
+        """GET: look up the requested department and serialize it."""
+
+        department = self.get_department(pk)
+        serializer = DepartmentSerializer(department)
+        return Response(serializer.data, status=status.HTTP_200_OK)
+
+    @extend_schema(
+        tags=["Departments"],
+        summary="Replace a department",
+        operation_id="departments_replace",
+        request=DepartmentSerializer,
+        responses=DepartmentSerializer,
+    )
+    def put(self, request, pk):
+        """PUT: require and validate a complete department representation."""
+
+        return self.update_department(request, pk, partial=False)
+
+    @extend_schema(
+        tags=["Departments"],
+        summary="Partially update a department",
+        operation_id="departments_partial_update",
+        request=DepartmentSerializer,
+        responses=DepartmentSerializer,
+    )
+    def patch(self, request, pk):
+        """PATCH: validate and save only the department fields supplied."""
+
+        return self.update_department(request, pk, partial=True)
+
+    def update_department(self, request, pk, *, partial):
+        """Shared PUT/PATCH steps: load, validate, save, audit, and respond."""
+
+        # 1. Find the existing row; a missing ID returns HTTP 404.
+        department = self.get_department(pk)
+
+        # 2. Capture its current values so the audit log can show what changed.
+        before = snapshot(department)
+
+        # 3. Validate the submitted fields. PUT requires all required fields;
+        #    PATCH permits omitted fields and updates only submitted values.
+        serializer = DepartmentSerializer(
+            department,
+            data=request.data,
+            partial=partial,
+        )
+        serializer.is_valid(raise_exception=True)
+
+        # 4. Persist the validated changes and take a fresh snapshot.
+        department = serializer.save()
+        after = snapshot(department)
+
+        # 5. Record the update and before/after values for later review.
+        record_audit(
+            action=AuditLog.Action.UPDATE,
+            module="departments",
+            request=request,
+            instance=department,
+            details="Updated department.",
+            changes=diff(before, after),
+        )
+
+        # 6. Return the updated record as JSON.
+        return Response(serializer.data, status=status.HTTP_200_OK)
+
+    @extend_schema(
+        tags=["Departments"],
+        summary="Deactivate a department",
+        operation_id="departments_deactivate",
+        description="Soft-deletes the department to preserve its history and related records.",
+        responses={204: None},
+    )
+    def delete(self, request, pk):
+        """DELETE: mark the department inactive, preserve it, and record the action."""
+
+        department = self.get_department(pk)
+        before = snapshot(department)
+        department.is_active = False
+        department.save(update_fields=["is_active", "updated_at"])
+        record_audit(
+            action=AuditLog.Action.UPDATE,
+            module="departments",
+            request=request,
+            instance=department,
+            details="Deactivated department while preserving its history.",
+            changes=diff(before, snapshot(department)),
+        )
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class AssignDepartmentHeadView(APIView):
+    """Assign an active user as the head of one department."""
+
+    permission_classes = [IsSystemAdmin]
+
+    @extend_schema(
+        tags=["Departments"],
+        summary="Assign a department head",
+        operation_id="departments_assign_head",
+        request=DepartmentHeadAssignmentSerializer,
+        responses=DepartmentSerializer,
+    )
+    def post(self, request, pk):
+        """POST: validate the user ID, assign the user, audit, and return the department."""
+
+        # 1. Find the department or return HTTP 404.
+        department = get_object_or_404(Department.objects.select_related("head"), pk=pk)
+
+        # 2. Validate that user_id exists and belongs to an active user.
+        assignment = DepartmentHeadAssignmentSerializer(data=request.data)
+        assignment.is_valid(raise_exception=True)
+        user = assignment.validated_data["user"]
+
+        # 3. Use the department serializer so head assignment follows the same
+        #    relationship validation and response format as other department updates.
+        before = snapshot(department)
+        serializer = DepartmentSerializer(
+            department,
+            data={"head_id": user.pk},
+            partial=True,
+        )
+        serializer.is_valid(raise_exception=True)
+        department = serializer.save()
+
+        # 4. Save an audit entry containing the changed head relationship.
+        record_audit(
+            action=AuditLog.Action.UPDATE,
+            module="departments",
+            request=request,
+            instance=department,
+            details="Assigned department head.",
+            changes=diff(before, snapshot(department)),
+        )
+
+        return Response(serializer.data, status=status.HTTP_200_OK)
+
+
+class RemoveDepartmentHeadView(APIView):
+    """Clear a department's head assignment without deleting the user."""
+
+    permission_classes = [IsSystemAdmin]
+
+    @extend_schema(
+        tags=["Departments"],
+        summary="Remove a department head",
+        operation_id="departments_remove_head",
+        description="Clear the department's assigned head.",
+        responses=DepartmentSerializer,
+    )
+    def delete(self, request, pk):
+        """DELETE: clear the head, save the department, audit, and return it."""
+
+        department = get_object_or_404(Department.objects.select_related("head"), pk=pk)
+        before = snapshot(department)
+        serializer = DepartmentSerializer(
+            department,
+            data={"head_id": None},
+            partial=True,
+        )
+        serializer.is_valid(raise_exception=True)
+        department = serializer.save()
+        record_audit(
+            action=AuditLog.Action.UPDATE,
+            module="departments",
+            request=request,
+            instance=department,
+            details="Removed department head.",
+            changes=diff(before, snapshot(department)),
+        )
+        return Response(serializer.data, status=status.HTTP_200_OK)
+
+
+class AssignableUserListView(APIView):
+    """List active users available in the department-head picker."""
+
+    permission_classes = [IsSystemAdmin]
+
+    @extend_schema(
+        tags=["Departments"],
+        summary="List department-head candidates",
+        operation_id="department_head_candidates_list",
+        description="Lists active users. Supports search by username, name, or email.",
+        parameters=[
+            OpenApiParameter("search", str, description="Search username, first name, last name, or email."),
+            OpenApiParameter("page", int, description="Page number."),
+        ],
+        responses=DepartmentHeadCandidatePageSerializer,
+    )
+    def get(self, request):
+        """GET: find active users, optionally search, paginate, serialize, and return them."""
+
+        # 1. Restrict the candidate list to active accounts.
+        users = User.objects.filter(is_active=True).order_by(
+            "last_name", "first_name", "username"
+        )
+
+        # 2. Apply the optional search term to the documented user fields.
+        search = request.query_params.get("search", "").strip()
+        if search:
+            users = users.filter(
+                Q(username__icontains=search)
+                | Q(first_name__icontains=search)
+                | Q(last_name__icontains=search)
+                | Q(email__icontains=search)
+            )
+
+        # 3. Paginate and return the same count/next/previous/results response shape.
+        paginator = PageNumberPagination()
+        page = paginator.paginate_queryset(users, request, view=self)
+        serialized_users = DepartmentHeadSerializer(page, many=True)
+        return paginator.get_paginated_response(serialized_users.data)
