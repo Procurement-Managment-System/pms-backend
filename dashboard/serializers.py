@@ -178,3 +178,86 @@ class DashboardFilterSerializer(serializers.Serializer):
         if start and end and start > end:
             raise serializers.ValidationError("date_from must be before date_to.")
         return attrs
+
+
+# ---- Frontend (camelCase) contract, used by FrontendAdminDashboardView ----
+
+
+class FrontendDashboardStatsSerializer(serializers.Serializer):
+    totalUsers = serializers.IntegerField()
+    activeUsers = serializers.IntegerField()
+    pendingActivation = serializers.IntegerField()
+    inactiveUsers = serializers.IntegerField()
+    configuredRoles = serializers.IntegerField()
+
+
+class FrontendDashboardUserSerializer(serializers.Serializer):
+    id = serializers.CharField()
+    initials = serializers.CharField()
+    name = serializers.CharField()
+    role = serializers.CharField()
+    email = serializers.CharField(allow_blank=True)
+    status = serializers.ChoiceField(choices=["Active", "Pending", "Inactive"])
+    time = serializers.CharField()
+    color = serializers.ChoiceField(choices=["green", "yellow", "purple"])
+
+
+class FrontendDashboardRoleSerializer(serializers.Serializer):
+    id = serializers.CharField()
+    name = serializers.CharField()
+
+
+class FrontendDashboardPointSerializer(serializers.Serializer):
+    label = serializers.CharField()
+    value = serializers.IntegerField()
+
+
+class FrontendDashboardRecordSerializer(serializers.Serializer):
+    id = serializers.CharField()
+    date = serializers.CharField()
+    performedBy = serializers.CharField()
+    action = serializers.CharField()
+    module = serializers.CharField()
+    details = serializers.CharField(allow_blank=True)
+    status = serializers.CharField()
+
+
+class FrontendDashboardActivitySerializer(serializers.Serializer):
+    total = serializers.IntegerField()
+    changePercent = serializers.IntegerField(allow_null=True)
+    points = FrontendDashboardPointSerializer(many=True)
+    records = FrontendDashboardRecordSerializer(many=True)
+
+
+class FrontendDashboardConfigurationSerializer(serializers.Serializer):
+    id = serializers.CharField()
+    label = serializers.CharField()
+    value = serializers.CharField()
+    status = serializers.CharField()
+
+
+class FrontendDashboardNotificationSerializer(serializers.Serializer):
+    id = serializers.CharField()
+    message = serializers.CharField(allow_blank=True)
+
+
+class FrontendDashboardWorkspaceSerializer(serializers.Serializer):
+    id = serializers.CharField()
+    name = serializers.CharField()
+
+
+class FrontendDashboardProfileSerializer(serializers.Serializer):
+    name = serializers.CharField()
+    initials = serializers.CharField(allow_blank=True)
+
+
+class FrontendDashboardSerializer(serializers.Serializer):
+    stats = FrontendDashboardStatsSerializer()
+    users = FrontendDashboardUserSerializer(many=True)
+    roles = FrontendDashboardRoleSerializer(many=True)
+    activity = FrontendDashboardActivitySerializer()
+    configuration = FrontendDashboardConfigurationSerializer(many=True)
+    notifications = FrontendDashboardNotificationSerializer(many=True)
+    workspaces = FrontendDashboardWorkspaceSerializer(many=True)
+    currentWorkspaceId = serializers.CharField(allow_blank=True)
+    profile = FrontendDashboardProfileSerializer()
