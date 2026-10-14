@@ -1,8 +1,8 @@
 from django.db.models import Q
-from django.shortcuts import get_object_or_404
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework import status
+from rest_framework.exceptions import NotFound
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -85,7 +85,10 @@ class SupplierDetailView(APIView):
     permission_classes = [IsSystemAdmin]
 
     def get_object(self, pk):
-        return get_object_or_404(Supplier, pk=pk)
+        try:
+            return Supplier.objects.get(pk=pk)
+        except Supplier.DoesNotExist:
+            raise NotFound()
 
     @extend_schema(
         tags=["SUPPLIERS"],
