@@ -66,6 +66,87 @@ class RecentAdminActivitySerializer(serializers.Serializer):
     list_url = serializers.CharField(allow_null=True)
 
 
+# ---- Procurement sections (the dashboard design) ----
+
+
+class RequestStatsSerializer(serializers.Serializer):
+    available = serializers.BooleanField()
+    total_expenses = serializers.DecimalField(
+        max_digits=14, decimal_places=2, required=False
+    )
+    approved_requests = serializers.IntegerField(required=False)
+    pending_requests = serializers.IntegerField(required=False)
+    rejected_requests = serializers.IntegerField(required=False)
+
+
+class MonthlyExpenseSerializer(serializers.Serializer):
+    month = serializers.CharField()
+    amount = serializers.DecimalField(max_digits=14, decimal_places=2)
+
+
+class ExpenseAnalyticsSerializer(serializers.Serializer):
+    available = serializers.BooleanField()
+    year = serializers.IntegerField()
+    series = MonthlyExpenseSerializer(many=True)
+
+
+class NamedAmountSerializer(serializers.Serializer):
+    # Used by expense_by_department and expense_by_category.
+    name = serializers.CharField(allow_null=True)
+    amount = serializers.DecimalField(max_digits=14, decimal_places=2)
+
+
+class NamedAmountListSerializer(serializers.Serializer):
+    available = serializers.BooleanField()
+    items = NamedAmountSerializer(many=True)
+
+
+class MonthlyItemsSerializer(serializers.Serializer):
+    month = serializers.CharField()
+    items = serializers.IntegerField()
+
+
+class MonthlyOrderOverviewSerializer(serializers.Serializer):
+    available = serializers.BooleanField()
+    items_category = serializers.IntegerField()
+    series = MonthlyItemsSerializer(many=True)
+
+
+class TopRequesterSerializer(serializers.Serializer):
+    user_id = serializers.IntegerField()
+    name = serializers.CharField()
+    initials = serializers.CharField()
+    requests = serializers.IntegerField()
+    amount = serializers.DecimalField(max_digits=14, decimal_places=2)
+
+
+class TopRequestersSerializer(serializers.Serializer):
+    available = serializers.BooleanField()
+    items = TopRequesterSerializer(many=True)
+
+
+class MostRequestedItemSerializer(serializers.Serializer):
+    name = serializers.CharField()
+    category = serializers.CharField(allow_null=True)
+    requests = serializers.IntegerField()
+    percent = serializers.IntegerField()
+
+
+class MostRequestedItemsSerializer(serializers.Serializer):
+    available = serializers.BooleanField()
+    items = MostRequestedItemSerializer(many=True)
+
+
+class AverageTimeItemSerializer(serializers.Serializer):
+    stage = serializers.CharField()
+    average_days = serializers.FloatField(allow_null=True)
+
+
+class AverageTimeSerializer(serializers.Serializer):
+    available = serializers.BooleanField()
+    items = AverageTimeItemSerializer(many=True)
+
+
 class DashboardSerializer(serializers.Serializer):
     stats = StatsSerializer()
     system_activity = SystemActivitySerializer()
@@ -73,3 +154,27 @@ class DashboardSerializer(serializers.Serializer):
     system_configuration = SystemConfigurationSerializer()
     recent_admin_activity = RecentAdminActivitySerializer()
     assign_role_url = serializers.CharField(allow_null=True)
+    request_stats = RequestStatsSerializer()
+    expense_analytics = ExpenseAnalyticsSerializer()
+    expense_by_department = NamedAmountListSerializer()
+    monthly_order_overview = MonthlyOrderOverviewSerializer()
+    top_requesters = TopRequestersSerializer()
+    most_requested_items = MostRequestedItemsSerializer()
+    expense_by_category = NamedAmountListSerializer()
+    average_time = AverageTimeSerializer()
+
+
+class DashboardFilterSerializer(serializers.Serializer):
+    # Query params for the filter bar: GET /api/admin/dashboard/summary/?project=1&...
+    date_from = serializers.DateField(required=False)
+    date_to = serializers.DateField(required=False)
+    year = serializers.IntegerField(required=False, min_value=2000, max_value=2100)
+    project = serializers.IntegerField(required=False)
+    department = serializers.IntegerField(required=False)
+    status = serializers.CharField(required=False)
+
+    def validate(self, attrs):
+        start, end = attrs.get("date_from"), attrs.get("date_to")
+        if start and end and start > end:
+            raise serializers.ValidationError("date_from must be before date_to.")
+        return attrs

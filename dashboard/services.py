@@ -1,203 +1,222 @@
-from datetime import timedelta
+from django.db.models import Avg, DurationField, ExpressionWrapper, Sum
+from django.db.models.functions import TruncMonth
 
-from django.apps import apps
-from django.conf import settings
-from django.contrib.auth import get_user_model
-from django.db.models import Count, F, Q
-from django.db.models.functions import Coalesce, TruncDate
-from django.urls import NoReverseMatch, reverse
-from django.utils import timezone
+# ---- Procurement dashboard config: CHANGE THESE to match your models ----
+REQUEST_MODEL = "requests.Request"
+REQUEST_ITEM_MODEL = "requests.RequestItem"
 
-ACTIVITY_DAYS = 30
-USER_ACTIVITY_LIMIT = 3
-RECENT_ADMIN_LIMIT = 10
+REQUEST_AMOUNT = "total_amount"        # Request: money field
+REQUEST_DATE = "created_at"            # Request: date used for the charts
+REQUEST_REQUESTER = "requester"        # Request: FK to user
+REQUEST_DEPARTMENT = "department"      # Request: FK to department
+REQUEST_PROJECT = "project"            # Request: FK to project
+REQUEST_STATUS = "status"              # Request: status field
+ITEM_REQUEST = "request"               # RequestItem: FK to Request
+ITEM_NAME = "name"                     # RequestItem: item name
+ITEM_CATEGORY = "category__name"       # RequestItem: category name
+ITEM_QUANTITY = "quantity"
+ITEM_AMOUNT = "line_total"             # RequestItem: cost of the line
 
-# Change these labels if your apps use different names.
-ROLE_MODEL = "accounts.Role"
-AUDIT_MODEL = "audit.AuditLog"
-APPROVAL_MATRIX_MODEL = "approvals.ApprovalRule"
-DELEGATION_MODEL = "approvals.Delegation"
-NOTIFICATION_RULE_MODEL = "notifications.NotificationRule"
-CAMPUS_MODEL = "organisations.Campus"
+APPROVED_STATUSES = ["approved"]
+PENDING_STATUSES = ["pending", "submitted"]
+REJECTED_STATUSES = ["rejected"]
 
-
-def _get_model(label):
-    # Return a model by 'app_label.ModelName', or None if that app isn't built yet.
-    try:
-        return apps.get_model(label)
-    except (LookupError, ValueError):
-        return None
-
-
-def _url(url_name):
-    # Return the endpoint URL, or None if it isn't registered yet.
-    try:
-        return reverse(url_name)
-    except NoReverseMatch:
-        return None
+# (label, start field, end field) on Request, for the "Average Time" card.
+# Stages whose fields don't exist yet come back as None instead of crashing.
+TIME_STAGES = [
+    ("Approval", "submitted_at", "approved_at"),
+    ("Procurement", "approved_at", "po_issued_at"),
+    ("Accounting", "po_issued_at", "paid_at"),
+    ("Delivery", "po_issued_at", "delivered_at"),
+]
+MONTH_LABELS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun",
+                "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+TOP_REQUESTERS_LIMIT = 5
+TOP_ITEMS_LIMIT = 4
 
 
-def _count(model_label, **filters):
-    # Count rows in a model, or return None if the model doesn't exist yet.
-    model = _get_model(model_label)
+def _filtered_requests(filters, use_dates=True):
+    # Base Request queryset with the dashboard's filter bar applied.
+    model = _get_model(REQUEST_MODEL)
     if model is None:
         return None
-    return model.objects.filter(**filters).count()
+    qs = model.objects.all()
+    if use_dates:
+        if filters.get("date_from"):
+            qs = qs.filter(**{f"{REQUEST_DATE}__date__gte": filters["date_from"]})
+        if filters.get("date_to"):
+            qs = qs.filter(**{f"{REQUEST_DATE}__date__lte": filters["date_to"]})
+    if filters.get("project"):
+        qs = qs.filter(**{f"{REQUEST_PROJECT}_id": filters["project"]})
+    if filters.get("department"):
+        qs = qs.filter(**{f"{REQUEST_DEPARTMENT}_id": filters["department"]})
+    if filters.get("status"):
+        qs = qs.filter(**{REQUEST_STATUS: filters["status"]})
+    return qs
 
 
-def _user_status(user):
-    if user.is_active:
-        return "active"
-    if user.last_login is None:
-        return "pending"
-    return "inactive"
+def _filtered_items(filters):
+    # RequestItem rows that belong to the filtered requests.
+    item_model = _get_model(REQUEST_ITEM_MODEL)
+    requests_qs = _filtered_requests(filters)
+    if item_model is None or requests_qs is None:
+        return None
+    return item_model.objects.filter(**{f"{ITEM_REQUEST}__in": requests_qs})
 
 
-def _initials(name):
-    parts = name.split()
-    if not parts:
-        return ""
-    if len(parts) == 1:
-        return parts[0][:2].upper()
-    return (parts[0][0] + parts[-1][0]).upper()
-
-
-def stats_summary():
-    User = get_user_model()
-
-    active_q = Q(is_active=True)
-    pending_q = Q(is_active=False, last_login__isnull=True)
-    inactive_q = Q(is_active=False, last_login__isnull=False)
-
-    counts = User.objects.aggregate(
-        total=Count("id"),
-        active=Count("id", filter=active_q),
-        pending=Count("id", filter=pending_q),
-        inactive=Count("id", filter=inactive_q),
-    )
-
-    return {
-        "total_users": counts["total"],
-        "active_users": counts["active"],
-        "pending_activation": counts["pending"],
-        "inactive_users": counts["inactive"],
-        "configured_roles": _count(ROLE_MODEL),
-        "users_url": _url("user-list"),
-        "roles_url": _url("role-list"),
-    }
-
-
-def system_activity():
-    model = _get_model(AUDIT_MODEL)
-    if model is None:
-        return {
-            "available": False,
-            "days": ACTIVITY_DAYS,
-            "total": 0,
-            "previous_total": 0,
-            "change_percent": None,
-            "series": [],
-            "list_url": _url("auditlog-list"),
-        }
-
-    today = timezone.localdate()
-    start = today - timedelta(days=ACTIVITY_DAYS - 1)
-    previous_start = start - timedelta(days=ACTIVITY_DAYS)
-
-    current = model.objects.filter(created_at__date__gte=start, created_at__date__lte=today)
-    previous_total = model.objects.filter(
-        created_at__date__gte=previous_start, created_at__date__lt=start
-    ).count()
-
-    rows = (
-        current.annotate(day=TruncDate("created_at"))
-        .values("day")
-        .annotate(total=Count("id"))
-        .order_by("day")
-    )
-    per_day = {row["day"]: row["total"] for row in rows}
-
-    series = []
-    for offset in range(ACTIVITY_DAYS):
-        day = start + timedelta(days=offset)
-        series.append({"date": day, "count": per_day.get(day, 0)})
-
-    total = sum(point["count"] for point in series)
-    if previous_total:
-        change_percent = round((total - previous_total) / previous_total * 100)
-    else:
-        change_percent = None
-
+def request_stats(filters):
+    qs = _filtered_requests(filters)
+    if qs is None:
+        return {"available": False}
+    approved = qs.filter(**{f"{REQUEST_STATUS}__in": APPROVED_STATUSES})
     return {
         "available": True,
-        "days": ACTIVITY_DAYS,
-        "total": total,
-        "previous_total": previous_total,
-        "change_percent": change_percent,
-        "series": series,
-        "list_url": _url("auditlog-list"),
+        "total_expenses": approved.aggregate(t=Sum(REQUEST_AMOUNT))["t"] or 0,
+        "approved_requests": approved.count(),
+        "pending_requests": qs.filter(**{f"{REQUEST_STATUS}__in": PENDING_STATUSES}).count(),
+        "rejected_requests": qs.filter(**{f"{REQUEST_STATUS}__in": REJECTED_STATUSES}).count(),
     }
 
 
-def user_activity():
-    User = get_user_model()
-    users = (
-        User.objects.annotate(last_seen=Coalesce("last_login", "date_joined"))
-        .prefetch_related("groups")
-        .order_by("-last_seen")[:USER_ACTIVITY_LIMIT]
+def expense_analytics(filters):
+    # Expense per month for one year (the line chart).
+    year = filters.get("year") or timezone.localdate().year
+    qs = _filtered_requests(filters, use_dates=False)
+    if qs is None:
+        return {"available": False, "year": year, "series": []}
+    rows = (
+        qs.filter(**{f"{REQUEST_DATE}__year": year, f"{REQUEST_STATUS}__in": APPROVED_STATUSES})
+        .annotate(month=TruncMonth(REQUEST_DATE))
+        .values("month")
+        .annotate(total=Sum(REQUEST_AMOUNT))
     )
+    per_month = {row["month"].month: row["total"] for row in rows}
+    series = [
+        {"month": MONTH_LABELS[m - 1], "amount": per_month.get(m, 0)} for m in range(1, 13)
+    ]
+    return {"available": True, "year": year, "series": series}
 
+
+def expense_by_department(filters):
+    qs = _filtered_requests(filters)
+    if qs is None:
+        return {"available": False, "items": []}
+    rows = (
+        qs.filter(**{f"{REQUEST_STATUS}__in": APPROVED_STATUSES})
+        .values(name=F(f"{REQUEST_DEPARTMENT}__name"))
+        .annotate(amount=Sum(REQUEST_AMOUNT))
+        .order_by("-amount")
+    )
+    return {"available": True, "items": list(rows)}
+
+
+def monthly_order_overview(filters):
+    # Items ordered per month (the bar chart) and number of categories.
+    year = filters.get("year") or timezone.localdate().year
+    items = _filtered_items(filters)
+    if items is None:
+        return {"available": False, "items_category": 0, "series": []}
+    request_date = f"{ITEM_REQUEST}__{REQUEST_DATE}"
+    rows = (
+        items.filter(**{f"{request_date}__year": year})
+        .annotate(month=TruncMonth(request_date))
+        .values("month")
+        .annotate(total=Sum(ITEM_QUANTITY))
+    )
+    per_month = {row["month"].month: row["total"] for row in rows}
+    categories = items.values(ITEM_CATEGORY).distinct().count()
+    series = [
+        {"month": MONTH_LABELS[m - 1], "items": per_month.get(m, 0)} for m in range(1, 13)
+    ]
+    return {"available": True, "items_category": categories, "series": series}
+
+
+def top_requesters(filters):
+    qs = _filtered_requests(filters)
+    if qs is None:
+        return {"available": False, "items": []}
+    rows = (
+        qs.values(
+            "id" if False else f"{REQUEST_REQUESTER}_id",
+            first_name=F(f"{REQUEST_REQUESTER}__first_name"),
+            last_name=F(f"{REQUEST_REQUESTER}__last_name"),
+            username=F(f"{REQUEST_REQUESTER}__username"),
+        )
+        .annotate(requests=Count("id"), amount=Sum(REQUEST_AMOUNT))
+        .order_by("-amount")[:TOP_REQUESTERS_LIMIT]
+    )
     items = []
-    for user in users:
-        name = user.get_full_name() or user.get_username()
-        groups = list(user.groups.all())
+    for row in rows:
+        name = f"{row['first_name']} {row['last_name']}".strip() or row["username"]
         items.append(
             {
-                "id": user.id,
+                "user_id": row[f"{REQUEST_REQUESTER}_id"],
                 "name": name,
                 "initials": _initials(name),
-                "email": user.email,
-                "role": groups[0].name if groups else None,
-                "status": _user_status(user),
-                "last_seen": user.last_seen,
+                "requests": row["requests"],
+                "amount": row["amount"] or 0,
             }
         )
-
-    return {"available": True, "items": items, "list_url": _url("user-list")}
-
-
-def system_configuration():
-    matrix_rules = _count(APPROVAL_MATRIX_MODEL, is_active=True)
-    return {
-        "approval_matrix_enabled": None if matrix_rules is None else matrix_rules > 0,
-        "active_delegations": _count(DELEGATION_MODEL, is_active=True),
-        "active_notification_rules": _count(NOTIFICATION_RULE_MODEL, is_active=True),
-        "campuses": _count(CAMPUS_MODEL),
-        "system_version": getattr(settings, "SYSTEM_VERSION", None),
-    }
+    return {"available": True, "items": items}
 
 
-def recent_admin_activity():
-    model = _get_model(AUDIT_MODEL)
-    if model is None:
-        return {"available": False, "items": [], "list_url": _url("auditlog-list")}
-
-    items = list(
-        model.objects.order_by("-created_at")
-        .values(
-            "id",
-            "created_at",
-            "action",
-            "module",
-            "details",
-            "status",
-            performed_by=F("actor__username"),
-        )[:RECENT_ADMIN_LIMIT]
+def most_requested_items(filters):
+    items = _filtered_items(filters)
+    if items is None:
+        return {"available": False, "items": []}
+    rows = list(
+        items.values(name=F(ITEM_NAME), category=F(ITEM_CATEGORY))
+        .annotate(requests=Count(ITEM_REQUEST, distinct=True))
+        .order_by("-requests")[:TOP_ITEMS_LIMIT]
     )
-    return {"available": True, "items": items, "list_url": _url("auditlog-list")}
+    top = rows[0]["requests"] if rows else 0
+    for row in rows:
+        row["percent"] = round(row["requests"] / top * 100) if top else 0
+    return {"available": True, "items": rows}
 
 
-def build_dashboard():
+def expense_by_category(filters):
+    items = _filtered_items(filters)
+    if items is None:
+        return {"available": False, "items": []}
+    rows = (
+        items.values(name=F(ITEM_CATEGORY))
+        .annotate(amount=Sum(ITEM_AMOUNT))
+        .order_by("-amount")
+    )
+    return {"available": True, "items": list(rows)}
+
+
+def average_time(filters):
+    # Average days spent in each stage of a request.
+    model = _get_model(REQUEST_MODEL)
+    qs = _filtered_requests(filters)
+    if model is None:
+        return {"available": False, "items": []}
+    items = []
+    for label, start, end in TIME_STAGES:
+        try:
+            model._meta.get_field(start)
+            model._meta.get_field(end)
+        except Exception:
+            items.append({"stage": label, "average_days": None})
+            continue
+        duration = ExpressionWrapper(F(end) - F(start), output_field=DurationField())
+        avg = (
+            qs.filter(**{f"{start}__isnull": False, f"{end}__isnull": False})
+            .aggregate(a=Avg(duration))["a"]
+        )
+        items.append(
+            {
+                "stage": label,
+                "average_days": None if avg is None else round(avg.total_seconds() / 86400, 1),
+            }
+        )
+    return {"available": True, "items": items}
+
+
+def build_dashboard(filters=None):
+    filters = filters or {}
     return {
         "stats": stats_summary(),
         "system_activity": system_activity(),
@@ -205,4 +224,13 @@ def build_dashboard():
         "system_configuration": system_configuration(),
         "recent_admin_activity": recent_admin_activity(),
         "assign_role_url": _url("role-assign"),
+        # sections from the design
+        "request_stats": request_stats(filters),
+        "expense_analytics": expense_analytics(filters),
+        "expense_by_department": expense_by_department(filters),
+        "monthly_order_overview": monthly_order_overview(filters),
+        "top_requesters": top_requesters(filters),
+        "most_requested_items": most_requested_items(filters),
+        "expense_by_category": expense_by_category(filters),
+        "average_time": average_time(filters),
     }
