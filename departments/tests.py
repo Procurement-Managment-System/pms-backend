@@ -5,7 +5,7 @@ from rest_framework import status
 from rest_framework.test import APITestCase
 
 from audit.models import AuditLog
-from .models import Department
+from .models import Campus, CostCenter, Department
 
 User = get_user_model()
 
@@ -26,12 +26,29 @@ class DepartmentAPITests(APITestCase):
         self.client.force_authenticate(self.admin)
         response = self.client.post(
             "/api/departments/",
-            {"name": "Finance", "code": " fin ", "description": "Finance team"},
+            {
+                "name": "Finance",
+                "code": " fin ",
+                "campus": "Main Campus",
+                "description": "Finance team",
+            },
             format="json",
         )
         self.assertEqual(response.status_code, status.HTTP_201_CREATED, response.data)
         self.assertEqual(response.data["code"], "FIN")
+        self.assertEqual(response.data["campus"], "Main Campus")
         self.assertTrue(Department.objects.filter(code="FIN").exists())
+
+    def test_department_campus_is_returned_after_reload(self):
+        department = Department.objects.create(
+            name="Finance", code="FIN", campus="Main Campus"
+        )
+        self.client.force_authenticate(self.admin)
+
+        response = self.client.get(f"/api/departments/{department.id}/")
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["campus"], "Main Campus")
 
     def test_admin_can_assign_active_department_head(self):
         department = Department.objects.create(name="Finance", code="FIN")
@@ -53,3 +70,40 @@ class DepartmentAPITests(APITestCase):
         department.refresh_from_db()
         self.assertFalse(department.is_active)
         self.assertTrue(AuditLog.objects.filter(module="departments", action="update").exists())
+
+    def test_admin_can_create_and_update_campus_record(self):
+        self.client.force_authenticate(self.admin)
+        response = self.client.post(
+            "/api/campuses/",
+            {"name": "Main Campus", "code": "gh-cen-01", "region": "Central", "owner_id": self.user.id},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED, response.data)
+        self.assertEqual(response.data["code"], "GH-CEN-01")
+        self.assertEqual(response.data["owner"]["id"], self.user.id)
+
+        update = self.client.patch(
+            f"/api/campuses/{response.data['id']}/", {"address": "Kampala"}, format="json"
+        )
+        self.assertEqual(update.status_code, status.HTTP_200_OK, update.data)
+        self.assertEqual(update.data["address"], "Kampala")
+        self.assertTrue(Campus.objects.filter(name="Main Campus", address="Kampala").exists())
+
+    def test_admin_can_create_and_list_cost_center(self):
+        department = Department.objects.create(name="Finance", code="FIN", campus="Main Campus")
+        self.client.force_authenticate(self.admin)
+        response = self.client.post(
+            "/api/cost-centers/",
+            {"name": "Finance Operations", "code": "cc-001", "department_id": department.id,
+             "campus": "Main Campus", "owner_id": self.user.id},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED, response.data)
+        self.assertEqual(response.data["department_id"], department.id)
+        self.assertEqual(response.data["department_name"], department.name)
+        self.assertEqual(response.data["owner_name"], self.user.get_username())
+        self.assertTrue(CostCenter.objects.filter(code="CC-001").exists())
+
+        listing = self.client.get("/api/cost-centers/")
+        self.assertEqual(listing.status_code, status.HTTP_200_OK)
+        self.assertEqual(listing.data["results"][0]["id"], response.data["id"])

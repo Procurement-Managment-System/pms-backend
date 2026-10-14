@@ -37,6 +37,11 @@ if RENDER_EXTERNAL_HOSTNAME:
 
 CORS_ALLOWED_ORIGINS = config('CORS_ALLOWED_ORIGINS', cast=Csv())
 CSRF_TRUSTED_ORIGINS = config('CSRF_TRUSTED_ORIGINS', cast=Csv(), default='')
+if not CSRF_TRUSTED_ORIGINS:
+    # The frontend uses credentialed fetch requests; trust the same explicitly
+    # configured local/frontend origins for Django's CSRF Origin check.
+    CSRF_TRUSTED_ORIGINS = CORS_ALLOWED_ORIGINS
+CORS_ALLOW_CREDENTIALS = True
 
 
 # Application definition

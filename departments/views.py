@@ -13,8 +13,10 @@ from audit.models import AuditLog
 from audit.services import diff, record_audit, snapshot
 from core.permissions import IsSystemAdmin
 
-from .models import Department
+from .models import Campus, CostCenter, Department
 from .serializers import (
+    CampusSerializer,
+    CostCenterSerializer,
     DepartmentHeadCandidatePageSerializer,
     DepartmentHeadSerializer,
     DepartmentPageSerializer,
@@ -46,7 +48,7 @@ class DepartmentListCreateView(APIView):
         operation_id="departments_list",
         description="Lists departments with optional search, ordering, and page parameters.",
         parameters=[
-            OpenApiParameter("search", str, description="Search name, code, description, or department-head name."),
+            OpenApiParameter("search", str, description="Search campus, name, code, description, or department-head name."),
             OpenApiParameter("ordering", str, description="Order by name, code, created_at, or updated_at. Prefix with '-' for descending order."),
             OpenApiParameter("page", int, description="Page number."),
         ],
@@ -64,6 +66,7 @@ class DepartmentListCreateView(APIView):
             departments = departments.filter(
                 Q(name__icontains=search)
                 | Q(code__icontains=search)
+                | Q(campus__icontains=search)
                 | Q(description__icontains=search)
                 | Q(head__first_name__icontains=search)
                 | Q(head__last_name__icontains=search)
@@ -347,3 +350,101 @@ class AssignableUserListView(APIView):
         page = paginator.paginate_queryset(users, request, view=self)
         serialized_users = DepartmentHeadSerializer(page, many=True)
         return paginator.get_paginated_response(serialized_users.data)
+
+
+class CampusListCreateView(APIView):
+    """List and create persistent campus directory records."""
+
+    permission_classes = [IsSystemAdmin]
+
+    @extend_schema(tags=["Organisations"], summary="List campuses", responses=CampusSerializer(many=True))
+    def get(self, request):
+        campuses = Campus.objects.select_related("owner").all()
+        paginator = PageNumberPagination()
+        page = paginator.paginate_queryset(campuses, request, view=self)
+        return paginator.get_paginated_response(CampusSerializer(page, many=True).data)
+
+    @extend_schema(tags=["Organisations"], summary="Create a campus", request=CampusSerializer, responses={201: CampusSerializer})
+    def post(self, request):
+        serializer = CampusSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        campus = serializer.save()
+        record_audit(action=AuditLog.Action.CREATE, module="departments", request=request, instance=campus, details="Created campus.")
+        return Response(CampusSerializer(campus).data, status=status.HTTP_201_CREATED)
+
+
+class CampusDetailView(APIView):
+    permission_classes = [IsSystemAdmin]
+
+    @extend_schema(tags=["Organisations"], summary="Get a campus", responses=CampusSerializer)
+    def get(self, request, pk):
+        campus = get_object_or_404(Campus.objects.select_related("owner"), pk=pk)
+        return Response(CampusSerializer(campus).data)
+
+    @extend_schema(tags=["Organisations"], summary="Update a campus", request=CampusSerializer, responses=CampusSerializer)
+    def patch(self, request, pk):
+        campus = get_object_or_404(Campus.objects.select_related("owner"), pk=pk)
+        before = snapshot(campus)
+        serializer = CampusSerializer(campus, data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        campus = serializer.save()
+        record_audit(action=AuditLog.Action.UPDATE, module="departments", request=request, instance=campus, details="Updated campus.", changes=diff(before, snapshot(campus)))
+        return Response(CampusSerializer(campus).data)
+
+    @extend_schema(tags=["Organisations"], summary="Deactivate a campus", responses={204: None})
+    def delete(self, request, pk):
+        campus = get_object_or_404(Campus, pk=pk)
+        before = snapshot(campus)
+        campus.is_active = False
+        campus.save(update_fields=["is_active", "updated_at"])
+        record_audit(action=AuditLog.Action.UPDATE, module="departments", request=request, instance=campus, details="Deactivated campus.", changes=diff(before, snapshot(campus)))
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class CostCenterListCreateView(APIView):
+    permission_classes = [IsSystemAdmin]
+
+    @extend_schema(tags=["Organisations"], summary="List cost centres", responses=CostCenterSerializer(many=True))
+    def get(self, request):
+        items = CostCenter.objects.select_related("department", "owner").all()
+        paginator = PageNumberPagination()
+        page = paginator.paginate_queryset(items, request, view=self)
+        return paginator.get_paginated_response(CostCenterSerializer(page, many=True).data)
+
+    @extend_schema(tags=["Organisations"], summary="Create a cost centre", request=CostCenterSerializer, responses={201: CostCenterSerializer})
+    def post(self, request):
+        serializer = CostCenterSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        item = serializer.save()
+        record_audit(action=AuditLog.Action.CREATE, module="departments", request=request, instance=item, details="Created cost centre.")
+        return Response(CostCenterSerializer(item).data, status=status.HTTP_201_CREATED)
+
+
+class CostCenterDetailView(APIView):
+    permission_classes = [IsSystemAdmin]
+
+    def get_item(self, pk):
+        return get_object_or_404(CostCenter.objects.select_related("department", "owner"), pk=pk)
+
+    @extend_schema(tags=["Organisations"], summary="Get a cost centre", responses=CostCenterSerializer)
+    def get(self, request, pk):
+        return Response(CostCenterSerializer(self.get_item(pk)).data)
+
+    @extend_schema(tags=["Organisations"], summary="Update a cost centre", request=CostCenterSerializer, responses=CostCenterSerializer)
+    def patch(self, request, pk):
+        item = self.get_item(pk)
+        before = snapshot(item)
+        serializer = CostCenterSerializer(item, data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        item = serializer.save()
+        record_audit(action=AuditLog.Action.UPDATE, module="departments", request=request, instance=item, details="Updated cost centre.", changes=diff(before, snapshot(item)))
+        return Response(CostCenterSerializer(item).data)
+
+    @extend_schema(tags=["Organisations"], summary="Deactivate a cost centre", responses={204: None})
+    def delete(self, request, pk):
+        item = self.get_item(pk)
+        before = snapshot(item)
+        item.is_active = False
+        item.save(update_fields=["is_active", "updated_at"])
+        record_audit(action=AuditLog.Action.UPDATE, module="departments", request=request, instance=item, details="Deactivated cost centre.", changes=diff(before, snapshot(item)))
+        return Response(status=status.HTTP_204_NO_CONTENT)
