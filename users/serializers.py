@@ -1,0 +1,146 @@
+from django.contrib.auth import get_user_model
+from django.contrib.auth.models import Group
+from django.contrib.auth.password_validation import validate_password
+from rest_framework import serializers
+
+User = get_user_model()
+
+
+class RoleField(serializers.Field):
+    """Accept a group id or group name on input and return the group name on output."""
+
+    def get_attribute(self, instance):
+        group = instance.groups.order_by("name").first()
+        if group is None:
+            return None
+        return group.name
+
+    def to_representation(self, value):
+        if value is None or value == "":
+            return None
+        if isinstance(value, Group):
+            return value.name
+        return str(value)
+
+    def to_internal_value(self, data):
+        if data is None or data == "":
+            return None
+        return data
+
+
+class UserSerializer(serializers.ModelSerializer):
+    password = serializers.CharField(write_only=True, required=False, allow_blank=False)
+    role = RoleField(required=False, allow_null=True)
+    full_name = serializers.SerializerMethodField()
+    status = serializers.SerializerMethodField()
+    is_staff = serializers.BooleanField(write_only=True, required=False, default=False)
+    is_superuser = serializers.BooleanField(write_only=True, required=False, default=False)
+
+    class Meta:
+        model = User
+        fields = (
+            "id",
+            "username",
+            "email",
+            "first_name",
+            "last_name",
+            "full_name",
+            "password",
+            "role",
+            "status",
+            "is_active",
+            "date_joined",
+            "last_login",
+            "is_staff",
+            "is_superuser",
+        )
+        read_only_fields = ("id", "date_joined", "last_login", "full_name", "status")
+
+    def get_full_name(self, obj: User) -> str:
+        return obj.get_full_name() or obj.get_username()
+
+    def get_status(self, obj: User) -> str:
+        if obj.is_active:
+            return "active"
+        if obj.last_login is None:
+            return "pending"
+        return "inactive"
+
+    def validate_email(self, value):
+        cleaned = (value or "").strip().lower()
+        if not cleaned:
+            raise serializers.ValidationError("Email is required.")
+        if User.objects.filter(email__iexact=cleaned).exclude(pk=self.instance.pk if self.instance else None).exists():
+            raise serializers.ValidationError("A user with this email already exists.")
+        return cleaned
+
+    def validate_username(self, value):
+        cleaned = (value or "").strip()
+        if not cleaned:
+            raise serializers.ValidationError("Username is required.")
+        if User.objects.filter(username__iexact=cleaned).exclude(pk=self.instance.pk if self.instance else None).exists():
+            raise serializers.ValidationError("A user with this username already exists.")
+        return cleaned
+
+    def validate_password(self, value):
+        if value in (None, ""):
+            return value
+        validate_password(value)
+        return value
+
+    def _resolve_role(self, value):
+        if value in (None, ""):
+            return None
+        if isinstance(value, int):
+            return Group.objects.filter(id=value).first()
+        if isinstance(value, str):
+            value = value.strip()
+            if not value:
+                return None
+            try:
+                group_id = int(value)
+            except (TypeError, ValueError):
+                group_id = None
+            if group_id is not None:
+                return Group.objects.filter(id=group_id).first()
+            return Group.objects.filter(name__iexact=value).first()
+        return None
+
+    def _assign_role(self, user, role_value):
+        group = self._resolve_role(role_value)
+        if role_value not in (None, "") and group is None:
+            raise serializers.ValidationError({"role": "The selected role does not exist."})
+        if group is not None:
+            user.groups.set([group])
+        elif user.pk is not None:
+            user.groups.clear()
+
+    def create(self, validated_data):
+        role_value = validated_data.pop("role", None)
+        validated_data.pop("is_staff", None)
+        validated_data.pop("is_superuser", None)
+        password = validated_data.pop("password", None)
+        user = User(**validated_data)
+        if password is not None:
+            user.set_password(password)
+        else:
+            user.set_unusable_password()
+        user.save()
+        self._assign_role(user, role_value)
+        return user
+
+    def update(self, instance, validated_data):
+        role_value = validated_data.pop("role", None)
+        validated_data.pop("is_staff", None)
+        validated_data.pop("is_superuser", None)
+        password = validated_data.pop("password", None)
+
+        for field_name, value in validated_data.items():
+            setattr(instance, field_name, value)
+
+        if password not in (None, ""):
+            instance.set_password(password)
+
+        instance.save()
+        self._assign_role(instance, role_value)
+        return instance

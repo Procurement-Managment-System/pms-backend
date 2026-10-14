@@ -29,6 +29,10 @@ services:
         condition: service_healthy
     ports:
       - "8000:8000"
+    volumes:
+      # Bind-mount the source for live development and so migrations,
+      # generated inside the container, are written back to the host.
+      - .:/app
     command: sh -c "python manage.py migrate && python manage.py runserver 0.0.0.0:8000"
 
 volumes:
