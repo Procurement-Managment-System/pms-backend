@@ -13,12 +13,11 @@ USER_ACTIVITY_LIMIT = 3
 RECENT_ADMIN_LIMIT = 10
 
 # Change these labels if your apps use different names.
-ROLE_MODEL = "accounts.Role"
+ROLE_MODEL = "auth.Group"
 AUDIT_MODEL = "audit.AuditLog"
 APPROVAL_MATRIX_MODEL = "approvals.ApprovalRule"
 DELEGATION_MODEL = "approvals.Delegation"
 NOTIFICATION_RULE_MODEL = "notifications.NotificationRule"
-CAMPUS_MODEL = "organisations.Campus"
 
 
 def _get_model(label):
@@ -87,12 +86,12 @@ def stats_summary():
     }
 
 
-def system_activity():
+def system_activity(days=ACTIVITY_DAYS):
     model = _get_model(AUDIT_MODEL)
     if model is None:
         return {
             "available": False,
-            "days": ACTIVITY_DAYS,
+            "days": days,
             "total": 0,
             "previous_total": 0,
             "change_percent": None,
@@ -101,8 +100,8 @@ def system_activity():
         }
 
     today = timezone.localdate()
-    start = today - timedelta(days=ACTIVITY_DAYS - 1)
-    previous_start = start - timedelta(days=ACTIVITY_DAYS)
+    start = today - timedelta(days=days - 1)
+    previous_start = start - timedelta(days=days)
 
     current = model.objects.filter(created_at__date__gte=start, created_at__date__lte=today)
     previous_total = model.objects.filter(
@@ -118,7 +117,7 @@ def system_activity():
     per_day = {row["day"]: row["total"] for row in rows}
 
     series = []
-    for offset in range(ACTIVITY_DAYS):
+    for offset in range(days):
         day = start + timedelta(days=offset)
         series.append({"date": day, "count": per_day.get(day, 0)})
 
@@ -130,7 +129,7 @@ def system_activity():
 
     return {
         "available": True,
-        "days": ACTIVITY_DAYS,
+        "days": days,
         "total": total,
         "previous_total": previous_total,
         "change_percent": change_percent,
@@ -168,11 +167,23 @@ def user_activity():
 
 def system_configuration():
     matrix_rules = _count(APPROVAL_MATRIX_MODEL, is_active=True)
+    campus_model = _get_model("departments.Campus")
+    department_model = _get_model("departments.Department")
+    campus_count = None
+    if campus_model is not None:
+        campus_count = campus_model.objects.filter(is_active=True).count()
+    elif department_model is not None:
+        campus_count = (
+            department_model.objects.exclude(campus="")
+            .values("campus")
+            .distinct()
+            .count()
+        )
     return {
         "approval_matrix_enabled": None if matrix_rules is None else matrix_rules > 0,
         "active_delegations": _count(DELEGATION_MODEL, is_active=True),
         "active_notification_rules": _count(NOTIFICATION_RULE_MODEL, is_active=True),
-        "campuses": _count(CAMPUS_MODEL),
+        "campuses": campus_count,
         "system_version": getattr(settings, "SYSTEM_VERSION", None),
     }
 
@@ -197,10 +208,10 @@ def recent_admin_activity():
     return {"available": True, "items": items, "list_url": _url("auditlog-list")}
 
 
-def build_dashboard():
+def build_dashboard(days=ACTIVITY_DAYS):
     return {
         "stats": stats_summary(),
-        "system_activity": system_activity(),
+        "system_activity": system_activity(days=days),
         "user_activity": user_activity(),
         "system_configuration": system_configuration(),
         "recent_admin_activity": recent_admin_activity(),
