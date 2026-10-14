@@ -70,80 +70,74 @@ def request_stats(filters):
         return {"available": False}
     approved = qs.filter(**{f"{REQUEST_STATUS}__in": APPROVED_STATUSES})
     return {
-        "available": True,
-        "total_expenses": approved.aggregate(t=Sum(REQUEST_AMOUNT))["t"] or 0,
-        "approved_requests": approved.count(),
-        "pending_requests": qs.filter(**{f"{REQUEST_STATUS}__in": PENDING_STATUSES}).count(),
-        "rejected_requests": qs.filter(**{f"{REQUEST_STATUS}__in": REJECTED_STATUSES}).count(),
+        "total_users": counts["total"],
+        "active_users": counts["active"],
+        "pending_activation": counts["pending"],
+        "inactive_users": counts["inactive"],
+        "configured_roles": _count(ROLE_MODEL),
+        "users_url": _url("user-list"),
+        "roles_url": _url("role-list"),
     }
 
 
-def expense_analytics(filters):
-    # Expense per month for one year (the line chart).
-    year = filters.get("year") or timezone.localdate().year
-    qs = _filtered_requests(filters, use_dates=False)
-    if qs is None:
-        return {"available": False, "year": year, "series": []}
-    rows = (
-        qs.filter(**{f"{REQUEST_DATE}__year": year, f"{REQUEST_STATUS}__in": APPROVED_STATUSES})
-        .annotate(month=TruncMonth(REQUEST_DATE))
-        .values("month")
-        .annotate(total=Sum(REQUEST_AMOUNT))
-    )
-    per_month = {row["month"].month: row["total"] for row in rows}
-    series = [
-        {"month": MONTH_LABELS[m - 1], "amount": per_month.get(m, 0)} for m in range(1, 13)
-    ]
-    return {"available": True, "year": year, "series": series}
+def system_activity():
+    model = _get_model(AUDIT_MODEL)
+    if model is None:
+        return {
+            "available": False,
+            "days": ACTIVITY_DAYS,
+            "total": 0,
+            "previous_total": 0,
+            "change_percent": None,
+            "series": [],
+            "list_url": _url("auditlog-list"),
+        }
 
+    today = timezone.localdate()
+    start = today - timedelta(days=ACTIVITY_DAYS - 1)
+    previous_start = start - timedelta(days=ACTIVITY_DAYS)
 
-def expense_by_department(filters):
-    qs = _filtered_requests(filters)
-    if qs is None:
-        return {"available": False, "items": []}
+    current = model.objects.filter(created_at__date__gte=start, created_at__date__lte=today)
+    previous_total = model.objects.filter(
+        created_at__date__gte=previous_start, created_at__date__lt=start
+    ).count()
+
     rows = (
         qs.filter(**{f"{REQUEST_STATUS}__in": APPROVED_STATUSES})
         .values(name=F(f"{REQUEST_DEPARTMENT}__name"))
         .annotate(amount=Sum(REQUEST_AMOUNT))
         .order_by("-amount")
     )
-    return {"available": True, "items": list(rows)}
+    per_day = {row["day"]: row["total"] for row in rows}
+
+    series = []
+    for offset in range(ACTIVITY_DAYS):
+        day = start + timedelta(days=offset)
+        series.append({"date": day, "count": per_day.get(day, 0)})
+
+    total = sum(point["count"] for point in series)
+    if previous_total:
+        change_percent = round((total - previous_total) / previous_total * 100)
+    else:
+        change_percent = None
+
+    return {
+        "available": True,
+        "days": ACTIVITY_DAYS,
+        "total": total,
+        "previous_total": previous_total,
+        "change_percent": change_percent,
+        "series": series,
+        "list_url": _url("auditlog-list"),
+    }
 
 
-def monthly_order_overview(filters):
-    # Items ordered per month (the bar chart) and number of categories.
-    year = filters.get("year") or timezone.localdate().year
-    items = _filtered_items(filters)
-    if items is None:
-        return {"available": False, "items_category": 0, "series": []}
-    request_date = f"{ITEM_REQUEST}__{REQUEST_DATE}"
-    rows = (
-        items.filter(**{f"{request_date}__year": year})
-        .annotate(month=TruncMonth(request_date))
-        .values("month")
-        .annotate(total=Sum(ITEM_QUANTITY))
-    )
-    per_month = {row["month"].month: row["total"] for row in rows}
-    categories = items.values(ITEM_CATEGORY).distinct().count()
-    series = [
-        {"month": MONTH_LABELS[m - 1], "items": per_month.get(m, 0)} for m in range(1, 13)
-    ]
-    return {"available": True, "items_category": categories, "series": series}
-
-
-def top_requesters(filters):
-    qs = _filtered_requests(filters)
-    if qs is None:
-        return {"available": False, "items": []}
-    rows = (
-        qs.values(
-            "id" if False else f"{REQUEST_REQUESTER}_id",
-            first_name=F(f"{REQUEST_REQUESTER}__first_name"),
-            last_name=F(f"{REQUEST_REQUESTER}__last_name"),
-            username=F(f"{REQUEST_REQUESTER}__username"),
-        )
-        .annotate(requests=Count("id"), amount=Sum(REQUEST_AMOUNT))
-        .order_by("-amount")[:TOP_REQUESTERS_LIMIT]
+def user_activity():
+    User = get_user_model()
+    users = (
+        User.objects.annotate(last_seen=Coalesce("last_login", "date_joined"))
+        .prefetch_related("groups")
+        .order_by("-last_seen")[:USER_ACTIVITY_LIMIT]
     )
     items = []
     for row in rows:
@@ -153,38 +147,25 @@ def top_requesters(filters):
                 "user_id": row[f"{REQUEST_REQUESTER}_id"],
                 "name": name,
                 "initials": _initials(name),
-                "requests": row["requests"],
-                "amount": row["amount"] or 0,
+                "email": user.email,
+                "role": groups[0].name if groups else None,
+                "status": _user_status(user),
+                "last_seen": user.last_seen,
             }
         )
-    return {"available": True, "items": items}
+
+    return {"available": True, "items": items, "list_url": _url("user-list")}
 
 
-def most_requested_items(filters):
-    items = _filtered_items(filters)
-    if items is None:
-        return {"available": False, "items": []}
-    rows = list(
-        items.values(name=F(ITEM_NAME), category=F(ITEM_CATEGORY))
-        .annotate(requests=Count(ITEM_REQUEST, distinct=True))
-        .order_by("-requests")[:TOP_ITEMS_LIMIT]
-    )
-    top = rows[0]["requests"] if rows else 0
-    for row in rows:
-        row["percent"] = round(row["requests"] / top * 100) if top else 0
-    return {"available": True, "items": rows}
-
-
-def expense_by_category(filters):
-    items = _filtered_items(filters)
-    if items is None:
-        return {"available": False, "items": []}
-    rows = (
-        items.values(name=F(ITEM_CATEGORY))
-        .annotate(amount=Sum(ITEM_AMOUNT))
-        .order_by("-amount")
-    )
-    return {"available": True, "items": list(rows)}
+def system_configuration():
+    matrix_rules = _count(APPROVAL_MATRIX_MODEL, is_active=True)
+    return {
+        "approval_matrix_enabled": None if matrix_rules is None else matrix_rules > 0,
+        "active_delegations": _count(DELEGATION_MODEL, is_active=True),
+        "active_notification_rules": _count(NOTIFICATION_RULE_MODEL, is_active=True),
+        "campuses": _count(CAMPUS_MODEL),
+        "system_version": getattr(settings, "SYSTEM_VERSION", None),
+    }
 
 
 def average_time(filters):
@@ -215,11 +196,10 @@ def average_time(filters):
     return {"available": True, "items": items}
 
 
-def build_dashboard(filters=None):
-    filters = filters or {}
+def build_dashboard():
     return {
         "stats": stats_summary(),
-        "system_activity": system_activity(),
+        "system_activity": system_activity(days=days),
         "user_activity": user_activity(),
         "system_configuration": system_configuration(),
         "recent_admin_activity": recent_admin_activity(),

@@ -8,9 +8,20 @@ from drf_spectacular.views import (
     SpectacularRedocView,
     SpectacularSwaggerView,
 )
+from dashboard.views import AdminUserRoleAssignmentView
 
 urlpatterns = [
     path("admin/dashboard/", include("dashboard.urls")),
+    path(
+        "admin/users/<int:user_id>/role",
+        AdminUserRoleAssignmentView.as_view(),
+        name="admin-user-role-assign",
+    ),
+    path(
+        "api/admin/users/<int:user_id>/role",
+        AdminUserRoleAssignmentView.as_view(),
+        name="api-admin-user-role-assign",
+    ),
     path("admin/", admin.site.urls),
     path("api/schema/", SpectacularAPIView.as_view(), name="schema"),
     path("api/docs/", SpectacularSwaggerView.as_view(url_name="schema"), name="api-docs"),
