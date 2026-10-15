@@ -5,9 +5,8 @@ from django.contrib.auth.models import Group
 from rest_framework import status
 from rest_framework.test import APITestCase
 
-from departments.models import Department
-from departments.models import Campus, CostCenter
 from audit.models import AuditLog
+from departments.models import Campus, CostCenter, Department
 from notifications.models import Notification
 
 User = get_user_model()
@@ -21,9 +20,26 @@ SECTIONS = (
     "recent_admin_activity",
     "assign_role_url",
 )
+PROCUREMENT_SECTIONS = (
+    "request_stats",
+    "expense_analytics",
+    "expense_by_department",
+    "monthly_order_overview",
+    "top_requesters",
+    "most_requested_items",
+    "expense_by_category",
+    "average_time",
+)
 
 
 class AdminDashboardTests(APITestCase):
+    def make_admin(self, username="dashboard-admin"):
+        admin = User.objects.create_user(
+            username=username, password="pass12345", is_staff=True
+        )
+        self.client.force_authenticate(admin)
+        return admin
+
     def test_dashboard_requires_admin(self):
         user = User.objects.create_user(username="dashboard-user", password="pass12345")
         self.client.force_authenticate(user)
@@ -186,3 +202,122 @@ class AdminDashboardTests(APITestCase):
         )
 
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+
+    # ---- Procurement sections (the dashboard design) ----
+
+    def test_admin_receives_procurement_sections(self):
+        self.make_admin()
+        response = self.client.get(URL)
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
+        for section in PROCUREMENT_SECTIONS:
+            self.assertIn(section, response.data)
+            self.assertIn("available", response.data[section])
+
+    def test_frontend_dashboard_skips_procurement_sections(self):
+        self.make_admin()
+        response = self.client.get(FRONTEND_URL)
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
+        for section in PROCUREMENT_SECTIONS:
+            self.assertNotIn(section, response.data)
+
+    def test_procurement_sections_are_empty_not_broken_with_no_data(self):
+        # If a model label or field name in services.py is wrong, this fails
+        # with a FieldError, which tells you exactly which name to fix.
+        self.make_admin()
+        data = self.client.get(URL).data
+
+        if data["request_stats"]["available"]:
+            self.assertEqual(data["request_stats"]["total_expenses"], 0)
+            self.assertEqual(data["request_stats"]["approved_requests"], 0)
+            self.assertEqual(data["request_stats"]["pending_requests"], 0)
+            self.assertEqual(data["request_stats"]["rejected_requests"], 0)
+        if data["expense_analytics"]["available"]:
+            self.assertEqual(len(data["expense_analytics"]["series"]), 12)
+            self.assertTrue(
+                all(point["amount"] == 0 for point in data["expense_analytics"]["series"])
+            )
+        if data["monthly_order_overview"]["available"]:
+            self.assertEqual(len(data["monthly_order_overview"]["series"]), 12)
+        for section in (
+            "expense_by_department",
+            "top_requesters",
+            "most_requested_items",
+            "expense_by_category",
+        ):
+            if data[section]["available"]:
+                self.assertEqual(data[section]["items"], [])
+
+    def test_filters_are_accepted(self):
+        self.make_admin()
+        response = self.client.get(
+            URL,
+            {
+                "date_from": "2026-01-01",
+                "date_to": "2026-12-31",
+                "year": 2026,
+                "project": 1,
+                "department": 1,
+                "status": "approved",
+            },
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
+        for section in PROCUREMENT_SECTIONS:
+            self.assertIn(section, response.data)
+
+    def test_year_filter_sets_the_chart_year(self):
+        self.make_admin()
+        response = self.client.get(URL, {"year": 2025})
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
+        self.assertEqual(response.data["expense_analytics"]["year"], 2025)
+
+    def test_date_range_must_be_in_order(self):
+        # The design's filter bar shows From 01-08-2024 / To 29-12-2014.
+        self.make_admin()
+        response = self.client.get(
+            URL, {"date_from": "2024-08-01", "date_to": "2014-12-29"}
+        )
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_bad_filter_values_are_rejected(self):
+        self.make_admin()
+        for params in (
+            {"date_from": "not-a-date"},
+            {"year": "abc"},
+            {"year": 1900},
+            {"project": "x"},
+            {"department": "x"},
+        ):
+            response = self.client.get(URL, params)
+            self.assertEqual(
+                response.status_code, status.HTTP_400_BAD_REQUEST, params
+            )
+
+    def test_non_admin_cannot_use_filters(self):
+        user = User.objects.create_user(username="plain", password="pass12345")
+        self.client.force_authenticate(user)
+        response = self.client.get(URL, {"year": 2026})
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_unbuilt_procurement_sections_are_flagged_not_broken(self):
+        self.make_admin()
+        with patch("dashboard.services._get_model", return_value=None):
+            response = self.client.get(URL, {"year": 2026})
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        data = response.data
+        for section in PROCUREMENT_SECTIONS:
+            self.assertFalse(data[section]["available"], section)
+        self.assertEqual(data["expense_analytics"]["series"], [])
+        self.assertEqual(data["monthly_order_overview"]["series"], [])
+        self.assertEqual(data["monthly_order_overview"]["items_category"], 0)
+        for section in (
+            "expense_by_department",
+            "top_requesters",
+            "most_requested_items",
+            "expense_by_category",
+            "average_time",
+        ):
+            self.assertEqual(data[section]["items"], [])
