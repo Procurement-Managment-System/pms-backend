@@ -65,6 +65,7 @@ INSTALLED_APPS = [
     'users',
     'dashboard',
     'suppliers',
+    'requisitions',
 ]
 
 # REQUIRED: use the custom user model instead of the built-in auth.User.
