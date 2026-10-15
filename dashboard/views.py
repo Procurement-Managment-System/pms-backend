@@ -15,7 +15,11 @@ from audit.models import AuditLog
 from audit.services import record_audit
 from departments.models import Campus, Department
 from .permissions import IsSystemAdmin
-from .serializers import DashboardSerializer, FrontendDashboardSerializer
+from .serializers import (
+    DashboardFilterSerializer,
+    DashboardSerializer,
+    FrontendDashboardSerializer,
+)
 from .services import build_dashboard
 
 User = get_user_model()
@@ -69,12 +73,15 @@ class AdminDashboardSummaryView(APIView):
     permission_classes = [IsSystemAdmin]
 
     @extend_schema(
-        tags=["Admin Dashboard"],
+        tags=["ADMIN DASHBOARD"],
         summary="Admin dashboard summary",
+        parameters=[DashboardFilterSerializer],
         responses=DashboardSerializer,
     )
     def get(self, request):
-        return Response(build_dashboard())
+        serializer = DashboardFilterSerializer(data=request.query_params)
+        serializer.is_valid(raise_exception=True)
+        return Response(build_dashboard(filters=serializer.validated_data))
 
 
 def _frontend_dashboard_payload(data, user, requested_workspace_id=""):
@@ -257,7 +264,7 @@ class FrontendAdminDashboardView(APIView):
     permission_classes = [IsSystemAdmin]
 
     @extend_schema(
-        tags=["Admin Dashboard"],
+        tags=["ADMIN DASHBOARD"],
         summary="Admin dashboard in frontend format",
         description=(
             "Returns the camelCase dashboard contract used by the current frontend. "
@@ -281,7 +288,7 @@ class FrontendAdminDashboardView(APIView):
             return Response({"days": ["Must be between 1 and 366."]}, status=400)
 
         payload = _frontend_dashboard_payload(
-            build_dashboard(days=days),
+            build_dashboard(days=days, procurement=False),
             request.user,
             request.query_params.get("workspaceId", ""),
         )
@@ -309,7 +316,7 @@ class AdminUserRoleAssignmentView(APIView):
     permission_classes = [IsSystemAdmin]
 
     @extend_schema(
-        tags=["Users & Permissions"],
+        tags=["USERS & PERMISSIONS"],
         summary="Assign a role to a user",
         description=(
             "Assigns the selected Django Group as the user's role. The workspaceId "
