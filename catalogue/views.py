@@ -7,6 +7,7 @@ from rest_framework.pagination import PageNumberPagination
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from audit.services import audited_create, audited_update
 from core.permissions import IsAdminOrReadOnly
 
 from .models import CatalogueItem
@@ -87,6 +88,19 @@ class CatalogueItemListView(APIView):
             CatalogueItemSerializer(page, many=True).data
         )
 
+    @extend_schema(
+        tags=["CATALOGUE"],
+        summary="Create a catalogue item",
+        operation_id="catalogue_item_create",
+        request=CatalogueItemSerializer,
+        responses={201: CatalogueItemSerializer, 400: OpenApiTypes.OBJECT},
+    )
+    def post(self, request):
+        serializer = CatalogueItemSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        audited_create(serializer, request, "catalogue")
+        return Response(serializer.data, status=status.HTTP_201_CREATED)
+
 
 class CatalogueItemDetailView(APIView):
     permission_classes = [IsAdminOrReadOnly]
@@ -107,3 +121,25 @@ class CatalogueItemDetailView(APIView):
     def get(self, request, pk):
         item = self.get_object(pk)
         return Response(CatalogueItemSerializer(item).data, status=status.HTTP_200_OK)
+
+    @extend_schema(
+        tags=["CATALOGUE"],
+        summary="Partially update a catalogue item",
+        description=(
+            "Update catalogue item fields. Set is_active to false to retire an "
+            "item; items are never hard-deleted."
+        ),
+        operation_id="catalogue_item_partial_update",
+        request=CatalogueItemSerializer,
+        responses={
+            200: CatalogueItemSerializer,
+            400: OpenApiTypes.OBJECT,
+            404: CatalogueItemErrorSerializer,
+        },
+    )
+    def patch(self, request, pk):
+        item = self.get_object(pk)
+        serializer = CatalogueItemSerializer(item, data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        audited_update(serializer, request, "catalogue")
+        return Response(serializer.data, status=status.HTTP_200_OK)

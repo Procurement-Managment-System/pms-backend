@@ -21,6 +21,22 @@ class CatalogueItemSerializer(serializers.ModelSerializer):
         ]
         read_only_fields = ["id", "created_at", "updated_at"]
 
+    def validate_name(self, value):
+        name = value.strip()
+        if not name:
+            raise serializers.ValidationError("Name cannot be blank.")
+        matches = CatalogueItem.objects.filter(name__iexact=name)
+        if self.instance is not None:
+            matches = matches.exclude(pk=self.instance.pk)
+        if matches.exists():
+            raise serializers.ValidationError(
+                "A catalogue item with this name already exists."
+            )
+        return name
+
+    def validate_category(self, value):
+        return value.strip() if value else value
+
 
 class CatalogueItemPageSerializer(serializers.Serializer):
     count = serializers.IntegerField()
