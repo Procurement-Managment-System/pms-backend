@@ -1,6 +1,7 @@
 """
 URL configuration for core project.
 """
+from dashboard.views import FrontendAdminDashboardView
 from django.contrib import admin
 from django.urls import include, path
 from drf_spectacular.views import (
@@ -37,4 +38,10 @@ urlpatterns = [
     path("api/suppliers/", include("suppliers.urls")),
 
     path("api/admin/dashboard/", include("dashboard.urls")),
+    path('auth/', include('shared_auth.urls')),
+    path(
+    "api/frontend/dashboard/",
+    FrontendAdminDashboardView.as_view(),
+    name="shared-auth-frontend-dashboard",
+),
 ]
