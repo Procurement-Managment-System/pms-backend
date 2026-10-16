@@ -1513,6 +1513,39 @@ paths:
       responses:
         '204':
           description: No response body
+  /api/frontend/dashboard/:
+    get:
+      operationId: api_frontend_dashboard_retrieve
+      description: Returns the camelCase dashboard contract used by the current frontend.
+        The optional days parameter controls the activity chart. Workspace entries
+        combine active campus records and legacy department campus names; Selected-campus
+        users are those explicitly listed as campus owners, department heads, or cost
+        centre owners; activity is limited to actions by those users.
+      summary: Admin dashboard in frontend format
+      parameters:
+      - in: query
+        name: days
+        schema:
+          type: integer
+        description: Activity chart length (1 to 366 days).
+      - in: query
+        name: workspaceId
+        schema:
+          type: string
+        description: Selected campus name; user and activity metrics are scoped to
+          its assigned owners and department heads.
+      tags:
+      - ADMIN DASHBOARD
+      security:
+      - cookieAuth: []
+      - basicAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FrontendDashboard'
+          description: ''
   /api/notification-rules/:
     get:
       operationId: api_notification_rules_list
@@ -6404,4 +6437,4 @@ components:
     cookieAuth:
       type: apiKey
       in: cookie
-      name: sessionid
+      name: greenhill_pms_sessionid
