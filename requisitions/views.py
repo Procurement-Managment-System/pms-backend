@@ -103,16 +103,14 @@ class RequisitionSubmitView(GenericAPIView):
             )
 
         before = snapshot(requisition)
-        branch = route_requisition(requisition)
+        level = route_requisition(requisition)
+        destination = f"approval level '{level.name}'" if level else "no approval level"
         record_audit(
             action=AuditLog.Action.UPDATE,
             module=AUDIT_MODULE,
             request=request,
             instance=requisition,
-            details=f"Submitted requisition to the {branch}.",
+            details=f"Submitted requisition to {destination}.",
             changes=diff(before, snapshot(requisition)),
         )
-
-        data = self.get_serializer(requisition).data
-        data["workflow_branch"] = branch
-        return Response(data)
+        return Response(self.get_serializer(requisition).data)
