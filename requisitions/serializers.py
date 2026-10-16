@@ -26,14 +26,38 @@ class RequisitionItemSerializer(serializers.ModelSerializer):
 
 class RequisitionSerializer(serializers.ModelSerializer):
     items = RequisitionItemSerializer(many=True)
+    department_name = serializers.CharField(
+        source="department.name", read_only=True
+    )
+    current_level_name = serializers.CharField(
+        source="current_level.name", read_only=True, default=None
+    )
 
     class Meta:
         model = Requisition
         fields = [
-            "id", "title", "request_type", "status",
-            "requester", "items", "created_at", "updated_at",
+            "id",
+            "title",
+            "department",
+            "department_name",
+            "request_type",
+            "is_emergency",
+            "emergency_justification",
+            "status",
+            "current_level",
+            "current_level_name",
+            "requester",
+            "items",
+            "created_at",
+            "updated_at",
         ]
-        read_only_fields = ["status", "requester", "created_at", "updated_at"]
+        read_only_fields = [
+            "status",
+            "current_level",
+            "requester",
+            "created_at",
+            "updated_at",
+        ]
 
     def validate_items(self, items):
         if not items:
@@ -41,6 +65,20 @@ class RequisitionSerializer(serializers.ModelSerializer):
         return items
 
     def validate(self, attrs):
+        # Emergency requests must explain why.
+        is_emergency = attrs.get(
+            "is_emergency", self.instance.is_emergency if self.instance else False
+        )
+        justification = attrs.get(
+            "emergency_justification",
+            self.instance.emergency_justification if self.instance else "",
+        )
+        if is_emergency and not justification.strip():
+            raise serializers.ValidationError(
+                {"emergency_justification": "Emergency justification is required."}
+            )
+
+        # The request type is fixed once the requisition exists.
         if (
             self.instance is not None
             and "request_type" in attrs
@@ -50,6 +88,7 @@ class RequisitionSerializer(serializers.ModelSerializer):
                 {"request_type": "The request type cannot be changed after creation."}
             )
 
+        # Goods requisitions take goods items, services take services items.
         request_type = attrs.get("request_type") or (
             self.instance.request_type if self.instance else None
         )
@@ -79,3 +118,4 @@ class RequisitionSerializer(serializers.ModelSerializer):
                 [RequisitionItem(requisition=instance, **item) for item in items]
             )
         return instance
+    

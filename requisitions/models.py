@@ -16,12 +16,26 @@ class Requisition(models.Model):
         on_delete=models.PROTECT,
         related_name="requisitions",
     )
+    department = models.ForeignKey(
+        "departments.Department",
+        on_delete=models.PROTECT,
+        related_name="requisitions",
+    )
     title = models.CharField(max_length=255)
     request_type = models.CharField(max_length=20, choices=RequestType.choices)
+    is_emergency = models.BooleanField(default=False)
+    emergency_justification = models.TextField(blank=True)
     status = models.CharField(
         max_length=20,
         choices=Status.choices,
         default=Status.DRAFT,
+    )
+    current_level = models.ForeignKey(
+        "approvals.ApprovalLevel",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="requisitions",
     )
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
