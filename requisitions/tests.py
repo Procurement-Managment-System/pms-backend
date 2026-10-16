@@ -1,6 +1,8 @@
 from django.contrib.auth import get_user_model
 from rest_framework.test import APITestCase
 
+from audit.models import AuditLog
+
 from catalogue.models import CatalogueItem
 from requisitions.models import Requisition, RequisitionItem
 
@@ -176,3 +178,26 @@ class UpdateAndDeleteTests(RequisitionTestBase):
         mine.save()
         response = self.client.delete(f"{BASE}{mine.id}/")
         self.assertEqual(response.status_code, 400)
+        
+class AuditTests(RequisitionTestBase):
+    def audit_count(self):
+        return AuditLog.objects.filter(object_type="requisitions.Requisition").count()
+
+    def test_create_is_audited(self):
+        self.client.post(BASE, self.payload(), format="json")
+        self.assertEqual(self.audit_count(), 1)
+
+    def test_update_is_audited(self):
+        mine = self.make_requisition()
+        self.client.patch(f"{BASE}{mine.id}/", {"title": "Changed"}, format="json")
+        self.assertEqual(self.audit_count(), 1)
+
+    def test_submit_is_audited(self):
+        mine = self.make_requisition()
+        self.client.post(f"{BASE}{mine.id}/submit/")
+        self.assertEqual(self.audit_count(), 1)
+
+    def test_delete_is_audited(self):
+        mine = self.make_requisition()
+        self.client.delete(f"{BASE}{mine.id}/")
+        self.assertEqual(self.audit_count(), 1)
