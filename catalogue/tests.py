@@ -1,6 +1,12 @@
+from django.contrib.auth import get_user_model
 from django.test import TestCase
+from django.urls import reverse
+from rest_framework import status
+from rest_framework.test import APITestCase
 
 from .models import CatalogueItem
+
+User = get_user_model()
 
 
 class CatalogueItemModelTests(TestCase):
@@ -18,3 +24,108 @@ class CatalogueItemModelTests(TestCase):
         names = list(CatalogueItem.objects.values_list("name", flat=True))
 
         self.assertEqual(names, ["Air Conditioner Servicing", "Zebra Pens"])
+
+
+class CatalogueItemAPITests(APITestCase):
+    def setUp(self):
+        self.user = User.objects.create_user(
+            username="catalogue-user", password="pass12345"
+        )
+        self.list_url = reverse("catalogue-item-list")
+        self.paper = CatalogueItem.objects.create(
+            name="A4 Printing Paper", type="goods", category="Stationery"
+        )
+        self.toner = CatalogueItem.objects.create(
+            name="Toner Cartridge", type="goods", category="Stationery"
+        )
+        self.cleaning = CatalogueItem.objects.create(
+            name="Office Cleaning", type="services", category="Cleaning"
+        )
+        self.retired = CatalogueItem.objects.create(
+            name="Old Service", type="services", is_active=False
+        )
+        self.detail_url = reverse("catalogue-item-detail", args=[self.paper.pk])
+
+    def test_anonymous_requests_are_rejected(self):
+        responses = [
+            self.client.get(self.list_url),
+            self.client.get(self.detail_url),
+        ]
+        for response in responses:
+            self.assertIn(
+                response.status_code,
+                (status.HTTP_401_UNAUTHORIZED, status.HTTP_403_FORBIDDEN),
+            )
+
+    def test_authenticated_user_can_list_active_items(self):
+        self.client.force_authenticate(self.user)
+
+        response = self.client.get(self.list_url)
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["count"], 3)
+        names = [item["name"] for item in response.data["results"]]
+        self.assertEqual(names, ["A4 Printing Paper", "Office Cleaning", "Toner Cartridge"])
+        self.assertNotIn("Old Service", names)
+
+    def test_search_by_name(self):
+        self.client.force_authenticate(self.user)
+
+        response = self.client.get(self.list_url, {"search": "toner"})
+
+        self.assertEqual(response.data["count"], 1)
+        self.assertEqual(response.data["results"][0]["name"], "Toner Cartridge")
+
+    def test_search_by_category(self):
+        self.client.force_authenticate(self.user)
+
+        response = self.client.get(self.list_url, {"search": "cleaning"})
+
+        self.assertEqual(response.data["count"], 1)
+        self.assertEqual(response.data["results"][0]["name"], "Office Cleaning")
+
+    def test_filter_by_type(self):
+        self.client.force_authenticate(self.user)
+
+        response = self.client.get(self.list_url, {"type": "services"})
+
+        self.assertEqual(response.data["count"], 1)
+        self.assertEqual(response.data["results"][0]["name"], "Office Cleaning")
+
+    def test_type_filter_is_case_insensitive(self):
+        self.client.force_authenticate(self.user)
+
+        response = self.client.get(self.list_url, {"type": "Goods"})
+
+        self.assertEqual(response.data["count"], 2)
+
+    def test_can_filter_to_inactive_items(self):
+        self.client.force_authenticate(self.user)
+
+        response = self.client.get(self.list_url, {"is_active": "false"})
+
+        self.assertEqual(response.data["count"], 1)
+        self.assertEqual(response.data["results"][0]["name"], "Old Service")
+
+    def test_detail_returns_item(self):
+        self.client.force_authenticate(self.user)
+
+        response = self.client.get(self.detail_url)
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["id"], self.paper.pk)
+        self.assertEqual(response.data["type_display"], "Goods")
+
+    def test_detail_returns_404_for_unknown_item(self):
+        self.client.force_authenticate(self.user)
+
+        response = self.client.get(reverse("catalogue-item-detail", args=[9999]))
+
+        self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+
+    def test_non_admin_cannot_write(self):
+        self.client.force_authenticate(self.user)
+
+        response = self.client.post(self.list_url, {"name": "New"}, format="json")
+
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
