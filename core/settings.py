@@ -67,6 +67,7 @@ INSTALLED_APPS = [
     'suppliers',
     'requisitions',
     'catalogue',
+    'shared_auth',
 ]
 
 # REQUIRED: use the custom user model instead of the built-in auth.User.
@@ -221,3 +222,22 @@ if not DEBUG:
     SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
     SESSION_COOKIE_SECURE = True
     CSRF_COOKIE_SECURE = True
+
+
+    # Shared GreenHill authentication
+OIDC_ISSUER = config('OIDC_ISSUER', default='')
+OIDC_CLIENT_ID = config('OIDC_CLIENT_ID', default='')
+OIDC_CLIENT_SECRET = config('OIDC_CLIENT_SECRET', default='')
+OIDC_REDIRECT_URI = config('OIDC_REDIRECT_URI', default='')
+
+# Keep PMS cookies separate from Auth cookies during local testing.
+SESSION_COOKIE_NAME = 'greenhill_pms_sessionid'
+CSRF_COOKIE_NAME = 'greenhill_pms_csrftoken'
+
+FRONTEND_URL = config(
+    'FRONTEND_URL',
+    default='http://127.0.0.1:5173',
+)
+
+SESSION_COOKIE_SAMESITE = 'Lax' if DEBUG else 'None'
+CSRF_COOKIE_SAMESITE = 'Lax' if DEBUG else 'None'
