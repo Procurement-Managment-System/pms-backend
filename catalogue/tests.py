@@ -28,6 +28,9 @@ class CatalogueItemModelTests(TestCase):
 
 class CatalogueItemAPITests(APITestCase):
     def setUp(self):
+        self.admin = User.objects.create_user(
+            username="catalogue-admin", password="pass12345", is_staff=True
+        )
         self.user = User.objects.create_user(
             username="catalogue-user", password="pass12345"
         )
@@ -49,7 +52,9 @@ class CatalogueItemAPITests(APITestCase):
     def test_anonymous_requests_are_rejected(self):
         responses = [
             self.client.get(self.list_url),
+            self.client.post(self.list_url, {}, format="json"),
             self.client.get(self.detail_url),
+            self.client.patch(self.detail_url, {}, format="json"),
         ]
         for response in responses:
             self.assertIn(
@@ -127,5 +132,64 @@ class CatalogueItemAPITests(APITestCase):
         self.client.force_authenticate(self.user)
 
         response = self.client.post(self.list_url, {"name": "New"}, format="json")
+
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_admin_can_create_item(self):
+        self.client.force_authenticate(self.admin)
+
+        response = self.client.post(
+            self.list_url,
+            {
+                "name": "Printer Ink",
+                "type": "goods",
+                "category": "Stationery",
+                "description": "Black ink cartridge",
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(response.data["name"], "Printer Ink")
+        self.assertEqual(response.data["type_display"], "Goods")
+        self.assertTrue(CatalogueItem.objects.filter(name="Printer Ink").exists())
+
+    def test_create_rejects_duplicate_name_case_insensitively(self):
+        self.client.force_authenticate(self.admin)
+
+        response = self.client.post(
+            self.list_url, {"name": "a4 printing paper"}, format="json"
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("name", response.data)
+
+    def test_admin_can_retire_item_via_patch(self):
+        self.client.force_authenticate(self.admin)
+
+        response = self.client.patch(
+            self.detail_url, {"is_active": False}, format="json"
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.paper.refresh_from_db()
+        self.assertFalse(self.paper.is_active)
+
+    def test_patch_rejects_duplicate_name(self):
+        self.client.force_authenticate(self.admin)
+
+        response = self.client.patch(
+            self.detail_url, {"name": "Toner Cartridge"}, format="json"
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("name", response.data)
+
+    def test_non_admin_cannot_patch(self):
+        self.client.force_authenticate(self.user)
+
+        response = self.client.patch(
+            self.detail_url, {"is_active": False}, format="json"
+        )
 
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
