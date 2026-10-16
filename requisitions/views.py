@@ -5,11 +5,23 @@ from rest_framework.generics import GenericAPIView
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
+from audit.models import AuditLog
+from audit.services import (
+    audited_create,
+    audited_delete,
+    audited_update,
+    diff,
+    record_audit,
+    snapshot,
+)
+
 from .models import Requisition
 from .serializers import RequisitionSerializer
 from .services import route_requisition
 
-# Create your views here.
+AUDIT_MODULE = "requisitions"
+
+
 class RequisitionListCreateView(GenericAPIView):
     serializer_class = RequisitionSerializer
     permission_classes = [IsAuthenticated]
@@ -28,7 +40,7 @@ class RequisitionListCreateView(GenericAPIView):
     def post(self, request):
         serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        serializer.save(requester=request.user)
+        audited_create(serializer, request, AUDIT_MODULE, requester=request.user)
         return Response(serializer.data, status=status.HTTP_201_CREATED)
 
 
@@ -54,7 +66,7 @@ class RequisitionDetailView(GenericAPIView):
             )
         serializer = self.get_serializer(requisition, data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
-        serializer.save()
+        audited_update(serializer, request, AUDIT_MODULE)
         return Response(serializer.data)
 
     @extend_schema(tags=["REQUISITIONS"], responses={204: None})
@@ -65,7 +77,7 @@ class RequisitionDetailView(GenericAPIView):
                 {"detail": "Only draft requisitions can be deleted."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        requisition.delete()
+        audited_delete(requisition, request, AUDIT_MODULE)
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
@@ -89,7 +101,18 @@ class RequisitionSubmitView(GenericAPIView):
                 {"detail": "Add at least one item before submitting."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
+
+        before = snapshot(requisition)
         branch = route_requisition(requisition)
+        record_audit(
+            action=AuditLog.Action.UPDATE,
+            module=AUDIT_MODULE,
+            request=request,
+            instance=requisition,
+            details=f"Submitted requisition to the {branch}.",
+            changes=diff(before, snapshot(requisition)),
+        )
+
         data = self.get_serializer(requisition).data
         data["workflow_branch"] = branch
         return Response(data)
