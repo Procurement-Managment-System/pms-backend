@@ -26,40 +26,65 @@ class RequisitionItemSerializer(serializers.ModelSerializer):
 
 class RequisitionSerializer(serializers.ModelSerializer):
     items = RequisitionItemSerializer(many=True)
+    requester = serializers.PrimaryKeyRelatedField(read_only=True)
     department_name = serializers.CharField(
         source="department.name", read_only=True
     )
+    request_type_display = serializers.CharField(
+        source="get_request_type_display", read_only=True
+    )
+    status_display = serializers.CharField(
+        source="get_status_display", read_only=True
+    )
     current_level_name = serializers.CharField(
         source="current_level.name", read_only=True, default=None
+    )
+    workflow_route_name = serializers.CharField(
+        source="workflow_route.name", read_only=True, default=None
     )
 
     class Meta:
         model = Requisition
         fields = [
             "id",
+            "requester",
             "title",
             "department",
             "department_name",
             "request_type",
+            "request_type_display",
+            "status",
+            "status_display",
             "is_emergency",
             "emergency_justification",
-            "status",
             "current_level",
             "current_level_name",
-            "requester",
+            "workflow_route",
+            "workflow_route_name",
             "items",
+            "submitted_at",
             "created_at",
             "updated_at",
         ]
         read_only_fields = [
+            "id",
+            "requester",
             "status",
             "current_level",
-            "requester",
+            "workflow_route",
+            "submitted_at",
             "created_at",
             "updated_at",
         ]
 
+    def validate_title(self, value):
+        title = value.strip()
+        if not title:
+            raise serializers.ValidationError("Title cannot be blank.")
+        return title
+
     def validate_items(self, items):
+        # Requisitions are made of items; an empty basket is not submittable.
         if not items:
             raise serializers.ValidationError("Add at least one item.")
         return items
@@ -67,16 +92,21 @@ class RequisitionSerializer(serializers.ModelSerializer):
     def validate(self, attrs):
         # Emergency requests must explain why.
         is_emergency = attrs.get(
-            "is_emergency", self.instance.is_emergency if self.instance else False
+            "is_emergency", getattr(self.instance, "is_emergency", False)
         )
         justification = attrs.get(
             "emergency_justification",
-            self.instance.emergency_justification if self.instance else "",
+            getattr(self.instance, "emergency_justification", ""),
         )
-        if is_emergency and not justification.strip():
+        if is_emergency and not (justification or "").strip():
             raise serializers.ValidationError(
-                {"emergency_justification": "Emergency justification is required."}
+                {
+                    "emergency_justification": (
+                        "A justification is required for an emergency request."
+                    )
+                }
             )
+        attrs["emergency_justification"] = (justification or "").strip()
 
         # The request type is fixed once the requisition exists.
         if (
@@ -95,7 +125,12 @@ class RequisitionSerializer(serializers.ModelSerializer):
         for item in attrs.get("items", []):
             if item["catalogue_item"].type != request_type:
                 raise serializers.ValidationError(
-                    {"items": f"'{item['catalogue_item'].name}' is not a {request_type} item."}
+                    {
+                        "items": (
+                            f"'{item['catalogue_item'].name}' is not a "
+                            f"{request_type} item."
+                        )
+                    }
                 )
         return attrs
 
@@ -115,7 +150,20 @@ class RequisitionSerializer(serializers.ModelSerializer):
         if items is not None:
             instance.items.all().delete()
             RequisitionItem.objects.bulk_create(
-                [RequisitionItem(requisition=instance, **item) for item in items]
+                [
+                    RequisitionItem(requisition=instance, **item)
+                    for item in items
+                ]
             )
         return instance
-    
+
+
+class RequisitionPageSerializer(serializers.Serializer):
+    count = serializers.IntegerField()
+    next = serializers.URLField(allow_null=True)
+    previous = serializers.URLField(allow_null=True)
+    results = RequisitionSerializer(many=True)
+
+
+class RequisitionErrorSerializer(serializers.Serializer):
+    detail = serializers.CharField()
