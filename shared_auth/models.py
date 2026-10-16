@@ -1,0 +1,20 @@
+from django.conf import settings
+from django.db import models
+
+
+class AuthIdentity(models.Model):
+    user = models.OneToOneField(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name='auth_identity',
+    )
+    issuer = models.URLField()
+    subject = models.CharField(max_length=255)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=['issuer', 'subject'],
+                name='unique_shared_auth_identity',
+            ),
+        ]
