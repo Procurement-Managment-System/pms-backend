@@ -3,12 +3,75 @@ info:
   title: ''
   version: 0.0.0
 paths:
+  /admin/dashboard/:
+    get:
+      operationId: admin_dashboard_retrieve
+      description: Returns the camelCase dashboard contract used by the current frontend.
+        The optional days parameter controls the activity chart. Workspace entries
+        combine active campus records and legacy department campus names; Selected-campus
+        users are those explicitly listed as campus owners, department heads, or cost
+        centre owners; activity is limited to actions by those users.
+      summary: Admin dashboard in frontend format
+      parameters:
+      - in: query
+        name: days
+        schema:
+          type: integer
+        description: Activity chart length (1 to 366 days).
+      - in: query
+        name: workspaceId
+        schema:
+          type: string
+        description: Selected campus name; user and activity metrics are scoped to
+          its assigned owners and department heads.
+      tags:
+      - ADMIN DASHBOARD
+      security:
+      - cookieAuth: []
+      - basicAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FrontendDashboard'
+          description: ''
   /admin/dashboard/summary/:
     get:
       operationId: admin_dashboard_summary_retrieve
       summary: Admin dashboard summary
+      parameters:
+      - in: query
+        name: date_from
+        schema:
+          type: string
+          format: date
+      - in: query
+        name: date_to
+        schema:
+          type: string
+          format: date
+      - in: query
+        name: department
+        schema:
+          type: integer
+      - in: query
+        name: project
+        schema:
+          type: integer
+      - in: query
+        name: status
+        schema:
+          type: string
+          minLength: 1
+      - in: query
+        name: year
+        schema:
+          type: integer
+          maximum: 2100
+          minimum: 2000
       tags:
-      - Admin Dashboard
+      - ADMIN DASHBOARD
       security:
       - cookieAuth: []
       - basicAuth: []
@@ -19,12 +82,111 @@ paths:
               schema:
                 $ref: '#/components/schemas/Dashboard'
           description: ''
+  /admin/users/{user_id}/role:
+    patch:
+      operationId: admin_users_role_partial_update
+      description: Assigns the selected Django Group as the user's role. The workspaceId
+        field is accepted for frontend compatibility but workspace-specific roles
+        are not implemented in this project.
+      summary: Assign a role to a user
+      parameters:
+      - in: path
+        name: user_id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - USERS & PERMISSIONS
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PatchedRoleAssignment'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/PatchedRoleAssignment'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/PatchedRoleAssignment'
+      security:
+      - cookieAuth: []
+      - basicAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RoleAssignmentResponse'
+          description: ''
+  /api/admin/dashboard/:
+    get:
+      operationId: api_admin_dashboard_retrieve
+      description: Returns the camelCase dashboard contract used by the current frontend.
+        The optional days parameter controls the activity chart. Workspace entries
+        combine active campus records and legacy department campus names; Selected-campus
+        users are those explicitly listed as campus owners, department heads, or cost
+        centre owners; activity is limited to actions by those users.
+      summary: Admin dashboard in frontend format
+      parameters:
+      - in: query
+        name: days
+        schema:
+          type: integer
+        description: Activity chart length (1 to 366 days).
+      - in: query
+        name: workspaceId
+        schema:
+          type: string
+        description: Selected campus name; user and activity metrics are scoped to
+          its assigned owners and department heads.
+      tags:
+      - ADMIN DASHBOARD
+      security:
+      - cookieAuth: []
+      - basicAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FrontendDashboard'
+          description: ''
   /api/admin/dashboard/summary/:
     get:
       operationId: api_admin_dashboard_summary_retrieve
       summary: Admin dashboard summary
+      parameters:
+      - in: query
+        name: date_from
+        schema:
+          type: string
+          format: date
+      - in: query
+        name: date_to
+        schema:
+          type: string
+          format: date
+      - in: query
+        name: department
+        schema:
+          type: integer
+      - in: query
+        name: project
+        schema:
+          type: integer
+      - in: query
+        name: status
+        schema:
+          type: string
+          minLength: 1
+      - in: query
+        name: year
+        schema:
+          type: integer
+          maximum: 2100
+          minimum: 2000
       tags:
-      - Admin Dashboard
+      - ADMIN DASHBOARD
       security:
       - cookieAuth: []
       - basicAuth: []
@@ -34,6 +196,42 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Dashboard'
+          description: ''
+  /api/admin/users/{user_id}/role:
+    patch:
+      operationId: api_admin_users_role_partial_update
+      description: Assigns the selected Django Group as the user's role. The workspaceId
+        field is accepted for frontend compatibility but workspace-specific roles
+        are not implemented in this project.
+      summary: Assign a role to a user
+      parameters:
+      - in: path
+        name: user_id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - USERS & PERMISSIONS
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PatchedRoleAssignment'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/PatchedRoleAssignment'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/PatchedRoleAssignment'
+      security:
+      - cookieAuth: []
+      - basicAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RoleAssignmentResponse'
           description: ''
   /api/approval-levels/:
     get:
@@ -386,6 +584,284 @@ paths:
               schema:
                 $ref: '#/components/schemas/AuditLog'
           description: ''
+  /api/campuses/:
+    get:
+      operationId: api_campuses_list
+      description: List and create persistent campus directory records.
+      summary: List campuses
+      tags:
+      - Organisations
+      security:
+      - cookieAuth: []
+      - basicAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Campus'
+          description: ''
+    post:
+      operationId: api_campuses_create
+      description: List and create persistent campus directory records.
+      summary: Create a campus
+      tags:
+      - Organisations
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Campus'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/Campus'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/Campus'
+        required: true
+      security:
+      - cookieAuth: []
+      - basicAuth: []
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Campus'
+          description: ''
+  /api/campuses/{id}/:
+    get:
+      operationId: api_campuses_retrieve
+      summary: Get a campus
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - Organisations
+      security:
+      - cookieAuth: []
+      - basicAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Campus'
+          description: ''
+    patch:
+      operationId: api_campuses_partial_update
+      summary: Update a campus
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - Organisations
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PatchedCampus'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/PatchedCampus'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/PatchedCampus'
+      security:
+      - cookieAuth: []
+      - basicAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Campus'
+          description: ''
+    delete:
+      operationId: api_campuses_destroy
+      summary: Deactivate a campus
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - Organisations
+      security:
+      - cookieAuth: []
+      - basicAuth: []
+      responses:
+        '204':
+          description: No response body
+  /api/catalogue/items/:
+    get:
+      operationId: catalogue_item_list
+      description: List and search the approved catalogue of goods and services.
+      summary: List catalogue items
+      parameters:
+      - in: query
+        name: is_active
+        schema:
+          type: string
+        description: Filter by active status (default true, only the approved list).
+      - in: query
+        name: page
+        schema:
+          type: integer
+        description: Page number.
+      - in: query
+        name: page_size
+        schema:
+          type: integer
+        description: Number of results per page.
+      - in: query
+        name: search
+        schema:
+          type: string
+        description: Search item name or category.
+      - in: query
+        name: type
+        schema:
+          type: string
+        description: 'Filter by item type: goods or services.'
+      tags:
+      - CATALOGUE
+      security:
+      - cookieAuth: []
+      - basicAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CatalogueItemPage'
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+    post:
+      operationId: catalogue_item_create
+      description: List and search the approved catalogue of goods and services.
+      summary: Create a catalogue item
+      tags:
+      - CATALOGUE
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CatalogueItem'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/CatalogueItem'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/CatalogueItem'
+        required: true
+      security:
+      - cookieAuth: []
+      - basicAuth: []
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CatalogueItem'
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+  /api/catalogue/items/{id}/:
+    get:
+      operationId: catalogue_item_retrieve
+      summary: Retrieve a catalogue item
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - CATALOGUE
+      security:
+      - cookieAuth: []
+      - basicAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CatalogueItem'
+          description: ''
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CatalogueItemError'
+          description: ''
+    patch:
+      operationId: catalogue_item_partial_update
+      description: Update catalogue item fields. Set is_active to false to retire
+        an item; items are never hard-deleted.
+      summary: Partially update a catalogue item
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - CATALOGUE
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PatchedCatalogueItem'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/PatchedCatalogueItem'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/PatchedCatalogueItem'
+      security:
+      - cookieAuth: []
+      - basicAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CatalogueItem'
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CatalogueItemError'
+          description: ''
   /api/configuration/overview/:
     get:
       operationId: api_configuration_overview_retrieve
@@ -404,6 +880,122 @@ paths:
                 type: object
                 additionalProperties: {}
           description: ''
+  /api/cost-centers/:
+    get:
+      operationId: api_cost_centers_list
+      summary: List cost centres
+      tags:
+      - Organisations
+      security:
+      - cookieAuth: []
+      - basicAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/CostCenter'
+          description: ''
+    post:
+      operationId: api_cost_centers_create
+      summary: Create a cost centre
+      tags:
+      - Organisations
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CostCenter'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/CostCenter'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/CostCenter'
+        required: true
+      security:
+      - cookieAuth: []
+      - basicAuth: []
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CostCenter'
+          description: ''
+  /api/cost-centers/{id}/:
+    get:
+      operationId: api_cost_centers_retrieve
+      summary: Get a cost centre
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - Organisations
+      security:
+      - cookieAuth: []
+      - basicAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CostCenter'
+          description: ''
+    patch:
+      operationId: api_cost_centers_partial_update
+      summary: Update a cost centre
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - Organisations
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PatchedCostCenter'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/PatchedCostCenter'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/PatchedCostCenter'
+      security:
+      - cookieAuth: []
+      - basicAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CostCenter'
+          description: ''
+    delete:
+      operationId: api_cost_centers_destroy
+      summary: Deactivate a cost centre
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - Organisations
+      security:
+      - cookieAuth: []
+      - basicAuth: []
+      responses:
+        '204':
+          description: No response body
   /api/delegations/:
     get:
       operationId: api_delegations_list
@@ -589,7 +1181,7 @@ paths:
         name: search
         schema:
           type: string
-        description: Search name, code, description, or department-head name.
+        description: Search campus, name, code, description, or department-head name.
       tags:
       - Departments
       security:
@@ -924,12 +1516,18 @@ paths:
   /api/notification-rules/:
     get:
       operationId: api_notification_rules_list
-      description: |-
-        Automatically write audit records for create/update/delete actions.
-
-        Set ``audit_module`` on the viewset. Optionally set ``audit_notify=True``
-        to broadcast an in-app notification to administrators after a change.
+      summary: List notification rules
       parameters:
+      - in: query
+        name: event
+        schema:
+          type: string
+        description: Filter by event
+      - in: query
+        name: is_active
+        schema:
+          type: boolean
+        description: Filter by active state
       - name: page
         required: false
         in: query
@@ -937,7 +1535,7 @@ paths:
         schema:
           type: integer
       tags:
-      - api
+      - NOTIFICATION RULES
       security:
       - cookieAuth: []
       - basicAuth: []
@@ -950,13 +1548,9 @@ paths:
           description: ''
     post:
       operationId: api_notification_rules_create
-      description: |-
-        Automatically write audit records for create/update/delete actions.
-
-        Set ``audit_module`` on the viewset. Optionally set ``audit_notify=True``
-        to broadcast an in-app notification to administrators after a change.
+      summary: Create a notification rule
       tags:
-      - api
+      - NOTIFICATION RULES
       requestBody:
         content:
           application/json:
@@ -982,20 +1576,15 @@ paths:
   /api/notification-rules/{id}/:
     get:
       operationId: api_notification_rules_retrieve
-      description: |-
-        Automatically write audit records for create/update/delete actions.
-
-        Set ``audit_module`` on the viewset. Optionally set ``audit_notify=True``
-        to broadcast an in-app notification to administrators after a change.
+      summary: Retrieve a notification rule
       parameters:
       - in: path
         name: id
         schema:
           type: integer
-        description: A unique integer value identifying this notification rule.
         required: true
       tags:
-      - api
+      - NOTIFICATION RULES
       security:
       - cookieAuth: []
       - basicAuth: []
@@ -1008,20 +1597,15 @@ paths:
           description: ''
     put:
       operationId: api_notification_rules_update
-      description: |-
-        Automatically write audit records for create/update/delete actions.
-
-        Set ``audit_module`` on the viewset. Optionally set ``audit_notify=True``
-        to broadcast an in-app notification to administrators after a change.
+      summary: Replace a notification rule
       parameters:
       - in: path
         name: id
         schema:
           type: integer
-        description: A unique integer value identifying this notification rule.
         required: true
       tags:
-      - api
+      - NOTIFICATION RULES
       requestBody:
         content:
           application/json:
@@ -1046,20 +1630,15 @@ paths:
           description: ''
     patch:
       operationId: api_notification_rules_partial_update
-      description: |-
-        Automatically write audit records for create/update/delete actions.
-
-        Set ``audit_module`` on the viewset. Optionally set ``audit_notify=True``
-        to broadcast an in-app notification to administrators after a change.
+      summary: Update a notification rule
       parameters:
       - in: path
         name: id
         schema:
           type: integer
-        description: A unique integer value identifying this notification rule.
         required: true
       tags:
-      - api
+      - NOTIFICATION RULES
       requestBody:
         content:
           application/json:
@@ -1083,20 +1662,15 @@ paths:
           description: ''
     delete:
       operationId: api_notification_rules_destroy
-      description: |-
-        Automatically write audit records for create/update/delete actions.
-
-        Set ``audit_module`` on the viewset. Optionally set ``audit_notify=True``
-        to broadcast an in-app notification to administrators after a change.
+      summary: Delete a notification rule
       parameters:
       - in: path
         name: id
         schema:
           type: integer
-        description: A unique integer value identifying this notification rule.
         required: true
       tags:
-      - api
+      - NOTIFICATION RULES
       security:
       - cookieAuth: []
       - basicAuth: []
@@ -1106,12 +1680,13 @@ paths:
   /api/notification-templates/:
     get:
       operationId: api_notification_templates_list
-      description: |-
-        Automatically write audit records for create/update/delete actions.
-
-        Set ``audit_module`` on the viewset. Optionally set ``audit_notify=True``
-        to broadcast an in-app notification to administrators after a change.
+      summary: List notification templates
       parameters:
+      - in: query
+        name: event
+        schema:
+          type: string
+        description: Filter by event
       - name: page
         required: false
         in: query
@@ -1119,7 +1694,7 @@ paths:
         schema:
           type: integer
       tags:
-      - api
+      - NOTIFICATION TEMPLATES
       security:
       - cookieAuth: []
       - basicAuth: []
@@ -1132,13 +1707,9 @@ paths:
           description: ''
     post:
       operationId: api_notification_templates_create
-      description: |-
-        Automatically write audit records for create/update/delete actions.
-
-        Set ``audit_module`` on the viewset. Optionally set ``audit_notify=True``
-        to broadcast an in-app notification to administrators after a change.
+      summary: Create a notification template
       tags:
-      - api
+      - NOTIFICATION TEMPLATES
       requestBody:
         content:
           application/json:
@@ -1164,20 +1735,15 @@ paths:
   /api/notification-templates/{id}/:
     get:
       operationId: api_notification_templates_retrieve
-      description: |-
-        Automatically write audit records for create/update/delete actions.
-
-        Set ``audit_module`` on the viewset. Optionally set ``audit_notify=True``
-        to broadcast an in-app notification to administrators after a change.
+      summary: Retrieve a notification template
       parameters:
       - in: path
         name: id
         schema:
           type: integer
-        description: A unique integer value identifying this notification template.
         required: true
       tags:
-      - api
+      - NOTIFICATION TEMPLATES
       security:
       - cookieAuth: []
       - basicAuth: []
@@ -1190,20 +1756,15 @@ paths:
           description: ''
     put:
       operationId: api_notification_templates_update
-      description: |-
-        Automatically write audit records for create/update/delete actions.
-
-        Set ``audit_module`` on the viewset. Optionally set ``audit_notify=True``
-        to broadcast an in-app notification to administrators after a change.
+      summary: Replace a notification template
       parameters:
       - in: path
         name: id
         schema:
           type: integer
-        description: A unique integer value identifying this notification template.
         required: true
       tags:
-      - api
+      - NOTIFICATION TEMPLATES
       requestBody:
         content:
           application/json:
@@ -1228,20 +1789,15 @@ paths:
           description: ''
     patch:
       operationId: api_notification_templates_partial_update
-      description: |-
-        Automatically write audit records for create/update/delete actions.
-
-        Set ``audit_module`` on the viewset. Optionally set ``audit_notify=True``
-        to broadcast an in-app notification to administrators after a change.
+      summary: Update a notification template
       parameters:
       - in: path
         name: id
         schema:
           type: integer
-        description: A unique integer value identifying this notification template.
         required: true
       tags:
-      - api
+      - NOTIFICATION TEMPLATES
       requestBody:
         content:
           application/json:
@@ -1265,20 +1821,15 @@ paths:
           description: ''
     delete:
       operationId: api_notification_templates_destroy
-      description: |-
-        Automatically write audit records for create/update/delete actions.
-
-        Set ``audit_module`` on the viewset. Optionally set ``audit_notify=True``
-        to broadcast an in-app notification to administrators after a change.
+      summary: Delete a notification template
       parameters:
       - in: path
         name: id
         schema:
           type: integer
-        description: A unique integer value identifying this notification template.
         required: true
       tags:
-      - api
+      - NOTIFICATION TEMPLATES
       security:
       - cookieAuth: []
       - basicAuth: []
@@ -1289,6 +1840,7 @@ paths:
     get:
       operationId: api_notifications_list
       description: A user's own notifications.
+      summary: List my notifications
       parameters:
       - name: page
         required: false
@@ -1296,8 +1848,13 @@ paths:
         description: A page number within the paginated result set.
         schema:
           type: integer
+      - in: query
+        name: unread
+        schema:
+          type: boolean
+        description: Only unread
       tags:
-      - api
+      - NOTIFICATIONS
       security:
       - cookieAuth: []
       - basicAuth: []
@@ -1311,15 +1868,15 @@ paths:
   /api/notifications/{id}/:
     get:
       operationId: api_notifications_retrieve
-      description: A user's own notifications.
+      summary: Retrieve one of my notifications
       parameters:
       - in: path
         name: id
         schema:
-          type: string
+          type: integer
         required: true
       tags:
-      - api
+      - NOTIFICATIONS
       security:
       - cookieAuth: []
       - basicAuth: []
@@ -1333,16 +1890,15 @@ paths:
   /api/notifications/{id}/read/:
     post:
       operationId: api_notifications_read_create
-      description: A user's own notifications.
       summary: Mark a notification as read
       parameters:
       - in: path
         name: id
         schema:
-          type: string
+          type: integer
         required: true
       tags:
-      - Notifications
+      - NOTIFICATIONS
       security:
       - cookieAuth: []
       - basicAuth: []
@@ -1353,19 +1909,25 @@ paths:
               schema:
                 $ref: '#/components/schemas/Notification'
           description: ''
-  /api/notifications/read_all/:
+  /api/notifications/read-all/:
     post:
       operationId: api_notifications_read_all_create
-      description: A user's own notifications.
       summary: Mark all notifications as read
       tags:
-      - Notifications
+      - NOTIFICATIONS
       security:
       - cookieAuth: []
       - basicAuth: []
       responses:
         '200':
-          description: No response body
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  updated:
+                    type: integer
+          description: ''
   /api/procurement-rules/:
     get:
       operationId: api_procurement_rules_list
@@ -1497,6 +2059,352 @@ paths:
       responses:
         '204':
           description: No response body
+  /api/reports/:
+    get:
+      operationId: reports_list
+      description: 'GET: paginate report history without returning every saved result.'
+      summary: List generated reports
+      parameters:
+      - in: query
+        name: page
+        schema:
+          type: integer
+        description: Page number.
+      tags:
+      - Reports
+      security:
+      - cookieAuth: []
+      - basicAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReportRunPage'
+          description: ''
+    post:
+      operationId: reports_generate
+      description: Validates the selected report and filters, builds a bounded snapshot
+        from existing project data, saves it for later export, and records the action.
+      summary: Generate a report
+      tags:
+      - Reports
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReportGenerate'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/ReportGenerate'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/ReportGenerate'
+        required: true
+      security:
+      - cookieAuth: []
+      - basicAuth: []
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReportRun'
+          description: ''
+  /api/reports/{id}/:
+    get:
+      operationId: reports_retrieve
+      description: 'GET: load the saved snapshot by ID and serialize its results.'
+      summary: Get a generated report
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - Reports
+      security:
+      - cookieAuth: []
+      - basicAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReportRun'
+          description: ''
+  /api/reports/{id}/export/:
+    get:
+      operationId: reports_export
+      description: 'GET: validate format, render the saved data, audit, and return
+        a download.'
+      summary: Export a generated report
+      parameters:
+      - in: query
+        name: export_format
+        schema:
+          type: string
+          enum:
+          - csv
+          - json
+        description: File format to download.
+        required: true
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - Reports
+      security:
+      - cookieAuth: []
+      - basicAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: string
+                format: binary
+          description: ''
+        '400':
+          description: No response body
+        '404':
+          description: No response body
+  /api/reports/types/:
+    get:
+      operationId: reports_types_list
+      description: Returns report choices, available filters, and supported export
+        formats.
+      summary: List available reports
+      tags:
+      - Reports
+      security:
+      - cookieAuth: []
+      - basicAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/ReportType'
+          description: ''
+  /api/requisitions/:
+    get:
+      operationId: requisition_list
+      description: |-
+        Scope requisitions to their owner unless the caller is an admin.
+
+        Submitted requisitions are readable by any authenticated user (they are in
+        the approval pool and must show their emergency marking), while drafts stay
+        private to their owner.
+      summary: List requisitions
+      parameters:
+      - in: query
+        name: is_emergency
+        schema:
+          type: boolean
+        description: Filter by the emergency flag (true or false).
+      - in: query
+        name: page
+        schema:
+          type: integer
+        description: Page number.
+      - in: query
+        name: page_size
+        schema:
+          type: integer
+        description: Number of results per page.
+      - in: query
+        name: request_type
+        schema:
+          type: string
+        description: Filter by GOODS or SERVICES.
+      - in: query
+        name: search
+        schema:
+          type: string
+        description: Search the title.
+      - in: query
+        name: status
+        schema:
+          type: string
+        description: Filter by DRAFT or SUBMITTED.
+      tags:
+      - REQUISITIONS
+      security:
+      - cookieAuth: []
+      - basicAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RequisitionPage'
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+    post:
+      operationId: requisition_create
+      description: Creates a draft requisition for the authenticated user. Flagging
+        it as an emergency request requires a justification.
+      summary: Create a requisition
+      tags:
+      - REQUISITIONS
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Requisition'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/Requisition'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/Requisition'
+        required: true
+      security:
+      - cookieAuth: []
+      - basicAuth: []
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Requisition'
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+  /api/requisitions/{id}/:
+    get:
+      operationId: requisition_retrieve
+      description: |-
+        Scope requisitions to their owner unless the caller is an admin.
+
+        Submitted requisitions are readable by any authenticated user (they are in
+        the approval pool and must show their emergency marking), while drafts stay
+        private to their owner.
+      summary: Retrieve a requisition
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - REQUISITIONS
+      security:
+      - cookieAuth: []
+      - basicAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Requisition'
+          description: ''
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RequisitionError'
+          description: ''
+    patch:
+      operationId: requisition_partial_update
+      description: Updates a draft requisition. Submitted requisitions are locked.
+      summary: Partially update a requisition
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - REQUISITIONS
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PatchedRequisition'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/PatchedRequisition'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/PatchedRequisition'
+      security:
+      - cookieAuth: []
+      - basicAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Requisition'
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RequisitionError'
+          description: ''
+  /api/requisitions/{id}/submit/:
+    post:
+      operationId: requisition_submit
+      description: Submits a draft requisition. Emergency requisitions require a justification
+        and are routed to the expedited approval path; approvers are notified immediately.
+      summary: Submit a requisition
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - REQUISITIONS
+      security:
+      - cookieAuth: []
+      - basicAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Requisition'
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RequisitionError'
+          description: ''
   /api/schema/:
     get:
       operationId: api_schema_retrieve
@@ -1643,6 +2551,159 @@ paths:
               schema:
                 type: object
                 additionalProperties: {}
+          description: ''
+  /api/suppliers/suppliers/:
+    get:
+      operationId: supplier_list
+      summary: List suppliers
+      parameters:
+      - in: query
+        name: page
+        schema:
+          type: integer
+        description: Page number.
+      - in: query
+        name: page_size
+        schema:
+          type: integer
+        description: Number of results per page.
+      - in: query
+        name: search
+        schema:
+          type: string
+        description: Search name, registration number, email, or contact person.
+      - in: query
+        name: status
+        schema:
+          type: string
+        description: Filter by ACTIVE, INACTIVE, or SUSPENDED.
+      tags:
+      - SUPPLIERS
+      security:
+      - cookieAuth: []
+      - basicAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SupplierPage'
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+    post:
+      operationId: supplier_create
+      summary: Create a supplier
+      tags:
+      - SUPPLIERS
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Supplier'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/Supplier'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/Supplier'
+        required: true
+      security:
+      - cookieAuth: []
+      - basicAuth: []
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Supplier'
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+  /api/suppliers/suppliers/{id}/:
+    get:
+      operationId: supplier_retrieve
+      summary: Retrieve a supplier
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - SUPPLIERS
+      security:
+      - cookieAuth: []
+      - basicAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Supplier'
+          description: ''
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SupplierError'
+          description: ''
+    patch:
+      operationId: supplier_partial_update
+      description: Updates supplier fields. Change status to INACTIVE or SUSPENDED
+        to deactivate a supplier; suppliers are never hard-deleted.
+      summary: Partially update a supplier
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - SUPPLIERS
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PatchedSupplier'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/PatchedSupplier'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/PatchedSupplier'
+      security:
+      - cookieAuth: []
+      - basicAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Supplier'
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SupplierError'
           description: ''
   /api/system-settings/:
     get:
@@ -2260,8 +3321,9 @@ components:
           maxLength: 150
         order:
           type: integer
-          maximum: 2147483647
+          maximum: 9223372036854775807
           minimum: 0
+          format: int64
           default: 0
         role:
           type: string
@@ -2318,8 +3380,9 @@ components:
           nullable: true
         required_approvals:
           type: integer
-          maximum: 2147483647
+          maximum: 9223372036854775807
           minimum: 0
+          format: int64
         description:
           type: string
         is_active:
@@ -2402,9 +3465,143 @@ components:
       - object_type
       - status
       - user_agent
+    AverageTime:
+      type: object
+      properties:
+        available:
+          type: boolean
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/AverageTimeItem'
+      required:
+      - available
+      - items
+    AverageTimeItem:
+      type: object
+      properties:
+        stage:
+          type: string
+        average_days:
+          type: number
+          format: double
+          nullable: true
+      required:
+      - average_days
+      - stage
     BlankEnum:
       enum:
       - ''
+    Campus:
+      type: object
+      properties:
+        id:
+          type: integer
+          readOnly: true
+        name:
+          type: string
+          maxLength: 120
+        code:
+          type: string
+          maxLength: 20
+        region:
+          type: string
+          maxLength: 40
+        owner:
+          allOf:
+          - $ref: '#/components/schemas/DepartmentHead'
+          readOnly: true
+        owner_id:
+          type: integer
+          writeOnly: true
+          nullable: true
+        address:
+          type: string
+          maxLength: 255
+        phone:
+          type: string
+          maxLength: 40
+        is_active:
+          type: boolean
+        created_at:
+          type: string
+          format: date-time
+          readOnly: true
+        updated_at:
+          type: string
+          format: date-time
+          readOnly: true
+      required:
+      - code
+      - created_at
+      - id
+      - name
+      - owner
+      - updated_at
+    CatalogueItem:
+      type: object
+      properties:
+        id:
+          type: integer
+          readOnly: true
+        name:
+          type: string
+          maxLength: 200
+        description:
+          type: string
+        type:
+          $ref: '#/components/schemas/TypeEnum'
+        type_display:
+          type: string
+          readOnly: true
+        category:
+          type: string
+          maxLength: 100
+        is_active:
+          type: boolean
+        created_at:
+          type: string
+          format: date-time
+          readOnly: true
+        updated_at:
+          type: string
+          format: date-time
+          readOnly: true
+      required:
+      - created_at
+      - id
+      - name
+      - type_display
+      - updated_at
+    CatalogueItemError:
+      type: object
+      properties:
+        detail:
+          type: string
+      required:
+      - detail
+    CatalogueItemPage:
+      type: object
+      properties:
+        count:
+          type: integer
+        next:
+          type: string
+          format: uri
+          nullable: true
+        previous:
+          type: string
+          format: uri
+          nullable: true
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/CatalogueItem'
+      required:
+      - count
+      - next
+      - previous
+      - results
     ChannelEnum:
       enum:
       - in_app
@@ -2415,6 +3612,61 @@ components:
         * `in_app` - In-App
         * `email` - Email
         * `sms` - SMS
+    ColorEnum:
+      enum:
+      - green
+      - yellow
+      - purple
+      type: string
+      description: |-
+        * `green` - green
+        * `yellow` - yellow
+        * `purple` - purple
+    CostCenter:
+      type: object
+      properties:
+        id:
+          type: integer
+          readOnly: true
+        name:
+          type: string
+          maxLength: 120
+        code:
+          type: string
+          maxLength: 30
+        department_name:
+          type: string
+          readOnly: true
+        department_id:
+          type: integer
+        campus:
+          type: string
+          maxLength: 120
+        owner_name:
+          type: string
+          readOnly: true
+        owner_id:
+          type: integer
+          nullable: true
+        is_active:
+          type: boolean
+        created_at:
+          type: string
+          format: date-time
+          readOnly: true
+        updated_at:
+          type: string
+          format: date-time
+          readOnly: true
+      required:
+      - code
+      - created_at
+      - department_id
+      - department_name
+      - id
+      - name
+      - owner_name
+      - updated_at
     Dashboard:
       type: object
       properties:
@@ -2431,12 +3683,36 @@ components:
         assign_role_url:
           type: string
           nullable: true
+        request_stats:
+          $ref: '#/components/schemas/RequestStats'
+        expense_analytics:
+          $ref: '#/components/schemas/ExpenseAnalytics'
+        expense_by_department:
+          $ref: '#/components/schemas/NamedAmountList'
+        monthly_order_overview:
+          $ref: '#/components/schemas/MonthlyOrderOverview'
+        top_requesters:
+          $ref: '#/components/schemas/TopRequesters'
+        most_requested_items:
+          $ref: '#/components/schemas/MostRequestedItems'
+        expense_by_category:
+          $ref: '#/components/schemas/NamedAmountList'
+        average_time:
+          $ref: '#/components/schemas/AverageTime'
       required:
       - assign_role_url
+      - average_time
+      - expense_analytics
+      - expense_by_category
+      - expense_by_department
+      - monthly_order_overview
+      - most_requested_items
       - recent_admin_activity
+      - request_stats
       - stats
       - system_activity
       - system_configuration
+      - top_requesters
       - user_activity
     Delegation:
       type: object
@@ -2498,6 +3774,9 @@ components:
         code:
           type: string
           maxLength: 20
+        campus:
+          type: string
+          maxLength: 120
         description:
           type: string
         head:
@@ -2636,8 +3915,9 @@ components:
           readOnly: true
         escalate_after_hours:
           type: integer
-          maximum: 2147483647
+          maximum: 9223372036854775807
           minimum: 0
+          format: int64
         escalate_to_role:
           type: string
           maxLength: 100
@@ -2686,6 +3966,231 @@ components:
         * `supplier_performance` - Supplier Performance
         * `procurement_config_changed` - Procurement Configuration Changed
         * `general` - General
+    ExpenseAnalytics:
+      type: object
+      properties:
+        available:
+          type: boolean
+        year:
+          type: integer
+        series:
+          type: array
+          items:
+            $ref: '#/components/schemas/MonthlyExpense'
+      required:
+      - available
+      - series
+      - year
+    FrontendDashboard:
+      type: object
+      properties:
+        stats:
+          $ref: '#/components/schemas/FrontendDashboardStats'
+        users:
+          type: array
+          items:
+            $ref: '#/components/schemas/FrontendDashboardUser'
+        roles:
+          type: array
+          items:
+            $ref: '#/components/schemas/FrontendDashboardRole'
+        activity:
+          $ref: '#/components/schemas/FrontendDashboardActivity'
+        configuration:
+          type: array
+          items:
+            $ref: '#/components/schemas/FrontendDashboardConfiguration'
+        notifications:
+          type: array
+          items:
+            $ref: '#/components/schemas/FrontendDashboardNotification'
+        workspaces:
+          type: array
+          items:
+            $ref: '#/components/schemas/FrontendDashboardWorkspace'
+        currentWorkspaceId:
+          type: string
+        profile:
+          $ref: '#/components/schemas/FrontendDashboardProfile'
+      required:
+      - activity
+      - configuration
+      - currentWorkspaceId
+      - notifications
+      - profile
+      - roles
+      - stats
+      - users
+      - workspaces
+    FrontendDashboardActivity:
+      type: object
+      properties:
+        total:
+          type: integer
+        changePercent:
+          type: integer
+          nullable: true
+        points:
+          type: array
+          items:
+            $ref: '#/components/schemas/FrontendDashboardPoint'
+        records:
+          type: array
+          items:
+            $ref: '#/components/schemas/FrontendDashboardRecord'
+      required:
+      - changePercent
+      - points
+      - records
+      - total
+    FrontendDashboardConfiguration:
+      type: object
+      properties:
+        id:
+          type: string
+        label:
+          type: string
+        value:
+          type: string
+        status:
+          type: string
+      required:
+      - id
+      - label
+      - status
+      - value
+    FrontendDashboardNotification:
+      type: object
+      properties:
+        id:
+          type: string
+        message:
+          type: string
+      required:
+      - id
+      - message
+    FrontendDashboardPoint:
+      type: object
+      properties:
+        label:
+          type: string
+        value:
+          type: integer
+      required:
+      - label
+      - value
+    FrontendDashboardProfile:
+      type: object
+      properties:
+        name:
+          type: string
+        initials:
+          type: string
+      required:
+      - initials
+      - name
+    FrontendDashboardRecord:
+      type: object
+      properties:
+        id:
+          type: string
+        date:
+          type: string
+        performedBy:
+          type: string
+        action:
+          type: string
+        module:
+          type: string
+        details:
+          type: string
+        status:
+          type: string
+      required:
+      - action
+      - date
+      - details
+      - id
+      - module
+      - performedBy
+      - status
+    FrontendDashboardRole:
+      type: object
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+      required:
+      - id
+      - name
+    FrontendDashboardStats:
+      type: object
+      properties:
+        totalUsers:
+          type: integer
+        activeUsers:
+          type: integer
+        pendingActivation:
+          type: integer
+        inactiveUsers:
+          type: integer
+        configuredRoles:
+          type: integer
+      required:
+      - activeUsers
+      - configuredRoles
+      - inactiveUsers
+      - pendingActivation
+      - totalUsers
+    FrontendDashboardUser:
+      type: object
+      properties:
+        id:
+          type: string
+        initials:
+          type: string
+        name:
+          type: string
+        role:
+          type: string
+        email:
+          type: string
+        status:
+          $ref: '#/components/schemas/FrontendDashboardUserStatusEnum'
+        time:
+          type: string
+        color:
+          $ref: '#/components/schemas/ColorEnum'
+      required:
+      - color
+      - email
+      - id
+      - initials
+      - name
+      - role
+      - status
+      - time
+    FrontendDashboardUserStatusEnum:
+      enum:
+      - Active
+      - Pending
+      - Inactive
+      type: string
+      description: |-
+        * `Active` - Active
+        * `Pending` - Pending
+        * `Inactive` - Inactive
+    FrontendDashboardWorkspace:
+      type: object
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+      required:
+      - id
+      - name
     GroupEnum:
       enum:
       - general
@@ -2702,6 +4207,97 @@ components:
         * `notifications` - Notifications
         * `finance` - Finance
         * `security` - Security
+    MonthlyExpense:
+      type: object
+      properties:
+        month:
+          type: string
+        amount:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,12}(?:\.\d{0,2})?$
+      required:
+      - amount
+      - month
+    MonthlyItems:
+      type: object
+      properties:
+        month:
+          type: string
+        items:
+          type: integer
+      required:
+      - items
+      - month
+    MonthlyOrderOverview:
+      type: object
+      properties:
+        available:
+          type: boolean
+        items_category:
+          type: integer
+        series:
+          type: array
+          items:
+            $ref: '#/components/schemas/MonthlyItems'
+      required:
+      - available
+      - items_category
+      - series
+    MostRequestedItem:
+      type: object
+      properties:
+        name:
+          type: string
+        category:
+          type: string
+          nullable: true
+        requests:
+          type: integer
+        percent:
+          type: integer
+      required:
+      - category
+      - name
+      - percent
+      - requests
+    MostRequestedItems:
+      type: object
+      properties:
+        available:
+          type: boolean
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/MostRequestedItem'
+      required:
+      - available
+      - items
+    NamedAmount:
+      type: object
+      properties:
+        name:
+          type: string
+          nullable: true
+        amount:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,12}(?:\.\d{0,2})?$
+      required:
+      - amount
+      - name
+    NamedAmountList:
+      type: object
+      properties:
+        available:
+          type: boolean
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/NamedAmount'
+      required:
+      - available
+      - items
     Notification:
       type: object
       properties:
@@ -3146,8 +4742,9 @@ components:
           maxLength: 150
         order:
           type: integer
-          maximum: 2147483647
+          maximum: 9223372036854775807
           minimum: 0
+          format: int64
           default: 0
         role:
           type: string
@@ -3198,10 +4795,115 @@ components:
           nullable: true
         required_approvals:
           type: integer
-          maximum: 2147483647
+          maximum: 9223372036854775807
           minimum: 0
+          format: int64
         description:
           type: string
+        is_active:
+          type: boolean
+        created_at:
+          type: string
+          format: date-time
+          readOnly: true
+        updated_at:
+          type: string
+          format: date-time
+          readOnly: true
+    PatchedCampus:
+      type: object
+      properties:
+        id:
+          type: integer
+          readOnly: true
+        name:
+          type: string
+          maxLength: 120
+        code:
+          type: string
+          maxLength: 20
+        region:
+          type: string
+          maxLength: 40
+        owner:
+          allOf:
+          - $ref: '#/components/schemas/DepartmentHead'
+          readOnly: true
+        owner_id:
+          type: integer
+          writeOnly: true
+          nullable: true
+        address:
+          type: string
+          maxLength: 255
+        phone:
+          type: string
+          maxLength: 40
+        is_active:
+          type: boolean
+        created_at:
+          type: string
+          format: date-time
+          readOnly: true
+        updated_at:
+          type: string
+          format: date-time
+          readOnly: true
+    PatchedCatalogueItem:
+      type: object
+      properties:
+        id:
+          type: integer
+          readOnly: true
+        name:
+          type: string
+          maxLength: 200
+        description:
+          type: string
+        type:
+          $ref: '#/components/schemas/TypeEnum'
+        type_display:
+          type: string
+          readOnly: true
+        category:
+          type: string
+          maxLength: 100
+        is_active:
+          type: boolean
+        created_at:
+          type: string
+          format: date-time
+          readOnly: true
+        updated_at:
+          type: string
+          format: date-time
+          readOnly: true
+    PatchedCostCenter:
+      type: object
+      properties:
+        id:
+          type: integer
+          readOnly: true
+        name:
+          type: string
+          maxLength: 120
+        code:
+          type: string
+          maxLength: 30
+        department_name:
+          type: string
+          readOnly: true
+        department_id:
+          type: integer
+        campus:
+          type: string
+          maxLength: 120
+        owner_name:
+          type: string
+          readOnly: true
+        owner_id:
+          type: integer
+          nullable: true
         is_active:
           type: boolean
         created_at:
@@ -3262,6 +4964,9 @@ components:
         code:
           type: string
           maxLength: 20
+        campus:
+          type: string
+          maxLength: 120
         description:
           type: string
         head:
@@ -3305,8 +5010,9 @@ components:
           readOnly: true
         escalate_after_hours:
           type: integer
-          maximum: 2147483647
+          maximum: 9223372036854775807
           minimum: 0
+          format: int64
         escalate_to_role:
           type: string
           maxLength: 100
@@ -3437,6 +5143,105 @@ components:
         updated_at:
           type: string
           format: date-time
+          readOnly: true
+    PatchedRequisition:
+      type: object
+      properties:
+        id:
+          type: integer
+          readOnly: true
+        requester:
+          type: integer
+          readOnly: true
+        title:
+          type: string
+          maxLength: 255
+        request_type:
+          $ref: '#/components/schemas/RequestTypeEnum'
+        request_type_display:
+          type: string
+          readOnly: true
+        status:
+          allOf:
+          - $ref: '#/components/schemas/RequisitionStatusEnum'
+          readOnly: true
+        status_display:
+          type: string
+          readOnly: true
+        is_emergency:
+          type: boolean
+        emergency_justification:
+          type: string
+        workflow_route:
+          type: integer
+          readOnly: true
+          nullable: true
+        workflow_route_name:
+          type: string
+          readOnly: true
+        submitted_at:
+          type: string
+          format: date-time
+          readOnly: true
+          nullable: true
+        created_at:
+          type: string
+          format: date-time
+          readOnly: true
+        updated_at:
+          type: string
+          format: date-time
+          readOnly: true
+    PatchedRoleAssignment:
+      type: object
+      description: Accept the frontend's role assignment payload.
+      properties:
+        roleId:
+          type: integer
+        workspaceId:
+          type: string
+    PatchedSupplier:
+      type: object
+      properties:
+        id:
+          type: integer
+          readOnly: true
+        name:
+          type: string
+          maxLength: 255
+        registration_number:
+          type: string
+          nullable: true
+          maxLength: 100
+        tax_id:
+          type: string
+          maxLength: 100
+        contact_person:
+          type: string
+          maxLength: 255
+        email:
+          type: string
+          format: email
+          maxLength: 254
+        phone:
+          type: string
+          maxLength: 32
+        address:
+          type: string
+        status:
+          allOf:
+          - $ref: '#/components/schemas/SupplierStatusEnum'
+          default: ACTIVE
+        created_at:
+          type: string
+          format: date-time
+          readOnly: true
+        updated_at:
+          type: string
+          format: date-time
+          readOnly: true
+        updated_by:
+          type: integer
           readOnly: true
     PatchedSystemSetting:
       type: object
@@ -3589,8 +5394,9 @@ components:
           maxLength: 150
         order:
           type: integer
-          maximum: 2147483647
+          maximum: 9223372036854775807
           minimum: 0
+          format: int64
           default: 0
         approval_level:
           type: integer
@@ -3693,6 +5499,310 @@ components:
       - available
       - items
       - list_url
+    ReportGenerate:
+      type: object
+      properties:
+        report_type:
+          $ref: '#/components/schemas/ReportTypeEnum'
+        date_from:
+          type: string
+          format: date
+          nullable: true
+        date_to:
+          type: string
+          format: date
+          nullable: true
+        module:
+          type: string
+          maxLength: 100
+        action:
+          type: string
+          maxLength: 32
+      required:
+      - report_type
+    ReportRun:
+      type: object
+      properties:
+        id:
+          type: integer
+          readOnly: true
+        report_type:
+          allOf:
+          - $ref: '#/components/schemas/ReportTypeEnum'
+          readOnly: true
+        report_type_label:
+          type: string
+          readOnly: true
+        title:
+          type: string
+          readOnly: true
+        status:
+          allOf:
+          - $ref: '#/components/schemas/Status21cEnum'
+          readOnly: true
+        filters:
+          readOnly: true
+        columns:
+          readOnly: true
+        results:
+          readOnly: true
+        record_count:
+          type: integer
+          readOnly: true
+        is_truncated:
+          type: boolean
+          readOnly: true
+        generated_by:
+          type: string
+          readOnly: true
+        generated_at:
+          type: string
+          format: date-time
+          readOnly: true
+      required:
+      - columns
+      - filters
+      - generated_at
+      - generated_by
+      - id
+      - is_truncated
+      - record_count
+      - report_type
+      - report_type_label
+      - results
+      - status
+      - title
+    ReportRunList:
+      type: object
+      properties:
+        id:
+          type: integer
+          readOnly: true
+        report_type:
+          allOf:
+          - $ref: '#/components/schemas/ReportTypeEnum'
+          readOnly: true
+        report_type_label:
+          type: string
+          readOnly: true
+        title:
+          type: string
+          readOnly: true
+        status:
+          allOf:
+          - $ref: '#/components/schemas/Status21cEnum'
+          readOnly: true
+        filters:
+          readOnly: true
+        record_count:
+          type: integer
+          readOnly: true
+        is_truncated:
+          type: boolean
+          readOnly: true
+        generated_by_username:
+          type: string
+          readOnly: true
+          nullable: true
+        generated_at:
+          type: string
+          format: date-time
+          readOnly: true
+      required:
+      - filters
+      - generated_at
+      - generated_by_username
+      - id
+      - is_truncated
+      - record_count
+      - report_type
+      - report_type_label
+      - status
+      - title
+    ReportRunPage:
+      type: object
+      properties:
+        count:
+          type: integer
+        next:
+          type: string
+          format: uri
+          nullable: true
+        previous:
+          type: string
+          format: uri
+          nullable: true
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/ReportRunList'
+      required:
+      - count
+      - next
+      - previous
+      - results
+    ReportType:
+      type: object
+      properties:
+        report_type:
+          type: string
+        name:
+          type: string
+        description:
+          type: string
+        filters:
+          type: array
+          items:
+            type: string
+        export_formats:
+          type: array
+          items:
+            type: string
+      required:
+      - description
+      - export_formats
+      - filters
+      - name
+      - report_type
+    ReportTypeEnum:
+      enum:
+      - system_activity
+      - procurement_rules
+      - approval_workflows
+      - departments
+      - user_accounts
+      - system_configuration
+      type: string
+      description: |-
+        * `system_activity` - System activity
+        * `procurement_rules` - Procurement rules
+        * `approval_workflows` - Approval workflows
+        * `departments` - Departments
+        * `user_accounts` - User accounts
+        * `system_configuration` - System configuration
+    RequestStats:
+      type: object
+      properties:
+        available:
+          type: boolean
+        total_expenses:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,12}(?:\.\d{0,2})?$
+        approved_requests:
+          type: integer
+        pending_requests:
+          type: integer
+        rejected_requests:
+          type: integer
+      required:
+      - available
+    RequestTypeEnum:
+      enum:
+      - GOODS
+      - SERVICES
+      type: string
+      description: |-
+        * `GOODS` - Goods
+        * `SERVICES` - Services
+    Requisition:
+      type: object
+      properties:
+        id:
+          type: integer
+          readOnly: true
+        requester:
+          type: integer
+          readOnly: true
+        title:
+          type: string
+          maxLength: 255
+        request_type:
+          $ref: '#/components/schemas/RequestTypeEnum'
+        request_type_display:
+          type: string
+          readOnly: true
+        status:
+          allOf:
+          - $ref: '#/components/schemas/RequisitionStatusEnum'
+          readOnly: true
+        status_display:
+          type: string
+          readOnly: true
+        is_emergency:
+          type: boolean
+        emergency_justification:
+          type: string
+        workflow_route:
+          type: integer
+          readOnly: true
+          nullable: true
+        workflow_route_name:
+          type: string
+          readOnly: true
+        submitted_at:
+          type: string
+          format: date-time
+          readOnly: true
+          nullable: true
+        created_at:
+          type: string
+          format: date-time
+          readOnly: true
+        updated_at:
+          type: string
+          format: date-time
+          readOnly: true
+      required:
+      - created_at
+      - id
+      - request_type
+      - request_type_display
+      - requester
+      - status
+      - status_display
+      - submitted_at
+      - title
+      - updated_at
+      - workflow_route
+      - workflow_route_name
+    RequisitionError:
+      type: object
+      properties:
+        detail:
+          type: string
+      required:
+      - detail
+    RequisitionPage:
+      type: object
+      properties:
+        count:
+          type: integer
+        next:
+          type: string
+          format: uri
+          nullable: true
+        previous:
+          type: string
+          format: uri
+          nullable: true
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/Requisition'
+      required:
+      - count
+      - next
+      - previous
+      - results
+    RequisitionStatusEnum:
+      enum:
+      - DRAFT
+      - SUBMITTED
+      type: string
+      description: |-
+        * `DRAFT` - Draft
+        * `SUBMITTED` - Submitted
     RequisitionTypeEnum:
       enum:
       - goods
@@ -3703,6 +5813,13 @@ components:
         * `goods` - Goods
         * `services` - Services
         * `any` - Any
+    RoleAssignmentResponse:
+      type: object
+      properties:
+        success:
+          type: boolean
+      required:
+      - success
     Stats:
       type: object
       properties:
@@ -3731,16 +5848,100 @@ components:
       - roles_url
       - total_users
       - users_url
-    StatusEnum:
+    Status21cEnum:
       enum:
-      - active
-      - pending
-      - inactive
+      - ready
+      type: string
+      description: '* `ready` - Ready'
+    Supplier:
+      type: object
+      properties:
+        id:
+          type: integer
+          readOnly: true
+        name:
+          type: string
+          maxLength: 255
+        registration_number:
+          type: string
+          nullable: true
+          maxLength: 100
+        tax_id:
+          type: string
+          maxLength: 100
+        contact_person:
+          type: string
+          maxLength: 255
+        email:
+          type: string
+          format: email
+          maxLength: 254
+        phone:
+          type: string
+          maxLength: 32
+        address:
+          type: string
+        status:
+          allOf:
+          - $ref: '#/components/schemas/SupplierStatusEnum'
+          default: ACTIVE
+        created_at:
+          type: string
+          format: date-time
+          readOnly: true
+        updated_at:
+          type: string
+          format: date-time
+          readOnly: true
+        updated_by:
+          type: integer
+          readOnly: true
+      required:
+      - created_at
+      - email
+      - id
+      - name
+      - updated_at
+      - updated_by
+    SupplierError:
+      type: object
+      properties:
+        detail:
+          type: string
+      required:
+      - detail
+    SupplierPage:
+      type: object
+      properties:
+        count:
+          type: integer
+        next:
+          type: string
+          format: uri
+          nullable: true
+        previous:
+          type: string
+          format: uri
+          nullable: true
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/Supplier'
+      required:
+      - count
+      - next
+      - previous
+      - results
+    SupplierStatusEnum:
+      enum:
+      - ACTIVE
+      - INACTIVE
+      - SUSPENDED
       type: string
       description: |-
-        * `active` - active
-        * `pending` - pending
-        * `inactive` - inactive
+        * `ACTIVE` - Active
+        * `INACTIVE` - Inactive
+        * `SUSPENDED` - Suspended
     SystemActivity:
       type: object
       properties:
@@ -3845,6 +6046,47 @@ components:
       - updated_at
       - updated_by
       - value_type_display
+    TopRequester:
+      type: object
+      properties:
+        user_id:
+          type: integer
+        name:
+          type: string
+        initials:
+          type: string
+        requests:
+          type: integer
+        amount:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,12}(?:\.\d{0,2})?$
+      required:
+      - amount
+      - initials
+      - name
+      - requests
+      - user_id
+    TopRequesters:
+      type: object
+      properties:
+        available:
+          type: boolean
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/TopRequester'
+      required:
+      - available
+      - items
+    TypeEnum:
+      enum:
+      - goods
+      - services
+      type: string
+      description: |-
+        * `goods` - Goods
+        * `services` - Services
     User:
       type: object
       properties:
@@ -3943,7 +6185,7 @@ components:
           type: string
           nullable: true
         status:
-          $ref: '#/components/schemas/StatusEnum'
+          $ref: '#/components/schemas/UserActivityItemStatusEnum'
         last_seen:
           type: string
           format: date-time
@@ -3955,6 +6197,16 @@ components:
       - name
       - role
       - status
+    UserActivityItemStatusEnum:
+      enum:
+      - active
+      - pending
+      - inactive
+      type: string
+      description: |-
+        * `active` - active
+        * `pending` - pending
+        * `inactive` - inactive
     ValueTypeEnum:
       enum:
       - string
@@ -4026,8 +6278,9 @@ components:
           maxLength: 150
         order:
           type: integer
-          maximum: 2147483647
+          maximum: 9223372036854775807
           minimum: 0
+          format: int64
           default: 0
         approval_level:
           type: integer
