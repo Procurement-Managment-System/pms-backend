@@ -18,14 +18,22 @@ from audit.services import (
     record_audit,
     snapshot,
 )
+from core.permissions import IsSystemAdmin
 
 from .models import Requisition
 from .serializers import (
     RequisitionErrorSerializer,
     RequisitionPageSerializer,
+    RequisitionRejectSerializer,
     RequisitionSerializer,
 )
-from .services import submit_requisition
+from .services import (
+    approve_requisition,
+    get_approvers,
+    receive_requisition,
+    reject_requisition,
+    submit_requisition,
+)
 
 MODULE = "requisitions"
 
@@ -33,9 +41,9 @@ MODULE = "requisitions"
 class RequisitionAccessMixin:
     """Scope requisitions to their owner unless the caller is an admin.
 
-    Submitted requisitions are readable by any authenticated user (they are in
-    the approval pool and must show their emergency marking), while drafts stay
-    private to their owner.
+    Drafts stay private to their owner, while anything submitted joins the
+    shared pool (approval, procurement and delivery all work on it) and must
+    show its emergency marking and workflow status.
     """
 
     permission_classes = [IsAuthenticated]
@@ -48,11 +56,24 @@ class RequisitionAccessMixin:
         if user.is_staff or user.is_superuser:
             return queryset
         return queryset.filter(
-            Q(requester=user) | Q(status=Requisition.Status.SUBMITTED)
+            Q(requester=user) | ~Q(status=Requisition.Status.DRAFT)
         )
 
     def get_object(self, pk):
         return get_object_or_404(self.get_queryset(), pk=pk)
+
+
+def _can_decide(user, requisition):
+    """Whether ``user`` may approve or reject this requisition.
+
+    Approvers of the current level decide; administrators can always decide.
+    """
+    if user.is_staff or user.is_superuser:
+        return True
+    level = requisition.current_level
+    if level is None:
+        return False
+    return user in get_approvers(level, requisition)
 
 
 def _record_emergency_flag(request, requisition):
@@ -273,6 +294,163 @@ class RequisitionSubmitView(RequisitionAccessMixin, APIView):
             request=request,
             instance=requisition,
             details=details,
+            changes=diff(before, snapshot(requisition)),
+        )
+
+        return Response(
+            RequisitionSerializer(requisition).data, status=status.HTTP_200_OK
+        )
+
+
+class RequisitionApproveView(RequisitionAccessMixin, APIView):
+    @extend_schema(
+        tags=["REQUISITIONS"],
+        summary="Approve a requisition",
+        description=(
+            "Records an approval from the current approver (or an "
+            "administrator). While approval levels remain, the requisition "
+            "moves to the next one and its approvers are notified; once the "
+            "last level signs off the status becomes APPROVED."
+        ),
+        operation_id="requisition_approve",
+        request=None,
+        responses={
+            200: RequisitionSerializer,
+            400: OpenApiTypes.OBJECT,
+            403: OpenApiTypes.OBJECT,
+            404: RequisitionErrorSerializer,
+        },
+    )
+    def post(self, request, pk):
+        requisition = self.get_object(pk)
+
+        if requisition.status != Requisition.Status.SUBMITTED:
+            return Response(
+                {"detail": "Only submitted requisitions can be approved."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        if not _can_decide(request.user, requisition):
+            return Response(
+                {"detail": "You are not an approver for this requisition."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        before = snapshot(requisition)
+        level = approve_requisition(requisition)
+        requisition.refresh_from_db()
+
+        details = (
+            "Requisition approved."
+            if level is None
+            else f"Requisition approved. Moved to approval level '{level.name}'."
+        )
+        record_audit(
+            action=AuditLog.Action.OTHER,
+            module=MODULE,
+            request=request,
+            instance=requisition,
+            details=details,
+            changes=diff(before, snapshot(requisition)),
+        )
+
+        return Response(
+            RequisitionSerializer(requisition).data, status=status.HTTP_200_OK
+        )
+
+
+class RequisitionRejectView(RequisitionAccessMixin, APIView):
+    @extend_schema(
+        tags=["REQUISITIONS"],
+        summary="Reject a requisition",
+        description=(
+            "Returns a submitted requisition to draft with the approver's "
+            "reason. The requisition leaves the approval pool and the "
+            "requester is notified."
+        ),
+        operation_id="requisition_reject",
+        request=RequisitionRejectSerializer,
+        responses={
+            200: RequisitionSerializer,
+            400: OpenApiTypes.OBJECT,
+            403: OpenApiTypes.OBJECT,
+            404: RequisitionErrorSerializer,
+        },
+    )
+    def post(self, request, pk):
+        requisition = self.get_object(pk)
+
+        if requisition.status != Requisition.Status.SUBMITTED:
+            return Response(
+                {"detail": "Only submitted requisitions can be rejected."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        if not _can_decide(request.user, requisition):
+            return Response(
+                {"detail": "You are not an approver for this requisition."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        form = RequisitionRejectSerializer(data=request.data)
+        form.is_valid(raise_exception=True)
+        reason = form.validated_data["reason"].strip()
+
+        before = snapshot(requisition)
+        reject_requisition(requisition, reason)
+        requisition.refresh_from_db()
+        record_audit(
+            action=AuditLog.Action.OTHER,
+            module=MODULE,
+            request=request,
+            instance=requisition,
+            details=f"Requisition rejected and returned to draft. Reason: {reason}",
+            changes=diff(before, snapshot(requisition)),
+        )
+
+        return Response(
+            RequisitionSerializer(requisition).data, status=status.HTTP_200_OK
+        )
+
+
+class RequisitionReceiveView(RequisitionAccessMixin, APIView):
+    permission_classes = [IsSystemAdmin]
+
+    @extend_schema(
+        tags=["REQUISITIONS"],
+        summary="Mark a requisition as received",
+        description=(
+            "Procurement records that the goods or services for an approved "
+            "requisition have been received, which puts the requisition in "
+            "line for delivery recording."
+        ),
+        operation_id="requisition_receive",
+        request=None,
+        responses={
+            200: RequisitionSerializer,
+            400: OpenApiTypes.OBJECT,
+            403: OpenApiTypes.OBJECT,
+            404: RequisitionErrorSerializer,
+        },
+    )
+    def post(self, request, pk):
+        requisition = self.get_object(pk)
+
+        if requisition.status != Requisition.Status.APPROVED:
+            return Response(
+                {"detail": "Only approved requisitions can be received."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        before = snapshot(requisition)
+        receive_requisition(requisition)
+        requisition.refresh_from_db()
+        record_audit(
+            action=AuditLog.Action.OTHER,
+            module=MODULE,
+            request=request,
+            instance=requisition,
+            details="Requisition received; awaiting delivery.",
             changes=diff(before, snapshot(requisition)),
         )
 

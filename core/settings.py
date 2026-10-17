@@ -67,6 +67,7 @@ INSTALLED_APPS = [
     'suppliers',
     'requisitions',
     'catalogue',
+    'deliveries',
     'shared_auth',
 ]
 
