@@ -11,6 +11,11 @@ class Requisition(models.Model):
     class Status(models.TextChoices):
         DRAFT = "DRAFT", "Draft"
         SUBMITTED = "SUBMITTED", "Submitted"
+        APPROVED = "APPROVED", "Approved"
+        RECEIVED = "RECEIVED", "Received"
+        DELIVERED = "DELIVERED", "Delivered"
+        VERIFIED = "VERIFIED", "Verified"
+        DISPUTED = "DISPUTED", "Disputed"
 
     requester = models.ForeignKey(
         settings.AUTH_USER_MODEL,
