@@ -67,6 +67,7 @@ INSTALLED_APPS = [
     'suppliers',
     'requisitions',
     'catalogue',
+    'deliveries',
     'shared_auth',
 ]
 
@@ -191,8 +192,8 @@ REST_FRAMEWORK = {
         'rest_framework.renderers.JSONRenderer',
     ],
     'DEFAULT_AUTHENTICATION_CLASSES': [
-        'rest_framework.authentication.SessionAuthentication',
-        'rest_framework.authentication.BasicAuthentication',
+        # 'rest_framework.authentication.SessionAuthentication',
+        # 'rest_framework.authentication.BasicAuthentication',
     ],
     # NOTE: AllowAny leaves every endpoint open unless a view overrides it.
     # Switch to IsAuthenticated before wider deployment.

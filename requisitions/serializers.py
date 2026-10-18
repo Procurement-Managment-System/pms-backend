@@ -165,5 +165,9 @@ class RequisitionPageSerializer(serializers.Serializer):
     results = RequisitionSerializer(many=True)
 
 
+class RequisitionRejectSerializer(serializers.Serializer):
+    reason = serializers.CharField()
+
+
 class RequisitionErrorSerializer(serializers.Serializer):
     detail = serializers.CharField()

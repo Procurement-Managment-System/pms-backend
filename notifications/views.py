@@ -218,12 +218,20 @@ class NotificationListView(GenericAPIView):
         unread = self.request.query_params.get("unread")
         if unread is not None and unread.lower() == "true":
             queryset = queryset.filter(is_read=False)
+        event = self.request.query_params.get("event")
+        if event:
+            queryset = queryset.filter(event=event)
         return queryset
 
     @extend_schema(
         tags=["NOTIFICATIONS"],
         summary="List my notifications",
-        parameters=[OpenApiParameter("unread", OpenApiTypes.BOOL, description="Only unread")],
+        parameters=[
+            OpenApiParameter("unread", OpenApiTypes.BOOL, description="Only unread"),
+            OpenApiParameter(
+                "event", OpenApiTypes.STR, description="Filter by event (e.g. delivered)"
+            ),
+        ],
         responses=NotificationSerializer(many=True),
     )
     def get(self, request):

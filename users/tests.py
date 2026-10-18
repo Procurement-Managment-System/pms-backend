@@ -1,3 +1,5 @@
+from core.testing import requires_auth
+
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group
 from django.test import override_settings
@@ -20,10 +22,12 @@ class UserAPITests(APITestCase):
         )
         self.group = Group.objects.create(name="Procurement Officer")
 
+    @requires_auth
     def test_anonymous_is_rejected(self):
         response = self.client.get(self.URL)
         self.assertIn(response.status_code, (401, 403))
 
+    @requires_auth
     def test_non_admin_is_forbidden(self):
         user = User.objects.create_user(
             username="regular-user",

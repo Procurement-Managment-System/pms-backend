@@ -1,4 +1,5 @@
 """Tests for the requisitions app, including emergency escalation (REQ-05)."""
+from core.testing import requires_auth
 
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group
@@ -126,6 +127,7 @@ class CreateRequisitionTests(RequisitionTestBase):
         self.assertEqual(response.status_code, 400)
         self.assertIn("department", response.data)
 
+    @requires_auth
     def test_requires_login(self):
         self.client.force_authenticate(None)
         response = self.client.post(BASE, self.payload(), format="json")
@@ -518,6 +520,7 @@ class EmergencyRequisitionTests(APITestCase):
         )
         self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
 
+    @requires_auth
     def test_anonymous_cannot_create_requisition(self):
         response = self.client.post(
             reverse("requisition-list"),
@@ -603,3 +606,194 @@ class EmergencyRequisitionTests(APITestCase):
         requisition.refresh_from_db()
         self.assertIsNotNone(requisition.workflow_route)
         self.assertFalse(requisition.workflow_route.is_emergency_path)
+
+
+class ApprovalDecisionTests(RequisitionTestBase):
+    """Approve / reject / receive decisions driving the workflow pipeline."""
+
+    def setUp(self):
+        super().setUp()
+        ApprovalLevel.objects.all().delete()
+        self.level_one = ApprovalLevel.objects.create(
+            name="Department Head", order=1, role="Approver"
+        )
+        self.level_two = ApprovalLevel.objects.create(
+            name="Finance", order=2, role="Finance"
+        )
+        self.admin = make_user("admin")
+        self.admin.is_staff = True
+        self.admin.save()
+
+    def submit(self, requisition=None):
+        requisition = requisition or self.make_requisition()
+        self.client.force_authenticate(self.user)
+        response = self.client.post(
+            f"{BASE}{requisition.pk}/submit/", format="json"
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
+        return requisition
+
+    def approve(self, requisition, as_user):
+        self.client.force_authenticate(as_user)
+        return self.client.post(f"{BASE}{requisition.pk}/approve/", format="json")
+
+    def reject(self, requisition, as_user, **payload):
+        self.client.force_authenticate(as_user)
+        return self.client.post(
+            f"{BASE}{requisition.pk}/reject/", payload, format="json"
+        )
+
+    # -------------------------------------------------------------- approve
+    def test_approval_advances_to_the_next_level(self):
+        requisition = self.submit()
+        response = self.approve(requisition, self.head)
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
+
+        requisition.refresh_from_db()
+        self.assertEqual(requisition.status, Requisition.Status.SUBMITTED)
+        self.assertEqual(requisition.current_level, self.level_two)
+        self.assertEqual(
+            Notification.objects.filter(
+                recipient=self.head,
+                event=NotificationEvent.APPROVAL_REQUEST,
+            ).count(),
+            2,
+        )
+
+    def test_final_approval_marks_the_requisition_approved(self):
+        requisition = self.submit()
+        self.approve(requisition, self.head)
+        response = self.approve(requisition, self.head)
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
+
+        requisition.refresh_from_db()
+        self.assertEqual(requisition.status, Requisition.Status.APPROVED)
+        self.assertIsNone(requisition.current_level)
+        self.assertTrue(
+            Notification.objects.filter(
+                recipient=self.user, title="Requisition approved"
+            ).exists()
+        )
+
+    def test_administrator_can_approve(self):
+        requisition = self.submit()
+        response = self.approve(requisition, self.admin)
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
+        requisition.refresh_from_db()
+        self.assertEqual(requisition.current_level, self.level_two)
+
+    def test_non_approver_cannot_approve(self):
+        requisition = self.submit()
+        response = self.approve(requisition, self.other_user)
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_only_submitted_requisitions_can_be_approved(self):
+        draft = self.make_requisition()
+        response = self.approve(draft, self.user)
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        draft.refresh_from_db()
+        self.assertEqual(draft.status, Requisition.Status.DRAFT)
+
+    def test_approval_is_audited(self):
+        requisition = self.submit()
+        self.approve(requisition, self.head)
+        self.assertTrue(
+            AuditLog.objects.filter(
+                module="requisitions",
+                object_id=str(requisition.pk),
+                details__icontains="approved",
+            ).exists()
+        )
+
+    # -------------------------------------------------------------- reject
+    def test_rejection_returns_the_requisition_to_draft(self):
+        requisition = self.submit()
+        response = self.reject(requisition, self.head, reason="Quotes missing.")
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
+
+        requisition.refresh_from_db()
+        self.assertEqual(requisition.status, Requisition.Status.DRAFT)
+        self.assertIsNone(requisition.current_level)
+        self.assertIsNone(requisition.submitted_at)
+        notification = Notification.objects.filter(recipient=self.user).latest(
+            "created_at"
+        )
+        self.assertIn("Quotes missing.", notification.message)
+        self.assertTrue(
+            AuditLog.objects.filter(
+                module="requisitions",
+                object_id=str(requisition.pk),
+                details__icontains="rejected",
+            ).exists()
+        )
+
+    def test_rejection_requires_a_reason(self):
+        requisition = self.submit()
+        response = self.reject(requisition, self.head)
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("reason", response.data)
+
+    def test_rejected_requisition_leaves_the_approval_pool(self):
+        requisition = self.submit()
+        self.reject(requisition, self.head, reason="No funding code.")
+
+        self.client.force_authenticate(self.other_user)
+        listing = self.client.get(BASE)
+        self.assertEqual(listing.status_code, status.HTTP_200_OK)
+        self.assertEqual(listing.data["count"], 0)
+
+    def test_rejected_requisition_can_be_edited_and_resubmitted(self):
+        requisition = self.submit()
+        self.reject(requisition, self.head, reason="Add more detail.")
+
+        self.client.force_authenticate(self.user)
+        patch = self.client.patch(
+            f"{BASE}{requisition.pk}/", {"title": "Revised title"}, format="json"
+        )
+        self.assertEqual(patch.status_code, status.HTTP_200_OK, patch.data)
+        resubmit = self.client.post(
+            f"{BASE}{requisition.pk}/submit/", format="json"
+        )
+        self.assertEqual(resubmit.status_code, status.HTTP_200_OK, resubmit.data)
+
+        requisition.refresh_from_db()
+        self.assertEqual(requisition.status, Requisition.Status.SUBMITTED)
+
+    def test_non_approver_cannot_reject(self):
+        requisition = self.submit()
+        response = self.reject(requisition, self.other_user, reason="Nope.")
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+
+    # ------------------------------------------------------------- receive
+    def test_receive_requires_an_approved_requisition(self):
+        requisition = self.submit()
+        self.client.force_authenticate(self.admin)
+        response = self.client.post(f"{BASE}{requisition.pk}/receive/", format="json")
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_administrator_receives_an_approved_requisition(self):
+        requisition = self.submit()
+        self.approve(requisition, self.head)
+        self.approve(requisition, self.head)
+
+        self.client.force_authenticate(self.admin)
+        response = self.client.post(f"{BASE}{requisition.pk}/receive/", format="json")
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
+
+        requisition.refresh_from_db()
+        self.assertEqual(requisition.status, Requisition.Status.RECEIVED)
+        self.assertTrue(
+            Notification.objects.filter(
+                recipient=self.user, title="Requisition received"
+            ).exists()
+        )
+
+    @requires_auth
+    def test_receive_is_restricted_to_administrators(self):
+        requisition = self.submit()
+        self.approve(requisition, self.head)
+        self.approve(requisition, self.head)
+
+        self.client.force_authenticate(self.head)
+        response = self.client.post(f"{BASE}{requisition.pk}/receive/", format="json")
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)

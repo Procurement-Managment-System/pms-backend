@@ -1132,6 +1132,53 @@ paths:
       responses:
         '204':
           description: No response body
+  /api/deliveries/:
+    get:
+      operationId: delivery_list
+      description: The deliveries of the authenticated user's own requisitions (administrators
+        see every delivery), newest first. Each result links to the requisition the
+        delivery belongs to.
+      summary: List my delivery notifications
+      parameters:
+      - in: query
+        name: page
+        schema:
+          type: integer
+        description: Page number.
+      - in: query
+        name: page_size
+        schema:
+          type: integer
+        description: Number of results per page.
+      - in: query
+        name: requisition
+        schema:
+          type: integer
+        description: Filter by requisition ID.
+      - in: query
+        name: verification
+        schema:
+          type: string
+        description: Filter by pending, confirmed or disputed.
+      tags:
+      - DELIVERIES
+      security:
+      - cookieAuth: []
+      - basicAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeliveryPage'
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
   /api/department-head-candidates/:
     get:
       operationId: department_head_candidates_list
@@ -1875,6 +1922,11 @@ paths:
       description: A user's own notifications.
       summary: List my notifications
       parameters:
+      - in: query
+        name: event
+        schema:
+          type: string
+        description: Filter by event (e.g. delivered)
       - name: page
         required: false
         in: query
@@ -2231,9 +2283,9 @@ paths:
       description: |-
         Scope requisitions to their owner unless the caller is an admin.
 
-        Submitted requisitions are readable by any authenticated user (they are in
-        the approval pool and must show their emergency marking), while drafts stay
-        private to their owner.
+        Drafts stay private to their owner, while anything submitted joins the
+        shared pool (approval, procurement and delivery all work on it) and must
+        show its emergency marking and workflow status.
       summary: List requisitions
       parameters:
       - in: query
@@ -2327,9 +2379,9 @@ paths:
       description: |-
         Scope requisitions to their owner unless the caller is an admin.
 
-        Submitted requisitions are readable by any authenticated user (they are in
-        the approval pool and must show their emergency marking), while drafts stay
-        private to their owner.
+        Drafts stay private to their owner, while anything submitted joins the
+        shared pool (approval, procurement and delivery all work on it) and must
+        show its emergency marking and workflow status.
       summary: Retrieve a requisition
       parameters:
       - in: path
@@ -2420,6 +2472,339 @@ paths:
         '204':
           description: No response body
         '400':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RequisitionError'
+          description: ''
+  /api/requisitions/{id}/approve/:
+    post:
+      operationId: requisition_approve
+      description: Records an approval from the current approver (or an administrator).
+        While approval levels remain, the requisition moves to the next one and its
+        approvers are notified; once the last level signs off the status becomes APPROVED.
+      summary: Approve a requisition
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - REQUISITIONS
+      security:
+      - cookieAuth: []
+      - basicAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Requisition'
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+        '403':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RequisitionError'
+          description: ''
+  /api/requisitions/{id}/delivery/:
+    get:
+      operationId: delivery_retrieve
+      description: |-
+        Scope deliveries to the owner of the requisition unless the caller is
+        an administrator.
+      summary: Retrieve the delivery of a requisition
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - DELIVERIES
+      security:
+      - cookieAuth: []
+      - basicAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Delivery'
+          description: ''
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeliveryError'
+          description: ''
+  /api/requisitions/{id}/delivery/confirm/:
+    post:
+      operationId: delivery_confirm
+      description: The requester confirms that the delivery is correct. The requisition
+        status becomes VERIFIED.
+      summary: Confirm a delivery
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - DELIVERIES
+      security:
+      - cookieAuth: []
+      - basicAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Delivery'
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+        '403':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeliveryError'
+          description: ''
+  /api/requisitions/{id}/delivery/record/:
+    post:
+      operationId: delivery_record
+      description: Procurement records that a received requisition has been delivered.
+        The requisition status becomes DELIVERED and the requester receives a delivery
+        notification.
+      summary: Record a delivery
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - DELIVERIES
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DeliveryRecord'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/DeliveryRecord'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/DeliveryRecord'
+      security:
+      - cookieAuth: []
+      - basicAuth: []
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Delivery'
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+        '403':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeliveryError'
+          description: ''
+  /api/requisitions/{id}/delivery/report/:
+    post:
+      operationId: delivery_report
+      description: The requester reports a problem with the delivery. The requisition
+        status becomes DISPUTED and administrators are alerted.
+      summary: Report a delivery problem
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - DELIVERIES
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DeliveryProblem'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/DeliveryProblem'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/DeliveryProblem'
+        required: true
+      security:
+      - cookieAuth: []
+      - basicAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Delivery'
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+        '403':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeliveryError'
+          description: ''
+  /api/requisitions/{id}/receive/:
+    post:
+      operationId: requisition_receive
+      description: Procurement records that the goods or services for an approved
+        requisition have been received, which puts the requisition in line for delivery
+        recording.
+      summary: Mark a requisition as received
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - REQUISITIONS
+      security:
+      - cookieAuth: []
+      - basicAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Requisition'
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+        '403':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RequisitionError'
+          description: ''
+  /api/requisitions/{id}/reject/:
+    post:
+      operationId: requisition_reject
+      description: Returns a submitted requisition to draft with the approver's reason.
+        The requisition leaves the approval pool and the requester is notified.
+      summary: Reject a requisition
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - REQUISITIONS
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RequisitionReject'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/RequisitionReject'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/RequisitionReject'
+        required: true
+      security:
+      - cookieAuth: []
+      - basicAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Requisition'
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+        '403':
           content:
             application/json:
               schema:
@@ -3826,6 +4211,120 @@ components:
       - id
       - start_date
       - updated_at
+    Delivery:
+      type: object
+      properties:
+        id:
+          type: integer
+          readOnly: true
+        requisition:
+          type: integer
+          readOnly: true
+        requisition_title:
+          type: string
+          readOnly: true
+        requisition_status:
+          type: string
+          readOnly: true
+        requisition_status_display:
+          type: string
+          readOnly: true
+        recorded_by:
+          type: integer
+          readOnly: true
+        delivered_at:
+          type: string
+          format: date-time
+          readOnly: true
+        notes:
+          type: string
+          readOnly: true
+        verification:
+          allOf:
+          - $ref: '#/components/schemas/VerificationEnum'
+          readOnly: true
+        verification_display:
+          type: string
+          readOnly: true
+        problem_report:
+          type: string
+          readOnly: true
+        verified_at:
+          type: string
+          format: date-time
+          readOnly: true
+          nullable: true
+        verified_by:
+          type: integer
+          readOnly: true
+        created_at:
+          type: string
+          format: date-time
+          readOnly: true
+        updated_at:
+          type: string
+          format: date-time
+          readOnly: true
+      required:
+      - created_at
+      - delivered_at
+      - id
+      - notes
+      - problem_report
+      - recorded_by
+      - requisition
+      - requisition_status
+      - requisition_status_display
+      - requisition_title
+      - updated_at
+      - verification
+      - verification_display
+      - verified_at
+      - verified_by
+    DeliveryError:
+      type: object
+      properties:
+        detail:
+          type: string
+      required:
+      - detail
+    DeliveryPage:
+      type: object
+      properties:
+        count:
+          type: integer
+        next:
+          type: string
+          format: uri
+          nullable: true
+        previous:
+          type: string
+          format: uri
+          nullable: true
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/Delivery'
+      required:
+      - count
+      - next
+      - previous
+      - results
+    DeliveryProblem:
+      type: object
+      properties:
+        problem:
+          type: string
+      required:
+      - problem
+    DeliveryRecord:
+      type: object
+      properties:
+        delivered_at:
+          type: string
+          format: date-time
+        notes:
+          type: string
     Department:
       type: object
       properties:
@@ -4014,6 +4513,7 @@ components:
       - po_issued
       - delivery_expected
       - delivery_delayed
+      - delivered
       - contract_expiry
       - supplier_performance
       - procurement_config_changed
@@ -4026,6 +4526,7 @@ components:
         * `po_issued` - PO Issued
         * `delivery_expected` - Delivery Expected
         * `delivery_delayed` - Delivery Delayed
+        * `delivered` - Delivered
         * `contract_expiry` - Contract Expiry
         * `supplier_performance` - Supplier Performance
         * `procurement_config_changed` - Procurement Configuration Changed
@@ -5918,14 +6419,31 @@ components:
       - next
       - previous
       - results
+    RequisitionReject:
+      type: object
+      properties:
+        reason:
+          type: string
+      required:
+      - reason
     RequisitionStatusEnum:
       enum:
       - DRAFT
       - SUBMITTED
+      - APPROVED
+      - RECEIVED
+      - DELIVERED
+      - VERIFIED
+      - DISPUTED
       type: string
       description: |-
         * `DRAFT` - Draft
         * `SUBMITTED` - Submitted
+        * `APPROVED` - Approved
+        * `RECEIVED` - Received
+        * `DELIVERED` - Delivered
+        * `VERIFIED` - Verified
+        * `DISPUTED` - Disputed
     RequisitionTypeEnum:
       enum:
       - goods
@@ -6344,6 +6862,16 @@ components:
         * `decimal` - Decimal
         * `boolean` - Boolean
         * `json` - JSON
+    VerificationEnum:
+      enum:
+      - pending
+      - confirmed
+      - disputed
+      type: string
+      description: |-
+        * `pending` - Pending
+        * `confirmed` - Confirmed
+        * `disputed` - Disputed
     WorkflowRoute:
       type: object
       properties:
