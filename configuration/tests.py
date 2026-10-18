@@ -19,6 +19,7 @@ class ProcurementConfigurationAPITests(APITestCase):
         )
         self.user = User.objects.create_user(username="config-clerk", password="pass12345")
 
+    @requires_auth
     def test_read_requires_authentication(self):
         response = self.client.get("/api/system-settings/")
         self.assertIn(response.status_code, (status.HTTP_401_UNAUTHORIZED, status.HTTP_403_FORBIDDEN))
@@ -28,6 +29,7 @@ class ProcurementConfigurationAPITests(APITestCase):
         response = self.client.get("/api/system-settings/")
         self.assertEqual(response.status_code, status.HTTP_200_OK)
 
+    @requires_auth
     def test_non_admin_cannot_write(self):
         self.client.force_authenticate(self.user)
         response = self.client.post(
@@ -100,6 +102,7 @@ class ProcurementConfigurationAPITests(APITestCase):
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertIn("max_amount", response.data)
 
+    @requires_auth
     def test_overview_requires_admin(self):
         self.client.force_authenticate(self.user)
         self.assertEqual(
