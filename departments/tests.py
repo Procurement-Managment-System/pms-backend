@@ -18,6 +18,7 @@ class DepartmentAPITests(APITestCase):
         )
         self.user = User.objects.create_user(username="department-user", password="pass12345")
 
+    @requires_auth
     def test_department_list_requires_admin(self):
         self.client.force_authenticate(self.user)
         response = self.client.get("/api/departments/")

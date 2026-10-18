@@ -1,4 +1,5 @@
 """Tests for configuration API permissions, validation, and seeded workflows."""
+from core.testing import requires_auth
 
 from django.contrib.auth import get_user_model
 from django.core.management import call_command
