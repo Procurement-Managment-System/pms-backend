@@ -51,6 +51,7 @@ class CatalogueItemAPITests(APITestCase):
         )
         self.detail_url = reverse("catalogue-item-detail", args=[self.paper.pk])
 
+    @requires_auth
     def test_anonymous_requests_are_rejected(self):
         responses = [
             self.client.get(self.list_url),
@@ -130,6 +131,7 @@ class CatalogueItemAPITests(APITestCase):
 
         self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
 
+    @requires_auth
     def test_non_admin_cannot_write(self):
         self.client.force_authenticate(self.user)
 
@@ -187,6 +189,7 @@ class CatalogueItemAPITests(APITestCase):
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertIn("name", response.data)
 
+    @requires_auth
     def test_non_admin_cannot_patch(self):
         self.client.force_authenticate(self.user)
 
