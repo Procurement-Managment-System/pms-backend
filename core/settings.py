@@ -241,3 +241,5 @@ FRONTEND_URL = config(
 
 SESSION_COOKIE_SAMESITE = 'Lax' if DEBUG else 'None'
 CSRF_COOKIE_SAMESITE = 'Lax' if DEBUG else 'None'
+# Temporary screen access while shared authentication is integrated.
+PMS_OPEN_ACCESS = config("PMS_OPEN_ACCESS", cast=bool, default=True)
