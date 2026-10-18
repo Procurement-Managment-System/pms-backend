@@ -14,7 +14,7 @@ from django.utils import timezone
 from audit.models import AuditLog
 from audit.services import record_audit
 from departments.models import Campus, Department
-from .permissions import IsSystemAdmin
+from .permissions import IsSystemAdmin, CanViewWorkspace
 from .serializers import (
     DashboardFilterSerializer,
     DashboardSerializer,
@@ -105,7 +105,7 @@ def _frontend_dashboard_payload(data, user, requested_workspace_id=""):
             rendered, state = str(value), "success"
         configuration.append({"id": item_id, "label": label, "value": rendered, "status": state})
 
-    full_name = user.get_full_name().strip() or user.get_username()
+    full_name = (user.get_full_name().strip() or user.get_username()) if user.is_authenticated else "PMS workspace"
     initials = "".join(part[0].upper() for part in full_name.split()[:2])
     campuses = sorted(
         set(Campus.objects.filter(is_active=True).values_list("name", flat=True))
@@ -249,7 +249,7 @@ def _frontend_dashboard_payload(data, user, requested_workspace_id=""):
                     else notification.message
                 ),
             }
-            for notification in user.notifications.all()[:10]
+            for notification in (user.notifications.all()[:10] if user.is_authenticated else [])
         ],
         # The current frontend uses these names as its campus options.
         "workspaces": workspaces,
@@ -261,7 +261,7 @@ def _frontend_dashboard_payload(data, user, requested_workspace_id=""):
 class FrontendAdminDashboardView(APIView):
     """Compatibility endpoint for the dashboard client currently in the frontend."""
 
-    permission_classes = [IsSystemAdmin]
+    permission_classes = [CanViewWorkspace]
 
     @extend_schema(
         tags=["ADMIN DASHBOARD"],
