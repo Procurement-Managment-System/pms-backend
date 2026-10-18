@@ -44,6 +44,39 @@ def get_approvers(level, requisition):
     return [head]
 
 
+def alert_approvers(level, requisition):
+    """Ask the approvers of ``level`` to review ``requisition``.
+
+    Falls back to the administrators when no approver is available for the
+    level (nobody is left holding the requisition).
+    """
+    if level is None:
+        return
+
+    label = "Emergency requisition" if requisition.is_emergency else "Requisition"
+    message = (
+        f"{label} '{requisition.title}' from "
+        f"{requisition.department.name} is waiting for approval."
+    )
+    approvers = get_approvers(level, requisition)
+    if approvers:
+        notify_users(
+            approvers,
+            event=NotificationEvent.APPROVAL_REQUEST,
+            title="Approval request",
+            message=message,
+            related=requisition,
+        )
+    else:
+        # No available approver: route to an administrator instead.
+        notify_staff(
+            event=NotificationEvent.APPROVAL_REQUEST,
+            title="Approval request (no approver available)",
+            message=message,
+            related=requisition,
+        )
+
+
 def route_requisition(requisition):
     """Move a requisition to the first approval level and alert people."""
     level = get_first_level()
@@ -61,32 +94,88 @@ def route_requisition(requisition):
         related=requisition,
     )
 
-    if level is not None:
-        label = (
-            "Emergency requisition" if requisition.is_emergency else "Requisition"
-        )
-        message = (
-            f"{label} '{requisition.title}' from "
-            f"{requisition.department.name} is waiting for approval."
-        )
-        approvers = get_approvers(level, requisition)
-        if approvers:
-            notify_users(
-                approvers,
-                event=NotificationEvent.APPROVAL_REQUEST,
-                title="Approval request",
-                message=message,
-                related=requisition,
-            )
-        else:
-            # No available approver: route to an administrator instead.
-            notify_staff(
-                event=NotificationEvent.APPROVAL_REQUEST,
-                title="Approval request (no approver available)",
-                message=message,
-                related=requisition,
-            )
+    alert_approvers(level, requisition)
     return level
+
+
+# --------------------------------------------------------------------------
+# Approval decisions (approve / reject / receive)
+# --------------------------------------------------------------------------
+def next_level(current):
+    """The active approval level after ``current``, or None when it is the last.
+
+    ``None`` input means no level is waiting on the requisition, which counts
+    as finished.
+    """
+    if current is None:
+        return None
+    return (
+        ApprovalLevel.objects.filter(is_active=True, order__gt=current.order)
+        .order_by("order")
+        .first()
+    )
+
+
+def approve_requisition(requisition):
+    """Record an approval decision.
+
+    The requisition advances to the next approval level when one exists, and
+    is marked approved once the last level has signed off. Returns the level
+    the requisition now waits on (None when it is fully approved).
+    """
+    level = next_level(requisition.current_level)
+    requisition.current_level = level
+
+    if level is None:
+        requisition.status = Requisition.Status.APPROVED
+        requisition.save(update_fields=["status", "current_level", "updated_at"])
+        notify_user(
+            requisition.requester,
+            event=NotificationEvent.GENERAL,
+            title="Requisition approved",
+            message=f"Your requisition '{requisition.title}' was approved.",
+            related=requisition,
+        )
+        return None
+
+    requisition.save(update_fields=["current_level", "updated_at"])
+    alert_approvers(level, requisition)
+    return level
+
+
+def reject_requisition(requisition, reason):
+    """Send a requisition back to draft with the approver's reason."""
+    requisition.status = Requisition.Status.DRAFT
+    requisition.current_level = None
+    requisition.submitted_at = None
+    requisition.save(
+        update_fields=["status", "current_level", "submitted_at", "updated_at"]
+    )
+    notify_user(
+        requisition.requester,
+        event=NotificationEvent.GENERAL,
+        title="Requisition returned for changes",
+        message=(
+            f"Your requisition '{requisition.title}' was returned for changes: "
+            f"{reason}"
+        ),
+        related=requisition,
+    )
+
+
+def receive_requisition(requisition):
+    """Mark an approved requisition as received and awaiting delivery."""
+    requisition.status = Requisition.Status.RECEIVED
+    requisition.save(update_fields=["status", "updated_at"])
+    notify_user(
+        requisition.requester,
+        event=NotificationEvent.GENERAL,
+        title="Requisition received",
+        message=(
+            f"The goods or services for '{requisition.title}' were received."
+        ),
+        related=requisition,
+    )
 
 
 # --------------------------------------------------------------------------

@@ -1,4 +1,5 @@
 """Tests for department management and department-head assignment."""
+from core.testing import requires_auth
 
 from django.contrib.auth import get_user_model
 from rest_framework import status
@@ -17,6 +18,7 @@ class DepartmentAPITests(APITestCase):
         )
         self.user = User.objects.create_user(username="department-user", password="pass12345")
 
+    @requires_auth
     def test_department_list_requires_admin(self):
         self.client.force_authenticate(self.user)
         response = self.client.get("/api/departments/")

@@ -1,3 +1,5 @@
+from django.contrib.auth.models import Group
+
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group
 from django.contrib.auth.password_validation import validate_password
@@ -28,6 +30,29 @@ class RoleField(serializers.Field):
         return data
 
 
+
+class RoleSerializer(serializers.ModelSerializer):
+    user_count = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Group
+        fields = ["id", "name", "user_count"]
+
+    def get_user_count(self, obj):
+        return obj.user_set.count()
+
+    def validate_name(self, value):
+        value = value.strip()
+        if not value:
+            raise serializers.ValidationError("A role name is required.")
+        existing = Group.objects.filter(name__iexact=value)
+        if self.instance is not None:
+            existing = existing.exclude(pk=self.instance.pk)
+        if existing.exists():
+            raise serializers.ValidationError("A role with this name already exists.")
+        return value
+    
+    
 class UserSerializer(serializers.ModelSerializer):
     password = serializers.CharField(write_only=True, required=False, allow_blank=False)
     role = RoleField(required=False, allow_null=True)

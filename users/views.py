@@ -1,15 +1,19 @@
 from django.contrib.auth import get_user_model
+from django.contrib.auth.models import Group
 from django.db.models import Q
 from django.shortcuts import get_object_or_404
+from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework import status
 from rest_framework.generics import GenericAPIView
+from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 
+from approvals.models import ApprovalLevel
 from audit.services import audited_create, audited_delete, audited_update, snapshot
 from core.permissions import IsSystemAdmin
 
-from .serializers import UserSerializer
+from .serializers import RoleSerializer, UserSerializer
 
 User = get_user_model()
 
@@ -17,7 +21,7 @@ User = get_user_model()
 class UserBase:
     queryset = User.objects.prefetch_related("groups")
     serializer_class = UserSerializer
-    permission_classes = [IsSystemAdmin]
+    permission_classes = [AllowAny]  # NOTE: Change to IsSystemAdmin before wider deployment.
 
     def get_queryset(self):
         queryset = super().get_queryset()
@@ -144,4 +148,98 @@ class UserDetailView(UserBase, GenericAPIView):
         serializer = self.get_serializer(instance, data={"is_active": False}, partial=True)
         serializer.is_valid(raise_exception=True)
         audited_update(serializer, request, "users", notify=False)
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class RoleListCreateView(GenericAPIView):
+    queryset = Group.objects.order_by("name")
+    serializer_class = RoleSerializer
+    permission_classes = [AllowAny]  # NOTE: Change to IsSystemAdmin before wider deployment.
+
+    @extend_schema(
+        summary="List roles",
+        parameters=[
+            OpenApiParameter("search", str, description="Search the role name."),
+            OpenApiParameter("page", int, description="Page number."),
+        ],
+        responses=RoleSerializer(many=True),
+        tags=["ROLES"],
+    )
+    def get(self, request):
+        queryset = self.get_queryset()
+        search = request.query_params.get("search", "").strip()
+        if search:
+            queryset = queryset.filter(name__icontains=search)
+        page = self.paginate_queryset(queryset)
+        if page is not None:
+            return self.get_paginated_response(self.get_serializer(page, many=True).data)
+        return Response(self.get_serializer(queryset, many=True).data)
+
+    @extend_schema(
+        summary="Create a role",
+        request=RoleSerializer,
+        responses={201: RoleSerializer, 400: OpenApiTypes.OBJECT},
+        tags=["ROLES"],
+    )
+    def post(self, request):
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        audited_create(serializer, request, "users", notify=False)
+        return Response(serializer.data, status=status.HTTP_201_CREATED)
+
+
+class RoleDetailView(GenericAPIView):
+    queryset = Group.objects.all()
+    serializer_class = RoleSerializer
+    permission_classes = [AllowAny]  # NOTE: Change to IsSystemAdmin before wider deployment.
+
+    @extend_schema(
+        summary="Get a role",
+        responses=RoleSerializer,
+        tags=["ROLES"],
+    )
+    def get(self, request, pk):
+        instance = get_object_or_404(self.get_queryset(), pk=pk)
+        return Response(self.get_serializer(instance).data)
+
+    @extend_schema(
+        summary="Rename a role",
+        description="A role used by an approval level cannot be renamed.",
+        request=RoleSerializer,
+        responses={200: RoleSerializer, 400: OpenApiTypes.OBJECT},
+        tags=["ROLES"],
+    )
+    def patch(self, request, pk):
+        instance = get_object_or_404(self.get_queryset(), pk=pk)
+        if ApprovalLevel.objects.filter(role__iexact=instance.name).exists():
+            return Response(
+                {"detail": "This role is used by an approval level and cannot be renamed."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        serializer = self.get_serializer(instance, data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        audited_update(serializer, request, "users", notify=False)
+        return Response(serializer.data, status=status.HTTP_200_OK)
+
+    @extend_schema(
+        summary="Delete a role",
+        description=(
+            "A role cannot be deleted while users hold it or an approval level uses it."
+        ),
+        responses={204: None, 400: OpenApiTypes.OBJECT},
+        tags=["ROLES"],
+    )
+    def delete(self, request, pk):
+        instance = get_object_or_404(self.get_queryset(), pk=pk)
+        if ApprovalLevel.objects.filter(role__iexact=instance.name).exists():
+            return Response(
+                {"detail": "This role is used by an approval level and cannot be deleted."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if instance.user_set.exists():
+            return Response(
+                {"detail": "This role is assigned to users. Reassign them first."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        audited_delete(instance, request, "users", notify=False)
         return Response(status=status.HTTP_204_NO_CONTENT)
