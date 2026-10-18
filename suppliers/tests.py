@@ -28,6 +28,7 @@ class SupplierAPITests(APITestCase):
         )
         self.detail_url = reverse("supplier-detail", args=[self.supplier.pk])
 
+    @requires_auth
     def test_anonymous_requests_are_rejected_on_all_endpoints(self):
         responses = [
             self.client.get(self.list_url),
@@ -41,6 +42,7 @@ class SupplierAPITests(APITestCase):
                 (status.HTTP_401_UNAUTHORIZED, status.HTTP_403_FORBIDDEN),
             )
 
+    @requires_auth
     def test_non_admin_is_forbidden_on_all_endpoints(self):
         self.client.force_authenticate(self.user)
         responses = [
