@@ -1,4 +1,5 @@
 """API and validation tests for approval levels, rules, and delegations."""
+from core.testing import requires_auth
 
 from django.contrib.auth import get_user_model
 from rest_framework import status

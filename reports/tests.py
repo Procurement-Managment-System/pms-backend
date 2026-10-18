@@ -1,4 +1,5 @@
 """API tests for report permissions, generation, filters, and file exports."""
+from core.testing import requires_auth
 
 import csv
 import io

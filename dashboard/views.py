@@ -11,6 +11,8 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 from django.utils import timezone
 
+from rest_framework.permissions import AllowAny
+
 from audit.models import AuditLog
 from audit.services import record_audit
 from departments.models import Campus, Department
@@ -23,6 +25,14 @@ from .serializers import (
 from .services import build_dashboard
 
 User = get_user_model()
+
+
+def current_user(request):
+    # TEMPORARY: authentication is switched off, so fall back to the first
+    # active user. Remove this and go back to request.user when auth is connected.
+    if request.user.is_authenticated:
+        return request.user
+    return User.objects.filter(is_active=True).order_by("id").first()
 
 
 def _workspace_users(campus_name):
@@ -70,7 +80,7 @@ def _workspace_activity(user_ids, days):
 
 
 class AdminDashboardSummaryView(APIView):
-    permission_classes = [IsSystemAdmin]
+    permission_classes = [AllowAny]  # NOTE: Change to IsSystemAdmin before wider deployment.
 
     @extend_schema(
         tags=["ADMIN DASHBOARD"],
@@ -261,7 +271,7 @@ def _frontend_dashboard_payload(data, user, requested_workspace_id=""):
 class FrontendAdminDashboardView(APIView):
     """Compatibility endpoint for the dashboard client currently in the frontend."""
 
-    permission_classes = [IsSystemAdmin]
+    permission_classes = [AllowAny]
 
     @extend_schema(
         tags=["ADMIN DASHBOARD"],
@@ -287,9 +297,16 @@ class FrontendAdminDashboardView(APIView):
         if not 1 <= days <= 366:
             return Response({"days": ["Must be between 1 and 366."]}, status=400)
 
+        user = current_user(request)
+        if user is None:
+            return Response(
+                {"detail": "No active user exists to show the dashboard for."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
         payload = _frontend_dashboard_payload(
             build_dashboard(days=days, procurement=False),
-            request.user,
+            user,
             request.query_params.get("workspaceId", ""),
         )
         serializer = FrontendDashboardSerializer(data=payload)
@@ -313,7 +330,7 @@ class RoleAssignmentResponseSerializer(serializers.Serializer):
 class AdminUserRoleAssignmentView(APIView):
     """Replace a user's Django Group role with the role selected by an admin."""
 
-    permission_classes = [IsSystemAdmin]
+    permission_classes = [AllowAny]
 
     @extend_schema(
         tags=["USERS & PERMISSIONS"],

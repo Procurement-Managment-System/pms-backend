@@ -1,4 +1,6 @@
 """Tests for audit-log access, filtering, and read-only behavior."""
+from core.testing import requires_auth
+
 
 from django.contrib.auth import get_user_model
 from rest_framework import status
