@@ -1,3 +1,4 @@
+from django.contrib.auth import get_user_model
 from django.db.models import Q
 from django.shortcuts import get_object_or_404
 from drf_spectacular.types import OpenApiTypes
@@ -5,7 +6,7 @@ from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework import status
 from rest_framework.exceptions import ValidationError
 from rest_framework.pagination import PageNumberPagination
-from rest_framework.permissions import IsAuthenticated
+from rest_framework.permissions import IsAuthenticated, AllowAny
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -38,6 +39,14 @@ from .services import (
 MODULE = "requisitions"
 
 
+def current_user(request):
+    # TEMPORARY: authentication is switched off, so fall back to the first
+    # active user. Remove this and go back to request.user when auth is connected.
+    if request.user.is_authenticated:
+        return request.user
+    return get_user_model().objects.filter(is_active=True).order_by("id").first()
+
+
 class RequisitionAccessMixin:
     """Scope requisitions to their owner unless the caller is an admin.
 
@@ -46,13 +55,15 @@ class RequisitionAccessMixin:
     show its emergency marking and workflow status.
     """
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [AllowAny]  # NOTE: Change to IsAuthenticated before wider deployment.
 
     def get_queryset(self):
         queryset = Requisition.objects.select_related(
             "requester", "department", "current_level", "workflow_route"
         ).prefetch_related("items__catalogue_item")
-        user = self.request.user
+        user = current_user(self.request)
+        if user is None:
+            return queryset.none()
         if user.is_staff or user.is_superuser:
             return queryset
         return queryset.filter(
@@ -68,6 +79,8 @@ def _can_decide(user, requisition):
 
     Approvers of the current level decide; administrators can always decide.
     """
+    if user is None:
+        return False
     if user.is_staff or user.is_superuser:
         return True
     level = requisition.current_level
@@ -161,10 +174,16 @@ class RequisitionListCreateView(RequisitionAccessMixin, APIView):
         responses={201: RequisitionSerializer, 400: OpenApiTypes.OBJECT},
     )
     def post(self, request):
+        requester = current_user(request)
+        if requester is None:
+            return Response(
+                {"detail": "No active user exists to act as the requester."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         serializer = RequisitionSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         requisition = audited_create(
-            serializer, request, MODULE, notify=False, requester=request.user
+            serializer, request, MODULE, notify=False, requester=requester
         )
         if requisition.is_emergency:
             _record_emergency_flag(request, requisition)
@@ -330,7 +349,7 @@ class RequisitionApproveView(RequisitionAccessMixin, APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        if not _can_decide(request.user, requisition):
+        if not _can_decide(current_user(request), requisition):
             return Response(
                 {"detail": "You are not an approver for this requisition."},
                 status=status.HTTP_403_FORBIDDEN,
@@ -386,7 +405,7 @@ class RequisitionRejectView(RequisitionAccessMixin, APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        if not _can_decide(request.user, requisition):
+        if not _can_decide(current_user(request), requisition):
             return Response(
                 {"detail": "You are not an approver for this requisition."},
                 status=status.HTTP_403_FORBIDDEN,
@@ -414,7 +433,7 @@ class RequisitionRejectView(RequisitionAccessMixin, APIView):
 
 
 class RequisitionReceiveView(RequisitionAccessMixin, APIView):
-    permission_classes = [IsSystemAdmin]
+    permission_classes = [AllowAny]  # NOTE: Change to IsSystemAdmin before wider deployment.
 
     @extend_schema(
         tags=["REQUISITIONS"],

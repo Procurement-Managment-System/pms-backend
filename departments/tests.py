@@ -1,4 +1,5 @@
 """Tests for department management and department-head assignment."""
+from core.testing import requires_auth
 
 from django.contrib.auth import get_user_model
 from rest_framework import status
