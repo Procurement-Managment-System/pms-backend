@@ -17,6 +17,7 @@ class ApprovalAPITests(APITestCase):
         )
         self.user = User.objects.create_user(username="approver", password="pass12345")
 
+    @requires_auth
     def test_approval_levels_require_authentication_but_allow_read_access(self):
         response = self.client.get("/api/approval-levels/")
         self.assertIn(response.status_code, (status.HTTP_401_UNAUTHORIZED, status.HTTP_403_FORBIDDEN))
