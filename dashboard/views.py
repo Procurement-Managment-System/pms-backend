@@ -16,7 +16,7 @@ from rest_framework.permissions import AllowAny
 from audit.models import AuditLog
 from audit.services import record_audit
 from departments.models import Campus, Department
-from .permissions import IsSystemAdmin
+from .permissions import IsSystemAdmin, CanViewWorkspace
 from .serializers import (
     DashboardFilterSerializer,
     DashboardSerializer,
@@ -25,14 +25,6 @@ from .serializers import (
 from .services import build_dashboard
 
 User = get_user_model()
-
-
-def current_user(request):
-    # TEMPORARY: authentication is switched off, so fall back to the first
-    # active user. Remove this and go back to request.user when auth is connected.
-    if request.user.is_authenticated:
-        return request.user
-    return User.objects.filter(is_active=True).order_by("id").first()
 
 
 def _workspace_users(campus_name):
@@ -115,7 +107,7 @@ def _frontend_dashboard_payload(data, user, requested_workspace_id=""):
             rendered, state = str(value), "success"
         configuration.append({"id": item_id, "label": label, "value": rendered, "status": state})
 
-    full_name = user.get_full_name().strip() or user.get_username()
+    full_name = (user.get_full_name().strip() or user.get_username()) if user.is_authenticated else "PMS workspace"
     initials = "".join(part[0].upper() for part in full_name.split()[:2])
     campuses = sorted(
         set(Campus.objects.filter(is_active=True).values_list("name", flat=True))
@@ -259,7 +251,7 @@ def _frontend_dashboard_payload(data, user, requested_workspace_id=""):
                     else notification.message
                 ),
             }
-            for notification in user.notifications.all()[:10]
+            for notification in (user.notifications.all()[:10] if user.is_authenticated else [])
         ],
         # The current frontend uses these names as its campus options.
         "workspaces": workspaces,
@@ -271,7 +263,7 @@ def _frontend_dashboard_payload(data, user, requested_workspace_id=""):
 class FrontendAdminDashboardView(APIView):
     """Compatibility endpoint for the dashboard client currently in the frontend."""
 
-    permission_classes = [AllowAny]
+    permission_classes = [CanViewWorkspace]
 
     @extend_schema(
         tags=["ADMIN DASHBOARD"],
@@ -297,16 +289,9 @@ class FrontendAdminDashboardView(APIView):
         if not 1 <= days <= 366:
             return Response({"days": ["Must be between 1 and 366."]}, status=400)
 
-        user = current_user(request)
-        if user is None:
-            return Response(
-                {"detail": "No active user exists to show the dashboard for."},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-
         payload = _frontend_dashboard_payload(
             build_dashboard(days=days, procurement=False),
-            user,
+            request.user,
             request.query_params.get("workspaceId", ""),
         )
         serializer = FrontendDashboardSerializer(data=payload)
@@ -330,7 +315,7 @@ class RoleAssignmentResponseSerializer(serializers.Serializer):
 class AdminUserRoleAssignmentView(APIView):
     """Replace a user's Django Group role with the role selected by an admin."""
 
-    permission_classes = [AllowAny]
+    permission_classes = [IsSystemAdmin]
 
     @extend_schema(
         tags=["USERS & PERMISSIONS"],
