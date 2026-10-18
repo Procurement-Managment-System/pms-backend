@@ -9,6 +9,8 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from audit.services import audited_create, audited_update
+from core.permissions import IsAdminOrReadOnly
+
 from .models import CatalogueItem
 from .serializers import (
     CatalogueItemErrorSerializer,
