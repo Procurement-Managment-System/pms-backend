@@ -3,7 +3,7 @@ from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework import status
 from rest_framework.pagination import PageNumberPagination
-from rest_framework.permissions import IsAuthenticated
+from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -11,7 +11,7 @@ from audit.models import AuditLog
 from audit.services import diff, record_audit, snapshot
 from core.permissions import IsSystemAdmin
 from requisitions.models import Requisition
-from requisitions.views import RequisitionAccessMixin
+from requisitions.views import RequisitionAccessMixin, current_user
 
 from .models import Delivery
 from .serializers import (
@@ -30,13 +30,15 @@ class DeliveryAccessMixin:
     """Scope deliveries to the owner of the requisition unless the caller is
     an administrator."""
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [AllowAny]  # NOTE: Change to IsAuthenticated before wider deployment.
 
     def get_queryset(self):
         queryset = Delivery.objects.select_related(
             "requisition", "recorded_by", "verified_by"
         )
-        user = self.request.user
+        user = current_user(self.request)
+        if user is None:
+            return queryset.none()
         if user.is_staff or user.is_superuser:
             return queryset
         return queryset.filter(requisition__requester=user)
@@ -104,7 +106,7 @@ class DeliveryDetailView(DeliveryAccessMixin, APIView):
 
 
 class DeliveryRecordView(RequisitionAccessMixin, APIView):
-    permission_classes = [IsSystemAdmin]
+    permission_classes = [AllowAny]  # NOTE: Change to IsSystemAdmin before wider deployment.
 
     @extend_schema(
         tags=["DELIVERIES"],
@@ -154,7 +156,7 @@ class DeliveryRecordView(RequisitionAccessMixin, APIView):
         before = snapshot(requisition)
         delivery = record_delivery(
             requisition,
-            recorded_by=request.user,
+            recorded_by=current_user(request),
             delivered_at=form.validated_data.get("delivered_at"),
             notes=form.validated_data.get("notes", ""),
         )
@@ -180,7 +182,7 @@ class DeliverySettlementView(RequisitionAccessMixin, APIView):
 
         requisition = self.get_object(pk)
 
-        if requisition.requester_id != request.user.pk:
+        if requisition.requester_id != current_user(request).pk:
             return None, Response(
                 {"detail": "Only the requester can verify this delivery."},
                 status=status.HTTP_403_FORBIDDEN,
@@ -234,7 +236,9 @@ class DeliveryConfirmView(DeliverySettlementView):
         before_delivery = snapshot(delivery)
         before_requisition = snapshot(requisition)
         verify_delivery(
-            requisition, outcome=Delivery.Verification.CONFIRMED, user=request.user
+            requisition,
+            outcome=Delivery.Verification.CONFIRMED,
+            user=current_user(request),
         )
         delivery.refresh_from_db()
 
@@ -287,7 +291,7 @@ class DeliveryReportView(DeliverySettlementView):
         verify_delivery(
             requisition,
             outcome=Delivery.Verification.DISPUTED,
-            user=request.user,
+            user=current_user(request),
             problem=problem,
         )
         delivery.refresh_from_db()
