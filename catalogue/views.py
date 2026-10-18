@@ -35,7 +35,7 @@ def _parse_bool(value, default):
 class CatalogueItemListView(APIView):
     """List and search the approved catalogue of goods and services."""
 
-    permission_classes = [IsAdminOrReadOnly]
+    permission_classes = [AllowAny]
 
     @extend_schema(
         tags=["CATALOGUE"],
@@ -103,7 +103,7 @@ class CatalogueItemListView(APIView):
 
 
 class CatalogueItemDetailView(APIView):
-    permission_classes = [IsAdminOrReadOnly]
+    permission_classes = [AllowAny]
 
     def get_object(self, pk):
         try:
