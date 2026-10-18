@@ -34,6 +34,7 @@ jobs:
       DB_PASSWORD: pms_password
       DB_HOST: localhost
       DB_PORT: "5432"
+      PMS_OPEN_ACCESS: "False"
 
     steps:
       - uses: actions/checkout@v4
