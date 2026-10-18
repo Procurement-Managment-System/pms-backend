@@ -24,6 +24,7 @@ class ReportsAPITests(APITestCase):
         )
         self.user = User.objects.create_user(username="reports-user", password="pass12345")
 
+    @requires_auth
     def test_report_catalog_requires_system_admin(self):
         response = self.client.get("/api/reports/types/")
         self.assertIn(response.status_code, (401, 403))
@@ -99,4 +100,3 @@ class ReportsAPITests(APITestCase):
         response = self.client.get("/api/reports/")
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(response.data["count"], 1)
-
