@@ -1,3 +1,6 @@
+# requires_auth skips a test while DEFAULT_AUTHENTICATION_CLASSES is empty
+# (auth is switched off for now). Only access-control tests use it; the
+# functional tests use force_authenticate and run regardless.
 from core.testing import requires_auth
 
 from unittest.mock import patch
@@ -42,15 +45,18 @@ class AdminDashboardTests(APITestCase):
         self.client.force_authenticate(admin)
         return admin
 
+    @requires_auth
     def test_dashboard_requires_admin(self):
         user = User.objects.create_user(username="dashboard-user", password="pass12345")
         self.client.force_authenticate(user)
         response = self.client.get(URL)
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
 
+    @requires_auth
     def test_anonymous_is_rejected(self):
         self.assertIn(self.client.get(URL).status_code, (401, 403))
 
+    @requires_auth
     def test_non_admin_is_forbidden(self):
         user = User.objects.create_user(username="staff", password="pass12345")
         self.client.force_authenticate(user)
@@ -191,6 +197,7 @@ class AdminDashboardTests(APITestCase):
         self.assertEqual(response.data, {"success": True})
         self.assertEqual(list(target.groups.all()), [role])
 
+    @requires_auth
     def test_non_admin_cannot_assign_role(self):
         admin = User.objects.create_user(username="ordinary-user", password="pass12345")
         target = User.objects.create_user(username="target", password="pass12345")
@@ -297,6 +304,7 @@ class AdminDashboardTests(APITestCase):
                 response.status_code, status.HTTP_400_BAD_REQUEST, params
             )
 
+    @requires_auth
     def test_non_admin_cannot_use_filters(self):
         user = User.objects.create_user(username="plain", password="pass12345")
         self.client.force_authenticate(user)

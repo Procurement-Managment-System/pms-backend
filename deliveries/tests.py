@@ -1,4 +1,5 @@
 """Tests for delivery notifications (Sprint 02): record, notify, verify."""
+from core.testing import requires_auth
 
 from django.contrib.auth import get_user_model
 from django.urls import reverse

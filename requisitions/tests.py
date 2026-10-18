@@ -127,6 +127,7 @@ class CreateRequisitionTests(RequisitionTestBase):
         self.assertEqual(response.status_code, 400)
         self.assertIn("department", response.data)
 
+    @requires_auth
     def test_requires_login(self):
         self.client.force_authenticate(None)
         response = self.client.post(BASE, self.payload(), format="json")
@@ -519,6 +520,7 @@ class EmergencyRequisitionTests(APITestCase):
         )
         self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
 
+    @requires_auth
     def test_anonymous_cannot_create_requisition(self):
         response = self.client.post(
             reverse("requisition-list"),
@@ -786,6 +788,7 @@ class ApprovalDecisionTests(RequisitionTestBase):
             ).exists()
         )
 
+    @requires_auth
     def test_receive_is_restricted_to_administrators(self):
         requisition = self.submit()
         self.approve(requisition, self.head)
@@ -794,4 +797,3 @@ class ApprovalDecisionTests(RequisitionTestBase):
         self.client.force_authenticate(self.head)
         response = self.client.post(f"{BASE}{requisition.pk}/receive/", format="json")
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
-

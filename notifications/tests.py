@@ -1,5 +1,6 @@
 """Tests for notification privacy and read actions."""
-
+from core.testing import requires_auth 
+ 
 from django.contrib.auth import get_user_model
 from rest_framework import status
 from rest_framework.test import APITestCase
