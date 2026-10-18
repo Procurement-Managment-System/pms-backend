@@ -1,3 +1,5 @@
+from core.testing import requires_auth
+
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model

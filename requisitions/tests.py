@@ -1,4 +1,5 @@
 """Tests for the requisitions app, including emergency escalation (REQ-05)."""
+from core.testing import requires_auth
 
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group
