@@ -114,6 +114,7 @@ class RecordDeliveryTests(DeliveryTestBase):
             ).exists()
         )
 
+    @requires_auth
     def test_only_administrators_can_record_a_delivery(self):
         requisition = self.make_requisition(Requisition.Status.RECEIVED)
         self.client.force_authenticate(self.requester)
@@ -182,6 +183,7 @@ class DeliveryListTests(DeliveryTestBase):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(response.data["count"], 2)
 
+    @requires_auth
     def test_list_requires_login(self):
         response = self.client.get(reverse("delivery-list"))
         self.assertIn(
@@ -228,6 +230,7 @@ class DeliveryDetailTests(DeliveryTestBase):
         )
         self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
 
+    @requires_auth
     def test_delivery_detail_requires_login(self):
         requisition = self.make_requisition(Requisition.Status.RECEIVED)
         self.deliver(requisition)
