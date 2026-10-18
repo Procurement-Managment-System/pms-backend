@@ -20,6 +20,7 @@ class AuditLogAPITests(APITestCase):
         AuditLog.objects.create(actor=self.admin, module="configuration", action="create", details="created setting")
         AuditLog.objects.create(actor=self.admin, module="departments", action="update", details="changed department")
 
+    @requires_auth
     def test_audit_log_list_requires_system_admin(self):
         self.client.force_authenticate(self.user)
         response = self.client.get("/api/audit-logs/")
