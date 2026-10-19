@@ -19,7 +19,7 @@ from configuration.models import WorkflowRoute
 from notifications.models import NotificationEvent
 from notifications.services import notify_staff, notify_user, notify_users
 
-from .models import Requisition
+from .models import Requisition, SpecificationDelegation
 
 User = get_user_model()
 
@@ -272,3 +272,49 @@ def submit_requisition(requisition):
         notify_emergency_approvers(requisition, route)
 
     return route
+
+
+# --------------------------------------------------------------------------
+# Technical specification delegation (REQ-06)
+# --------------------------------------------------------------------------
+def pending_specification_delegation(requisition):
+    """Return the outstanding specification delegation for ``requisition``."""
+
+    return requisition.specification_delegations.filter(
+        status=SpecificationDelegation.Status.PENDING
+    ).first()
+
+
+def notify_delegate_assignment(delegation):
+    """Tell the delegate that a request was assigned to them."""
+
+    return notify_user(
+        delegation.delegated_to,
+        event=NotificationEvent.SPECIFICATION_ASSIGNED,
+        title=f"Technical specifications requested: {delegation.requisition.title}",
+        message=(
+            f"'{delegation.requisition.title}' was delegated to you to complete "
+            f"the technical specifications. Note: {delegation.note}"
+            if delegation.note
+            else (
+                f"'{delegation.requisition.title}' was delegated to you to "
+                f"complete the technical specifications."
+            )
+        ),
+        related=delegation.requisition,
+    )
+
+
+def notify_requester_specifications_returned(delegation):
+    """Tell the requester that the delegate returned the request."""
+
+    return notify_user(
+        delegation.delegated_by,
+        event=NotificationEvent.SPECIFICATION_RETURNED,
+        title=f"Technical specifications completed: {delegation.requisition.title}",
+        message=(
+            f"'{delegation.requisition.title}' was returned with the technical "
+            f"specifications completed. You can now review and submit it."
+        ),
+        related=delegation.requisition,
+    )
