@@ -33,6 +33,9 @@ class Requisition(models.Model):
         on_delete=models.SET_NULL,
         related_name="requisitions",
     )
+    # Completed by the delegate (REQ-06) through the technical specification
+    # endpoint; read-only everywhere else.
+    technical_specifications = models.TextField(blank=True)
     submitted_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -52,3 +55,58 @@ class Requisition(models.Model):
 
     def __str__(self):
         return f"{self.title} ({self.request_type})"
+
+
+class SpecificationDelegation(models.Model):
+    """Assignment of a requisition's technical specifications to a delegate (REQ-06).
+
+    The requester delegates the request to a knowledgeable user who completes
+    ``Requisition.technical_specifications`` and returns the request. While a
+    delegation is PENDING the requisition cannot be submitted.
+    """
+
+    class Status(models.TextChoices):
+        PENDING = "PENDING", "Pending"
+        RETURNED = "RETURNED", "Returned"
+
+    requisition = models.ForeignKey(
+        Requisition,
+        on_delete=models.CASCADE,
+        related_name="specification_delegations",
+    )
+    delegated_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="specification_delegations_given",
+    )
+    delegated_to = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="specification_delegations_received",
+    )
+    status = models.CharField(
+        max_length=20, choices=Status.choices, default=Status.PENDING
+    )
+    note = models.TextField(blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+
+    def clean(self):
+        if (
+            self.delegated_by_id
+            and self.delegated_to_id
+            and self.delegated_by_id == self.delegated_to_id
+        ):
+            raise ValidationError(
+                {"delegated_to": "A user cannot delegate to themselves."}
+            )
+        if self.delegated_to_id and not self.delegated_to.is_active:
+            raise ValidationError(
+                {"delegated_to": "The delegate must be an active user."}
+            )
+
+    def __str__(self):
+        return f"{self.requisition_id} -> {self.delegated_to}"

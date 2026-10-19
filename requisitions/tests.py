@@ -10,7 +10,7 @@ from rest_framework.test import APITestCase
 from audit.models import AuditLog
 from notifications.models import Notification, NotificationEvent
 
-from .models import Requisition
+from .models import Requisition, SpecificationDelegation
 
 User = get_user_model()
 
@@ -223,3 +223,314 @@ class EmergencyRequisitionTests(APITestCase):
         requisition.refresh_from_db()
         self.assertIsNotNone(requisition.workflow_route)
         self.assertFalse(requisition.workflow_route.is_emergency_path)
+
+
+class SpecificationDelegationTests(APITestCase):
+    @classmethod
+    def setUpTestData(cls):
+        call_command("seed_procurement_config")
+        cls.requester = User.objects.create_user(
+            username="spec-requester", password="pass12345"
+        )
+        cls.delegate = User.objects.create_user(
+            username="spec-delegate", password="pass12345"
+        )
+        cls.other = User.objects.create_user(
+            username="spec-other", password="pass12345"
+        )
+        cls.admin = User.objects.create_user(
+            username="spec-admin", password="pass12345", is_staff=True
+        )
+        cls.inactive = User.objects.create_user(
+            username="spec-inactive", password="pass12345", is_active=False
+        )
+
+    def _create_requisition(self):
+        self.client.force_authenticate(self.requester)
+        response = self.client.post(
+            reverse("requisition-list"),
+            {"title": "Compressor spares", "request_type": "GOODS"},
+            format="json",
+        )
+        return Requisition.objects.get(pk=response.data["id"])
+
+    def _delegate(self, requisition, delegated_to=None, **overrides):
+        payload = {"delegated_to": (delegated_to or self.delegate).pk}
+        payload.update(overrides)
+        self.client.force_authenticate(self.requester)
+        return self.client.post(
+            reverse("requisition-delegate", args=[requisition.pk]),
+            payload,
+            format="json",
+        )
+
+    # ------------------------------------------------------------- AC 1
+    def test_delegation_records_assignment_with_pending_status(self):
+        requisition = self._create_requisition()
+        response = self._delegate(requisition, note="Please confirm the model.")
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED, response.data)
+
+        delegation = SpecificationDelegation.objects.get(requisition=requisition)
+        self.assertEqual(delegation.delegated_by, self.requester)
+        self.assertEqual(delegation.delegated_to, self.delegate)
+        self.assertEqual(delegation.status, SpecificationDelegation.Status.PENDING)
+        self.assertEqual(delegation.note, "Please confirm the model.")
+
+    # ------------------------------------------------------- validations
+    def test_cannot_delegate_to_self(self):
+        requisition = self._create_requisition()
+        response = self._delegate(requisition, delegated_to=self.requester)
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("delegated_to", response.data)
+
+    def test_cannot_delegate_to_inactive_user(self):
+        requisition = self._create_requisition()
+        response = self._delegate(requisition, delegated_to=self.inactive)
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("delegated_to", response.data)
+
+    def test_model_rejects_self_delegation(self):
+        requisition = Requisition.objects.create(
+            requester=self.requester,
+            title="Model check",
+            request_type=Requisition.RequestType.GOODS,
+        )
+        delegation = SpecificationDelegation(
+            requisition=requisition,
+            delegated_by=self.requester,
+            delegated_to=self.requester,
+        )
+        with self.assertRaisesMessage(
+            Exception, "A user cannot delegate to themselves."
+        ):
+            delegation.full_clean()
+
+    def test_cannot_delegate_twice_while_pending(self):
+        requisition = self._create_requisition()
+        self._delegate(requisition)
+        response = self._delegate(requisition, delegated_to=self.other)
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("detail", response.data)
+
+    def test_cannot_delegate_submitted_requisition(self):
+        requisition = self._create_requisition()
+        requisition.status = Requisition.Status.SUBMITTED
+        requisition.save(update_fields=["status"])
+        response = self._delegate(requisition)
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+    # ------------------------------------------------------- AC 2 list
+    def test_delegate_lists_only_requests_delegated_to_them(self):
+        mine = self._create_requisition()
+        self._delegate(mine)
+
+        other_requisition = Requisition.objects.create(
+            requester=self.other,
+            title="Not mine",
+            request_type=Requisition.RequestType.GOODS,
+        )
+        SpecificationDelegation.objects.create(
+            requisition=other_requisition,
+            delegated_by=self.other,
+            delegated_to=self.other,
+        )
+
+        self.client.force_authenticate(self.delegate)
+        response = self.client.get(reverse("specification-delegation-list"))
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["count"], 1)
+        self.assertEqual(response.data["results"][0]["requisition"], mine.pk)
+
+    # -------------------------------------------- AC 3 save & return
+    def test_delegate_saves_specifications_and_returns_request(self):
+        requisition = self._create_requisition()
+        self._delegate(requisition)
+
+        self.client.force_authenticate(self.delegate)
+        response = self.client.post(
+            reverse("requisition-specifications", args=[requisition.pk]),
+            {"technical_specifications": "Model XR-500, 15 kW, IP55."},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
+
+        requisition.refresh_from_db()
+        self.assertEqual(
+            requisition.technical_specifications, "Model XR-500, 15 kW, IP55."
+        )
+        delegation = SpecificationDelegation.objects.get(requisition=requisition)
+        self.assertEqual(delegation.status, SpecificationDelegation.Status.RETURNED)
+
+    def test_blank_specifications_are_rejected(self):
+        requisition = self._create_requisition()
+        self._delegate(requisition)
+        self.client.force_authenticate(self.delegate)
+        response = self.client.post(
+            reverse("requisition-specifications", args=[requisition.pk]),
+            {"technical_specifications": "   "},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_non_delegate_cannot_save_specifications(self):
+        requisition = self._create_requisition()
+        self._delegate(requisition)
+
+        for user in (self.other, self.requester):
+            self.client.force_authenticate(user)
+            response = self.client.post(
+                reverse("requisition-specifications", args=[requisition.pk]),
+                {"technical_specifications": "Should not be allowed."},
+                format="json",
+            )
+            self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+
+        requisition.refresh_from_db()
+        self.assertEqual(requisition.technical_specifications, "")
+
+    # ------------------------------------------------------- AC 4/6 gate
+    def test_submit_is_blocked_while_specifications_are_pending(self):
+        requisition = self._create_requisition()
+        self._delegate(requisition)
+
+        self.client.force_authenticate(self.requester)
+        response = self.client.post(
+            reverse("requisition-submit", args=[requisition.pk]), format="json"
+        )
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        requisition.refresh_from_db()
+        self.assertEqual(requisition.status, Requisition.Status.DRAFT)
+
+    def test_submit_is_allowed_after_specifications_are_returned(self):
+        requisition = self._create_requisition()
+        self._delegate(requisition)
+        self.client.force_authenticate(self.delegate)
+        self.client.post(
+            reverse("requisition-specifications", args=[requisition.pk]),
+            {"technical_specifications": "Model XR-500."},
+            format="json",
+        )
+
+        self.client.force_authenticate(self.requester)
+        response = self.client.post(
+            reverse("requisition-submit", args=[requisition.pk]), format="json"
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
+        requisition.refresh_from_db()
+        self.assertEqual(requisition.status, Requisition.Status.SUBMITTED)
+
+    # ------------------------------------------------------- permissions
+    def test_requester_keeps_control_and_can_still_edit_draft(self):
+        requisition = self._create_requisition()
+        self._delegate(requisition)
+
+        self.client.force_authenticate(self.requester)
+        response = self.client.patch(
+            reverse("requisition-detail", args=[requisition.pk]),
+            {"title": "Compressor spares (updated)"},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
+
+    def test_specifications_field_cannot_be_edited_via_requisition_patch(self):
+        requisition = self._create_requisition()
+        self.client.force_authenticate(self.requester)
+        self.client.patch(
+            reverse("requisition-detail", args=[requisition.pk]),
+            {"technical_specifications": "Injected by the requester."},
+            format="json",
+        )
+        requisition.refresh_from_db()
+        self.assertEqual(requisition.technical_specifications, "")
+
+    def test_delegate_cannot_reach_the_draft_requisition_detail(self):
+        requisition = self._create_requisition()
+        self._delegate(requisition)
+        self.client.force_authenticate(self.delegate)
+        response = self.client.get(
+            reverse("requisition-detail", args=[requisition.pk])
+        )
+        self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+
+    def test_non_requester_cannot_delegate(self):
+        requisition = self._create_requisition()
+        self.client.force_authenticate(self.other)
+        response = self.client.post(
+            reverse("requisition-delegate", args=[requisition.pk]),
+            {"delegated_to": self.other.pk},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+
+    def test_anonymous_cannot_delegate(self):
+        requisition = self._create_requisition()
+        self.client.force_authenticate(None)
+        response = self.client.post(
+            reverse("requisition-delegate", args=[requisition.pk]),
+            {"delegated_to": self.delegate.pk},
+            format="json",
+        )
+        self.assertIn(
+            response.status_code,
+            (status.HTTP_401_UNAUTHORIZED, status.HTTP_403_FORBIDDEN),
+        )
+
+    # ---------------------------------------------------- notifications
+    def test_delegate_is_notified_of_the_assignment(self):
+        requisition = self._create_requisition()
+        self._delegate(requisition)
+        self.assertTrue(
+            Notification.objects.filter(
+                recipient=self.delegate,
+                event=NotificationEvent.SPECIFICATION_ASSIGNED,
+            ).exists()
+        )
+
+    def test_requester_is_notified_when_specifications_are_returned(self):
+        requisition = self._create_requisition()
+        self._delegate(requisition)
+        self.client.force_authenticate(self.delegate)
+        self.client.post(
+            reverse("requisition-specifications", args=[requisition.pk]),
+            {"technical_specifications": "Model XR-500."},
+            format="json",
+        )
+        self.assertTrue(
+            Notification.objects.filter(
+                recipient=self.requester,
+                event=NotificationEvent.SPECIFICATION_RETURNED,
+            ).exists()
+        )
+
+    # ------------------------------------------------------------ audit
+    def test_delegation_specification_change_and_return_are_audited(self):
+        requisition = self._create_requisition()
+        self._delegate(requisition)
+        self.assertTrue(
+            AuditLog.objects.filter(
+                module="requisitions",
+                action=AuditLog.Action.CREATE,
+                object_type="requisitions.SpecificationDelegation",
+            ).exists()
+        )
+
+        self.client.force_authenticate(self.delegate)
+        self.client.post(
+            reverse("requisition-specifications", args=[requisition.pk]),
+            {"technical_specifications": "Model XR-500."},
+            format="json",
+        )
+        self.assertTrue(
+            AuditLog.objects.filter(
+                module="requisitions",
+                object_id=str(requisition.pk),
+                changes__technical_specifications__isnull=False,
+            ).exists()
+        )
+        self.assertTrue(
+            AuditLog.objects.filter(
+                module="requisitions",
+                action=AuditLog.Action.RETURN,
+                object_type="requisitions.SpecificationDelegation",
+            ).exists()
+        )

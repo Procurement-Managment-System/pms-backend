@@ -15,6 +15,8 @@ class NotificationEvent(models.TextChoices):
         "procurement_config_changed",
         "Procurement Configuration Changed",
     )
+    SPECIFICATION_ASSIGNED = "specification_assigned", "Specification Assigned"
+    SPECIFICATION_RETURNED = "specification_returned", "Specification Returned"
     GENERAL = "general", "General"
 
 
