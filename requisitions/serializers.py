@@ -1,7 +1,7 @@
 from django.db import transaction
 from rest_framework import serializers
 
-from .models import Requisition, RequisitionItem
+from .models import Requisition, RequisitionItem, SpecificationDelegation
 
 
 class RequisitionItemSerializer(serializers.ModelSerializer):
@@ -62,6 +62,7 @@ class RequisitionSerializer(serializers.ModelSerializer):
             "workflow_route",
             "workflow_route_name",
             "items",
+            "technical_specifications",
             "submitted_at",
             "created_at",
             "updated_at",
@@ -72,6 +73,9 @@ class RequisitionSerializer(serializers.ModelSerializer):
             "status",
             "current_level",
             "workflow_route",
+            # Only the assigned delegate may change the specifications, via
+            # the dedicated technical specification endpoint (REQ-06).
+            "technical_specifications",
             "submitted_at",
             "created_at",
             "updated_at",
@@ -171,3 +175,83 @@ class RequisitionRejectSerializer(serializers.Serializer):
 
 class RequisitionErrorSerializer(serializers.Serializer):
     detail = serializers.CharField()
+
+
+class SpecificationDelegationSerializer(serializers.ModelSerializer):
+    requisition_title = serializers.CharField(
+        source="requisition.title", read_only=True
+    )
+    delegated_by_name = serializers.CharField(
+        source="delegated_by.get_full_name", read_only=True
+    )
+    delegated_to_name = serializers.CharField(
+        source="delegated_to.get_full_name", read_only=True
+    )
+    status_display = serializers.CharField(
+        source="get_status_display", read_only=True
+    )
+
+    class Meta:
+        model = SpecificationDelegation
+        fields = [
+            "id",
+            "requisition",
+            "requisition_title",
+            "delegated_by",
+            "delegated_by_name",
+            "delegated_to",
+            "delegated_to_name",
+            "status",
+            "status_display",
+            "note",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = [
+            "id",
+            "requisition",
+            "delegated_by",
+            "status",
+            "created_at",
+            "updated_at",
+        ]
+
+    def validate(self, attrs):
+        delegated_by = self.context.get("delegated_by") or attrs.get(
+            "delegated_by", getattr(self.instance, "delegated_by", None)
+        )
+        if delegated_by is None:
+            request = self.context.get("request")
+            delegated_by = getattr(request, "user", None)
+        delegated_to = attrs.get(
+            "delegated_to", getattr(self.instance, "delegated_to", None)
+        )
+
+        if delegated_by and delegated_to and delegated_by == delegated_to:
+            raise serializers.ValidationError(
+                {"delegated_to": "A user cannot delegate to themselves."}
+            )
+        if delegated_to is not None and not delegated_to.is_active:
+            raise serializers.ValidationError(
+                {"delegated_to": "The delegate must be an active user."}
+            )
+        return attrs
+
+
+class TechnicalSpecificationSerializer(serializers.Serializer):
+    technical_specifications = serializers.CharField()
+
+    def validate_technical_specifications(self, value):
+        specifications = value.strip()
+        if not specifications:
+            raise serializers.ValidationError(
+                "Technical specifications cannot be blank."
+            )
+        return specifications
+
+
+class SpecificationDelegationPageSerializer(serializers.Serializer):
+    count = serializers.IntegerField()
+    next = serializers.URLField(allow_null=True)
+    previous = serializers.URLField(allow_null=True)
+    results = SpecificationDelegationSerializer(many=True)
