@@ -10,6 +10,7 @@ from .views import (
     SpecificationDelegateView,
     SpecificationDelegationListView,
     TechnicalSpecificationView,
+    RequisitionTrackingView,
 )
 
 urlpatterns = [
@@ -54,4 +55,9 @@ urlpatterns = [
         SpecificationDelegationListView.as_view(),
         name="specification-delegation-list",
     ),
+    path("<int:pk>/tracking/", 
+         RequisitionTrackingView.as_view(), 
+         name="requisition-tracking"
+         ),
+
 ]
