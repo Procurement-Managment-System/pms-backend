@@ -22,12 +22,13 @@ from audit.services import (
 )
 from core.permissions import IsSystemAdmin
 
-from .models import Requisition, SpecificationDelegation
+from .models import Requisition, RequisitionReview, SpecificationDelegation
 from .serializers import (
     RequisitionErrorSerializer,
     RequisitionPageSerializer,
     RequisitionRejectSerializer,
     RequisitionSerializer,
+    RequisitionTrackingSerializer,
     SpecificationDelegationPageSerializer,
     SpecificationDelegationSerializer,
     TechnicalSpecificationSerializer,
@@ -259,6 +260,26 @@ class RequisitionDetailView(RequisitionAccessMixin, APIView):
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
+class RequisitionTrackingView(RequisitionAccessMixin, APIView):
+    @extend_schema(
+        tags=["REQUISITIONS"],
+        summary="Track a requisition",
+        description=(
+            "The current status and approval level of a requisition, with every "
+            "review decision and comment. When a requisition has been returned, "
+            "needs_changes is true and latest_review holds the approver's reason."
+        ),
+        operation_id="requisition_tracking",
+        request=None,
+        responses={200: RequisitionTrackingSerializer, 404: RequisitionErrorSerializer},
+    )
+    def get(self, request, pk):
+        requisition = self.get_object(pk)
+        return Response(
+            RequisitionTrackingSerializer(requisition).data, status=status.HTTP_200_OK
+        )
+
+
 class RequisitionSubmitView(RequisitionAccessMixin, APIView):
     @extend_schema(
         tags=["REQUISITIONS"],
@@ -381,7 +402,15 @@ class RequisitionApproveView(RequisitionAccessMixin, APIView):
             )
 
         before = snapshot(requisition)
-        level = approve_requisition(requisition)
+        level_before = requisition.current_level
+        with transaction.atomic():
+            level = approve_requisition(requisition)
+            RequisitionReview.objects.create(
+                requisition=requisition,
+                reviewer=current_user(request),
+                level=level_before,
+                decision=RequisitionReview.Decision.APPROVED,
+            )
         requisition.refresh_from_db()
 
         details = (
@@ -441,7 +470,16 @@ class RequisitionRejectView(RequisitionAccessMixin, APIView):
         reason = form.validated_data["reason"].strip()
 
         before = snapshot(requisition)
-        reject_requisition(requisition, reason)
+        level_before = requisition.current_level
+        with transaction.atomic():
+            reject_requisition(requisition, reason)
+            RequisitionReview.objects.create(
+                requisition=requisition,
+                reviewer=current_user(request),
+                level=level_before,
+                decision=RequisitionReview.Decision.REJECTED,
+                comment=reason,
+            )
         requisition.refresh_from_db()
         record_audit(
             action=AuditLog.Action.OTHER,
