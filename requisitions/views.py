@@ -36,11 +36,15 @@ from .serializers import (
 from .services import (
     approve_requisition,
     get_approvers,
+    is_editable,
     notify_delegate_assignment,
+    notify_draft_saved,
+    notify_draft_updated,
     notify_requester_specifications_returned,
     pending_specification_delegation,
     receive_requisition,
     reject_requisition,
+    submittable_errors,
     submit_requisition,
 )
 
@@ -82,6 +86,23 @@ class RequisitionAccessMixin:
         return get_object_or_404(self.get_queryset(), pk=pk)
 
 
+class MyRequisitionAccessMixin(RequisitionAccessMixin):
+    """Scope the workspace to its owner (DH-003).
+
+    A Department Head only ever sees and changes their own requests, drafts
+    included; administrators can see everything.
+    """
+
+    def get_queryset(self):
+        queryset = super().get_queryset()
+        user = current_user(self.request)
+        if user is None:
+            return queryset.none()
+        if user.is_staff or user.is_superuser:
+            return queryset
+        return queryset.filter(requester=user)
+
+
 def _can_decide(user, requisition):
     """Whether ``user`` may approve or reject this requisition.
 
@@ -114,6 +135,123 @@ def _record_emergency_flag(request, requisition):
     )
 
 
+def _list_requisitions(view, request):
+    """Apply the list filters and return a paginated response."""
+
+    requisitions = view.get_queryset()
+
+    search = request.query_params.get("search", "").strip()
+    if search:
+        requisitions = requisitions.filter(title__icontains=search)
+
+    requisition_status = request.query_params.get("status", "").strip()
+    if requisition_status:
+        requisitions = requisitions.filter(status=requisition_status.upper())
+
+    request_type = request.query_params.get("request_type", "").strip()
+    if request_type:
+        requisitions = requisitions.filter(request_type=request_type.lower())
+
+    is_emergency = request.query_params.get("is_emergency")
+    if is_emergency is not None:
+        requisitions = requisitions.filter(
+            is_emergency=is_emergency.strip().lower() == "true"
+        )
+
+    paginator = PageNumberPagination()
+    paginator.page_size_query_param = "page_size"
+    page = paginator.paginate_queryset(requisitions, request, view=view)
+    return paginator.get_paginated_response(
+        RequisitionSerializer(page, many=True).data
+    )
+
+
+def _create_requisition(view, request):
+    """Save a draft requisition, audit it and tell the requester (DH-003)."""
+
+    requester = current_user(request)
+    if requester is None:
+        return Response(
+            {"detail": "No active user exists to act as the requester."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+    serializer = RequisitionSerializer(data=request.data)
+    serializer.is_valid(raise_exception=True)
+    requisition = audited_create(
+        serializer, request, MODULE, notify=False, requester=requester
+    )
+    if requisition.is_emergency:
+        _record_emergency_flag(request, requisition)
+    notify_draft_saved(requisition)
+    return Response(serializer.data, status=status.HTTP_201_CREATED)
+
+
+def _retrieve_requisition(view, request, pk):
+    requisition = view.get_object(pk)
+    return Response(
+        RequisitionSerializer(requisition).data, status=status.HTTP_200_OK
+    )
+
+
+def _update_requisition(view, request, pk):
+    """Update a draft; submitted requisitions are locked (DH-003)."""
+
+    requisition = view.get_object(pk)
+    if not is_editable(requisition):
+        raise ValidationError({"detail": "Only draft requisitions can be edited."})
+    serializer = RequisitionSerializer(requisition, data=request.data, partial=True)
+    serializer.is_valid(raise_exception=True)
+    was_emergency = requisition.is_emergency
+    audited_update(serializer, request, MODULE, notify=False)
+    requisition.refresh_from_db()
+    if requisition.is_emergency and not was_emergency:
+        _record_emergency_flag(request, requisition)
+    notify_draft_updated(requisition)
+    return Response(serializer.data, status=status.HTTP_200_OK)
+
+
+def _submit_requisition(view, request, pk):
+    """Submit a complete draft and hand it to the approval workflow (DH-003)."""
+
+    requisition = view.get_object(pk)
+
+    if not is_editable(requisition):
+        return Response(
+            {"detail": "Only draft requisitions can be submitted."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    errors = submittable_errors(requisition)
+    if errors:
+        return Response(errors, status=status.HTTP_400_BAD_REQUEST)
+
+    before = snapshot(requisition)
+    route = submit_requisition(requisition)
+    requisition.refresh_from_db()
+
+    details = (
+        "Emergency requisition routed to the expedited approval path."
+        if requisition.is_emergency
+        else "Requisition submitted."
+    )
+    if route is not None:
+        details = f"{details} Route: {route.name}."
+    else:
+        details = f"{details} No workflow route is configured."
+    record_audit(
+        action=AuditLog.Action.OTHER,
+        module=MODULE,
+        request=request,
+        instance=requisition,
+        details=details,
+        changes=diff(before, snapshot(requisition)),
+    )
+
+    return Response(
+        RequisitionSerializer(requisition).data, status=status.HTTP_200_OK
+    )
+
+
 class RequisitionListCreateView(RequisitionAccessMixin, APIView):
     @extend_schema(
         tags=["REQUISITIONS"],
@@ -143,59 +281,24 @@ class RequisitionListCreateView(RequisitionAccessMixin, APIView):
         responses={200: RequisitionPageSerializer, 400: OpenApiTypes.OBJECT},
     )
     def get(self, request):
-        requisitions = self.get_queryset()
-
-        search = request.query_params.get("search", "").strip()
-        if search:
-            requisitions = requisitions.filter(title__icontains=search)
-
-        requisition_status = request.query_params.get("status", "").strip()
-        if requisition_status:
-            requisitions = requisitions.filter(status=requisition_status.upper())
-
-        request_type = request.query_params.get("request_type", "").strip()
-        if request_type:
-            requisitions = requisitions.filter(request_type=request_type.lower())
-
-        is_emergency = request.query_params.get("is_emergency")
-        if is_emergency is not None:
-            requisitions = requisitions.filter(
-                is_emergency=is_emergency.strip().lower() == "true"
-            )
-
-        paginator = PageNumberPagination()
-        paginator.page_size_query_param = "page_size"
-        page = paginator.paginate_queryset(requisitions, request, view=self)
-        return paginator.get_paginated_response(
-            RequisitionSerializer(page, many=True).data
-        )
+        return _list_requisitions(self, request)
 
     @extend_schema(
         tags=["REQUISITIONS"],
         summary="Create a requisition",
         description=(
-            "Creates a draft requisition for the authenticated user. Flagging "
-            "it as an emergency request requires a justification."
+            "Saves a draft requisition for the authenticated user. Partial "
+            "data is allowed: only the title and the department are required, "
+            "and the request type and the items can be completed before it is "
+            "submitted. Flagging it as an emergency request requires a "
+            "justification."
         ),
         operation_id="requisition_create",
         request=RequisitionSerializer,
         responses={201: RequisitionSerializer, 400: OpenApiTypes.OBJECT},
     )
     def post(self, request):
-        requester = current_user(request)
-        if requester is None:
-            return Response(
-                {"detail": "No active user exists to act as the requester."},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-        serializer = RequisitionSerializer(data=request.data)
-        serializer.is_valid(raise_exception=True)
-        requisition = audited_create(
-            serializer, request, MODULE, notify=False, requester=requester
-        )
-        if requisition.is_emergency:
-            _record_emergency_flag(request, requisition)
-        return Response(serializer.data, status=status.HTTP_201_CREATED)
+        return _create_requisition(self, request)
 
 
 class RequisitionDetailView(RequisitionAccessMixin, APIView):
@@ -207,10 +310,7 @@ class RequisitionDetailView(RequisitionAccessMixin, APIView):
         responses={200: RequisitionSerializer, 404: RequisitionErrorSerializer},
     )
     def get(self, request, pk):
-        requisition = self.get_object(pk)
-        return Response(
-            RequisitionSerializer(requisition).data, status=status.HTTP_200_OK
-        )
+        return _retrieve_requisition(self, request, pk)
 
     @extend_schema(
         tags=["REQUISITIONS"],
@@ -225,21 +325,7 @@ class RequisitionDetailView(RequisitionAccessMixin, APIView):
         },
     )
     def patch(self, request, pk):
-        requisition = self.get_object(pk)
-        if requisition.status != Requisition.Status.DRAFT:
-            raise ValidationError(
-                {"detail": "Only draft requisitions can be edited."}
-            )
-        serializer = RequisitionSerializer(
-            requisition, data=request.data, partial=True
-        )
-        serializer.is_valid(raise_exception=True)
-        was_emergency = requisition.is_emergency
-        audited_update(serializer, request, MODULE, notify=False)
-        requisition.refresh_from_db()
-        if requisition.is_emergency and not was_emergency:
-            _record_emergency_flag(request, requisition)
-        return Response(serializer.data, status=status.HTTP_200_OK)
+        return _update_requisition(self, request, pk)
 
     @extend_schema(
         tags=["REQUISITIONS"],
@@ -251,7 +337,7 @@ class RequisitionDetailView(RequisitionAccessMixin, APIView):
     )
     def delete(self, request, pk):
         requisition = self.get_object(pk)
-        if requisition.status != Requisition.Status.DRAFT:
+        if not is_editable(requisition):
             return Response(
                 {"detail": "Only draft requisitions can be deleted."},
                 status=status.HTTP_400_BAD_REQUEST,
@@ -285,8 +371,10 @@ class RequisitionSubmitView(RequisitionAccessMixin, APIView):
         tags=["REQUISITIONS"],
         summary="Submit a requisition",
         description=(
-            "Submits a draft requisition. Emergency requisitions require a "
-            "justification and are routed to the expedited approval path; "
+            "Submits a draft requisition. The draft must be complete: a "
+            "request type and at least one matching item are required, and an "
+            "emergency requisition needs its justification. Emergency "
+            "requisitions are routed to the expedited approval path; "
             "approvers are notified immediately."
         ),
         operation_id="requisition_submit",
@@ -298,73 +386,7 @@ class RequisitionSubmitView(RequisitionAccessMixin, APIView):
         },
     )
     def post(self, request, pk):
-        requisition = self.get_object(pk)
-
-        if requisition.status != Requisition.Status.DRAFT:
-            return Response(
-                {"detail": "Only draft requisitions can be submitted."},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-
-        if pending_specification_delegation(requisition) is not None:
-            return Response(
-                {
-                    "detail": (
-                        "Technical specifications are pending. The request "
-                        "cannot be submitted until the delegate returns it."
-                    )
-                },
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-
-        if requisition.is_emergency and not requisition.emergency_justification.strip():
-            return Response(
-                {
-                    "emergency_justification": [
-                        "A justification is required for an emergency request."
-                    ]
-                },
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-
-        if not requisition.items.exists():
-            return Response(
-                {"detail": "Add at least one item before submitting."},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-
-        # A draft can sit for days; an item may have been retired meanwhile.
-        if requisition.items.filter(catalogue_item__is_active=False).exists():
-            return Response(
-                {"detail": "Remove inactive catalogue items before submitting."},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-
-        before = snapshot(requisition)
-        route = submit_requisition(requisition)
-        requisition.refresh_from_db()
-
-        details = (
-            "Emergency requisition routed to the expedited approval path."
-            if requisition.is_emergency
-            else "Requisition submitted."
-        )
-        if route is not None:
-            details = f"{details} Route: {route.name}."
-        else:
-            details = f"{details} No workflow route is configured."
-        record_audit(
-            action=AuditLog.Action.OTHER,
-            module=MODULE,
-            request=request,
-            instance=requisition,
-            details=details,
-            changes=diff(before, snapshot(requisition)),
-        )
-
-        return Response(
-            RequisitionSerializer(requisition).data, status=status.HTTP_200_OK
-        )
+        return _submit_requisition(self, request, pk)
 
 
 class RequisitionApproveView(RequisitionAccessMixin, APIView):
@@ -735,3 +757,110 @@ class TechnicalSpecificationView(RequisitionAccessMixin, APIView):
         return Response(
             RequisitionSerializer(requisition).data, status=status.HTTP_200_OK
         )
+
+
+# --------------------------------------------------------------------------
+# My requisitions (DH-003): a Department Head's own requests
+# --------------------------------------------------------------------------
+class MyRequisitionListCreateView(MyRequisitionAccessMixin, APIView):
+    @extend_schema(
+        tags=["REQUISITIONS"],
+        summary="List my requisitions",
+        description=(
+            "Returns the authenticated user's own requisitions with their "
+            "statuses, most recent first."
+        ),
+        operation_id="my_requisition_list",
+        request=None,
+        parameters=[
+            OpenApiParameter("search", str, description="Search the title."),
+            OpenApiParameter(
+                "status", str, description="Filter by DRAFT or SUBMITTED."
+            ),
+            OpenApiParameter(
+                "request_type",
+                str,
+                description="Filter by goods or services.",
+            ),
+            OpenApiParameter(
+                "is_emergency",
+                bool,
+                description="Filter by the emergency flag (true or false).",
+            ),
+            OpenApiParameter("page", int, description="Page number."),
+            OpenApiParameter(
+                "page_size", int, description="Number of results per page."
+            ),
+        ],
+        responses={200: RequisitionPageSerializer, 400: OpenApiTypes.OBJECT},
+    )
+    def get(self, request):
+        return _list_requisitions(self, request)
+
+    @extend_schema(
+        tags=["REQUISITIONS"],
+        summary="Save a requisition draft",
+        description=(
+            "Saves a draft requisition for the authenticated user. Partial "
+            "data is allowed: only the title and the department are required "
+            "to save a draft, and the request type and the items can be "
+            "completed before it is submitted."
+        ),
+        operation_id="my_requisition_create_draft",
+        request=RequisitionSerializer,
+        responses={201: RequisitionSerializer, 400: OpenApiTypes.OBJECT},
+    )
+    def post(self, request):
+        return _create_requisition(self, request)
+
+
+class MyRequisitionDetailView(MyRequisitionAccessMixin, APIView):
+    @extend_schema(
+        tags=["REQUISITIONS"],
+        summary="Retrieve one of my requisitions",
+        operation_id="my_requisition_retrieve",
+        request=None,
+        responses={200: RequisitionSerializer, 404: RequisitionErrorSerializer},
+    )
+    def get(self, request, pk):
+        return _retrieve_requisition(self, request, pk)
+
+    @extend_schema(
+        tags=["REQUISITIONS"],
+        summary="Update a requisition draft",
+        description=(
+            "Updates a draft requisition with partial data. Submitted "
+            "requisitions are locked and can no longer be changed."
+        ),
+        operation_id="my_requisition_partial_update",
+        request=RequisitionSerializer,
+        responses={
+            200: RequisitionSerializer,
+            400: OpenApiTypes.OBJECT,
+            404: RequisitionErrorSerializer,
+        },
+    )
+    def patch(self, request, pk):
+        return _update_requisition(self, request, pk)
+
+
+class MyRequisitionSubmitView(MyRequisitionAccessMixin, APIView):
+    @extend_schema(
+        tags=["REQUISITIONS"],
+        summary="Submit a requisition draft",
+        description=(
+            "Submits a draft requisition for approval. The draft must be "
+            "complete: a request type and at least one item are required, and "
+            "an emergency request needs its justification. Submitted "
+            "requisitions are locked and the requester is notified."
+        ),
+        operation_id="my_requisition_submit",
+        request=None,
+        responses={
+            200: RequisitionSerializer,
+            400: OpenApiTypes.OBJECT,
+            404: RequisitionErrorSerializer,
+        },
+    )
+    def post(self, request, pk):
+        return _submit_requisition(self, request, pk)
