@@ -294,6 +294,13 @@ class RequisitionSubmitView(RequisitionAccessMixin, APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
+        # A draft can sit for days; an item may have been retired meanwhile.
+        if requisition.items.filter(catalogue_item__is_active=False).exists():
+            return Response(
+                {"detail": "Remove inactive catalogue items before submitting."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
         before = snapshot(requisition)
         route = submit_requisition(requisition)
         requisition.refresh_from_db()

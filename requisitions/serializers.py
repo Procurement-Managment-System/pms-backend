@@ -25,7 +25,7 @@ class RequisitionItemSerializer(serializers.ModelSerializer):
 
 
 class RequisitionSerializer(serializers.ModelSerializer):
-    items = RequisitionItemSerializer(many=True)
+    items = RequisitionItemSerializer(many=True, required=False)
     requester = serializers.PrimaryKeyRelatedField(read_only=True)
     department_name = serializers.CharField(
         source="department.name", read_only=True
@@ -83,12 +83,6 @@ class RequisitionSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError("Title cannot be blank.")
         return title
 
-    def validate_items(self, items):
-        # Requisitions are made of items; an empty basket is not submittable.
-        if not items:
-            raise serializers.ValidationError("Add at least one item.")
-        return items
-
     def validate(self, attrs):
         # Emergency requests must explain why.
         is_emergency = attrs.get(
@@ -136,7 +130,8 @@ class RequisitionSerializer(serializers.ModelSerializer):
 
     @transaction.atomic
     def create(self, validated_data):
-        items = validated_data.pop("items")
+        # A draft can be saved without items; submitting still requires them.
+        items = validated_data.pop("items", [])
         requisition = Requisition.objects.create(**validated_data)
         RequisitionItem.objects.bulk_create(
             [RequisitionItem(requisition=requisition, **item) for item in items]
