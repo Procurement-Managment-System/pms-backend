@@ -147,3 +147,36 @@ class SpecificationDelegation(models.Model):
 
     def __str__(self):
         return f"{self.requisition_id} -> {self.delegated_to}"
+    
+    
+class RequisitionReview(models.Model):
+    class Decision(models.TextChoices):
+        APPROVED = "approved", "Approved"
+        REJECTED = "rejected", "Rejected"
+
+    requisition = models.ForeignKey(
+        Requisition, on_delete=models.CASCADE, related_name="reviews"
+    )
+    reviewer = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="requisition_reviews",
+    )
+    level = models.ForeignKey(
+        "approvals.ApprovalLevel",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="+",
+    )
+    decision = models.CharField(max_length=20, choices=Decision.choices)
+    comment = models.TextField(blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["created_at", "id"]
+
+    def __str__(self):
+        return f"{self.requisition_id}: {self.decision}"
