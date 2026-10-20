@@ -1,4 +1,5 @@
 from django.contrib.auth import get_user_model
+from django.db import transaction
 from django.db.models import Q
 from django.shortcuts import get_object_or_404
 from drf_spectacular.types import OpenApiTypes
@@ -21,16 +22,22 @@ from audit.services import (
 )
 from core.permissions import IsSystemAdmin
 
-from .models import Requisition
+from .models import Requisition, SpecificationDelegation
 from .serializers import (
     RequisitionErrorSerializer,
     RequisitionPageSerializer,
     RequisitionRejectSerializer,
     RequisitionSerializer,
+    SpecificationDelegationPageSerializer,
+    SpecificationDelegationSerializer,
+    TechnicalSpecificationSerializer,
 )
 from .services import (
     approve_requisition,
     get_approvers,
+    notify_delegate_assignment,
+    notify_requester_specifications_returned,
+    pending_specification_delegation,
     receive_requisition,
     reject_requisition,
     submit_requisition,
@@ -278,6 +285,17 @@ class RequisitionSubmitView(RequisitionAccessMixin, APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
+        if pending_specification_delegation(requisition) is not None:
+            return Response(
+                {
+                    "detail": (
+                        "Technical specifications are pending. The request "
+                        "cannot be submitted until the delegate returns it."
+                    )
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
         if requisition.is_emergency and not requisition.emergency_justification.strip():
             return Response(
                 {
@@ -480,6 +498,202 @@ class RequisitionReceiveView(RequisitionAccessMixin, APIView):
             changes=diff(before, snapshot(requisition)),
         )
 
+        return Response(
+            RequisitionSerializer(requisition).data, status=status.HTTP_200_OK
+        )
+
+
+class SpecificationDelegateView(RequisitionAccessMixin, APIView):
+    @extend_schema(
+        tags=["REQUISITIONS"],
+        summary="Delegate the technical specifications of a requisition",
+        description=(
+            "Assigns a draft requisition to a knowledgeable user so the "
+            "technical specifications can be completed. The request cannot be "
+            "submitted while a delegation is pending."
+        ),
+        operation_id="requisition_delegate",
+        request=SpecificationDelegationSerializer,
+        responses={
+            201: SpecificationDelegationSerializer,
+            400: OpenApiTypes.OBJECT,
+            404: RequisitionErrorSerializer,
+        },
+    )
+    def post(self, request, pk):
+        requisition = self.get_object(pk)
+        delegator = current_user(request)
+        if delegator is None:
+            return Response(
+                {"detail": "No active user exists to act as the delegator."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        if requisition.status != Requisition.Status.DRAFT:
+            return Response(
+                {
+                    "detail": (
+                        "Technical specifications can only be delegated on "
+                        "draft requisitions."
+                    )
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        if pending_specification_delegation(requisition) is not None:
+            return Response(
+                {
+                    "detail": (
+                        "This request already has a pending technical "
+                        "specification delegation."
+                    )
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        serializer = SpecificationDelegationSerializer(
+            data=request.data,
+            context={"request": request, "delegated_by": delegator},
+        )
+        serializer.is_valid(raise_exception=True)
+        delegation = serializer.save(
+            requisition=requisition, delegated_by=delegator
+        )
+
+        record_audit(
+            action=AuditLog.Action.CREATE,
+            module=MODULE,
+            request=request,
+            instance=delegation,
+            details=(
+                f"Technical specifications delegated to "
+                f"{delegation.delegated_to}."
+            ),
+        )
+        notify_delegate_assignment(delegation)
+
+        return Response(serializer.data, status=status.HTTP_201_CREATED)
+
+
+class SpecificationDelegationListView(RequisitionAccessMixin, APIView):
+    @extend_schema(
+        tags=["REQUISITIONS"],
+        summary="List requisitions delegated to the logged-in user",
+        description=(
+            "Returns the technical specification delegations assigned to the "
+            "authenticated user, most recent first."
+        ),
+        operation_id="specification_delegation_list",
+        request=None,
+        parameters=[
+            OpenApiParameter(
+                "status", str, description="Filter by PENDING or RETURNED."
+            ),
+            OpenApiParameter("page", int, description="Page number."),
+            OpenApiParameter(
+                "page_size", int, description="Number of results per page."
+            ),
+        ],
+        responses={200: SpecificationDelegationPageSerializer, 400: OpenApiTypes.OBJECT},
+    )
+    def get(self, request):
+        user = current_user(request)
+        delegations = SpecificationDelegation.objects.select_related(
+            "requisition", "delegated_by", "delegated_to"
+        )
+        if user is None:
+            delegations = delegations.none()
+        else:
+            delegations = delegations.filter(delegated_to=user)
+
+        delegation_status = request.query_params.get("status", "").strip()
+        if delegation_status:
+            delegations = delegations.filter(status=delegation_status.upper())
+
+        paginator = PageNumberPagination()
+        paginator.page_size_query_param = "page_size"
+        page = paginator.paginate_queryset(delegations, request, view=self)
+        return paginator.get_paginated_response(
+            SpecificationDelegationSerializer(page, many=True).data
+        )
+
+
+class TechnicalSpecificationView(RequisitionAccessMixin, APIView):
+    @extend_schema(
+        tags=["REQUISITIONS"],
+        summary="Save the technical specifications and return the request",
+        description=(
+            "Saves the technical specifications on the requisition and marks "
+            "the pending delegation as returned, handing control back to the "
+            "requester. Only the assigned delegate may call this endpoint."
+        ),
+        operation_id="requisition_specifications",
+        request=TechnicalSpecificationSerializer,
+        responses={
+            200: RequisitionSerializer,
+            400: OpenApiTypes.OBJECT,
+            403: RequisitionErrorSerializer,
+            404: RequisitionErrorSerializer,
+        },
+    )
+    def post(self, request, pk):
+        # Fetched without the owner scoping: the delegate is usually not the
+        # requester, so access is granted through the pending delegation below.
+        requisition = get_object_or_404(Requisition.objects.all(), pk=pk)
+
+        user = current_user(request)
+        delegation = (
+            requisition.specification_delegations.filter(
+                status=SpecificationDelegation.Status.PENDING,
+                delegated_to=user,
+            ).first()
+            if user is not None
+            else None
+        )
+        if delegation is None:
+            return Response(
+                {
+                    "detail": (
+                        "Only the assigned delegate can save the technical "
+                        "specifications."
+                    )
+                },
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        serializer = TechnicalSpecificationSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        before = snapshot(requisition)
+        with transaction.atomic():
+            requisition.technical_specifications = serializer.validated_data[
+                "technical_specifications"
+            ]
+            requisition.save(
+                update_fields=["technical_specifications", "updated_at"]
+            )
+            delegation.status = SpecificationDelegation.Status.RETURNED
+            delegation.save(update_fields=["status", "updated_at"])
+
+        record_audit(
+            action=AuditLog.Action.UPDATE,
+            module=MODULE,
+            request=request,
+            instance=requisition,
+            details="Technical specifications saved by the delegate.",
+            changes=diff(before, snapshot(requisition)),
+        )
+        record_audit(
+            action=AuditLog.Action.RETURN,
+            module=MODULE,
+            request=request,
+            instance=delegation,
+            details="Request returned to the requester after the technical "
+            "specifications were completed.",
+        )
+        notify_requester_specifications_returned(delegation)
+
+        requisition.refresh_from_db()
         return Response(
             RequisitionSerializer(requisition).data, status=status.HTTP_200_OK
         )

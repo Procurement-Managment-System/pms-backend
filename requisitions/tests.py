@@ -849,3 +849,116 @@ class ApprovalDecisionTests(RequisitionTestBase):
         self.client.force_authenticate(self.head)
         response = self.client.post(f"{BASE}{requisition.pk}/receive/", format="json")
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+
+
+class SpecificationDelegationTests(RequisitionTestBase):
+    """Technical specification delegation (REQ-06)."""
+
+    def delegate(self, requisition, delegate, note=""):
+        self.client.force_authenticate(self.user)
+        return self.client.post(
+            f"{BASE}{requisition.pk}/delegate/",
+            {"delegated_to": delegate.id, "note": note},
+            format="json",
+        )
+
+    def submit_specifications(self, requisition, user, text):
+        self.client.force_authenticate(user)
+        return self.client.post(
+            f"{BASE}{requisition.pk}/specifications/",
+            {"technical_specifications": text},
+            format="json",
+        )
+
+    def test_requester_delegates_and_delegate_is_notified(self):
+        requisition = self.make_requisition()
+        response = self.delegate(
+            requisition, self.other_user, note="Please fill in the specs."
+        )
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertEqual(response.data["status"], "PENDING")
+        self.assertTrue(
+            Notification.objects.filter(
+                recipient=self.other_user,
+                event=NotificationEvent.SPECIFICATION_ASSIGNED,
+            ).exists()
+        )
+
+    def test_cannot_delegate_to_self(self):
+        requisition = self.make_requisition()
+        response = self.delegate(requisition, self.user)
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_cannot_delegate_a_non_draft(self):
+        requisition = self.make_requisition()
+        requisition.status = Requisition.Status.SUBMITTED
+        requisition.save(update_fields=["status"])
+        response = self.delegate(requisition, self.other_user)
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_only_one_pending_delegation(self):
+        requisition = self.make_requisition()
+        first = self.delegate(requisition, self.other_user)
+        self.assertEqual(first.status_code, 201, first.data)
+        second = self.delegate(requisition, self.head)
+        self.assertEqual(second.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_submit_is_blocked_while_a_delegation_is_pending(self):
+        requisition = self.make_requisition()
+        self.delegate(requisition, self.other_user)
+
+        self.client.force_authenticate(self.user)
+        response = self.client.post(f"{BASE}{requisition.pk}/submit/", format="json")
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("pending", response.data["detail"].lower())
+
+    def test_delegate_saves_specifications_and_returns_request(self):
+        requisition = self.make_requisition()
+        self.delegate(requisition, self.other_user)
+
+        response = self.submit_specifications(
+            requisition, self.other_user, "Must be ergonomic and adjustable."
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
+
+        requisition.refresh_from_db()
+        self.assertEqual(
+            requisition.technical_specifications, "Must be ergonomic and adjustable."
+        )
+        delegation = requisition.specification_delegations.first()
+        self.assertEqual(delegation.status, "RETURNED")
+        self.assertTrue(
+            Notification.objects.filter(
+                recipient=self.user,
+                event=NotificationEvent.SPECIFICATION_RETURNED,
+            ).exists()
+        )
+
+        # The requester can now submit.
+        self.client.force_authenticate(self.user)
+        submit = self.client.post(f"{BASE}{requisition.pk}/submit/", format="json")
+        self.assertEqual(submit.status_code, status.HTTP_200_OK, submit.data)
+
+    def test_only_the_assigned_delegate_can_save_specifications(self):
+        requisition = self.make_requisition()
+        self.delegate(requisition, self.other_user)
+
+        response = self.submit_specifications(requisition, self.head, "Not mine.")
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_blank_specifications_are_rejected(self):
+        requisition = self.make_requisition()
+        self.delegate(requisition, self.other_user)
+
+        response = self.submit_specifications(requisition, self.other_user, "   ")
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_delegate_lists_their_delegations(self):
+        requisition = self.make_requisition()
+        self.delegate(requisition, self.other_user)
+
+        self.client.force_authenticate(self.other_user)
+        response = self.client.get(f"{BASE}specification-delegations/")
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["count"], 1)
+        self.assertEqual(response.data["results"][0]["requisition"], requisition.pk)
