@@ -103,9 +103,34 @@ class CreateRequisitionTests(RequisitionTestBase):
         response = self.client.post(BASE, data, format="json")
         self.assertEqual(response.status_code, 400)
 
-    def test_rejects_empty_items(self):
+    def test_can_save_a_draft_without_items(self):
         response = self.client.post(BASE, self.payload(items=[]), format="json")
-        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.data["status"], "DRAFT")
+        self.assertEqual(response.data["items"], [])
+
+    def test_can_save_a_draft_with_the_items_field_left_out(self):
+        data = self.payload()
+        del data["items"]
+        response = self.client.post(BASE, data, format="json")
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.data["status"], "DRAFT")
+
+    def test_incomplete_draft_can_be_finished_and_submitted(self):
+        response = self.client.post(BASE, self.payload(items=[]), format="json")
+        requisition_id = response.data["id"]
+
+        cannot_yet = self.client.post(f"{BASE}{requisition_id}/submit/")
+        self.assertEqual(cannot_yet.status_code, 400)
+
+        self.client.patch(
+            f"{BASE}{requisition_id}/",
+            {"items": [{"catalogue_item": self.goods_item.id, "quantity": 2}]},
+            format="json",
+        )
+        submitted = self.client.post(f"{BASE}{requisition_id}/submit/")
+        self.assertEqual(submitted.status_code, 200)
+        self.assertEqual(submitted.data["status"], "SUBMITTED")
 
     def test_rejects_zero_quantity(self):
         data = self.payload(
@@ -153,6 +178,24 @@ class ListAndDetailTests(RequisitionTestBase):
         response = self.client.get(f"{BASE}{mine.id}/")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.data["title"], "Test request")
+
+    def test_drafts_can_be_listed_with_the_status_filter(self):
+        draft = self.make_requisition()
+        submitted = self.make_requisition()
+        submitted.status = Requisition.Status.SUBMITTED
+        submitted.save()
+        response = self.client.get(BASE, {"status": "DRAFT"})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual([r["id"] for r in response.data["results"]], [draft.id])
+
+    def test_other_users_cannot_see_my_drafts(self):
+        draft = self.make_requisition()
+        self.client.force_authenticate(self.other_user)
+        response = self.client.get(BASE, {"status": "DRAFT"})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["count"], 0)
+        detail = self.client.get(f"{BASE}{draft.id}/")
+        self.assertEqual(detail.status_code, 404)
 
 
 class UpdateAndDeleteTests(RequisitionTestBase):
@@ -264,6 +307,15 @@ class SubmitRequisitionTests(RequisitionTestBase):
         mine = self.make_requisition(with_items=False)
         response = self.client.post(f"{BASE}{mine.id}/submit/")
         self.assertEqual(response.status_code, 400)
+
+    def test_cannot_submit_draft_with_retired_item(self):
+        mine = self.make_requisition()
+        self.goods_item.is_active = False
+        self.goods_item.save()
+        response = self.client.post(f"{BASE}{mine.id}/submit/")
+        self.assertEqual(response.status_code, 400)
+        mine.refresh_from_db()
+        self.assertEqual(mine.status, Requisition.Status.DRAFT)
 
     def test_cannot_submit_someone_elses_requisition(self):
         theirs = self.make_requisition(user=self.other_user)
