@@ -25,6 +25,80 @@ User = get_user_model()
 
 
 # --------------------------------------------------------------------------
+# Draft workflow (DH-003: a Department Head's own requests)
+# --------------------------------------------------------------------------
+def is_editable(requisition):
+    """Only drafts can be changed; submitted requisitions are locked."""
+
+    return requisition.status == Requisition.Status.DRAFT
+
+
+def submittable_errors(requisition):
+    """Return a mapping of the problems blocking submission.
+
+    An empty mapping means the draft holds enough data to be submitted.
+    """
+
+    errors = {}
+
+    if not (requisition.request_type or "").strip():
+        errors["request_type"] = ["Choose a request type before submitting."]
+
+    if not requisition.items.exists():
+        errors["items"] = ["Add at least one item before submitting."]
+
+    if requisition.is_emergency and not requisition.emergency_justification.strip():
+        errors["emergency_justification"] = [
+            "A justification is required for an emergency request."
+        ]
+
+    if pending_specification_delegation(requisition) is not None:
+        errors["detail"] = (
+            "Technical specifications are pending. The request cannot be "
+            "submitted until the delegate returns it."
+        )
+
+    request_type = (requisition.request_type or "").strip()
+    if request_type and "items" not in errors:
+        mismatched = [
+            item.catalogue_item.name
+            for item in requisition.items.select_related("catalogue_item")
+            if item.catalogue_item.type != request_type
+        ]
+        if mismatched:
+            errors["items"] = [
+                f"These items are not {request_type} items: "
+                f"{', '.join(mismatched)}."
+            ]
+
+    return errors
+
+
+def notify_draft_saved(requisition):
+    """Tell the requester that one of their drafts was saved."""
+
+    return notify_user(
+        requisition.requester,
+        event=NotificationEvent.GENERAL,
+        title="Draft saved",
+        message=f"Your draft '{requisition.title}' was saved.",
+        related=requisition,
+    )
+
+
+def notify_draft_updated(requisition):
+    """Tell the requester that one of their drafts was updated."""
+
+    return notify_user(
+        requisition.requester,
+        event=NotificationEvent.GENERAL,
+        title="Draft updated",
+        message=f"Your draft '{requisition.title}' was updated.",
+        related=requisition,
+    )
+
+
+# --------------------------------------------------------------------------
 # Approval level chain (who signs off)
 # --------------------------------------------------------------------------
 def get_first_level():

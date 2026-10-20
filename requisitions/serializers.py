@@ -25,7 +25,14 @@ class RequisitionItemSerializer(serializers.ModelSerializer):
 
 
 class RequisitionSerializer(serializers.ModelSerializer):
-    items = RequisitionItemSerializer(many=True)
+    """Serializer for a requisition in any state.
+
+    While a requisition is a draft (DH-003) partial data is allowed: only the
+    title and the department are needed to save one, and the request type and
+    the items can be completed before it is submitted.
+    """
+
+    items = RequisitionItemSerializer(many=True, required=False)
     requester = serializers.PrimaryKeyRelatedField(read_only=True)
     department_name = serializers.CharField(
         source="department.name", read_only=True
@@ -80,18 +87,15 @@ class RequisitionSerializer(serializers.ModelSerializer):
             "created_at",
             "updated_at",
         ]
+        extra_kwargs = {
+            "request_type": {"required": False, "allow_blank": True},
+        }
 
     def validate_title(self, value):
         title = value.strip()
         if not title:
             raise serializers.ValidationError("Title cannot be blank.")
         return title
-
-    def validate_items(self, items):
-        # Requisitions are made of items; an empty basket is not submittable.
-        if not items:
-            raise serializers.ValidationError("Add at least one item.")
-        return items
 
     def validate(self, attrs):
         # Emergency requests must explain why.
@@ -112,22 +116,25 @@ class RequisitionSerializer(serializers.ModelSerializer):
             )
         attrs["emergency_justification"] = (justification or "").strip()
 
-        # The request type is fixed once the requisition exists.
-        if (
-            self.instance is not None
-            and "request_type" in attrs
-            and attrs["request_type"] != self.instance.request_type
-        ):
-            raise serializers.ValidationError(
-                {"request_type": "The request type cannot be changed after creation."}
-            )
-
         # Goods requisitions take goods items, services take services items.
-        request_type = attrs.get("request_type") or (
-            self.instance.request_type if self.instance else None
-        )
-        for item in attrs.get("items", []):
-            if item["catalogue_item"].type != request_type:
+        # A draft saved without a request type is exempt until the type is set.
+        if "request_type" in attrs:
+            request_type = attrs["request_type"]
+        else:
+            request_type = self.instance.request_type if self.instance else None
+        if "items" in attrs:
+            items = attrs["items"]
+        elif self.instance is not None and "request_type" in attrs:
+            # The type is changing while the basket stays: the items already
+            # on the requisition still have to match it.
+            items = [
+                {"catalogue_item": item.catalogue_item}
+                for item in self.instance.items.all()
+            ]
+        else:
+            items = []
+        for item in items:
+            if request_type and item["catalogue_item"].type != request_type:
                 raise serializers.ValidationError(
                     {
                         "items": (
@@ -140,7 +147,7 @@ class RequisitionSerializer(serializers.ModelSerializer):
 
     @transaction.atomic
     def create(self, validated_data):
-        items = validated_data.pop("items")
+        items = validated_data.pop("items", [])
         requisition = Requisition.objects.create(**validated_data)
         RequisitionItem.objects.bulk_create(
             [RequisitionItem(requisition=requisition, **item) for item in items]

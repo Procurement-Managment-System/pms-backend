@@ -26,9 +26,6 @@ paths:
           its assigned owners and department heads.
       tags:
       - ADMIN DASHBOARD
-      security:
-      - cookieAuth: []
-      - basicAuth: []
       responses:
         '200':
           content:
@@ -73,8 +70,7 @@ paths:
       tags:
       - ADMIN DASHBOARD
       security:
-      - cookieAuth: []
-      - basicAuth: []
+      - {}
       responses:
         '200':
           content:
@@ -108,9 +104,6 @@ paths:
           multipart/form-data:
             schema:
               $ref: '#/components/schemas/PatchedRoleAssignment'
-      security:
-      - cookieAuth: []
-      - basicAuth: []
       responses:
         '200':
           content:
@@ -141,9 +134,6 @@ paths:
           its assigned owners and department heads.
       tags:
       - ADMIN DASHBOARD
-      security:
-      - cookieAuth: []
-      - basicAuth: []
       responses:
         '200':
           content:
@@ -188,8 +178,7 @@ paths:
       tags:
       - ADMIN DASHBOARD
       security:
-      - cookieAuth: []
-      - basicAuth: []
+      - {}
       responses:
         '200':
           content:
@@ -223,9 +212,6 @@ paths:
           multipart/form-data:
             schema:
               $ref: '#/components/schemas/PatchedRoleAssignment'
-      security:
-      - cookieAuth: []
-      - basicAuth: []
       responses:
         '200':
           content:
@@ -252,8 +238,7 @@ paths:
       tags:
       - APPROVAL LEVELS
       security:
-      - cookieAuth: []
-      - basicAuth: []
+      - {}
       responses:
         '200':
           content:
@@ -279,8 +264,7 @@ paths:
               $ref: '#/components/schemas/ApprovalLevel'
         required: true
       security:
-      - cookieAuth: []
-      - basicAuth: []
+      - {}
       responses:
         '201':
           content:
@@ -301,8 +285,7 @@ paths:
       tags:
       - APPROVAL LEVELS
       security:
-      - cookieAuth: []
-      - basicAuth: []
+      - {}
       responses:
         '200':
           content:
@@ -333,8 +316,7 @@ paths:
             schema:
               $ref: '#/components/schemas/PatchedApprovalLevel'
       security:
-      - cookieAuth: []
-      - basicAuth: []
+      - {}
       responses:
         '200':
           content:
@@ -354,8 +336,7 @@ paths:
       tags:
       - APPROVAL LEVELS
       security:
-      - cookieAuth: []
-      - basicAuth: []
+      - {}
       responses:
         '204':
           description: No response body
@@ -388,8 +369,7 @@ paths:
       tags:
       - APPROVAL RULES
       security:
-      - cookieAuth: []
-      - basicAuth: []
+      - {}
       responses:
         '200':
           content:
@@ -415,8 +395,7 @@ paths:
               $ref: '#/components/schemas/ApprovalRule'
         required: true
       security:
-      - cookieAuth: []
-      - basicAuth: []
+      - {}
       responses:
         '201':
           content:
@@ -437,8 +416,7 @@ paths:
       tags:
       - APPROVAL RULES
       security:
-      - cookieAuth: []
-      - basicAuth: []
+      - {}
       responses:
         '200':
           content:
@@ -469,8 +447,7 @@ paths:
             schema:
               $ref: '#/components/schemas/PatchedApprovalRule'
       security:
-      - cookieAuth: []
-      - basicAuth: []
+      - {}
       responses:
         '200':
           content:
@@ -490,8 +467,7 @@ paths:
       tags:
       - APPROVAL RULES
       security:
-      - cookieAuth: []
-      - basicAuth: []
+      - {}
       responses:
         '204':
           description: No response body
@@ -552,8 +528,7 @@ paths:
       tags:
       - AUDIT LOGS
       security:
-      - cookieAuth: []
-      - basicAuth: []
+      - {}
       responses:
         '200':
           content:
@@ -575,8 +550,7 @@ paths:
       tags:
       - AUDIT LOGS
       security:
-      - cookieAuth: []
-      - basicAuth: []
+      - {}
       responses:
         '200':
           content:
@@ -592,8 +566,7 @@ paths:
       tags:
       - Organisations
       security:
-      - cookieAuth: []
-      - basicAuth: []
+      - {}
       responses:
         '200':
           content:
@@ -622,8 +595,7 @@ paths:
               $ref: '#/components/schemas/Campus'
         required: true
       security:
-      - cookieAuth: []
-      - basicAuth: []
+      - {}
       responses:
         '201':
           content:
@@ -644,8 +616,7 @@ paths:
       tags:
       - Organisations
       security:
-      - cookieAuth: []
-      - basicAuth: []
+      - {}
       responses:
         '200':
           content:
@@ -676,8 +647,7 @@ paths:
             schema:
               $ref: '#/components/schemas/PatchedCampus'
       security:
-      - cookieAuth: []
-      - basicAuth: []
+      - {}
       responses:
         '200':
           content:
@@ -697,8 +667,7 @@ paths:
       tags:
       - Organisations
       security:
-      - cookieAuth: []
-      - basicAuth: []
+      - {}
       responses:
         '204':
           description: No response body
@@ -736,8 +705,7 @@ paths:
       tags:
       - CATALOGUE
       security:
-      - cookieAuth: []
-      - basicAuth: []
+      - {}
       responses:
         '200':
           content:
@@ -771,8 +739,7 @@ paths:
               $ref: '#/components/schemas/CatalogueItem'
         required: true
       security:
-      - cookieAuth: []
-      - basicAuth: []
+      - {}
       responses:
         '201':
           content:
@@ -800,8 +767,7 @@ paths:
       tags:
       - CATALOGUE
       security:
-      - cookieAuth: []
-      - basicAuth: []
+      - {}
       responses:
         '200':
           content:
@@ -840,8 +806,7 @@ paths:
             schema:
               $ref: '#/components/schemas/PatchedCatalogueItem'
       security:
-      - cookieAuth: []
-      - basicAuth: []
+      - {}
       responses:
         '200':
           content:
@@ -870,8 +835,7 @@ paths:
       tags:
       - PROCUREMENT CONFIGURATION
       security:
-      - cookieAuth: []
-      - basicAuth: []
+      - {}
       responses:
         '200':
           content:
@@ -887,8 +851,7 @@ paths:
       tags:
       - Organisations
       security:
-      - cookieAuth: []
-      - basicAuth: []
+      - {}
       responses:
         '200':
           content:
@@ -916,8 +879,7 @@ paths:
               $ref: '#/components/schemas/CostCenter'
         required: true
       security:
-      - cookieAuth: []
-      - basicAuth: []
+      - {}
       responses:
         '201':
           content:
@@ -938,8 +900,7 @@ paths:
       tags:
       - Organisations
       security:
-      - cookieAuth: []
-      - basicAuth: []
+      - {}
       responses:
         '200':
           content:
@@ -970,8 +931,7 @@ paths:
             schema:
               $ref: '#/components/schemas/PatchedCostCenter'
       security:
-      - cookieAuth: []
-      - basicAuth: []
+      - {}
       responses:
         '200':
           content:
@@ -991,8 +951,7 @@ paths:
       tags:
       - Organisations
       security:
-      - cookieAuth: []
-      - basicAuth: []
+      - {}
       responses:
         '204':
           description: No response body
@@ -1025,8 +984,7 @@ paths:
       tags:
       - DELEGATIONS
       security:
-      - cookieAuth: []
-      - basicAuth: []
+      - {}
       responses:
         '200':
           content:
@@ -1052,8 +1010,7 @@ paths:
               $ref: '#/components/schemas/Delegation'
         required: true
       security:
-      - cookieAuth: []
-      - basicAuth: []
+      - {}
       responses:
         '201':
           content:
@@ -1074,8 +1031,7 @@ paths:
       tags:
       - DELEGATIONS
       security:
-      - cookieAuth: []
-      - basicAuth: []
+      - {}
       responses:
         '200':
           content:
@@ -1106,8 +1062,7 @@ paths:
             schema:
               $ref: '#/components/schemas/PatchedDelegation'
       security:
-      - cookieAuth: []
-      - basicAuth: []
+      - {}
       responses:
         '200':
           content:
@@ -1127,8 +1082,7 @@ paths:
       tags:
       - DELEGATIONS
       security:
-      - cookieAuth: []
-      - basicAuth: []
+      - {}
       responses:
         '204':
           description: No response body
@@ -1163,8 +1117,7 @@ paths:
       tags:
       - DELIVERIES
       security:
-      - cookieAuth: []
-      - basicAuth: []
+      - {}
       responses:
         '200':
           content:
@@ -1198,8 +1151,7 @@ paths:
       tags:
       - Departments
       security:
-      - cookieAuth: []
-      - basicAuth: []
+      - {}
       responses:
         '200':
           content:
@@ -1232,8 +1184,7 @@ paths:
       tags:
       - Departments
       security:
-      - cookieAuth: []
-      - basicAuth: []
+      - {}
       responses:
         '200':
           content:
@@ -1261,8 +1212,7 @@ paths:
               $ref: '#/components/schemas/Department'
         required: true
       security:
-      - cookieAuth: []
-      - basicAuth: []
+      - {}
       responses:
         '201':
           content:
@@ -1284,8 +1234,7 @@ paths:
       tags:
       - Departments
       security:
-      - cookieAuth: []
-      - basicAuth: []
+      - {}
       responses:
         '200':
           content:
@@ -1318,8 +1267,7 @@ paths:
               $ref: '#/components/schemas/Department'
         required: true
       security:
-      - cookieAuth: []
-      - basicAuth: []
+      - {}
       responses:
         '200':
           content:
@@ -1351,8 +1299,7 @@ paths:
             schema:
               $ref: '#/components/schemas/PatchedDepartment'
       security:
-      - cookieAuth: []
-      - basicAuth: []
+      - {}
       responses:
         '200':
           content:
@@ -1374,8 +1321,7 @@ paths:
       tags:
       - Departments
       security:
-      - cookieAuth: []
-      - basicAuth: []
+      - {}
       responses:
         '204':
           description: No response body
@@ -1406,8 +1352,7 @@ paths:
               $ref: '#/components/schemas/DepartmentHeadAssignment'
         required: true
       security:
-      - cookieAuth: []
-      - basicAuth: []
+      - {}
       responses:
         '200':
           content:
@@ -1429,8 +1374,7 @@ paths:
       tags:
       - Departments
       security:
-      - cookieAuth: []
-      - basicAuth: []
+      - {}
       responses:
         '204':
           description: No response body
@@ -1453,8 +1397,7 @@ paths:
       tags:
       - ESCALATION RULES
       security:
-      - cookieAuth: []
-      - basicAuth: []
+      - {}
       responses:
         '200':
           content:
@@ -1480,8 +1423,7 @@ paths:
               $ref: '#/components/schemas/EscalationRule'
         required: true
       security:
-      - cookieAuth: []
-      - basicAuth: []
+      - {}
       responses:
         '201':
           content:
@@ -1502,8 +1444,7 @@ paths:
       tags:
       - ESCALATION RULES
       security:
-      - cookieAuth: []
-      - basicAuth: []
+      - {}
       responses:
         '200':
           content:
@@ -1534,8 +1475,7 @@ paths:
             schema:
               $ref: '#/components/schemas/PatchedEscalationRule'
       security:
-      - cookieAuth: []
-      - basicAuth: []
+      - {}
       responses:
         '200':
           content:
@@ -1555,8 +1495,7 @@ paths:
       tags:
       - ESCALATION RULES
       security:
-      - cookieAuth: []
-      - basicAuth: []
+      - {}
       responses:
         '204':
           description: No response body
@@ -1583,9 +1522,6 @@ paths:
           its assigned owners and department heads.
       tags:
       - ADMIN DASHBOARD
-      security:
-      - cookieAuth: []
-      - basicAuth: []
       responses:
         '200':
           content:
@@ -1616,9 +1552,6 @@ paths:
           type: integer
       tags:
       - NOTIFICATION RULES
-      security:
-      - cookieAuth: []
-      - basicAuth: []
       responses:
         '200':
           content:
@@ -1643,9 +1576,6 @@ paths:
             schema:
               $ref: '#/components/schemas/NotificationRule'
         required: true
-      security:
-      - cookieAuth: []
-      - basicAuth: []
       responses:
         '201':
           content:
@@ -1665,9 +1595,6 @@ paths:
         required: true
       tags:
       - NOTIFICATION RULES
-      security:
-      - cookieAuth: []
-      - basicAuth: []
       responses:
         '200':
           content:
@@ -1698,9 +1625,6 @@ paths:
             schema:
               $ref: '#/components/schemas/NotificationRule'
         required: true
-      security:
-      - cookieAuth: []
-      - basicAuth: []
       responses:
         '200':
           content:
@@ -1730,9 +1654,6 @@ paths:
           multipart/form-data:
             schema:
               $ref: '#/components/schemas/PatchedNotificationRule'
-      security:
-      - cookieAuth: []
-      - basicAuth: []
       responses:
         '200':
           content:
@@ -1751,9 +1672,6 @@ paths:
         required: true
       tags:
       - NOTIFICATION RULES
-      security:
-      - cookieAuth: []
-      - basicAuth: []
       responses:
         '204':
           description: No response body
@@ -1775,9 +1693,6 @@ paths:
           type: integer
       tags:
       - NOTIFICATION TEMPLATES
-      security:
-      - cookieAuth: []
-      - basicAuth: []
       responses:
         '200':
           content:
@@ -1802,9 +1717,6 @@ paths:
             schema:
               $ref: '#/components/schemas/NotificationTemplate'
         required: true
-      security:
-      - cookieAuth: []
-      - basicAuth: []
       responses:
         '201':
           content:
@@ -1824,9 +1736,6 @@ paths:
         required: true
       tags:
       - NOTIFICATION TEMPLATES
-      security:
-      - cookieAuth: []
-      - basicAuth: []
       responses:
         '200':
           content:
@@ -1857,9 +1766,6 @@ paths:
             schema:
               $ref: '#/components/schemas/NotificationTemplate'
         required: true
-      security:
-      - cookieAuth: []
-      - basicAuth: []
       responses:
         '200':
           content:
@@ -1889,9 +1795,6 @@ paths:
           multipart/form-data:
             schema:
               $ref: '#/components/schemas/PatchedNotificationTemplate'
-      security:
-      - cookieAuth: []
-      - basicAuth: []
       responses:
         '200':
           content:
@@ -1910,9 +1813,6 @@ paths:
         required: true
       tags:
       - NOTIFICATION TEMPLATES
-      security:
-      - cookieAuth: []
-      - basicAuth: []
       responses:
         '204':
           description: No response body
@@ -1940,9 +1840,6 @@ paths:
         description: Only unread
       tags:
       - NOTIFICATIONS
-      security:
-      - cookieAuth: []
-      - basicAuth: []
       responses:
         '200':
           content:
@@ -1962,9 +1859,6 @@ paths:
         required: true
       tags:
       - NOTIFICATIONS
-      security:
-      - cookieAuth: []
-      - basicAuth: []
       responses:
         '200':
           content:
@@ -1984,9 +1878,6 @@ paths:
         required: true
       tags:
       - NOTIFICATIONS
-      security:
-      - cookieAuth: []
-      - basicAuth: []
       responses:
         '200':
           content:
@@ -2000,9 +1891,6 @@ paths:
       summary: Mark all notifications as read
       tags:
       - NOTIFICATIONS
-      security:
-      - cookieAuth: []
-      - basicAuth: []
       responses:
         '200':
           content:
@@ -2037,8 +1925,7 @@ paths:
       tags:
       - PROCUREMENT RULES
       security:
-      - cookieAuth: []
-      - basicAuth: []
+      - {}
       responses:
         '200':
           content:
@@ -2064,8 +1951,7 @@ paths:
               $ref: '#/components/schemas/ProcurementRule'
         required: true
       security:
-      - cookieAuth: []
-      - basicAuth: []
+      - {}
       responses:
         '201':
           content:
@@ -2086,8 +1972,7 @@ paths:
       tags:
       - PROCUREMENT RULES
       security:
-      - cookieAuth: []
-      - basicAuth: []
+      - {}
       responses:
         '200':
           content:
@@ -2118,8 +2003,7 @@ paths:
             schema:
               $ref: '#/components/schemas/PatchedProcurementRule'
       security:
-      - cookieAuth: []
-      - basicAuth: []
+      - {}
       responses:
         '200':
           content:
@@ -2139,8 +2023,7 @@ paths:
       tags:
       - PROCUREMENT RULES
       security:
-      - cookieAuth: []
-      - basicAuth: []
+      - {}
       responses:
         '204':
           description: No response body
@@ -2158,8 +2041,7 @@ paths:
       tags:
       - Reports
       security:
-      - cookieAuth: []
-      - basicAuth: []
+      - {}
       responses:
         '200':
           content:
@@ -2187,8 +2069,7 @@ paths:
               $ref: '#/components/schemas/ReportGenerate'
         required: true
       security:
-      - cookieAuth: []
-      - basicAuth: []
+      - {}
       responses:
         '201':
           content:
@@ -2210,8 +2091,7 @@ paths:
       tags:
       - Reports
       security:
-      - cookieAuth: []
-      - basicAuth: []
+      - {}
       responses:
         '200':
           content:
@@ -2243,8 +2123,7 @@ paths:
       tags:
       - Reports
       security:
-      - cookieAuth: []
-      - basicAuth: []
+      - {}
       responses:
         '200':
           content:
@@ -2266,8 +2145,7 @@ paths:
       tags:
       - Reports
       security:
-      - cookieAuth: []
-      - basicAuth: []
+      - {}
       responses:
         '200':
           content:
@@ -2321,8 +2199,7 @@ paths:
       tags:
       - REQUISITIONS
       security:
-      - cookieAuth: []
-      - basicAuth: []
+      - {}
       responses:
         '200':
           content:
@@ -2339,8 +2216,10 @@ paths:
           description: ''
     post:
       operationId: requisition_create
-      description: Creates a draft requisition for the authenticated user. Flagging
-        it as an emergency request requires a justification.
+      description: 'Saves a draft requisition for the authenticated user. Partial
+        data is allowed: only the title and the department are required, and the request
+        type and the items can be completed before it is submitted. Flagging it as
+        an emergency request requires a justification.'
       summary: Create a requisition
       tags:
       - REQUISITIONS
@@ -2357,8 +2236,7 @@ paths:
               $ref: '#/components/schemas/Requisition'
         required: true
       security:
-      - cookieAuth: []
-      - basicAuth: []
+      - {}
       responses:
         '201':
           content:
@@ -2392,8 +2270,7 @@ paths:
       tags:
       - REQUISITIONS
       security:
-      - cookieAuth: []
-      - basicAuth: []
+      - {}
       responses:
         '200':
           content:
@@ -2431,8 +2308,7 @@ paths:
             schema:
               $ref: '#/components/schemas/PatchedRequisition'
       security:
-      - cookieAuth: []
-      - basicAuth: []
+      - {}
       responses:
         '200':
           content:
@@ -2466,8 +2342,7 @@ paths:
       tags:
       - REQUISITIONS
       security:
-      - cookieAuth: []
-      - basicAuth: []
+      - {}
       responses:
         '204':
           description: No response body
@@ -2500,8 +2375,7 @@ paths:
       tags:
       - REQUISITIONS
       security:
-      - cookieAuth: []
-      - basicAuth: []
+      - {}
       responses:
         '200':
           content:
@@ -2517,6 +2391,55 @@ paths:
                 additionalProperties: {}
           description: ''
         '403':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RequisitionError'
+          description: ''
+  /api/requisitions/{id}/delegate/:
+    post:
+      operationId: requisition_delegate
+      description: Assigns a draft requisition to a knowledgeable user so the technical
+        specifications can be completed. The request cannot be submitted while a delegation
+        is pending.
+      summary: Delegate the technical specifications of a requisition
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - REQUISITIONS
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SpecificationDelegation'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/SpecificationDelegation'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/SpecificationDelegation'
+        required: true
+      security:
+      - {}
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SpecificationDelegation'
+          description: ''
+        '400':
           content:
             application/json:
               schema:
@@ -2545,8 +2468,7 @@ paths:
       tags:
       - DELIVERIES
       security:
-      - cookieAuth: []
-      - basicAuth: []
+      - {}
       responses:
         '200':
           content:
@@ -2575,8 +2497,7 @@ paths:
       tags:
       - DELIVERIES
       security:
-      - cookieAuth: []
-      - basicAuth: []
+      - {}
       responses:
         '200':
           content:
@@ -2631,8 +2552,7 @@ paths:
             schema:
               $ref: '#/components/schemas/DeliveryRecord'
       security:
-      - cookieAuth: []
-      - basicAuth: []
+      - {}
       responses:
         '201':
           content:
@@ -2687,8 +2607,7 @@ paths:
               $ref: '#/components/schemas/DeliveryProblem'
         required: true
       security:
-      - cookieAuth: []
-      - basicAuth: []
+      - {}
       responses:
         '200':
           content:
@@ -2732,8 +2651,7 @@ paths:
       tags:
       - REQUISITIONS
       security:
-      - cookieAuth: []
-      - basicAuth: []
+      - {}
       responses:
         '200':
           content:
@@ -2788,8 +2706,7 @@ paths:
               $ref: '#/components/schemas/RequisitionReject'
         required: true
       security:
-      - cookieAuth: []
-      - basicAuth: []
+      - {}
       responses:
         '200':
           content:
@@ -2817,11 +2734,68 @@ paths:
               schema:
                 $ref: '#/components/schemas/RequisitionError'
           description: ''
+  /api/requisitions/{id}/specifications/:
+    post:
+      operationId: requisition_specifications
+      description: Saves the technical specifications on the requisition and marks
+        the pending delegation as returned, handing control back to the requester.
+        Only the assigned delegate may call this endpoint.
+      summary: Save the technical specifications and return the request
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - REQUISITIONS
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TechnicalSpecification'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/TechnicalSpecification'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/TechnicalSpecification'
+        required: true
+      security:
+      - {}
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Requisition'
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RequisitionError'
+          description: ''
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RequisitionError'
+          description: ''
   /api/requisitions/{id}/submit/:
     post:
       operationId: requisition_submit
-      description: Submits a draft requisition. Emergency requisitions require a justification
-        and are routed to the expedited approval path; approvers are notified immediately.
+      description: 'Submits a draft requisition. The draft must be complete: a request
+        type and at least one matching item are required, and an emergency requisition
+        needs its justification. Emergency requisitions are routed to the expedited
+        approval path; approvers are notified immediately.'
       summary: Submit a requisition
       parameters:
       - in: path
@@ -2832,8 +2806,7 @@ paths:
       tags:
       - REQUISITIONS
       security:
-      - cookieAuth: []
-      - basicAuth: []
+      - {}
       responses:
         '200':
           content:
@@ -2853,6 +2826,397 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/RequisitionError'
+          description: ''
+  /api/requisitions/my/:
+    get:
+      operationId: my_requisition_list
+      description: Returns the authenticated user's own requisitions with their statuses,
+        most recent first.
+      summary: List my requisitions
+      parameters:
+      - in: query
+        name: is_emergency
+        schema:
+          type: boolean
+        description: Filter by the emergency flag (true or false).
+      - in: query
+        name: page
+        schema:
+          type: integer
+        description: Page number.
+      - in: query
+        name: page_size
+        schema:
+          type: integer
+        description: Number of results per page.
+      - in: query
+        name: request_type
+        schema:
+          type: string
+        description: Filter by goods or services.
+      - in: query
+        name: search
+        schema:
+          type: string
+        description: Search the title.
+      - in: query
+        name: status
+        schema:
+          type: string
+        description: Filter by DRAFT or SUBMITTED.
+      tags:
+      - REQUISITIONS
+      security:
+      - {}
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RequisitionPage'
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+    post:
+      operationId: my_requisition_create_draft
+      description: 'Saves a draft requisition for the authenticated user. Partial
+        data is allowed: only the title and the department are required to save a
+        draft, and the request type and the items can be completed before it is submitted.'
+      summary: Save a requisition draft
+      tags:
+      - REQUISITIONS
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Requisition'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/Requisition'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/Requisition'
+        required: true
+      security:
+      - {}
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Requisition'
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+  /api/requisitions/my/{id}/:
+    get:
+      operationId: my_requisition_retrieve
+      description: |-
+        Scope the workspace to its owner (DH-003).
+
+        A Department Head only ever sees and changes their own requests, drafts
+        included; administrators can see everything.
+      summary: Retrieve one of my requisitions
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - REQUISITIONS
+      security:
+      - {}
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Requisition'
+          description: ''
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RequisitionError'
+          description: ''
+    patch:
+      operationId: my_requisition_partial_update
+      description: Updates a draft requisition with partial data. Submitted requisitions
+        are locked and can no longer be changed.
+      summary: Update a requisition draft
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - REQUISITIONS
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PatchedRequisition'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/PatchedRequisition'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/PatchedRequisition'
+      security:
+      - {}
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Requisition'
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RequisitionError'
+          description: ''
+  /api/requisitions/my/{id}/submit/:
+    post:
+      operationId: my_requisition_submit
+      description: 'Submits a draft requisition for approval. The draft must be complete:
+        a request type and at least one item are required, and an emergency request
+        needs its justification. Submitted requisitions are locked and the requester
+        is notified.'
+      summary: Submit a requisition draft
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - REQUISITIONS
+      security:
+      - {}
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Requisition'
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RequisitionError'
+          description: ''
+  /api/requisitions/specification-delegations/:
+    get:
+      operationId: specification_delegation_list
+      description: Returns the technical specification delegations assigned to the
+        authenticated user, most recent first.
+      summary: List requisitions delegated to the logged-in user
+      parameters:
+      - in: query
+        name: page
+        schema:
+          type: integer
+        description: Page number.
+      - in: query
+        name: page_size
+        schema:
+          type: integer
+        description: Number of results per page.
+      - in: query
+        name: status
+        schema:
+          type: string
+        description: Filter by PENDING or RETURNED.
+      tags:
+      - REQUISITIONS
+      security:
+      - {}
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SpecificationDelegationPage'
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+  /api/roles/:
+    get:
+      operationId: api_roles_list
+      summary: List roles
+      parameters:
+      - in: query
+        name: page
+        schema:
+          type: integer
+        description: Page number.
+      - in: query
+        name: search
+        schema:
+          type: string
+        description: Search the role name.
+      tags:
+      - ROLES
+      security:
+      - {}
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedRoleList'
+          description: ''
+    post:
+      operationId: api_roles_create
+      summary: Create a role
+      tags:
+      - ROLES
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Role'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/Role'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/Role'
+        required: true
+      security:
+      - {}
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Role'
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+  /api/roles/{id}/:
+    get:
+      operationId: api_roles_retrieve
+      summary: Get a role
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - ROLES
+      security:
+      - {}
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Role'
+          description: ''
+    patch:
+      operationId: api_roles_partial_update
+      description: A role used by an approval level cannot be renamed.
+      summary: Rename a role
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - ROLES
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PatchedRole'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/PatchedRole'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/PatchedRole'
+      security:
+      - {}
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Role'
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+    delete:
+      operationId: api_roles_destroy
+      description: A role cannot be deleted while users hold it or an approval level
+        uses it.
+      summary: Delete a role
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - ROLES
+      security:
+      - {}
+      responses:
+        '204':
+          description: No response body
+        '400':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
           description: ''
   /api/schema/:
     get:
@@ -2978,8 +3342,6 @@ paths:
       tags:
       - api
       security:
-      - cookieAuth: []
-      - basicAuth: []
       - {}
       responses:
         '200':
@@ -3029,8 +3391,7 @@ paths:
       tags:
       - SUPPLIERS
       security:
-      - cookieAuth: []
-      - basicAuth: []
+      - {}
       responses:
         '200':
           content:
@@ -3063,8 +3424,7 @@ paths:
               $ref: '#/components/schemas/Supplier'
         required: true
       security:
-      - cookieAuth: []
-      - basicAuth: []
+      - {}
       responses:
         '201':
           content:
@@ -3092,8 +3452,7 @@ paths:
       tags:
       - SUPPLIERS
       security:
-      - cookieAuth: []
-      - basicAuth: []
+      - {}
       responses:
         '200':
           content:
@@ -3132,8 +3491,7 @@ paths:
             schema:
               $ref: '#/components/schemas/PatchedSupplier'
       security:
-      - cookieAuth: []
-      - basicAuth: []
+      - {}
       responses:
         '200':
           content:
@@ -3183,8 +3541,7 @@ paths:
       tags:
       - SYSTEM SETTINGS
       security:
-      - cookieAuth: []
-      - basicAuth: []
+      - {}
       responses:
         '200':
           content:
@@ -3210,8 +3567,7 @@ paths:
               $ref: '#/components/schemas/SystemSetting'
         required: true
       security:
-      - cookieAuth: []
-      - basicAuth: []
+      - {}
       responses:
         '201':
           content:
@@ -3232,8 +3588,7 @@ paths:
       tags:
       - SYSTEM SETTINGS
       security:
-      - cookieAuth: []
-      - basicAuth: []
+      - {}
       responses:
         '200':
           content:
@@ -3264,8 +3619,7 @@ paths:
             schema:
               $ref: '#/components/schemas/PatchedSystemSetting'
       security:
-      - cookieAuth: []
-      - basicAuth: []
+      - {}
       responses:
         '200':
           content:
@@ -3285,8 +3639,7 @@ paths:
       tags:
       - SYSTEM SETTINGS
       security:
-      - cookieAuth: []
-      - basicAuth: []
+      - {}
       responses:
         '204':
           description: No response body
@@ -3328,8 +3681,7 @@ paths:
       tags:
       - USERS
       security:
-      - cookieAuth: []
-      - basicAuth: []
+      - {}
       responses:
         '200':
           content:
@@ -3355,8 +3707,7 @@ paths:
               $ref: '#/components/schemas/User'
         required: true
       security:
-      - cookieAuth: []
-      - basicAuth: []
+      - {}
       responses:
         '201':
           content:
@@ -3377,8 +3728,7 @@ paths:
       tags:
       - USERS
       security:
-      - cookieAuth: []
-      - basicAuth: []
+      - {}
       responses:
         '200':
           content:
@@ -3409,8 +3759,7 @@ paths:
             schema:
               $ref: '#/components/schemas/PatchedUser'
       security:
-      - cookieAuth: []
-      - basicAuth: []
+      - {}
       responses:
         '200':
           content:
@@ -3430,8 +3779,7 @@ paths:
       tags:
       - USERS
       security:
-      - cookieAuth: []
-      - basicAuth: []
+      - {}
       responses:
         '204':
           description: No response body
@@ -3454,8 +3802,7 @@ paths:
       tags:
       - WORKFLOW ROUTE STAGES
       security:
-      - cookieAuth: []
-      - basicAuth: []
+      - {}
       responses:
         '200':
           content:
@@ -3481,8 +3828,7 @@ paths:
               $ref: '#/components/schemas/WorkflowRouteStage'
         required: true
       security:
-      - cookieAuth: []
-      - basicAuth: []
+      - {}
       responses:
         '201':
           content:
@@ -3503,8 +3849,7 @@ paths:
       tags:
       - WORKFLOW ROUTE STAGES
       security:
-      - cookieAuth: []
-      - basicAuth: []
+      - {}
       responses:
         '200':
           content:
@@ -3535,8 +3880,7 @@ paths:
             schema:
               $ref: '#/components/schemas/PatchedWorkflowRouteStage'
       security:
-      - cookieAuth: []
-      - basicAuth: []
+      - {}
       responses:
         '200':
           content:
@@ -3556,8 +3900,7 @@ paths:
       tags:
       - WORKFLOW ROUTE STAGES
       security:
-      - cookieAuth: []
-      - basicAuth: []
+      - {}
       responses:
         '204':
           description: No response body
@@ -3585,8 +3928,7 @@ paths:
       tags:
       - WORKFLOW ROUTES
       security:
-      - cookieAuth: []
-      - basicAuth: []
+      - {}
       responses:
         '200':
           content:
@@ -3612,8 +3954,7 @@ paths:
               $ref: '#/components/schemas/WorkflowRoute'
         required: true
       security:
-      - cookieAuth: []
-      - basicAuth: []
+      - {}
       responses:
         '201':
           content:
@@ -3634,8 +3975,7 @@ paths:
       tags:
       - WORKFLOW ROUTES
       security:
-      - cookieAuth: []
-      - basicAuth: []
+      - {}
       responses:
         '200':
           content:
@@ -3666,8 +4006,7 @@ paths:
             schema:
               $ref: '#/components/schemas/PatchedWorkflowRoute'
       security:
-      - cookieAuth: []
-      - basicAuth: []
+      - {}
       responses:
         '200':
           content:
@@ -3687,11 +4026,107 @@ paths:
       tags:
       - WORKFLOW ROUTES
       security:
-      - cookieAuth: []
-      - basicAuth: []
+      - {}
       responses:
         '204':
           description: No response body
+  /auth/callback/:
+    get:
+      operationId: auth_callback_retrieve
+      description: Browser navigation endpoint called by the shared Auth service after
+        sign-in. Verifies the login, finds or creates the PMS user, starts the Django
+        session and redirects to the frontend. Not meant to be called manually.
+      summary: Shared Auth service callback
+      parameters:
+      - in: query
+        name: code
+        schema:
+          type: string
+        description: Authorization code issued by the Auth service.
+      - in: query
+        name: state
+        schema:
+          type: string
+        description: State value used to protect against forged callbacks.
+      tags:
+      - AUTH
+      security:
+      - {}
+      responses:
+        '302':
+          description: Signed in. Redirects to the PMS frontend.
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Detail'
+          description: Sign-in could not be verified. Start again.
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Detail'
+          description: Your PMS account is inactive.
+        '502':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Detail'
+          description: Authentication service unavailable.
+  /auth/login/:
+    get:
+      operationId: auth_login_retrieve
+      description: Browser navigation endpoint, not a fetch/XHR call. Redirects the
+        browser to the shared Auth service login page. Open this URL in the browser;
+        Swagger's 'Try it out' cannot follow the redirect.
+      summary: Start sign-in with the shared Auth service
+      tags:
+      - AUTH
+      security:
+      - {}
+      responses:
+        '302':
+          description: Redirect to the shared Auth service login page.
+  /auth/logout/:
+    post:
+      operationId: auth_logout_create
+      description: Clears the PMS session. Requires the CSRF token from the session
+        endpoint in the X-CSRFToken header. This does not sign the user out of the
+        shared Auth service.
+      summary: Sign out of PMS
+      tags:
+      - AUTH
+      security:
+      - cookieAuth: []
+      - {}
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Logout'
+          description: ''
+        '403':
+          description: CSRF verification failed.
+  /auth/session/:
+    get:
+      operationId: auth_session_retrieve
+      description: Tells the frontend whether the user is signed in, returns the basic
+        user info (or null) and a CSRF token to send as X-CSRFToken on later POST
+        requests.
+      summary: Get the current session
+      tags:
+      - AUTH
+      security:
+      - cookieAuth: []
+      - {}
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Session'
+          description: ''
 components:
   schemas:
     ActionEnum:
@@ -3770,9 +4205,8 @@ components:
           maxLength: 150
         order:
           type: integer
-          maximum: 9223372036854775807
+          maximum: 2147483647
           minimum: 0
-          format: int64
           default: 0
         role:
           type: string
@@ -3829,9 +4263,8 @@ components:
           nullable: true
         required_approvals:
           type: integer
-          maximum: 9223372036854775807
+          maximum: 2147483647
           minimum: 0
-          format: int64
         description:
           type: string
         is_active:
@@ -4455,6 +4888,13 @@ components:
       - next
       - previous
       - results
+    Detail:
+      type: object
+      properties:
+        detail:
+          type: string
+      required:
+      - detail
     EscalationRule:
       type: object
       properties:
@@ -4478,9 +4918,8 @@ components:
           readOnly: true
         escalate_after_hours:
           type: integer
-          maximum: 9223372036854775807
+          maximum: 2147483647
           minimum: 0
-          format: int64
         escalate_to_role:
           type: string
           maxLength: 100
@@ -4517,6 +4956,8 @@ components:
       - contract_expiry
       - supplier_performance
       - procurement_config_changed
+      - specification_assigned
+      - specification_returned
       - general
       type: string
       description: |-
@@ -4530,6 +4971,8 @@ components:
         * `contract_expiry` - Contract Expiry
         * `supplier_performance` - Supplier Performance
         * `procurement_config_changed` - Procurement Configuration Changed
+        * `specification_assigned` - Specification Assigned
+        * `specification_returned` - Specification Returned
         * `general` - General
     ExpenseAnalytics:
       type: object
@@ -4772,6 +5215,13 @@ components:
         * `notifications` - Notifications
         * `finance` - Finance
         * `security` - Security
+    Logout:
+      type: object
+      properties:
+        authenticated:
+          type: boolean
+      required:
+      - authenticated
     MonthlyExpense:
       type: object
       properties:
@@ -5204,6 +5654,29 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/ProcurementRule'
+    PaginatedRoleList:
+      type: object
+      required:
+      - count
+      - results
+      properties:
+        count:
+          type: integer
+          example: 123
+        next:
+          type: string
+          nullable: true
+          format: uri
+          example: http://api.example.org/accounts/?page=4
+        previous:
+          type: string
+          nullable: true
+          format: uri
+          example: http://api.example.org/accounts/?page=2
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/Role'
     PaginatedSystemSettingList:
       type: object
       required:
@@ -5307,9 +5780,8 @@ components:
           maxLength: 150
         order:
           type: integer
-          maximum: 9223372036854775807
+          maximum: 2147483647
           minimum: 0
-          format: int64
           default: 0
         role:
           type: string
@@ -5360,9 +5832,8 @@ components:
           nullable: true
         required_approvals:
           type: integer
-          maximum: 9223372036854775807
+          maximum: 2147483647
           minimum: 0
-          format: int64
         description:
           type: string
         is_active:
@@ -5575,9 +6046,8 @@ components:
           readOnly: true
         escalate_after_hours:
           type: integer
-          maximum: 9223372036854775807
+          maximum: 2147483647
           minimum: 0
-          format: int64
         escalate_to_role:
           type: string
           maxLength: 100
@@ -5711,6 +6181,12 @@ components:
           readOnly: true
     PatchedRequisition:
       type: object
+      description: |-
+        Serializer for a requisition in any state.
+
+        While a requisition is a draft (DH-003) partial data is allowed: only the
+        title and the department are needed to save one, and the request type and
+        the items can be completed before it is submitted.
       properties:
         id:
           type: integer
@@ -5727,7 +6203,9 @@ components:
           type: string
           readOnly: true
         request_type:
-          $ref: '#/components/schemas/RequestTypeEnum'
+          oneOf:
+          - $ref: '#/components/schemas/RequestTypeEnum'
+          - $ref: '#/components/schemas/BlankEnum'
         request_type_display:
           type: string
           readOnly: true
@@ -5760,6 +6238,9 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/RequisitionItem'
+        technical_specifications:
+          type: string
+          readOnly: true
         submitted_at:
           type: string
           format: date-time
@@ -5772,6 +6253,18 @@ components:
         updated_at:
           type: string
           format: date-time
+          readOnly: true
+    PatchedRole:
+      type: object
+      properties:
+        id:
+          type: integer
+          readOnly: true
+        name:
+          type: string
+          maxLength: 150
+        user_count:
+          type: string
           readOnly: true
     PatchedRoleAssignment:
       type: object
@@ -5975,9 +6468,8 @@ components:
           maxLength: 150
         order:
           type: integer
-          maximum: 9223372036854775807
+          maximum: 2147483647
           minimum: 0
-          format: int64
           default: 0
         approval_level:
           type: integer
@@ -6288,6 +6780,12 @@ components:
         * `services` - Services
     Requisition:
       type: object
+      description: |-
+        Serializer for a requisition in any state.
+
+        While a requisition is a draft (DH-003) partial data is allowed: only the
+        title and the department are needed to save one, and the request type and
+        the items can be completed before it is submitted.
       properties:
         id:
           type: integer
@@ -6304,7 +6802,9 @@ components:
           type: string
           readOnly: true
         request_type:
-          $ref: '#/components/schemas/RequestTypeEnum'
+          oneOf:
+          - $ref: '#/components/schemas/RequestTypeEnum'
+          - $ref: '#/components/schemas/BlankEnum'
         request_type_display:
           type: string
           readOnly: true
@@ -6337,6 +6837,9 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/RequisitionItem'
+        technical_specifications:
+          type: string
+          readOnly: true
         submitted_at:
           type: string
           format: date-time
@@ -6357,13 +6860,12 @@ components:
       - department
       - department_name
       - id
-      - items
-      - request_type
       - request_type_display
       - requester
       - status
       - status_display
       - submitted_at
+      - technical_specifications
       - title
       - updated_at
       - workflow_route
@@ -6388,9 +6890,8 @@ components:
           readOnly: true
         quantity:
           type: integer
-          maximum: 9223372036854775807
+          maximum: 2147483647
           minimum: 0
-          format: int64
         notes:
           type: string
       required:
@@ -6454,6 +6955,22 @@ components:
         * `goods` - Goods
         * `services` - Services
         * `any` - Any
+    Role:
+      type: object
+      properties:
+        id:
+          type: integer
+          readOnly: true
+        name:
+          type: string
+          maxLength: 150
+        user_count:
+          type: string
+          readOnly: true
+      required:
+      - id
+      - name
+      - user_count
     RoleAssignmentResponse:
       type: object
       properties:
@@ -6461,6 +6978,117 @@ components:
           type: boolean
       required:
       - success
+    Session:
+      type: object
+      properties:
+        authenticated:
+          type: boolean
+        csrfToken:
+          type: string
+        user:
+          allOf:
+          - $ref: '#/components/schemas/SessionUser'
+          nullable: true
+      required:
+      - authenticated
+      - csrfToken
+      - user
+    SessionUser:
+      type: object
+      properties:
+        id:
+          type: string
+        email:
+          type: string
+          format: email
+        name:
+          type: string
+      required:
+      - email
+      - id
+      - name
+    SpecificationDelegation:
+      type: object
+      properties:
+        id:
+          type: integer
+          readOnly: true
+        requisition:
+          type: integer
+          readOnly: true
+        requisition_title:
+          type: string
+          readOnly: true
+        delegated_by:
+          type: integer
+          readOnly: true
+        delegated_by_name:
+          type: string
+          readOnly: true
+        delegated_to:
+          type: integer
+        delegated_to_name:
+          type: string
+          readOnly: true
+        status:
+          allOf:
+          - $ref: '#/components/schemas/SpecificationDelegationStatusEnum'
+          readOnly: true
+        status_display:
+          type: string
+          readOnly: true
+        note:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+          readOnly: true
+        updated_at:
+          type: string
+          format: date-time
+          readOnly: true
+      required:
+      - created_at
+      - delegated_by
+      - delegated_by_name
+      - delegated_to
+      - delegated_to_name
+      - id
+      - requisition
+      - requisition_title
+      - status
+      - status_display
+      - updated_at
+    SpecificationDelegationPage:
+      type: object
+      properties:
+        count:
+          type: integer
+        next:
+          type: string
+          format: uri
+          nullable: true
+        previous:
+          type: string
+          format: uri
+          nullable: true
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/SpecificationDelegation'
+      required:
+      - count
+      - next
+      - previous
+      - results
+    SpecificationDelegationStatusEnum:
+      enum:
+      - PENDING
+      - RETURNED
+      type: string
+      description: |-
+        * `PENDING` - Pending
+        * `RETURNED` - Returned
     Stats:
       type: object
       properties:
@@ -6687,6 +7315,13 @@ components:
       - updated_at
       - updated_by
       - value_type_display
+    TechnicalSpecification:
+      type: object
+      properties:
+        technical_specifications:
+          type: string
+      required:
+      - technical_specifications
     TopRequester:
       type: object
       properties:
@@ -6929,9 +7564,8 @@ components:
           maxLength: 150
         order:
           type: integer
-          maximum: 9223372036854775807
+          maximum: 2147483647
           minimum: 0
-          format: int64
           default: 0
         approval_level:
           type: integer
@@ -6959,9 +7593,6 @@ components:
       - route
       - updated_at
   securitySchemes:
-    basicAuth:
-      type: http
-      scheme: basic
     cookieAuth:
       type: apiKey
       in: cookie
