@@ -1,10 +1,12 @@
-"""Tests for the requisitions app, including emergency escalation (REQ-05)."""
+"""Tests for the requisitions app: the shared workflow, emergency escalation
+(REQ-05) and a Department Head's own requests (DH-003)."""
 from core.testing import requires_auth
 
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group
 from django.core.management import call_command
 from django.urls import reverse
+from django.utils import timezone
 from rest_framework import status
 from rest_framework.test import APITestCase
 
@@ -14,12 +16,17 @@ from catalogue.models import CatalogueItem
 from departments.models import Department
 from notifications.models import Notification, NotificationEvent
 
-from .models import Requisition, RequisitionItem, RequisitionReview
-
+from .models import (
+    Requisition,
+    RequisitionItem,
+    RequisitionReview,
+    SpecificationDelegation,
+)
 
 User = get_user_model()
 
 BASE = "/api/requisitions/"
+MY_BASE = "/api/requisitions/my/"
 
 
 def make_user(name):
@@ -220,12 +227,25 @@ class UpdateAndDeleteTests(RequisitionTestBase):
         self.assertEqual(mine.items.count(), 1)
         self.assertEqual(mine.items.first().quantity, 9)
 
-    def test_cannot_change_request_type(self):
+    def test_request_type_can_be_changed_while_a_draft(self):
+        # DH-003: a draft saved before its type was decided can be completed.
+        mine = self.make_requisition()
+        response = self.client.patch(
+            f"{BASE}{mine.id}/",
+            {"request_type": "services", "items": []},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 200)
+        mine.refresh_from_db()
+        self.assertEqual(mine.request_type, "services")
+
+    def test_changing_the_request_type_keeps_the_basket_matching(self):
         mine = self.make_requisition()
         response = self.client.patch(
             f"{BASE}{mine.id}/", {"request_type": "services"}, format="json"
         )
         self.assertEqual(response.status_code, 400)
+        self.assertIn("items", response.data)
 
     def test_cannot_patch_after_submit(self):
         mine = self.make_requisition()
@@ -963,8 +983,8 @@ class SpecificationDelegationTests(RequisitionTestBase):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(response.data["count"], 1)
         self.assertEqual(response.data["results"][0]["requisition"], requisition.pk)
-        
-        
+
+
 class StatusTrackingTests(RequisitionTestBase):
     """REQ-07: track the status and read review comments."""
 
@@ -1048,3 +1068,449 @@ class StatusTrackingTests(RequisitionTestBase):
         draft = self.make_requisition()
         response = self.track(draft, as_user=self.other_user)
         self.assertEqual(response.status_code, 404)
+
+
+# --------------------------------------------------------------------------
+# My requisitions (DH-003): a Department Head's own requests
+# --------------------------------------------------------------------------
+class MyRequisitionTestBase(APITestCase):
+    def setUp(self):
+        self.user = make_user("depthead")
+        self.other_user = make_user("someone")
+        self.client.force_authenticate(self.user)
+
+        self.department = Department.objects.create(
+            name="Science", code="SCI", head=self.user
+        )
+        self.goods_item = CatalogueItem.objects.create(
+            name="Office chair", type=CatalogueItem.ItemType.GOODS
+        )
+        self.services_item = CatalogueItem.objects.create(
+            name="Cleaning", type=CatalogueItem.ItemType.SERVICES
+        )
+        self.inactive_item = CatalogueItem.objects.create(
+            name="Old desk", type=CatalogueItem.ItemType.GOODS, is_active=False
+        )
+
+    def payload(self, **overrides):
+        data = {
+            "title": "Office chairs",
+            "department": self.department.id,
+            "request_type": "goods",
+            "items": [{"catalogue_item": self.goods_item.id, "quantity": 5}],
+        }
+        data.update(overrides)
+        return data
+
+    def partial_payload(self, **overrides):
+        data = {"title": "Half finished request", "department": self.department.id}
+        data.update(overrides)
+        return data
+
+    def make_request(
+        self,
+        user=None,
+        request_status=Requisition.Status.DRAFT,
+        with_items=True,
+        **overrides,
+    ):
+        fields = dict(
+            requester=user or self.user,
+            department=self.department,
+            title="Test request",
+            request_type=Requisition.RequestType.GOODS,
+            status=request_status,
+        )
+        fields.update(overrides)
+        my_request = Requisition.objects.create(**fields)
+        if with_items:
+            RequisitionItem.objects.create(
+                requisition=my_request, catalogue_item=self.goods_item, quantity=2
+            )
+        return my_request
+
+
+class MySaveDraftTests(MyRequisitionTestBase):
+    def test_save_draft_creates_a_draft(self):
+        response = self.client.post(MY_BASE, self.payload(), format="json")
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.data["status"], "DRAFT")
+        self.assertEqual(response.data["requester"], self.user.id)
+        self.assertEqual(len(response.data["items"]), 1)
+
+    def test_save_draft_allows_partial_data(self):
+        response = self.client.post(MY_BASE, self.partial_payload(), format="json")
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.data["status"], "DRAFT")
+        self.assertEqual(response.data["request_type"], "")
+        self.assertEqual(response.data["items"], [])
+
+    def test_partial_draft_can_be_completed_later(self):
+        created = self.client.post(MY_BASE, self.partial_payload(), format="json")
+        response = self.client.patch(
+            f"{MY_BASE}{created.data['id']}/",
+            {
+                "request_type": "goods",
+                "items": [{"catalogue_item": self.goods_item.id, "quantity": 3}],
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["request_type"], "goods")
+        self.assertEqual(len(response.data["items"]), 1)
+
+    def test_requires_title(self):
+        data = self.partial_payload()
+        del data["title"]
+        response = self.client.post(MY_BASE, data, format="json")
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("title", response.data)
+
+    def test_rejects_blank_title(self):
+        response = self.client.post(
+            MY_BASE, self.partial_payload(title="   "), format="json"
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("title", response.data)
+
+    def test_requires_department(self):
+        data = self.partial_payload()
+        del data["department"]
+        response = self.client.post(MY_BASE, data, format="json")
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("department", response.data)
+
+    def test_rejects_invalid_request_type(self):
+        response = self.client.post(
+            MY_BASE, self.payload(request_type="furniture"), format="json"
+        )
+        self.assertEqual(response.status_code, 400)
+
+    def test_rejects_inactive_item(self):
+        data = self.payload(
+            items=[{"catalogue_item": self.inactive_item.id, "quantity": 1}]
+        )
+        response = self.client.post(MY_BASE, data, format="json")
+        self.assertEqual(response.status_code, 400)
+
+    def test_rejects_zero_quantity(self):
+        data = self.payload(
+            items=[{"catalogue_item": self.goods_item.id, "quantity": 0}]
+        )
+        response = self.client.post(MY_BASE, data, format="json")
+        self.assertEqual(response.status_code, 400)
+
+    def test_rejects_item_of_the_wrong_type(self):
+        data = self.payload(
+            items=[{"catalogue_item": self.services_item.id, "quantity": 1}]
+        )
+        response = self.client.post(MY_BASE, data, format="json")
+        self.assertEqual(response.status_code, 400)
+
+    @requires_auth
+    def test_requires_login(self):
+        self.client.force_authenticate(None)
+        response = self.client.post(MY_BASE, self.payload(), format="json")
+        self.assertIn(response.status_code, (401, 403))
+
+
+class MyListAndDetailTests(MyRequisitionTestBase):
+    def test_list_returns_only_my_requests(self):
+        mine_draft = self.make_request()
+        mine_submitted = self.make_request(
+            request_status=Requisition.Status.SUBMITTED
+        )
+        self.make_request(user=self.other_user)
+        self.make_request(
+            user=self.other_user, request_status=Requisition.Status.SUBMITTED
+        )
+        response = self.client.get(MY_BASE)
+        self.assertEqual(response.status_code, 200)
+        results = response.data["results"]
+        self.assertEqual(
+            [r["id"] for r in results], [mine_submitted.id, mine_draft.id]
+        )
+
+    def test_list_filters_by_status(self):
+        mine_draft = self.make_request()
+        mine_submitted = self.make_request(
+            request_status=Requisition.Status.SUBMITTED
+        )
+
+        response = self.client.get(f"{MY_BASE}?status=draft")
+        self.assertEqual([r["id"] for r in response.data["results"]], [mine_draft.id])
+
+        response = self.client.get(f"{MY_BASE}?status=SUBMITTED")
+        self.assertEqual(
+            [r["id"] for r in response.data["results"]], [mine_submitted.id]
+        )
+
+    def test_list_searches_by_title(self):
+        chairs = self.make_request(title="Office chairs")
+        self.make_request(title="Cleaning contract")
+        response = self.client.get(f"{MY_BASE}?search=chair")
+        self.assertEqual([r["id"] for r in response.data["results"]], [chairs.id])
+
+    def test_list_is_paginated(self):
+        for _ in range(3):
+            self.make_request()
+        response = self.client.get(f"{MY_BASE}?page_size=2")
+        self.assertEqual(response.data["count"], 3)
+        self.assertEqual(len(response.data["results"]), 2)
+        self.assertIsNotNone(response.data["next"])
+
+    def test_submitted_requests_show_their_status(self):
+        mine = self.make_request(
+            request_status=Requisition.Status.SUBMITTED,
+            submitted_at=timezone.now(),
+        )
+        response = self.client.get(MY_BASE)
+        result = response.data["results"][0]
+        self.assertEqual(result["id"], mine.id)
+        self.assertEqual(result["status"], "SUBMITTED")
+        self.assertEqual(result["status_display"], "Submitted")
+        self.assertIsNotNone(result["submitted_at"])
+
+    def test_get_my_request(self):
+        mine = self.make_request()
+        response = self.client.get(f"{MY_BASE}{mine.id}/")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["title"], "Test request")
+
+    def test_cannot_see_someone_elses_request(self):
+        theirs = self.make_request(user=self.other_user)
+        response = self.client.get(f"{MY_BASE}{theirs.id}/")
+        self.assertEqual(response.status_code, 404)
+
+
+class MyUpdateDraftTests(MyRequisitionTestBase):
+    def test_patch_title_on_draft(self):
+        mine = self.make_request()
+        response = self.client.patch(
+            f"{MY_BASE}{mine.id}/", {"title": "New title"}, format="json"
+        )
+        self.assertEqual(response.status_code, 200)
+        mine.refresh_from_db()
+        self.assertEqual(mine.title, "New title")
+
+    def test_patch_replaces_items(self):
+        mine = self.make_request()
+        response = self.client.patch(
+            f"{MY_BASE}{mine.id}/",
+            {"items": [{"catalogue_item": self.goods_item.id, "quantity": 9}]},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(mine.items.count(), 1)
+        self.assertEqual(mine.items.first().quantity, 9)
+
+    def test_patch_keeps_items_when_omitted(self):
+        mine = self.make_request()
+        response = self.client.patch(
+            f"{MY_BASE}{mine.id}/", {"title": "Renamed"}, format="json"
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(mine.items.count(), 1)
+
+    def test_request_type_can_be_changed_while_draft(self):
+        mine = self.make_request(with_items=False)
+        response = self.client.patch(
+            f"{MY_BASE}{mine.id}/", {"request_type": "services"}, format="json"
+        )
+        self.assertEqual(response.status_code, 200)
+        mine.refresh_from_db()
+        self.assertEqual(mine.request_type, "services")
+
+    def test_emergency_flag_requires_justification(self):
+        mine = self.make_request()
+        response = self.client.patch(
+            f"{MY_BASE}{mine.id}/", {"is_emergency": True}, format="json"
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("emergency_justification", response.data)
+
+    def test_cannot_patch_after_submit(self):
+        mine = self.make_request(request_status=Requisition.Status.SUBMITTED)
+        response = self.client.patch(
+            f"{MY_BASE}{mine.id}/", {"title": "Late edit"}, format="json"
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("detail", response.data)
+
+    def test_cannot_patch_someone_elses_request(self):
+        theirs = self.make_request(user=self.other_user)
+        response = self.client.patch(
+            f"{MY_BASE}{theirs.id}/", {"title": "Their title"}, format="json"
+        )
+        self.assertEqual(response.status_code, 404)
+
+
+class MySubmitDraftTests(MyRequisitionTestBase):
+    def setUp(self):
+        super().setUp()
+        # Remove any seeded levels so the level below is the only one.
+        ApprovalLevel.objects.all().delete()
+        self.level_one = ApprovalLevel.objects.create(
+            name="Budget Holder", order=1, role="Budget Holder"
+        )
+
+    def test_submit_moves_draft_to_submitted(self):
+        mine = self.make_request()
+        response = self.client.post(f"{MY_BASE}{mine.id}/submit/")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["status"], "SUBMITTED")
+        self.assertEqual(response.data["current_level"], self.level_one.id)
+        mine.refresh_from_db()
+        self.assertIsNotNone(mine.submitted_at)
+
+    def test_submit_a_partial_draft_is_rejected(self):
+        created = self.client.post(MY_BASE, self.partial_payload(), format="json")
+        response = self.client.post(f"{MY_BASE}{created.data['id']}/submit/")
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("request_type", response.data)
+        self.assertIn("items", response.data)
+
+    def test_cannot_submit_without_items(self):
+        mine = self.make_request(with_items=False)
+        response = self.client.post(f"{MY_BASE}{mine.id}/submit/")
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("items", response.data)
+
+    def test_cannot_submit_twice(self):
+        mine = self.make_request()
+        self.client.post(f"{MY_BASE}{mine.id}/submit/")
+        response = self.client.post(f"{MY_BASE}{mine.id}/submit/")
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("detail", response.data)
+
+    def test_cannot_submit_someone_elses_request(self):
+        theirs = self.make_request(user=self.other_user)
+        response = self.client.post(f"{MY_BASE}{theirs.id}/submit/")
+        self.assertEqual(response.status_code, 404)
+
+    def test_emergency_submit_requires_justification(self):
+        mine = self.make_request(is_emergency=True)
+        response = self.client.post(f"{MY_BASE}{mine.id}/submit/")
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("emergency_justification", response.data)
+
+    def test_submit_blocked_by_pending_specification_delegation(self):
+        mine = self.make_request()
+        SpecificationDelegation.objects.create(
+            requisition=mine,
+            delegated_by=self.user,
+            delegated_to=self.other_user,
+        )
+        response = self.client.post(f"{MY_BASE}{mine.id}/submit/")
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("detail", response.data)
+
+    def test_mismatched_items_are_caught_at_submit(self):
+        # A goods item cannot ride along on a services request.
+        mine = self.make_request(request_type=Requisition.RequestType.SERVICES)
+        response = self.client.post(f"{MY_BASE}{mine.id}/submit/")
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("items", response.data)
+
+
+class MyAdminOverrideTests(MyRequisitionTestBase):
+    def setUp(self):
+        super().setUp()
+        self.admin = make_user("admin")
+        self.admin.is_staff = True
+        self.admin.save()
+
+    def test_admin_sees_everyones_requests(self):
+        mine = self.make_request()
+        theirs = self.make_request(user=self.other_user)
+        self.client.force_authenticate(self.admin)
+        response = self.client.get(MY_BASE)
+        self.assertEqual(
+            {r["id"] for r in response.data["results"]}, {mine.id, theirs.id}
+        )
+
+
+class MyAuditTests(MyRequisitionTestBase):
+    def my_audits(self):
+        return AuditLog.objects.filter(module="requisitions")
+
+    def test_save_draft_is_audited(self):
+        response = self.client.post(MY_BASE, self.payload(), format="json")
+        audit = self.my_audits().get()
+        self.assertEqual(audit.action, AuditLog.Action.CREATE)
+        self.assertEqual(audit.object_id, str(response.data["id"]))
+
+    def test_update_is_audited_with_changes(self):
+        mine = self.make_request()
+        self.client.patch(f"{MY_BASE}{mine.id}/", {"title": "Changed"}, format="json")
+        audit = self.my_audits().get()
+        self.assertEqual(audit.action, AuditLog.Action.UPDATE)
+        self.assertEqual(
+            audit.changes["title"], {"from": "Test request", "to": "Changed"}
+        )
+
+    def test_submit_is_audited(self):
+        mine = self.make_request()
+        self.client.post(f"{MY_BASE}{mine.id}/submit/")
+        audit = self.my_audits().get()
+        self.assertEqual(audit.action, AuditLog.Action.OTHER)
+        self.assertEqual(
+            audit.changes["status"]["to"], Requisition.Status.SUBMITTED
+        )
+
+    def test_failed_submit_is_not_audited(self):
+        mine = self.make_request(with_items=False)
+        self.client.post(f"{MY_BASE}{mine.id}/submit/")
+        self.assertFalse(self.my_audits().exists())
+
+
+class MyNotificationTests(MyRequisitionTestBase):
+    def requester_notifications(self):
+        return Notification.objects.filter(recipient=self.user)
+
+    def test_save_draft_notifies_requester(self):
+        response = self.client.post(MY_BASE, self.payload(), format="json")
+        notification = self.requester_notifications().get()
+        self.assertEqual(notification.title, "Draft saved")
+        self.assertEqual(notification.related_type, "requisitions.Requisition")
+        self.assertEqual(notification.related_id, str(response.data["id"]))
+
+    def test_update_notifies_requester(self):
+        mine = self.make_request()
+        self.client.patch(f"{MY_BASE}{mine.id}/", {"title": "Changed"}, format="json")
+        self.assertEqual(
+            self.requester_notifications()
+            .filter(title="Draft updated")
+            .count(),
+            1,
+        )
+
+    def test_list_and_detail_send_no_notification(self):
+        self.make_request()
+        self.client.get(MY_BASE)
+        self.assertFalse(Notification.objects.exists())
+
+    def test_submit_notifies_requester(self):
+        mine = self.make_request()
+        self.client.post(f"{MY_BASE}{mine.id}/submit/")
+        notification = self.requester_notifications().get()
+        self.assertEqual(notification.title, "Requisition submitted")
+        self.assertEqual(notification.related_id, str(mine.id))
+
+    def test_failed_submit_sends_no_notification(self):
+        mine = self.make_request(with_items=False)
+        self.client.post(f"{MY_BASE}{mine.id}/submit/")
+        self.assertFalse(Notification.objects.exists())
+
+
+class MyUrlTests(MyRequisitionTestBase):
+    def test_urls_reverse(self):
+        mine = self.make_request()
+        self.assertEqual(reverse("my-requisition-list"), MY_BASE)
+        self.assertEqual(
+            reverse("my-requisition-detail", args=[mine.id]), f"{MY_BASE}{mine.id}/"
+        )
+        self.assertEqual(
+            reverse("my-requisition-submit", args=[mine.id]),
+            f"{MY_BASE}{mine.id}/submit/",
+        )
