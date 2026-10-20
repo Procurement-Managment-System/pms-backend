@@ -1,7 +1,7 @@
 from django.db import transaction
 from rest_framework import serializers
 
-from .models import Requisition, RequisitionItem, SpecificationDelegation
+from .models import Requisition, RequisitionItem, SpecificationDelegation, RequisitionReview
 
 
 class RequisitionItemSerializer(serializers.ModelSerializer):
@@ -249,3 +249,81 @@ class SpecificationDelegationPageSerializer(serializers.Serializer):
     next = serializers.URLField(allow_null=True)
     previous = serializers.URLField(allow_null=True)
     results = SpecificationDelegationSerializer(many=True)
+
+
+class RequisitionReviewSerializer(serializers.ModelSerializer):
+    reviewer_name = serializers.SerializerMethodField()
+    decision_display = serializers.CharField(
+        source="get_decision_display", read_only=True
+    )
+    level_name = serializers.CharField(
+        source="level.name", read_only=True, default=None
+    )
+
+    class Meta:
+        model = RequisitionReview
+        fields = [
+            "id",
+            "decision",
+            "decision_display",
+            "comment",
+            "reviewer",
+            "reviewer_name",
+            "level",
+            "level_name",
+            "created_at",
+        ]
+        read_only_fields = fields
+
+    def get_reviewer_name(self, obj):
+        if obj.reviewer is None:
+            return None
+        return obj.reviewer.get_full_name().strip() or obj.reviewer.get_username()
+
+
+class RequisitionTrackingSerializer(serializers.ModelSerializer):
+    status_display = serializers.CharField(
+        source="get_status_display", read_only=True
+    )
+    current_level_name = serializers.CharField(
+        source="current_level.name", read_only=True, default=None
+    )
+    workflow_route_name = serializers.CharField(
+        source="workflow_route.name", read_only=True, default=None
+    )
+    needs_changes = serializers.SerializerMethodField()
+    latest_review = serializers.SerializerMethodField()
+    reviews = RequisitionReviewSerializer(many=True, read_only=True)
+
+    class Meta:
+        model = Requisition
+        fields = [
+            "id",
+            "title",
+            "status",
+            "status_display",
+            "is_emergency",
+            "current_level",
+            "current_level_name",
+            "workflow_route",
+            "workflow_route_name",
+            "submitted_at",
+            "updated_at",
+            "needs_changes",
+            "latest_review",
+            "reviews",
+        ]
+        read_only_fields = fields
+
+    def get_latest_review(self, obj):
+        reviews = list(obj.reviews.all())
+        return RequisitionReviewSerializer(reviews[-1]).data if reviews else None
+
+    def get_needs_changes(self, obj):
+        """True when the requisition was sent back and is waiting for edits."""
+        reviews = list(obj.reviews.all())
+        return (
+            obj.status == Requisition.Status.DRAFT
+            and bool(reviews)
+            and reviews[-1].decision == RequisitionReview.Decision.REJECTED
+        )
