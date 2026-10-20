@@ -14,7 +14,8 @@ from catalogue.models import CatalogueItem
 from departments.models import Department
 from notifications.models import Notification, NotificationEvent
 
-from .models import Requisition, RequisitionItem
+from .models import Requisition, RequisitionItem, RequisitionReview
+
 
 User = get_user_model()
 
@@ -962,3 +963,88 @@ class SpecificationDelegationTests(RequisitionTestBase):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(response.data["count"], 1)
         self.assertEqual(response.data["results"][0]["requisition"], requisition.pk)
+        
+        
+class StatusTrackingTests(RequisitionTestBase):
+    """REQ-07: track the status and read review comments."""
+
+    def setUp(self):
+        super().setUp()
+        ApprovalLevel.objects.all().delete()
+        self.level_one = ApprovalLevel.objects.create(
+            name="Department Head", order=1, role="Approver"
+        )
+        self.level_two = ApprovalLevel.objects.create(
+            name="Finance", order=2, role="Finance"
+        )
+
+    def submit(self, requisition=None):
+        requisition = requisition or self.make_requisition()
+        self.client.force_authenticate(self.user)
+        response = self.client.post(f"{BASE}{requisition.pk}/submit/", format="json")
+        self.assertEqual(response.status_code, 200, response.data)
+        return requisition
+
+    def track(self, requisition, as_user=None):
+        self.client.force_authenticate(as_user or self.user)
+        return self.client.get(f"{BASE}{requisition.pk}/tracking/")
+
+    def reject(self, requisition, reason="Quotes missing."):
+        self.client.force_authenticate(self.head)
+        return self.client.post(
+            f"{BASE}{requisition.pk}/reject/", {"reason": reason}, format="json"
+        )
+
+    def test_tracking_shows_current_status_and_level(self):
+        requisition = self.submit()
+        response = self.track(requisition)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["status"], "SUBMITTED")
+        self.assertEqual(response.data["current_level_name"], "Department Head")
+        self.assertFalse(response.data["needs_changes"])
+        self.assertEqual(response.data["reviews"], [])
+
+    def test_rejection_comment_is_visible_to_the_requester(self):
+        requisition = self.submit()
+        self.assertEqual(self.reject(requisition).status_code, 200)
+
+        response = self.track(requisition)
+        self.assertEqual(response.data["status"], "DRAFT")
+        self.assertTrue(response.data["needs_changes"])
+        latest = response.data["latest_review"]
+        self.assertEqual(latest["decision"], "rejected")
+        self.assertEqual(latest["comment"], "Quotes missing.")
+        self.assertEqual(latest["level_name"], "Department Head")
+        self.assertEqual(latest["reviewer"], self.head.id)
+
+    def test_resubmitting_keeps_the_review_history(self):
+        requisition = self.submit()
+        self.reject(requisition)
+        self.submit(requisition)
+
+        response = self.track(requisition)
+        self.assertEqual(response.data["status"], "SUBMITTED")
+        self.assertFalse(response.data["needs_changes"])
+        self.assertEqual(len(response.data["reviews"]), 1)
+
+    def test_approval_appears_in_the_timeline(self):
+        requisition = self.submit()
+        self.client.force_authenticate(self.head)
+        self.client.post(f"{BASE}{requisition.pk}/approve/", format="json")
+
+        response = self.track(requisition)
+        self.assertEqual(response.data["reviews"][0]["decision"], "approved")
+        self.assertEqual(response.data["reviews"][0]["level_name"], "Department Head")
+        self.assertEqual(response.data["current_level_name"], "Finance")
+
+    def test_rejection_is_stored_as_a_review(self):
+        requisition = self.submit()
+        self.reject(requisition, reason="No funding code.")
+        review = RequisitionReview.objects.get(requisition=requisition)
+        self.assertEqual(review.comment, "No funding code.")
+        self.assertEqual(review.decision, RequisitionReview.Decision.REJECTED)
+
+    def test_drafts_cannot_be_tracked_by_other_users(self):
+        draft = self.make_requisition()
+        response = self.track(draft, as_user=self.other_user)
+        self.assertEqual(response.status_code, 404)
