@@ -1,0 +1,267 @@
+from django.core.management.base import BaseCommand
+from django.db import transaction
+
+from approvals.models import (
+    ApprovalLevel,
+    ApprovalRule,
+    ProcurementMethod,
+)
+from configuration.models import (
+    EscalationRule,
+    ProcurementRule,
+    SystemSetting,
+    WorkflowRoute,
+    WorkflowRouteStage,
+)
+from notifications.models import (
+    NotificationEvent,
+    NotificationRule,
+    NotificationTemplate,
+)
+
+SETTINGS = [
+    ("procurement.currency", "Default Currency", "UGX", "string", "procurement"),
+    ("procurement.fiscal_year_start", "Fiscal Year Start (MM-DD)", "07-01", "string", "finance"),
+    ("procurement.budget_validation_required", "Require Budget Validation", "true", "boolean", "procurement"),
+    ("procurement.rfq_min_suppliers", "Minimum Suppliers per RFQ", "3", "integer", "procurement"),
+    ("approvals.reminder_days", "Approval Reminder (days)", "2", "integer", "approvals"),
+    ("approvals.default_sla_hours", "Default Approval SLA (hours)", "48", "integer", "approvals"),
+    ("notifications.email_enabled", "Enable Email Notifications", "true", "boolean", "notifications"),
+    ("notifications.sms_enabled", "Enable SMS Notifications", "false", "boolean", "notifications"),
+    ("security.session_timeout_minutes", "Session Timeout (minutes)", "30", "integer", "security"),
+    ("security.mfa_enabled", "Enable MFA (optional)", "false", "boolean", "security"),
+    ("security.password_min_length", "Password Minimum Length", "8", "integer", "security"),
+]
+
+APPROVAL_LEVELS = [
+    ("Budget Holder", 1, "Budget Holder"),
+    ("Finance", 2, "Finance"),
+    ("Procurement", 3, "Procurement Officer"),
+    ("Evaluation Committee", 4, "Evaluation Committee"),
+    ("Procurement Manager", 5, "Procurement Manager"),
+]
+
+PROCUREMENT_RULES = [
+    {
+        "code": "MICRO",
+        "name": "Micro Purchase",
+        "procurement_method": ProcurementMethod.DIRECT,
+        "min_amount": "0.00",
+        "max_amount": "1000000.00",
+        "requires_rfq": False,
+        "requires_board_approval": False,
+    },
+    {
+        "code": "RFQ",
+        "name": "Request for Quotation",
+        "procurement_method": ProcurementMethod.RFQ,
+        "min_amount": "1000000.00",
+        "max_amount": "10000000.00",
+        "requires_rfq": True,
+        "requires_board_approval": False,
+    },
+    {
+        "code": "TENDER",
+        "name": "Open Tender",
+        "procurement_method": ProcurementMethod.OPEN_TENDER,
+        "min_amount": "10000000.00",
+        "max_amount": "100000000.00",
+        "requires_rfq": True,
+        "requires_board_approval": False,
+    },
+    {
+        "code": "BOARD",
+        "name": "Board Approval Threshold",
+        "procurement_method": ProcurementMethod.OPEN_TENDER,
+        "min_amount": "100000000.00",
+        "max_amount": None,
+        "requires_rfq": True,
+        "requires_board_approval": True,
+    },
+]
+
+# name -> list of (stage name, approval level name, is_parallel)
+WORKFLOW_ROUTES = [
+    {
+        "code": "GOODS",
+        "name": "Goods Requisition",
+        "requisition_type": "goods",
+        "is_emergency_path": False,
+        "stages": [
+            ("Budget Holder Review", "Budget Holder", False),
+            ("Finance Validation", "Finance", False),
+            ("Procurement Processing", "Procurement", False),
+        ],
+    },
+    {
+        "code": "SERVICES",
+        "name": "Services Requisition",
+        "requisition_type": "services",
+        "is_emergency_path": False,
+        "stages": [
+            ("Budget Holder Review", "Budget Holder", False),
+            ("Finance Validation", "Finance", False),
+            ("Evaluation Committee", "Evaluation Committee", False),
+            ("Procurement Manager Approval", "Procurement Manager", False),
+        ],
+    },
+    {
+        "code": "EMERGENCY",
+        "name": "Emergency Requisition",
+        "requisition_type": "any",
+        "is_emergency_path": True,
+        "stages": [
+            ("Finance Validation", "Finance", False),
+            ("Procurement Manager Approval", "Procurement Manager", False),
+        ],
+    },
+]
+
+ESCALATIONS = [
+    ("Budget Holder SLA", "Budget Holder", 48, "Finance"),
+    ("Finance SLA", "Finance", 72, "Procurement Manager"),
+]
+
+NOTIFICATION_TEMPLATES = [
+    {
+        "event": NotificationEvent.APPROVAL_REQUEST,
+        "name": "Approval Request",
+        "subject": "Action required: {title}",
+        "body": "A procurement item '{title}' is awaiting your approval.",
+    },
+    {
+        "event": NotificationEvent.PROCUREMENT_CONFIG_CHANGED,
+        "name": "Procurement Configuration Changed",
+        "subject": "Procurement configuration updated",
+        "body": "{message}",
+    },
+    {
+        "event": NotificationEvent.CONTRACT_EXPIRY,
+        "name": "Contract Expiry",
+        "subject": "Contract expiring: {title}",
+        "body": "Contract '{title}' is due to expire on {expiry_date}.",
+    },
+]
+
+
+class Command(BaseCommand):
+    help = "Seed default procurement configuration (idempotent)."
+
+    @transaction.atomic
+    def handle(self, *args, **options):
+        self._seed_settings()
+        levels = self._seed_approval_levels()
+        self._seed_procurement_rules(levels)
+        self._seed_workflow_routes(levels)
+        self._seed_escalations(levels)
+        self._seed_notifications()
+        self.stdout.write(self.style.SUCCESS("Procurement configuration seeded."))
+
+    def _seed_settings(self):
+        for key, label, value, value_type, group in SETTINGS:
+            SystemSetting.objects.update_or_create(
+                key=key,
+                defaults={
+                    "label": label,
+                    "value": value,
+                    "value_type": value_type,
+                    "group": group,
+                },
+            )
+        self.stdout.write(f"  settings: {len(SETTINGS)}")
+
+    def _seed_approval_levels(self):
+        levels = {}
+        for name, order, role in APPROVAL_LEVELS:
+            level, _ = ApprovalLevel.objects.update_or_create(
+                order=order,
+                role=role,
+                defaults={"name": name, "is_active": True},
+            )
+            levels[name] = level
+        self.stdout.write(f"  approval levels: {len(levels)}")
+        return levels
+
+    def _seed_procurement_rules(self, levels):
+        for rule in PROCUREMENT_RULES:
+            ProcurementRule.objects.update_or_create(
+                code=rule["code"],
+                defaults={
+                    "name": rule["name"],
+                    "procurement_method": rule["procurement_method"],
+                    "min_amount": rule["min_amount"],
+                    "max_amount": rule["max_amount"],
+                    "requires_rfq": rule["requires_rfq"],
+                    "requires_board_approval": rule["requires_board_approval"],
+                },
+            )
+        # Approval matrix rows for the three main levels.
+        matrix = [
+            ("Up to Micro Threshold", "Budget Holder", "0.00", "1000000.00"),
+            ("Finance Approval", "Finance", "1000000.00", "10000000.00"),
+            ("Procurement Manager Approval", "Procurement Manager", "10000000.00", None),
+        ]
+        for name, level_name, min_amount, max_amount in matrix:
+            ApprovalRule.objects.update_or_create(
+                name=name,
+                defaults={
+                    "level": levels.get(level_name),
+                    "min_amount": min_amount,
+                    "max_amount": max_amount,
+                    "is_active": True,
+                },
+            )
+        self.stdout.write(f"  procurement rules: {len(PROCUREMENT_RULES)}")
+
+    def _seed_workflow_routes(self, levels):
+        for route_data in WORKFLOW_ROUTES:
+            route, _ = WorkflowRoute.objects.update_or_create(
+                code=route_data["code"],
+                defaults={
+                    "name": route_data["name"],
+                    "requisition_type": route_data["requisition_type"],
+                    "is_emergency_path": route_data["is_emergency_path"],
+                },
+            )
+            for index, (stage_name, level_name, is_parallel) in enumerate(
+                route_data["stages"], start=1
+            ):
+                WorkflowRouteStage.objects.update_or_create(
+                    route=route,
+                    order=index,
+                    defaults={
+                        "name": stage_name,
+                        "approval_level": levels.get(level_name),
+                        "is_parallel": is_parallel,
+                    },
+                )
+        self.stdout.write(f"  workflow routes: {len(WORKFLOW_ROUTES)}")
+
+    def _seed_escalations(self, levels):
+        for name, level_name, hours, escalate_to in ESCALATIONS:
+            EscalationRule.objects.update_or_create(
+                name=name,
+                defaults={
+                    "approval_level": levels.get(level_name),
+                    "escalate_after_hours": hours,
+                    "escalate_to_role": escalate_to,
+                },
+            )
+        self.stdout.write(f"  escalation rules: {len(ESCALATIONS)}")
+
+    def _seed_notifications(self):
+        for item in NOTIFICATION_TEMPLATES:
+            template, _ = NotificationTemplate.objects.update_or_create(
+                name=item["name"],
+                defaults={
+                    "event": item["event"],
+                    "subject_template": item["subject"],
+                    "body_template": item["body"],
+                },
+            )
+            NotificationRule.objects.update_or_create(
+                event=item["event"],
+                name=item["name"],
+                defaults={"template": template, "is_active": True},
+            )
+        self.stdout.write(f"  notification templates: {len(NOTIFICATION_TEMPLATES)}")

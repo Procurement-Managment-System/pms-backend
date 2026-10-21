@@ -1,0 +1,347 @@
+from datetime import timedelta
+
+from django.contrib.auth import get_user_model
+from django.contrib.auth.models import Group
+from django.db.models import Count, F, Q
+from django.db.models.functions import Coalesce, TruncDate
+from django.shortcuts import get_object_or_404
+from drf_spectacular.utils import OpenApiParameter, extend_schema
+from rest_framework import serializers, status
+from rest_framework.response import Response
+from rest_framework.views import APIView
+from django.utils import timezone
+
+from rest_framework.permissions import AllowAny
+
+from audit.models import AuditLog
+from audit.services import record_audit
+from departments.models import Campus, Department
+from .permissions import IsSystemAdmin, CanViewWorkspace
+from .serializers import (
+    DashboardFilterSerializer,
+    DashboardSerializer,
+    FrontendDashboardSerializer,
+)
+from .services import build_dashboard
+
+User = get_user_model()
+
+
+def _workspace_users(campus_name):
+    """Return users explicitly linked to this campus by ownership or department head."""
+    return User.objects.filter(
+        Q(owned_campuses__name=campus_name)
+        | Q(headed_department__campus=campus_name)
+        | Q(owned_cost_centers__campus=campus_name)
+    ).distinct()
+
+
+def _workspace_activity(user_ids, days):
+    """Build the dashboard activity series from actions by campus-linked users."""
+    today = timezone.localdate()
+    start = today - timedelta(days=days - 1)
+    previous_start = start - timedelta(days=days)
+    current = AuditLog.objects.filter(
+        actor_id__in=user_ids,
+        created_at__date__gte=start,
+        created_at__date__lte=today,
+    )
+    previous_total = AuditLog.objects.filter(
+        actor_id__in=user_ids,
+        created_at__date__gte=previous_start,
+        created_at__date__lt=start,
+    ).count()
+    per_day = {
+        row["day"]: row["total"]
+        for row in current.annotate(day=TruncDate("created_at"))
+        .values("day")
+        .annotate(total=Count("id"))
+        .order_by("day")
+    }
+    points = [
+        {"date": start + timedelta(days=offset), "count": per_day.get(start + timedelta(days=offset), 0)}
+        for offset in range(days)
+    ]
+    total = sum(point["count"] for point in points)
+    change_percent = round((total - previous_total) / previous_total * 100) if previous_total else None
+    return {
+        "total": total,
+        "change_percent": change_percent,
+        "series": points,
+    }
+
+
+class AdminDashboardSummaryView(APIView):
+    permission_classes = [AllowAny]  # NOTE: Change to IsSystemAdmin before wider deployment.
+
+    @extend_schema(
+        tags=["ADMIN DASHBOARD"],
+        summary="Admin dashboard summary",
+        parameters=[DashboardFilterSerializer],
+        responses=DashboardSerializer,
+    )
+    def get(self, request):
+        serializer = DashboardFilterSerializer(data=request.query_params)
+        serializer.is_valid(raise_exception=True)
+        return Response(build_dashboard(filters=serializer.validated_data))
+
+
+def _frontend_dashboard_payload(data, user, requested_workspace_id=""):
+    """Adapt the established dashboard data to the frontend's camelCase contract."""
+    status_names = {"active": "Active", "pending": "Pending", "inactive": "Inactive"}
+    colors = {"active": "green", "pending": "yellow", "inactive": "purple"}
+    config = data["system_configuration"]
+    configuration_items = [
+        ("approval_matrix", "Approval matrix", config["approval_matrix_enabled"]),
+        ("active_delegations", "Active delegations", config["active_delegations"]),
+        ("notification_rules", "Active notification rules", config["active_notification_rules"]),
+        ("campuses", "Campuses", config["campuses"]),
+    ]
+    configuration = []
+    for item_id, label, value in configuration_items:
+        if value is None:
+            rendered, state = "Not configured", "warning"
+        elif isinstance(value, bool):
+            rendered, state = ("Enabled", "success") if value else ("Disabled", "inactive")
+        else:
+            rendered, state = str(value), "success"
+        configuration.append({"id": item_id, "label": label, "value": rendered, "status": state})
+
+    full_name = (user.get_full_name().strip() or user.get_username()) if user.is_authenticated else "PMS workspace"
+    initials = "".join(part[0].upper() for part in full_name.split()[:2])
+    campuses = sorted(
+        set(Campus.objects.filter(is_active=True).values_list("name", flat=True))
+        | set(
+            Department.objects.exclude(campus="")
+            .values_list("campus", flat=True)
+            .distinct()
+        )
+    )
+    workspaces = [{"id": campus, "name": campus} for campus in campuses]
+    available_workspace_ids = {workspace["id"] for workspace in workspaces}
+    current_workspace_id = (
+        requested_workspace_id
+        if requested_workspace_id in available_workspace_ids
+        else (workspaces[0]["id"] if workspaces else "")
+    )
+
+    # Apply workspace scope only where the database has an explicit association:
+    # campus owner, department head, or cost centre owner.
+    if current_workspace_id:
+        workspace_users = _workspace_users(current_workspace_id)
+        workspace_user_ids = list(workspace_users.values_list("id", flat=True))
+        counts = workspace_users.aggregate(
+            total=Count("id", distinct=True),
+            active=Count("id", filter=Q(is_active=True), distinct=True),
+            pending=Count("id", filter=Q(is_active=False, last_login__isnull=True), distinct=True),
+            inactive=Count("id", filter=Q(is_active=False, last_login__isnull=False), distinct=True),
+        )
+        data["stats"] = {
+            **data["stats"],
+            "total_users": counts["total"],
+            "active_users": counts["active"],
+            "pending_activation": counts["pending"],
+            "inactive_users": counts["inactive"],
+        }
+
+        workspace_user_rows = list(
+            workspace_users.annotate(last_seen=Coalesce("last_login", "date_joined"))
+            .prefetch_related("groups")
+            .order_by("-last_seen", "pk")[:3]
+        )
+        data["user_activity"] = {
+            **data["user_activity"],
+            "items": [
+                {
+                    "id": member.pk,
+                    "name": member.get_full_name() or member.get_username(),
+                    "initials": "".join(
+                        part[0].upper()
+                        for part in (member.get_full_name() or member.get_username()).split()[:2]
+                    ),
+                    "email": member.email,
+                    "role": next(iter(member.groups.all()), None).name
+                    if member.groups.all()
+                    else None,
+                    "status": (
+                        "active" if member.is_active
+                        else "pending" if member.last_login is None
+                        else "inactive"
+                    ),
+                    "last_seen": member.last_seen,
+                }
+                for member in workspace_user_rows
+            ],
+        }
+        data["system_activity"] = {
+            **data["system_activity"],
+            **_workspace_activity(workspace_user_ids, data["system_activity"]["days"]),
+        }
+        data["recent_admin_activity"] = {
+            **data["recent_admin_activity"],
+            "items": list(
+                AuditLog.objects.filter(actor_id__in=workspace_user_ids)
+                .order_by("-created_at")
+                .values(
+                    "id", "created_at", "action", "module", "details", "status",
+                    performed_by=F("actor__username"),
+                )[:10]
+            ),
+        }
+
+    # Serialize after applying campus filters so the response doesn't reuse the
+    # system-wide user/activity objects assembled before the scope was known.
+    users = []
+    for item in data["user_activity"]["items"]:
+        user_status = item["status"]
+        users.append(
+            {
+                "id": str(item["id"]),
+                "initials": item["initials"],
+                "name": item["name"],
+                "role": item["role"] or "Unassigned",
+                "email": item["email"] or "",
+                "status": status_names[user_status],
+                "time": item["last_seen"].isoformat(),
+                "color": colors[user_status],
+            }
+        )
+    activity = data["system_activity"]
+    recent = data["recent_admin_activity"]["items"]
+    return {
+        "stats": {
+            "totalUsers": data["stats"]["total_users"],
+            "activeUsers": data["stats"]["active_users"],
+            "pendingActivation": data["stats"]["pending_activation"],
+            "inactiveUsers": data["stats"]["inactive_users"],
+            "configuredRoles": data["stats"]["configured_roles"] or 0,
+        },
+        "users": users,
+        "roles": [
+            {"id": str(role.pk), "name": role.name}
+            for role in Group.objects.order_by("name")
+        ],
+        "activity": {
+            "total": activity["total"],
+            "changePercent": activity["change_percent"],
+            "points": [
+                {"label": point["date"].strftime("%b %d"), "value": point["count"]}
+                for point in activity["series"]
+            ],
+            "records": [
+                {
+                    "id": str(item["id"]),
+                    "date": item["created_at"].isoformat(),
+                    "performedBy": item["performed_by"] or "System",
+                    "action": item["action"],
+                    "module": item["module"],
+                    "details": item["details"] or "",
+                    "status": item["status"] or "recorded",
+                }
+                for item in recent
+            ],
+        },
+        "configuration": configuration,
+        "notifications": [
+            {
+                "id": str(notification.pk),
+                "message": (
+                    f"{notification.title}: {notification.message}"
+                    if notification.title
+                    else notification.message
+                ),
+            }
+            for notification in (user.notifications.all()[:10] if user.is_authenticated else [])
+        ],
+        # The current frontend uses these names as its campus options.
+        "workspaces": workspaces,
+        "currentWorkspaceId": current_workspace_id,
+        "profile": {"name": full_name, "initials": initials},
+    }
+
+
+class FrontendAdminDashboardView(APIView):
+    """Compatibility endpoint for the dashboard client currently in the frontend."""
+
+    permission_classes = [CanViewWorkspace]
+
+    @extend_schema(
+        tags=["ADMIN DASHBOARD"],
+        summary="Admin dashboard in frontend format",
+        description=(
+            "Returns the camelCase dashboard contract used by the current frontend. "
+            "The optional days parameter controls the activity chart. Workspace entries "
+            "combine active campus records and legacy department campus names; "
+            "Selected-campus users are those explicitly listed as campus owners, department heads, "
+            "or cost centre owners; activity is limited to actions by those users."
+        ),
+        parameters=[
+            OpenApiParameter("days", int, description="Activity chart length (1 to 366 days)."),
+            OpenApiParameter("workspaceId", str, required=False, description="Selected campus name; user and activity metrics are scoped to its assigned owners and department heads."),
+        ],
+        responses=FrontendDashboardSerializer,
+    )
+    def get(self, request):
+        try:
+            days = int(request.query_params.get("days", 30))
+        except (TypeError, ValueError):
+            return Response({"days": ["Must be a whole number from 1 to 366."]}, status=400)
+        if not 1 <= days <= 366:
+            return Response({"days": ["Must be between 1 and 366."]}, status=400)
+
+        payload = _frontend_dashboard_payload(
+            build_dashboard(days=days, procurement=False),
+            request.user,
+            request.query_params.get("workspaceId", ""),
+        )
+        serializer = FrontendDashboardSerializer(data=payload)
+        serializer.is_valid(raise_exception=True)
+        return Response(serializer.data)
+
+
+class RoleAssignmentSerializer(serializers.Serializer):
+    """Accept the frontend's role assignment payload."""
+
+    roleId = serializers.PrimaryKeyRelatedField(
+        source="role", queryset=Group.objects.all()
+    )
+    workspaceId = serializers.CharField(required=False, allow_blank=True)
+
+
+class RoleAssignmentResponseSerializer(serializers.Serializer):
+    success = serializers.BooleanField()
+
+
+class AdminUserRoleAssignmentView(APIView):
+    """Replace a user's Django Group role with the role selected by an admin."""
+
+    permission_classes = [IsSystemAdmin]
+
+    @extend_schema(
+        tags=["USERS & PERMISSIONS"],
+        summary="Assign a role to a user",
+        description=(
+            "Assigns the selected Django Group as the user's role. The workspaceId "
+            "field is accepted for frontend compatibility but workspace-specific roles "
+            "are not implemented in this project."
+        ),
+        request=RoleAssignmentSerializer,
+        responses={200: RoleAssignmentResponseSerializer},
+    )
+    def patch(self, request, user_id):
+        serializer = RoleAssignmentSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        target_user = get_object_or_404(get_user_model(), pk=user_id)
+        role = serializer.validated_data["role"]
+
+        previous_roles = list(target_user.groups.values_list("name", flat=True))
+        target_user.groups.set([role])
+        record_audit(
+            action=AuditLog.Action.UPDATE,
+            module="users",
+            request=request,
+            instance=target_user,
+            details=f"Assigned role '{role.name}' to user '{target_user.get_username()}'.",
+            changes={"roles": {"from": previous_roles, "to": [role.name]}},
+        )
+        return Response({"success": True}, status=status.HTTP_200_OK)
