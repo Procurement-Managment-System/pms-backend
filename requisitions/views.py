@@ -307,8 +307,8 @@ class RequisitionListCreateView(RequisitionAccessMixin, APIView):
         summary="Create a requisition",
         description=(
             "Saves a draft requisition for the authenticated user. Partial "
-            "data is allowed: only the title and the department are required, "
-            "and the request type and the items can be completed before it is "
+            "data is allowed: only the title is required, and the department, "
+            "the request type and the items can be completed before it is "
             "submitted. Flagging it as an emergency request requires a "
             "justification."
         ),
@@ -393,10 +393,10 @@ class RequisitionSubmitView(RequisitionAccessMixin, APIView):
         summary="Submit a requisition",
         description=(
             "Submits a draft requisition. The draft must be complete: a "
-            "request type and at least one matching item are required, and an "
-            "emergency requisition needs its justification. Emergency "
-            "requisitions are routed to the expedited approval path; "
-            "approvers are notified immediately."
+            "department, a request type and at least one matching item are "
+            "required, and an emergency requisition needs its justification. "
+            "Emergency requisitions are routed to the expedited approval "
+            "path; approvers are notified immediately."
         ),
         operation_id="requisition_submit",
         request=None,
@@ -894,8 +894,8 @@ class MyRequisitionListCreateView(MyRequisitionAccessMixin, APIView):
         summary="Save a requisition draft",
         description=(
             "Saves a draft requisition for the authenticated user. Partial "
-            "data is allowed: only the title and the department are required "
-            "to save a draft, and the request type and the items can be "
+            "data is allowed: only the title is required to save a draft, "
+            "and the department, the request type and the items can be "
             "completed before it is submitted."
         ),
         operation_id="my_requisition_create_draft",
@@ -942,9 +942,10 @@ class MyRequisitionSubmitView(MyRequisitionAccessMixin, APIView):
         summary="Submit a requisition draft",
         description=(
             "Submits a draft requisition for approval. The draft must be "
-            "complete: a request type and at least one item are required, and "
-            "an emergency request needs its justification. Submitted "
-            "requisitions are locked and the requester is notified."
+            "complete: a department, a request type and at least one item "
+            "are required, and an emergency request needs its "
+            "justification. Submitted requisitions are locked and the "
+            "requester is notified."
         ),
         operation_id="my_requisition_submit",
         request=None,

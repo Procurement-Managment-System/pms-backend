@@ -23,8 +23,12 @@ class Requisition(models.Model):
         on_delete=models.PROTECT,
         related_name="requisitions",
     )
+    # Optional while the requisition is a draft: the department is required
+    # at submit time, enforced in the submit action, not at the database level.
     department = models.ForeignKey(
         "departments.Department",
+        null=True,
+        blank=True,
         on_delete=models.PROTECT,
         related_name="requisitions",
     )
@@ -152,8 +156,8 @@ class SpecificationDelegation(models.Model):
 
     def __str__(self):
         return f"{self.requisition_id} -> {self.delegated_to}"
-    
-    
+
+
 class RequisitionReview(models.Model):
     class Decision(models.TextChoices):
         APPROVED = "approved", "Approved"

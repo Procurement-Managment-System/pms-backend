@@ -153,12 +153,50 @@ class CreateRequisitionTests(RequisitionTestBase):
         )
         self.assertEqual(response.status_code, 400)
 
-    def test_rejects_missing_department(self):
+    def test_can_save_a_draft_without_a_department(self):
         data = self.payload()
         del data["department"]
         response = self.client.post(BASE, data, format="json")
-        self.assertEqual(response.status_code, 400)
-        self.assertIn("department", response.data)
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.data["status"], "DRAFT")
+        self.assertIsNone(response.data["department"])
+        self.assertIsNone(response.data["department_name"])
+
+    def test_can_save_a_draft_with_a_null_department(self):
+        response = self.client.post(
+            BASE, self.payload(department=None), format="json"
+        )
+        self.assertEqual(response.status_code, 201)
+
+    def test_can_save_a_draft_without_a_request_type(self):
+        data = self.payload(items=[])
+        del data["request_type"]
+        response = self.client.post(BASE, data, format="json")
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.data["request_type"], "")
+
+    def test_missing_details_can_be_completed_and_submitted(self):
+        data = self.payload(items=[])
+        del data["department"]
+        del data["request_type"]
+        created = self.client.post(BASE, data, format="json")
+        self.assertEqual(created.status_code, 201)
+        requisition_id = created.data["id"]
+
+        completed = self.client.patch(
+            f"{BASE}{requisition_id}/",
+            {
+                "department": self.department.id,
+                "request_type": "goods",
+                "items": [{"catalogue_item": self.goods_item.id, "quantity": 2}],
+            },
+            format="json",
+        )
+        self.assertEqual(completed.status_code, 200, completed.data)
+
+        submitted = self.client.post(f"{BASE}{requisition_id}/submit/")
+        self.assertEqual(submitted.status_code, 200, submitted.data)
+        self.assertEqual(submitted.data["status"], "SUBMITTED")
 
     @requires_auth
     def test_requires_login(self):
@@ -328,6 +366,16 @@ class SubmitRequisitionTests(RequisitionTestBase):
         mine = self.make_requisition(with_items=False)
         response = self.client.post(f"{BASE}{mine.id}/submit/")
         self.assertEqual(response.status_code, 400)
+
+    def test_cannot_submit_without_a_department(self):
+        mine = self.make_requisition()
+        mine.department = None
+        mine.save()
+        response = self.client.post(f"{BASE}{mine.id}/submit/")
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("department", response.data)
+        mine.refresh_from_db()
+        self.assertEqual(mine.status, Requisition.Status.DRAFT)
 
     def test_cannot_submit_draft_with_retired_item(self):
         mine = self.make_requisition()
@@ -1418,12 +1466,13 @@ class MySaveDraftTests(MyRequisitionTestBase):
         self.assertEqual(response.status_code, 400)
         self.assertIn("title", response.data)
 
-    def test_requires_department(self):
+    def test_department_is_optional_for_a_draft(self):
         data = self.partial_payload()
         del data["department"]
         response = self.client.post(MY_BASE, data, format="json")
-        self.assertEqual(response.status_code, 400)
-        self.assertIn("department", response.data)
+        self.assertEqual(response.status_code, 201)
+        self.assertIsNone(response.data["department"])
+        self.assertIsNone(response.data["department_name"])
 
     def test_rejects_invalid_request_type(self):
         response = self.client.post(
@@ -1620,6 +1669,12 @@ class MySubmitDraftTests(MyRequisitionTestBase):
         response = self.client.post(f"{MY_BASE}{mine.id}/submit/")
         self.assertEqual(response.status_code, 400)
         self.assertIn("items", response.data)
+
+    def test_cannot_submit_without_a_department(self):
+        mine = self.make_request(department=None)
+        response = self.client.post(f"{MY_BASE}{mine.id}/submit/")
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("department", response.data)
 
     def test_cannot_submit_twice(self):
         mine = self.make_request()
