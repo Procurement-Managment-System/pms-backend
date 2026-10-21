@@ -1,7 +1,7 @@
 from django.db import transaction
 from rest_framework import serializers
 
-from .models import Requisition, RequisitionItem, SpecificationDelegation
+from .models import Requisition, RequisitionItem, SpecificationDelegation, RequisitionReview
 
 
 class RequisitionItemSerializer(serializers.ModelSerializer):
@@ -70,6 +70,8 @@ class RequisitionSerializer(serializers.ModelSerializer):
             "workflow_route_name",
             "items",
             "technical_specifications",
+            "return_reason",
+            "returned_at",
             "submitted_at",
             "created_at",
             "updated_at",
@@ -83,6 +85,10 @@ class RequisitionSerializer(serializers.ModelSerializer):
             # Only the assigned delegate may change the specifications, via
             # the dedicated technical specification endpoint (REQ-06).
             "technical_specifications",
+            # Set by the Department Head when the request is returned for
+            # revision (DH-006); the requester reads it, never writes it.
+            "return_reason",
+            "returned_at",
             "submitted_at",
             "created_at",
             "updated_at",
@@ -147,6 +153,7 @@ class RequisitionSerializer(serializers.ModelSerializer):
 
     @transaction.atomic
     def create(self, validated_data):
+        # A draft can be saved without items; submitting still requires them.
         items = validated_data.pop("items", [])
         requisition = Requisition.objects.create(**validated_data)
         RequisitionItem.objects.bulk_create(
@@ -180,9 +187,25 @@ class RequisitionRejectSerializer(serializers.Serializer):
     reason = serializers.CharField()
 
 
+class RequisitionReturnForRevisionSerializer(serializers.Serializer):
+    """The body of a "return for revision" request (DH-006).
+
+    The reason is not optional: the requester has to know what to correct.
+    """
+
+    reason = serializers.CharField(allow_blank=False, trim_whitespace=True)
+
+    def validate_reason(self, value):
+        reason = value.strip()
+        if not reason:
+            raise serializers.ValidationError(
+                "A reason is required to return a requisition for revision."
+            )
+        return reason
+
+
 class RequisitionErrorSerializer(serializers.Serializer):
     detail = serializers.CharField()
-
 
 class SpecificationDelegationSerializer(serializers.ModelSerializer):
     requisition_title = serializers.CharField(
@@ -262,3 +285,83 @@ class SpecificationDelegationPageSerializer(serializers.Serializer):
     next = serializers.URLField(allow_null=True)
     previous = serializers.URLField(allow_null=True)
     results = SpecificationDelegationSerializer(many=True)
+
+
+class RequisitionReviewSerializer(serializers.ModelSerializer):
+    reviewer_name = serializers.SerializerMethodField()
+    decision_display = serializers.CharField(
+        source="get_decision_display", read_only=True
+    )
+    level_name = serializers.CharField(
+        source="level.name", read_only=True, default=None
+    )
+
+    class Meta:
+        model = RequisitionReview
+        fields = [
+            "id",
+            "decision",
+            "decision_display",
+            "comment",
+            "reviewer",
+            "reviewer_name",
+            "level",
+            "level_name",
+            "created_at",
+        ]
+        read_only_fields = fields
+
+    def get_reviewer_name(self, obj):
+        if obj.reviewer is None:
+            return None
+        return obj.reviewer.get_full_name().strip() or obj.reviewer.get_username()
+
+
+class RequisitionTrackingSerializer(serializers.ModelSerializer):
+    status_display = serializers.CharField(
+        source="get_status_display", read_only=True
+    )
+    current_level_name = serializers.CharField(
+        source="current_level.name", read_only=True, default=None
+    )
+    workflow_route_name = serializers.CharField(
+        source="workflow_route.name", read_only=True, default=None
+    )
+    needs_changes = serializers.SerializerMethodField()
+    latest_review = serializers.SerializerMethodField()
+    reviews = RequisitionReviewSerializer(many=True, read_only=True)
+
+    class Meta:
+        model = Requisition
+        fields = [
+            "id",
+            "title",
+            "status",
+            "status_display",
+            "is_emergency",
+            "current_level",
+            "current_level_name",
+            "workflow_route",
+            "workflow_route_name",
+            "submitted_at",
+            "updated_at",
+            "needs_changes",
+            "latest_review",
+            "reviews",
+        ]
+        read_only_fields = fields
+
+    def get_latest_review(self, obj):
+        reviews = list(obj.reviews.all())
+        return RequisitionReviewSerializer(reviews[-1]).data if reviews else None
+
+    def get_needs_changes(self, obj):
+        """True when the requisition was sent back and is waiting for edits."""
+        reviews = list(obj.reviews.all())
+        if obj.status == Requisition.Status.RETURNED_FOR_REVISION:
+            return True
+        return (
+            obj.status == Requisition.Status.DRAFT
+            and bool(reviews)
+            and reviews[-1].decision == RequisitionReview.Decision.REJECTED
+        )
