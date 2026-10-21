@@ -1,0 +1,1816 @@
+"""Tests for the requisitions app: the shared workflow, emergency escalation
+(REQ-05) and a Department Head's own requests (DH-003)."""
+from core.testing import requires_auth
+
+from django.contrib.auth import get_user_model
+from django.contrib.auth.models import Group
+from django.core.management import call_command
+from django.urls import reverse
+from django.utils import timezone
+from rest_framework import status
+from rest_framework.test import APITestCase
+
+from approvals.models import ApprovalLevel
+from audit.models import AuditLog
+from catalogue.models import CatalogueItem
+from departments.models import Department
+from notifications.models import Notification, NotificationEvent
+
+from .models import (
+    Requisition,
+    RequisitionItem,
+    RequisitionReview,
+    SpecificationDelegation,
+)
+
+User = get_user_model()
+
+BASE = "/api/requisitions/"
+MY_BASE = "/api/requisitions/my/"
+
+
+def make_user(name):
+    """Create a user using whatever field your User model logs in with."""
+    field = User.USERNAME_FIELD
+    value = f"{name}@example.com" if field == "email" else name
+    return User.objects.create_user(**{field: value}, password="pass12345")
+
+
+class RequisitionTestBase(APITestCase):
+    def setUp(self):
+        self.user = make_user("angella")
+        self.other_user = make_user("someone")
+        self.client.force_authenticate(self.user)
+
+        self.head = make_user("depthead")
+        self.department = Department.objects.create(
+            name="Science", code="SCI", head=self.head
+        )
+
+        self.goods_item = CatalogueItem.objects.create(
+            name="Office chair", type=CatalogueItem.ItemType.GOODS
+        )
+        self.services_item = CatalogueItem.objects.create(
+            name="Cleaning", type=CatalogueItem.ItemType.SERVICES
+        )
+        self.inactive_item = CatalogueItem.objects.create(
+            name="Old desk", type=CatalogueItem.ItemType.GOODS, is_active=False
+        )
+
+    def payload(self, **overrides):
+        data = {
+            "title": "Office chairs",
+            "department": self.department.id,
+            "request_type": "goods",
+            "items": [{"catalogue_item": self.goods_item.id, "quantity": 5}],
+        }
+        data.update(overrides)
+        return data
+
+    def make_requisition(self, user=None, with_items=True):
+        requisition = Requisition.objects.create(
+            requester=user or self.user,
+            department=self.department,
+            title="Test request",
+            request_type=Requisition.RequestType.GOODS,
+        )
+        if with_items:
+            RequisitionItem.objects.create(
+                requisition=requisition, catalogue_item=self.goods_item, quantity=2
+            )
+        return requisition
+
+
+class CreateRequisitionTests(RequisitionTestBase):
+    def test_create_goods_requisition(self):
+        response = self.client.post(BASE, self.payload(), format="json")
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.data["status"], "DRAFT")
+        self.assertEqual(response.data["requester"], self.user.id)
+        self.assertEqual(len(response.data["items"]), 1)
+
+    def test_create_services_requisition(self):
+        data = self.payload(
+            request_type="services",
+            items=[{"catalogue_item": self.services_item.id, "quantity": 1}],
+        )
+        response = self.client.post(BASE, data, format="json")
+        self.assertEqual(response.status_code, 201)
+
+    def test_goods_requisition_rejects_services_item(self):
+        data = self.payload(
+            items=[{"catalogue_item": self.services_item.id, "quantity": 1}]
+        )
+        response = self.client.post(BASE, data, format="json")
+        self.assertEqual(response.status_code, 400)
+
+    def test_rejects_inactive_catalogue_item(self):
+        data = self.payload(
+            items=[{"catalogue_item": self.inactive_item.id, "quantity": 1}]
+        )
+        response = self.client.post(BASE, data, format="json")
+        self.assertEqual(response.status_code, 400)
+
+    def test_can_save_a_draft_without_items(self):
+        response = self.client.post(BASE, self.payload(items=[]), format="json")
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.data["status"], "DRAFT")
+        self.assertEqual(response.data["items"], [])
+
+    def test_can_save_a_draft_with_the_items_field_left_out(self):
+        data = self.payload()
+        del data["items"]
+        response = self.client.post(BASE, data, format="json")
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.data["status"], "DRAFT")
+
+    def test_incomplete_draft_can_be_finished_and_submitted(self):
+        response = self.client.post(BASE, self.payload(items=[]), format="json")
+        requisition_id = response.data["id"]
+
+        cannot_yet = self.client.post(f"{BASE}{requisition_id}/submit/")
+        self.assertEqual(cannot_yet.status_code, 400)
+
+        self.client.patch(
+            f"{BASE}{requisition_id}/",
+            {"items": [{"catalogue_item": self.goods_item.id, "quantity": 2}]},
+            format="json",
+        )
+        submitted = self.client.post(f"{BASE}{requisition_id}/submit/")
+        self.assertEqual(submitted.status_code, 200)
+        self.assertEqual(submitted.data["status"], "SUBMITTED")
+
+    def test_rejects_zero_quantity(self):
+        data = self.payload(
+            items=[{"catalogue_item": self.goods_item.id, "quantity": 0}]
+        )
+        response = self.client.post(BASE, data, format="json")
+        self.assertEqual(response.status_code, 400)
+
+    def test_rejects_invalid_request_type(self):
+        response = self.client.post(
+            BASE, self.payload(request_type="furniture"), format="json"
+        )
+        self.assertEqual(response.status_code, 400)
+
+    def test_can_save_a_draft_without_a_department(self):
+        data = self.payload()
+        del data["department"]
+        response = self.client.post(BASE, data, format="json")
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.data["status"], "DRAFT")
+        self.assertIsNone(response.data["department"])
+        self.assertIsNone(response.data["department_name"])
+
+    def test_can_save_a_draft_with_a_null_department(self):
+        response = self.client.post(
+            BASE, self.payload(department=None), format="json"
+        )
+        self.assertEqual(response.status_code, 201)
+
+    def test_can_save_a_draft_without_a_request_type(self):
+        data = self.payload(items=[])
+        del data["request_type"]
+        response = self.client.post(BASE, data, format="json")
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.data["request_type"], "")
+
+    def test_missing_details_can_be_completed_and_submitted(self):
+        data = self.payload(items=[])
+        del data["department"]
+        del data["request_type"]
+        created = self.client.post(BASE, data, format="json")
+        self.assertEqual(created.status_code, 201)
+        requisition_id = created.data["id"]
+
+        completed = self.client.patch(
+            f"{BASE}{requisition_id}/",
+            {
+                "department": self.department.id,
+                "request_type": "goods",
+                "items": [{"catalogue_item": self.goods_item.id, "quantity": 2}],
+            },
+            format="json",
+        )
+        self.assertEqual(completed.status_code, 200, completed.data)
+
+        submitted = self.client.post(f"{BASE}{requisition_id}/submit/")
+        self.assertEqual(submitted.status_code, 200, submitted.data)
+        self.assertEqual(submitted.data["status"], "SUBMITTED")
+
+    @requires_auth
+    def test_requires_login(self):
+        self.client.force_authenticate(None)
+        response = self.client.post(BASE, self.payload(), format="json")
+        self.assertIn(response.status_code, (401, 403))
+
+
+class ListAndDetailTests(RequisitionTestBase):
+    def test_list_returns_only_my_requisitions(self):
+        mine = self.make_requisition()
+        self.make_requisition(user=self.other_user)
+        response = self.client.get(BASE)
+        self.assertEqual(response.status_code, 200)
+        results = response.data["results"]
+        self.assertEqual([r["id"] for r in results], [mine.id])
+
+    def test_cannot_see_someone_elses_requisition(self):
+        theirs = self.make_requisition(user=self.other_user)
+        response = self.client.get(f"{BASE}{theirs.id}/")
+        self.assertEqual(response.status_code, 404)
+
+    def test_get_my_requisition(self):
+        mine = self.make_requisition()
+        response = self.client.get(f"{BASE}{mine.id}/")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["title"], "Test request")
+
+    def test_drafts_can_be_listed_with_the_status_filter(self):
+        draft = self.make_requisition()
+        submitted = self.make_requisition()
+        submitted.status = Requisition.Status.SUBMITTED
+        submitted.save()
+        response = self.client.get(BASE, {"status": "DRAFT"})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual([r["id"] for r in response.data["results"]], [draft.id])
+
+    def test_other_users_cannot_see_my_drafts(self):
+        draft = self.make_requisition()
+        self.client.force_authenticate(self.other_user)
+        response = self.client.get(BASE, {"status": "DRAFT"})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["count"], 0)
+        detail = self.client.get(f"{BASE}{draft.id}/")
+        self.assertEqual(detail.status_code, 404)
+
+
+class UpdateAndDeleteTests(RequisitionTestBase):
+    def test_patch_title_on_draft(self):
+        mine = self.make_requisition()
+        response = self.client.patch(
+            f"{BASE}{mine.id}/", {"title": "New title"}, format="json"
+        )
+        self.assertEqual(response.status_code, 200)
+        mine.refresh_from_db()
+        self.assertEqual(mine.title, "New title")
+
+    def test_patch_replaces_items(self):
+        mine = self.make_requisition()
+        response = self.client.patch(
+            f"{BASE}{mine.id}/",
+            {"items": [{"catalogue_item": self.goods_item.id, "quantity": 9}]},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(mine.items.count(), 1)
+        self.assertEqual(mine.items.first().quantity, 9)
+
+    def test_request_type_can_be_changed_while_a_draft(self):
+        # DH-003: a draft saved before its type was decided can be completed.
+        mine = self.make_requisition()
+        response = self.client.patch(
+            f"{BASE}{mine.id}/",
+            {"request_type": "services", "items": []},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 200)
+        mine.refresh_from_db()
+        self.assertEqual(mine.request_type, "services")
+
+    def test_changing_the_request_type_keeps_the_basket_matching(self):
+        mine = self.make_requisition()
+        response = self.client.patch(
+            f"{BASE}{mine.id}/", {"request_type": "services"}, format="json"
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("items", response.data)
+
+    def test_cannot_patch_after_submit(self):
+        mine = self.make_requisition()
+        mine.status = Requisition.Status.SUBMITTED
+        mine.save()
+        response = self.client.patch(
+            f"{BASE}{mine.id}/", {"title": "Late edit"}, format="json"
+        )
+        self.assertEqual(response.status_code, 400)
+
+    def test_delete_draft(self):
+        mine = self.make_requisition()
+        response = self.client.delete(f"{BASE}{mine.id}/")
+        self.assertEqual(response.status_code, 204)
+        self.assertFalse(Requisition.objects.filter(id=mine.id).exists())
+
+    def test_cannot_delete_after_submit(self):
+        mine = self.make_requisition()
+        mine.status = Requisition.Status.SUBMITTED
+        mine.save()
+        response = self.client.delete(f"{BASE}{mine.id}/")
+        self.assertEqual(response.status_code, 400)
+
+
+class SubmitRequisitionTests(RequisitionTestBase):
+    def setUp(self):
+        super().setUp()
+        # Remove any seeded levels so the levels below are the only ones.
+        ApprovalLevel.objects.all().delete()
+        self.level_two = ApprovalLevel.objects.create(
+            name="Finance", order=2, role="Finance"
+        )
+        self.level_one = ApprovalLevel.objects.create(
+            name="Budget Holder", order=1, role="Budget Holder"
+        )
+
+    def test_submit_sends_to_first_approval_level(self):
+        mine = self.make_requisition()
+        response = self.client.post(f"{BASE}{mine.id}/submit/")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["status"], "SUBMITTED")
+        self.assertEqual(response.data["current_level"], self.level_one.id)
+        self.assertEqual(response.data["current_level_name"], "Budget Holder")
+
+    def test_submit_skips_inactive_levels(self):
+        self.level_one.is_active = False
+        self.level_one.save()
+        mine = self.make_requisition()
+        response = self.client.post(f"{BASE}{mine.id}/submit/")
+        self.assertEqual(response.data["current_level"], self.level_two.id)
+
+    def test_submit_works_when_no_levels_exist(self):
+        ApprovalLevel.objects.all().delete()
+        mine = self.make_requisition()
+        response = self.client.post(f"{BASE}{mine.id}/submit/")
+        self.assertEqual(response.status_code, 200)
+        self.assertIsNone(response.data["current_level"])
+
+    def test_submit_services_requisition(self):
+        mine = Requisition.objects.create(
+            requester=self.user,
+            department=self.department,
+            title="Cleaning contract",
+            request_type=Requisition.RequestType.SERVICES,
+        )
+        RequisitionItem.objects.create(
+            requisition=mine, catalogue_item=self.services_item, quantity=1
+        )
+        response = self.client.post(f"{BASE}{mine.id}/submit/")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["status"], "SUBMITTED")
+
+    def test_cannot_submit_twice(self):
+        mine = self.make_requisition()
+        self.client.post(f"{BASE}{mine.id}/submit/")
+        response = self.client.post(f"{BASE}{mine.id}/submit/")
+        self.assertEqual(response.status_code, 400)
+
+    def test_cannot_submit_without_items(self):
+        mine = self.make_requisition(with_items=False)
+        response = self.client.post(f"{BASE}{mine.id}/submit/")
+        self.assertEqual(response.status_code, 400)
+
+    def test_cannot_submit_without_a_department(self):
+        mine = self.make_requisition()
+        mine.department = None
+        mine.save()
+        response = self.client.post(f"{BASE}{mine.id}/submit/")
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("department", response.data)
+        mine.refresh_from_db()
+        self.assertEqual(mine.status, Requisition.Status.DRAFT)
+
+    def test_cannot_submit_draft_with_retired_item(self):
+        mine = self.make_requisition()
+        self.goods_item.is_active = False
+        self.goods_item.save()
+        response = self.client.post(f"{BASE}{mine.id}/submit/")
+        self.assertEqual(response.status_code, 400)
+        mine.refresh_from_db()
+        self.assertEqual(mine.status, Requisition.Status.DRAFT)
+
+    def test_cannot_submit_someone_elses_requisition(self):
+        theirs = self.make_requisition(user=self.other_user)
+        response = self.client.post(f"{BASE}{theirs.id}/submit/")
+        self.assertEqual(response.status_code, 404)
+
+
+class EmergencyTests(RequisitionTestBase):
+    def test_emergency_requires_justification(self):
+        response = self.client.post(
+            BASE, self.payload(is_emergency=True), format="json"
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("emergency_justification", response.data)
+
+    def test_emergency_with_justification_is_created(self):
+        response = self.client.post(
+            BASE,
+            self.payload(
+                is_emergency=True, emergency_justification="Generator broke"
+            ),
+            format="json",
+        )
+        self.assertEqual(response.status_code, 201)
+        self.assertTrue(response.data["is_emergency"])
+
+
+class AuditTests(RequisitionTestBase):
+    def audit_count(self):
+        return AuditLog.objects.filter(
+            object_type="requisitions.Requisition"
+        ).count()
+
+    def test_create_is_audited(self):
+        self.client.post(BASE, self.payload(), format="json")
+        self.assertEqual(self.audit_count(), 1)
+
+    def test_update_is_audited(self):
+        mine = self.make_requisition()
+        self.client.patch(f"{BASE}{mine.id}/", {"title": "Changed"}, format="json")
+        self.assertEqual(self.audit_count(), 1)
+
+    def test_submit_is_audited(self):
+        mine = self.make_requisition()
+        self.client.post(f"{BASE}{mine.id}/submit/")
+        self.assertEqual(self.audit_count(), 1)
+
+    def test_delete_is_audited(self):
+        mine = self.make_requisition()
+        self.client.delete(f"{BASE}{mine.id}/")
+        self.assertEqual(self.audit_count(), 1)
+
+
+class NotificationTests(RequisitionTestBase):
+    def test_submit_notifies_requester(self):
+        mine = self.make_requisition()
+        self.client.post(f"{BASE}{mine.id}/submit/")
+        notifications = Notification.objects.filter(recipient=self.user)
+        self.assertEqual(notifications.count(), 1)
+        self.assertEqual(
+            notifications.first().related_type, "requisitions.Requisition"
+        )
+        self.assertEqual(notifications.first().related_id, str(mine.id))
+
+    def test_failed_submit_sends_no_notification(self):
+        mine = self.make_requisition(with_items=False)
+        self.client.post(f"{BASE}{mine.id}/submit/")
+        self.assertEqual(Notification.objects.count(), 0)
+
+
+class ApproverRoutingTests(RequisitionTestBase):
+    def setUp(self):
+        super().setUp()
+        # Remove any seeded levels so the level below are the only ones.
+        ApprovalLevel.objects.all().delete()
+        ApprovalLevel.objects.create(
+            name="Budget Holder", order=1, role="Budget Holder"
+        )
+        self.admin = make_user("admin")
+        self.admin.is_staff = True
+        self.admin.save()
+
+    def approval_requests_for(self, user):
+        return Notification.objects.filter(
+            recipient=user, event="approval_request"
+        )
+
+    def test_department_head_is_notified(self):
+        mine = self.make_requisition()
+        self.client.post(f"{BASE}{mine.id}/submit/")
+        self.assertEqual(self.approval_requests_for(self.head).count(), 1)
+        self.assertEqual(self.approval_requests_for(self.admin).count(), 0)
+
+    def test_head_cannot_approve_own_requisition(self):
+        self.client.force_authenticate(self.head)
+        mine = self.make_requisition(user=self.head)
+        self.client.post(f"{BASE}{mine.id}/submit/")
+        self.assertEqual(self.approval_requests_for(self.head).count(), 0)
+        self.assertEqual(self.approval_requests_for(self.admin).count(), 1)
+
+    def test_no_head_falls_back_to_admin(self):
+        self.department.head = None
+        self.department.save()
+        mine = self.make_requisition()
+        self.client.post(f"{BASE}{mine.id}/submit/")
+        self.assertEqual(self.approval_requests_for(self.admin).count(), 1)
+
+
+class EmergencyRequisitionTests(APITestCase):
+    """REQ-05: emergency requisition escalation."""
+
+    @classmethod
+    def setUpTestData(cls):
+        call_command("seed_procurement_config")
+        finance_group = Group.objects.create(name="Finance")
+        Group.objects.create(name="Procurement Manager")
+        cls.requester = User.objects.create_user(
+            username="requester", password="pass12345"
+        )
+        cls.other = User.objects.create_user(
+            username="other-user", password="pass12345"
+        )
+        cls.admin = User.objects.create_user(
+            username="req-admin", password="pass12345", is_staff=True
+        )
+        cls.finance = User.objects.create_user(
+            username="finance-officer", password="pass12345"
+        )
+        cls.finance.groups.add(finance_group)
+
+        cls.department = Department.objects.create(
+            name="Theatres", code="THTR"
+        )
+        cls.goods_item = CatalogueItem.objects.create(
+            name="Generator fuel", type=CatalogueItem.ItemType.GOODS
+        )
+
+    def _create(self, **overrides):
+        payload = {
+            "title": "Generator fuel",
+            "department": self.department.pk,
+            "request_type": "goods",
+            "items": [{"catalogue_item": self.goods_item.pk, "quantity": 1}],
+        }
+        payload.update(overrides)
+        self.client.force_authenticate(self.requester)
+        return self.client.post(reverse("requisition-list"), payload, format="json")
+
+    # ------------------------------------------------------------- AC 1
+    def test_emergency_without_justification_is_rejected_on_create(self):
+        response = self._create(is_emergency=True)
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("emergency_justification", response.data)
+
+    def test_emergency_with_blank_justification_is_rejected_on_create(self):
+        response = self._create(is_emergency=True, emergency_justification="   ")
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("emergency_justification", response.data)
+
+    # ------------------------------------------------------------- AC 3
+    def test_emergency_with_justification_routes_to_expedited_path(self):
+        response = self._create(
+            is_emergency=True,
+            emergency_justification="Operating theatre has no power.",
+        )
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED, response.data)
+        self.assertTrue(response.data["is_emergency"])
+        self.assertEqual(
+            response.data["emergency_justification"],
+            "Operating theatre has no power.",
+        )
+
+        requisition = Requisition.objects.get(pk=response.data["id"])
+        submit = self.client.post(
+            reverse("requisition-submit", args=[requisition.pk]), format="json"
+        )
+        self.assertEqual(submit.status_code, status.HTTP_200_OK, submit.data)
+        self.assertEqual(submit.data["status"], Requisition.Status.SUBMITTED)
+
+        requisition.refresh_from_db()
+        self.assertIsNotNone(requisition.workflow_route)
+        self.assertTrue(requisition.workflow_route.is_emergency_path)
+        self.assertIsNotNone(requisition.submitted_at)
+
+    # ------------------------------------------------------------- AC 2
+    def test_emergency_submit_without_justification_is_blocked(self):
+        requisition = Requisition.objects.create(
+            requester=self.requester,
+            department=self.department,
+            title="Emergency water",
+            request_type=Requisition.RequestType.SERVICES,
+            is_emergency=True,
+            emergency_justification="",
+        )
+        self.client.force_authenticate(self.requester)
+        response = self.client.post(
+            reverse("requisition-submit", args=[requisition.pk]), format="json"
+        )
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("emergency_justification", response.data)
+        requisition.refresh_from_db()
+        self.assertEqual(requisition.status, Requisition.Status.DRAFT)
+
+    # ------------------------------------------------------------- AC 4
+    def test_approvers_see_emergency_marking_and_justification(self):
+        response = self._create(
+            is_emergency=True,
+            emergency_justification="Critical medical stock-out.",
+        )
+        requisition = Requisition.objects.get(pk=response.data["id"])
+        self.client.post(
+            reverse("requisition-submit", args=[requisition.pk]), format="json"
+        )
+
+        self.client.force_authenticate(self.finance)
+        detail = self.client.get(
+            reverse("requisition-detail", args=[requisition.pk])
+        )
+        self.assertEqual(detail.status_code, status.HTTP_200_OK, detail.data)
+        self.assertTrue(detail.data["is_emergency"])
+        self.assertEqual(
+            detail.data["emergency_justification"], "Critical medical stock-out."
+        )
+        self.assertTrue(
+            Requisition.objects.get(pk=requisition.pk)
+            .workflow_route.is_emergency_path
+        )
+
+    # ------------------------------------------------------- permissions
+    def test_general_user_can_raise_and_list_own_requisitions(self):
+        self._create(is_emergency=False)
+        Requisition.objects.create(
+            requester=self.other,
+            department=self.department,
+            title="Someone else's",
+            request_type=Requisition.RequestType.GOODS,
+        )
+        self.client.force_authenticate(self.requester)
+        response = self.client.get(reverse("requisition-list"))
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["count"], 1)
+        self.assertEqual(response.data["results"][0]["title"], "Generator fuel")
+
+    def test_general_user_cannot_access_another_users_requisition(self):
+        foreign = Requisition.objects.create(
+            requester=self.other,
+            department=self.department,
+            title="Private",
+            request_type=Requisition.RequestType.GOODS,
+        )
+        self.client.force_authenticate(self.requester)
+        response = self.client.get(
+            reverse("requisition-detail", args=[foreign.pk])
+        )
+        self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+
+    @requires_auth
+    def test_anonymous_cannot_create_requisition(self):
+        response = self.client.post(
+            reverse("requisition-list"),
+            {
+                "title": "Anonymous",
+                "department": self.department.pk,
+                "request_type": "goods",
+                "items": [{"catalogue_item": self.goods_item.pk, "quantity": 1}],
+            },
+            format="json",
+        )
+        self.assertIn(
+            response.status_code,
+            (status.HTTP_401_UNAUTHORIZED, status.HTTP_403_FORBIDDEN),
+        )
+
+    # ---------------------------------------------------- notifications
+    def test_emergency_submission_alerts_route_approvers(self):
+        response = self._create(
+            is_emergency=True,
+            emergency_justification="Urgent repair needed.",
+        )
+        requisition = Requisition.objects.get(pk=response.data["id"])
+        self.client.post(
+            reverse("requisition-submit", args=[requisition.pk]), format="json"
+        )
+        self.assertTrue(
+            Notification.objects.filter(
+                recipient=self.finance,
+                event=NotificationEvent.APPROVAL_REQUEST,
+            ).exists()
+        )
+
+    def test_emergency_submission_falls_back_to_staff_when_no_approvers(self):
+        Group.objects.get(name="Finance").user_set.clear()
+        response = self._create(
+            is_emergency=True,
+            emergency_justification="Urgent repair needed.",
+        )
+        requisition = Requisition.objects.get(pk=response.data["id"])
+        self.client.post(
+            reverse("requisition-submit", args=[requisition.pk]), format="json"
+        )
+        self.assertTrue(
+            Notification.objects.filter(
+                recipient=self.admin,
+                event=NotificationEvent.APPROVAL_REQUEST,
+            ).exists()
+        )
+
+    # ------------------------------------------------------------ audit
+    def test_emergency_flag_and_routing_are_audited(self):
+        response = self._create(
+            is_emergency=True,
+            emergency_justification="Audit trail check.",
+        )
+        requisition = Requisition.objects.get(pk=response.data["id"])
+        self.assertTrue(
+            AuditLog.objects.filter(
+                module="requisitions",
+                object_id=str(requisition.pk),
+                changes__is_emergency__isnull=False,
+            ).exists()
+        )
+        self.client.post(
+            reverse("requisition-submit", args=[requisition.pk]), format="json"
+        )
+        self.assertTrue(
+            AuditLog.objects.filter(
+                module="requisitions",
+                object_id=str(requisition.pk),
+                details__icontains="expedited",
+            ).exists()
+        )
+
+    # ------------------------------------------------------- non-emergency
+    def test_standard_requisition_routes_to_non_emergency_route(self):
+        response = self._create(is_emergency=False)
+        requisition = Requisition.objects.get(pk=response.data["id"])
+        self.client.post(
+            reverse("requisition-submit", args=[requisition.pk]), format="json"
+        )
+        requisition.refresh_from_db()
+        self.assertIsNotNone(requisition.workflow_route)
+        self.assertFalse(requisition.workflow_route.is_emergency_path)
+
+
+class ApprovalDecisionTests(RequisitionTestBase):
+    """Approve / reject / receive decisions driving the workflow pipeline."""
+
+    def setUp(self):
+        super().setUp()
+        ApprovalLevel.objects.all().delete()
+        self.level_one = ApprovalLevel.objects.create(
+            name="Department Head", order=1, role="Approver"
+        )
+        self.level_two = ApprovalLevel.objects.create(
+            name="Finance", order=2, role="Finance"
+        )
+        self.admin = make_user("admin")
+        self.admin.is_staff = True
+        self.admin.save()
+
+    def submit(self, requisition=None):
+        requisition = requisition or self.make_requisition()
+        self.client.force_authenticate(self.user)
+        response = self.client.post(
+            f"{BASE}{requisition.pk}/submit/", format="json"
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
+        return requisition
+
+    def approve(self, requisition, as_user):
+        self.client.force_authenticate(as_user)
+        return self.client.post(f"{BASE}{requisition.pk}/approve/", format="json")
+
+    def reject(self, requisition, as_user, **payload):
+        self.client.force_authenticate(as_user)
+        return self.client.post(
+            f"{BASE}{requisition.pk}/reject/", payload, format="json"
+        )
+
+    # -------------------------------------------------------------- approve
+    def test_approval_advances_to_the_next_level(self):
+        requisition = self.submit()
+        response = self.approve(requisition, self.head)
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
+
+        requisition.refresh_from_db()
+        self.assertEqual(requisition.status, Requisition.Status.SUBMITTED)
+        self.assertEqual(requisition.current_level, self.level_two)
+        self.assertEqual(
+            Notification.objects.filter(
+                recipient=self.head,
+                event=NotificationEvent.APPROVAL_REQUEST,
+            ).count(),
+            2,
+        )
+
+    def test_final_approval_marks_the_requisition_approved(self):
+        requisition = self.submit()
+        self.approve(requisition, self.head)
+        response = self.approve(requisition, self.head)
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
+
+        requisition.refresh_from_db()
+        self.assertEqual(requisition.status, Requisition.Status.APPROVED)
+        self.assertIsNone(requisition.current_level)
+        self.assertTrue(
+            Notification.objects.filter(
+                recipient=self.user, title="Requisition approved"
+            ).exists()
+        )
+
+    def test_administrator_can_approve(self):
+        requisition = self.submit()
+        response = self.approve(requisition, self.admin)
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
+        requisition.refresh_from_db()
+        self.assertEqual(requisition.current_level, self.level_two)
+
+    def test_non_approver_cannot_approve(self):
+        requisition = self.submit()
+        response = self.approve(requisition, self.other_user)
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_only_submitted_requisitions_can_be_approved(self):
+        draft = self.make_requisition()
+        response = self.approve(draft, self.user)
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        draft.refresh_from_db()
+        self.assertEqual(draft.status, Requisition.Status.DRAFT)
+
+    def test_approval_is_audited(self):
+        requisition = self.submit()
+        self.approve(requisition, self.head)
+        self.assertTrue(
+            AuditLog.objects.filter(
+                module="requisitions",
+                object_id=str(requisition.pk),
+                details__icontains="approved",
+            ).exists()
+        )
+
+    # -------------------------------------------------------------- reject
+    def test_rejection_returns_the_requisition_to_draft(self):
+        requisition = self.submit()
+        response = self.reject(requisition, self.head, reason="Quotes missing.")
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
+
+        requisition.refresh_from_db()
+        self.assertEqual(requisition.status, Requisition.Status.DRAFT)
+        self.assertIsNone(requisition.current_level)
+        self.assertIsNone(requisition.submitted_at)
+        notification = Notification.objects.filter(recipient=self.user).latest(
+            "created_at"
+        )
+        self.assertIn("Quotes missing.", notification.message)
+        self.assertTrue(
+            AuditLog.objects.filter(
+                module="requisitions",
+                object_id=str(requisition.pk),
+                details__icontains="rejected",
+            ).exists()
+        )
+
+    def test_rejection_requires_a_reason(self):
+        requisition = self.submit()
+        response = self.reject(requisition, self.head)
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("reason", response.data)
+
+    def test_rejected_requisition_leaves_the_approval_pool(self):
+        requisition = self.submit()
+        self.reject(requisition, self.head, reason="No funding code.")
+
+        self.client.force_authenticate(self.other_user)
+        listing = self.client.get(BASE)
+        self.assertEqual(listing.status_code, status.HTTP_200_OK)
+        self.assertEqual(listing.data["count"], 0)
+
+    def test_rejected_requisition_can_be_edited_and_resubmitted(self):
+        requisition = self.submit()
+        self.reject(requisition, self.head, reason="Add more detail.")
+
+        self.client.force_authenticate(self.user)
+        patch = self.client.patch(
+            f"{BASE}{requisition.pk}/", {"title": "Revised title"}, format="json"
+        )
+        self.assertEqual(patch.status_code, status.HTTP_200_OK, patch.data)
+        resubmit = self.client.post(
+            f"{BASE}{requisition.pk}/submit/", format="json"
+        )
+        self.assertEqual(resubmit.status_code, status.HTTP_200_OK, resubmit.data)
+
+        requisition.refresh_from_db()
+        self.assertEqual(requisition.status, Requisition.Status.SUBMITTED)
+
+    def test_non_approver_cannot_reject(self):
+        requisition = self.submit()
+        response = self.reject(requisition, self.other_user, reason="Nope.")
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+
+    # ------------------------------------------------------------- receive
+    def test_receive_requires_an_approved_requisition(self):
+        requisition = self.submit()
+        self.client.force_authenticate(self.admin)
+        response = self.client.post(f"{BASE}{requisition.pk}/receive/", format="json")
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_administrator_receives_an_approved_requisition(self):
+        requisition = self.submit()
+        self.approve(requisition, self.head)
+        self.approve(requisition, self.head)
+
+        self.client.force_authenticate(self.admin)
+        response = self.client.post(f"{BASE}{requisition.pk}/receive/", format="json")
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
+
+        requisition.refresh_from_db()
+        self.assertEqual(requisition.status, Requisition.Status.RECEIVED)
+        self.assertTrue(
+            Notification.objects.filter(
+                recipient=self.user, title="Requisition received"
+            ).exists()
+        )
+
+    @requires_auth
+    def test_receive_is_restricted_to_administrators(self):
+        requisition = self.submit()
+        self.approve(requisition, self.head)
+        self.approve(requisition, self.head)
+
+        self.client.force_authenticate(self.head)
+        response = self.client.post(f"{BASE}{requisition.pk}/receive/", format="json")
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+
+
+class ReturnForRevisionTests(RequisitionTestBase):
+    """Returning a requisition for revision (DH-006)."""
+
+    def setUp(self):
+        super().setUp()
+        ApprovalLevel.objects.all().delete()
+        self.level_one = ApprovalLevel.objects.create(
+            name="Department Head", order=1, role="Approver"
+        )
+        self.admin = make_user("admin")
+        self.admin.is_staff = True
+        self.admin.save()
+
+        self.other_department = Department.objects.create(
+            name="Mathematics", code="MAT", head=make_user("otherhead")
+        )
+
+    def submit(self, requisition=None, as_user=None):
+        requisition = requisition or self.make_requisition()
+        self.client.force_authenticate(as_user or self.user)
+        response = self.client.post(
+            f"{BASE}{requisition.pk}/submit/", format="json"
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
+        return requisition
+
+    def return_for_revision(self, requisition, as_user, **payload):
+        self.client.force_authenticate(as_user)
+        return self.client.post(
+            f"{BASE}{requisition.pk}/return/", payload, format="json"
+        )
+
+    # --------------------------------------------------------- the reason
+    def test_return_requires_a_reason(self):
+        requisition = self.submit()
+        response = self.return_for_revision(requisition, self.head)
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("reason", response.data)
+
+        requisition.refresh_from_db()
+        self.assertEqual(requisition.status, Requisition.Status.SUBMITTED)
+
+    def test_return_rejects_a_blank_reason(self):
+        requisition = self.submit()
+        response = self.return_for_revision(requisition, self.head, reason="   ")
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("reason", response.data)
+
+    # -------------------------------------------------------- permissions
+    def test_department_head_can_return_a_requisition(self):
+        requisition = self.submit()
+        response = self.return_for_revision(
+            requisition, self.head, reason="Correct the quantities."
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
+
+    def test_non_head_cannot_return_a_requisition(self):
+        requisition = self.submit()
+        response = self.return_for_revision(
+            requisition, self.other_user, reason="Nope."
+        )
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_head_of_another_department_cannot_return_a_requisition(self):
+        requisition = self.submit()
+        response = self.return_for_revision(
+            requisition, self.other_department.head, reason="Nope."
+        )
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_head_cannot_return_their_own_requisition(self):
+        requisition = self.submit(
+            self.make_requisition(user=self.head), as_user=self.head
+        )
+        response = self.return_for_revision(
+            requisition, self.head, reason="Nope."
+        )
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_administrator_cannot_return_a_requisition(self):
+        # Only the Department Head of the requisition's own department may
+        # send a request back for revision (DH-006).
+        requisition = self.submit()
+        response = self.return_for_revision(
+            requisition, self.admin, reason="Nope."
+        )
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+
+    # ----------------------------------------------------- status changes
+    def test_return_moves_the_requisition_to_returned_for_revision(self):
+        requisition = self.submit()
+        response = self.return_for_revision(
+            requisition, self.head, reason="Correct the quantities."
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
+        self.assertEqual(response.data["status"], "RETURNED_FOR_REVISION")
+        self.assertEqual(
+            response.data["status_display"], "Returned for Revision"
+        )
+        self.assertEqual(response.data["return_reason"], "Correct the quantities.")
+
+        requisition.refresh_from_db()
+        self.assertEqual(requisition.status, Requisition.Status.RETURNED_FOR_REVISION)
+        self.assertEqual(requisition.return_reason, "Correct the quantities.")
+        self.assertIsNotNone(requisition.returned_at)
+        self.assertIsNone(requisition.current_level)
+        self.assertIsNone(requisition.submitted_at)
+
+    def test_only_submitted_requisitions_can_be_returned(self):
+        # The status is checked before the permission, so the owner sees the
+        # "not pending" answer; everyone else cannot see the draft at all.
+        draft = self.make_requisition()
+        response = self.return_for_revision(draft, self.user, reason="Nope.")
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        draft.refresh_from_db()
+        self.assertEqual(draft.status, Requisition.Status.DRAFT)
+
+    def test_a_returned_requisition_cannot_be_returned_again(self):
+        requisition = self.submit()
+        self.return_for_revision(requisition, self.head, reason="First.")
+        response = self.return_for_revision(requisition, self.user, reason="Second.")
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_returned_requisition_cannot_be_approved(self):
+        requisition = self.submit()
+        self.return_for_revision(
+            requisition, self.head, reason="Correct the quantities."
+        )
+        self.client.force_authenticate(self.user)
+        response = self.client.post(
+            f"{BASE}{requisition.pk}/approve/", format="json"
+        )
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+    # ------------------------------------------------------- notifications
+    def test_return_notifies_the_requester_with_the_reason(self):
+        requisition = self.submit()
+        self.return_for_revision(
+            requisition, self.head, reason="Correct the quantities."
+        )
+        notification = Notification.objects.filter(
+            recipient=self.user, title="Requisition returned for revision"
+        ).latest("created_at")
+        self.assertIn("Correct the quantities.", notification.message)
+
+    # -------------------------------------------------------------- audit
+    def test_return_is_audited_with_the_reason_and_the_status_change(self):
+        requisition = self.submit()
+        self.return_for_revision(
+            requisition, self.head, reason="Correct the quantities."
+        )
+        audit = AuditLog.objects.filter(
+            module="requisitions",
+            object_id=str(requisition.pk),
+            action=AuditLog.Action.RETURN,
+        ).latest("created_at")
+
+        self.assertEqual(audit.actor, self.head)
+        self.assertIsNotNone(audit.created_at)
+        self.assertIn("Correct the quantities.", audit.details)
+        self.assertEqual(
+            audit.changes["status"]["from"], Requisition.Status.SUBMITTED
+        )
+        self.assertEqual(
+            audit.changes["status"]["to"], Requisition.Status.RETURNED_FOR_REVISION
+        )
+        self.assertEqual(
+            audit.changes["return_reason"]["to"], "Correct the quantities."
+        )
+
+    # ------------------------------------------------------ the new round
+    def test_returned_requisition_leaves_the_approval_pool(self):
+        requisition = self.submit()
+        self.return_for_revision(
+            requisition, self.head, reason="Correct the quantities."
+        )
+
+        self.client.force_authenticate(self.other_user)
+        listing = self.client.get(BASE)
+        self.assertEqual(listing.status_code, status.HTTP_200_OK)
+        self.assertEqual(listing.data["count"], 0)
+
+    def test_other_users_cannot_edit_a_returned_requisition(self):
+        requisition = self.submit()
+        self.return_for_revision(
+            requisition, self.head, reason="Correct the quantities."
+        )
+
+        self.client.force_authenticate(self.other_user)
+        patch = self.client.patch(
+            f"{BASE}{requisition.pk}/", {"title": "Hijacked"}, format="json"
+        )
+        self.assertEqual(patch.status_code, status.HTTP_404_NOT_FOUND)
+
+    def test_returned_requisition_can_be_edited_by_the_requester(self):
+        requisition = self.submit()
+        self.return_for_revision(
+            requisition, self.head, reason="Correct the quantities."
+        )
+
+        self.client.force_authenticate(self.user)
+        patch = self.client.patch(
+            f"{BASE}{requisition.pk}/",
+            {"items": [{"catalogue_item": self.goods_item.id, "quantity": 9}]},
+            format="json",
+        )
+        self.assertEqual(patch.status_code, status.HTTP_200_OK, patch.data)
+
+        requisition.refresh_from_db()
+        item = RequisitionItem.objects.filter(requisition=requisition).get()
+        self.assertEqual(item.quantity, 9)
+
+    def test_returned_requisition_can_be_resubmitted(self):
+        requisition = self.submit()
+        self.return_for_revision(
+            requisition, self.head, reason="Correct the quantities."
+        )
+
+        self.client.force_authenticate(self.user)
+        resubmit = self.client.post(
+            f"{BASE}{requisition.pk}/submit/", format="json"
+        )
+        self.assertEqual(resubmit.status_code, status.HTTP_200_OK, resubmit.data)
+
+        requisition.refresh_from_db()
+        self.assertEqual(requisition.status, Requisition.Status.SUBMITTED)
+        self.assertEqual(requisition.return_reason, "")
+        self.assertIsNone(requisition.returned_at)
+
+    def test_resubmitted_requisition_reaches_the_approver_again(self):
+        requisition = self.submit()
+        self.return_for_revision(
+            requisition, self.head, reason="Correct the quantities."
+        )
+
+        self.client.force_authenticate(self.user)
+        self.client.post(f"{BASE}{requisition.pk}/submit/", format="json")
+
+        self.assertTrue(
+            Notification.objects.filter(
+                recipient=self.head, event=NotificationEvent.APPROVAL_REQUEST
+            ).exists()
+        )
+
+
+class SpecificationDelegationTests(RequisitionTestBase):
+    """Technical specification delegation (REQ-06)."""
+
+    def delegate(self, requisition, delegate, note=""):
+        self.client.force_authenticate(self.user)
+        return self.client.post(
+            f"{BASE}{requisition.pk}/delegate/",
+            {"delegated_to": delegate.id, "note": note},
+            format="json",
+        )
+
+    def submit_specifications(self, requisition, user, text):
+        self.client.force_authenticate(user)
+        return self.client.post(
+            f"{BASE}{requisition.pk}/specifications/",
+            {"technical_specifications": text},
+            format="json",
+        )
+
+    def test_requester_delegates_and_delegate_is_notified(self):
+        requisition = self.make_requisition()
+        response = self.delegate(
+            requisition, self.other_user, note="Please fill in the specs."
+        )
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertEqual(response.data["status"], "PENDING")
+        self.assertTrue(
+            Notification.objects.filter(
+                recipient=self.other_user,
+                event=NotificationEvent.SPECIFICATION_ASSIGNED,
+            ).exists()
+        )
+
+    def test_cannot_delegate_to_self(self):
+        requisition = self.make_requisition()
+        response = self.delegate(requisition, self.user)
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_cannot_delegate_a_non_draft(self):
+        requisition = self.make_requisition()
+        requisition.status = Requisition.Status.SUBMITTED
+        requisition.save(update_fields=["status"])
+        response = self.delegate(requisition, self.other_user)
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_only_one_pending_delegation(self):
+        requisition = self.make_requisition()
+        first = self.delegate(requisition, self.other_user)
+        self.assertEqual(first.status_code, 201, first.data)
+        second = self.delegate(requisition, self.head)
+        self.assertEqual(second.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_submit_is_blocked_while_a_delegation_is_pending(self):
+        requisition = self.make_requisition()
+        self.delegate(requisition, self.other_user)
+
+        self.client.force_authenticate(self.user)
+        response = self.client.post(f"{BASE}{requisition.pk}/submit/", format="json")
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("pending", response.data["detail"].lower())
+
+    def test_delegate_saves_specifications_and_returns_request(self):
+        requisition = self.make_requisition()
+        self.delegate(requisition, self.other_user)
+
+        response = self.submit_specifications(
+            requisition, self.other_user, "Must be ergonomic and adjustable."
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
+
+        requisition.refresh_from_db()
+        self.assertEqual(
+            requisition.technical_specifications, "Must be ergonomic and adjustable."
+        )
+        delegation = requisition.specification_delegations.first()
+        self.assertEqual(delegation.status, "RETURNED")
+        self.assertTrue(
+            Notification.objects.filter(
+                recipient=self.user,
+                event=NotificationEvent.SPECIFICATION_RETURNED,
+            ).exists()
+        )
+
+        # The requester can now submit.
+        self.client.force_authenticate(self.user)
+        submit = self.client.post(f"{BASE}{requisition.pk}/submit/", format="json")
+        self.assertEqual(submit.status_code, status.HTTP_200_OK, submit.data)
+
+    def test_only_the_assigned_delegate_can_save_specifications(self):
+        requisition = self.make_requisition()
+        self.delegate(requisition, self.other_user)
+
+        response = self.submit_specifications(requisition, self.head, "Not mine.")
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_blank_specifications_are_rejected(self):
+        requisition = self.make_requisition()
+        self.delegate(requisition, self.other_user)
+
+        response = self.submit_specifications(requisition, self.other_user, "   ")
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_delegate_lists_their_delegations(self):
+        requisition = self.make_requisition()
+        self.delegate(requisition, self.other_user)
+
+        self.client.force_authenticate(self.other_user)
+        response = self.client.get(f"{BASE}specification-delegations/")
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["count"], 1)
+        self.assertEqual(response.data["results"][0]["requisition"], requisition.pk)
+
+
+class StatusTrackingTests(RequisitionTestBase):
+    """REQ-07: track the status and read review comments."""
+
+    def setUp(self):
+        super().setUp()
+        ApprovalLevel.objects.all().delete()
+        self.level_one = ApprovalLevel.objects.create(
+            name="Department Head", order=1, role="Approver"
+        )
+        self.level_two = ApprovalLevel.objects.create(
+            name="Finance", order=2, role="Finance"
+        )
+
+    def submit(self, requisition=None):
+        requisition = requisition or self.make_requisition()
+        self.client.force_authenticate(self.user)
+        response = self.client.post(f"{BASE}{requisition.pk}/submit/", format="json")
+        self.assertEqual(response.status_code, 200, response.data)
+        return requisition
+
+    def track(self, requisition, as_user=None):
+        self.client.force_authenticate(as_user or self.user)
+        return self.client.get(f"{BASE}{requisition.pk}/tracking/")
+
+    def reject(self, requisition, reason="Quotes missing."):
+        self.client.force_authenticate(self.head)
+        return self.client.post(
+            f"{BASE}{requisition.pk}/reject/", {"reason": reason}, format="json"
+        )
+
+    def test_tracking_shows_current_status_and_level(self):
+        requisition = self.submit()
+        response = self.track(requisition)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["status"], "SUBMITTED")
+        self.assertEqual(response.data["current_level_name"], "Department Head")
+        self.assertFalse(response.data["needs_changes"])
+        self.assertEqual(response.data["reviews"], [])
+
+    def test_rejection_comment_is_visible_to_the_requester(self):
+        requisition = self.submit()
+        self.assertEqual(self.reject(requisition).status_code, 200)
+
+        response = self.track(requisition)
+        self.assertEqual(response.data["status"], "DRAFT")
+        self.assertTrue(response.data["needs_changes"])
+        latest = response.data["latest_review"]
+        self.assertEqual(latest["decision"], "rejected")
+        self.assertEqual(latest["comment"], "Quotes missing.")
+        self.assertEqual(latest["level_name"], "Department Head")
+        self.assertEqual(latest["reviewer"], self.head.id)
+
+    def test_resubmitting_keeps_the_review_history(self):
+        requisition = self.submit()
+        self.reject(requisition)
+        self.submit(requisition)
+
+        response = self.track(requisition)
+        self.assertEqual(response.data["status"], "SUBMITTED")
+        self.assertFalse(response.data["needs_changes"])
+        self.assertEqual(len(response.data["reviews"]), 1)
+
+    def test_approval_appears_in_the_timeline(self):
+        requisition = self.submit()
+        self.client.force_authenticate(self.head)
+        self.client.post(f"{BASE}{requisition.pk}/approve/", format="json")
+
+        response = self.track(requisition)
+        self.assertEqual(response.data["reviews"][0]["decision"], "approved")
+        self.assertEqual(response.data["reviews"][0]["level_name"], "Department Head")
+        self.assertEqual(response.data["current_level_name"], "Finance")
+
+    def test_rejection_is_stored_as_a_review(self):
+        requisition = self.submit()
+        self.reject(requisition, reason="No funding code.")
+        review = RequisitionReview.objects.get(requisition=requisition)
+        self.assertEqual(review.comment, "No funding code.")
+        self.assertEqual(review.decision, RequisitionReview.Decision.REJECTED)
+
+    def test_drafts_cannot_be_tracked_by_other_users(self):
+        draft = self.make_requisition()
+        response = self.track(draft, as_user=self.other_user)
+        self.assertEqual(response.status_code, 404)
+
+
+# --------------------------------------------------------------------------
+# My requisitions (DH-003): a Department Head's own requests
+# --------------------------------------------------------------------------
+class MyRequisitionTestBase(APITestCase):
+    def setUp(self):
+        self.user = make_user("depthead")
+        self.other_user = make_user("someone")
+        self.client.force_authenticate(self.user)
+
+        self.department = Department.objects.create(
+            name="Science", code="SCI", head=self.user
+        )
+        self.goods_item = CatalogueItem.objects.create(
+            name="Office chair", type=CatalogueItem.ItemType.GOODS
+        )
+        self.services_item = CatalogueItem.objects.create(
+            name="Cleaning", type=CatalogueItem.ItemType.SERVICES
+        )
+        self.inactive_item = CatalogueItem.objects.create(
+            name="Old desk", type=CatalogueItem.ItemType.GOODS, is_active=False
+        )
+
+    def payload(self, **overrides):
+        data = {
+            "title": "Office chairs",
+            "department": self.department.id,
+            "request_type": "goods",
+            "items": [{"catalogue_item": self.goods_item.id, "quantity": 5}],
+        }
+        data.update(overrides)
+        return data
+
+    def partial_payload(self, **overrides):
+        data = {"title": "Half finished request", "department": self.department.id}
+        data.update(overrides)
+        return data
+
+    def make_request(
+        self,
+        user=None,
+        request_status=Requisition.Status.DRAFT,
+        with_items=True,
+        **overrides,
+    ):
+        fields = dict(
+            requester=user or self.user,
+            department=self.department,
+            title="Test request",
+            request_type=Requisition.RequestType.GOODS,
+            status=request_status,
+        )
+        fields.update(overrides)
+        my_request = Requisition.objects.create(**fields)
+        if with_items:
+            RequisitionItem.objects.create(
+                requisition=my_request, catalogue_item=self.goods_item, quantity=2
+            )
+        return my_request
+
+
+class MySaveDraftTests(MyRequisitionTestBase):
+    def test_save_draft_creates_a_draft(self):
+        response = self.client.post(MY_BASE, self.payload(), format="json")
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.data["status"], "DRAFT")
+        self.assertEqual(response.data["requester"], self.user.id)
+        self.assertEqual(len(response.data["items"]), 1)
+
+    def test_save_draft_allows_partial_data(self):
+        response = self.client.post(MY_BASE, self.partial_payload(), format="json")
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.data["status"], "DRAFT")
+        self.assertEqual(response.data["request_type"], "")
+        self.assertEqual(response.data["items"], [])
+
+    def test_partial_draft_can_be_completed_later(self):
+        created = self.client.post(MY_BASE, self.partial_payload(), format="json")
+        response = self.client.patch(
+            f"{MY_BASE}{created.data['id']}/",
+            {
+                "request_type": "goods",
+                "items": [{"catalogue_item": self.goods_item.id, "quantity": 3}],
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["request_type"], "goods")
+        self.assertEqual(len(response.data["items"]), 1)
+
+    def test_requires_title(self):
+        data = self.partial_payload()
+        del data["title"]
+        response = self.client.post(MY_BASE, data, format="json")
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("title", response.data)
+
+    def test_rejects_blank_title(self):
+        response = self.client.post(
+            MY_BASE, self.partial_payload(title="   "), format="json"
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("title", response.data)
+
+    def test_department_is_optional_for_a_draft(self):
+        data = self.partial_payload()
+        del data["department"]
+        response = self.client.post(MY_BASE, data, format="json")
+        self.assertEqual(response.status_code, 201)
+        self.assertIsNone(response.data["department"])
+        self.assertIsNone(response.data["department_name"])
+
+    def test_rejects_invalid_request_type(self):
+        response = self.client.post(
+            MY_BASE, self.payload(request_type="furniture"), format="json"
+        )
+        self.assertEqual(response.status_code, 400)
+
+    def test_rejects_inactive_item(self):
+        data = self.payload(
+            items=[{"catalogue_item": self.inactive_item.id, "quantity": 1}]
+        )
+        response = self.client.post(MY_BASE, data, format="json")
+        self.assertEqual(response.status_code, 400)
+
+    def test_rejects_zero_quantity(self):
+        data = self.payload(
+            items=[{"catalogue_item": self.goods_item.id, "quantity": 0}]
+        )
+        response = self.client.post(MY_BASE, data, format="json")
+        self.assertEqual(response.status_code, 400)
+
+    def test_rejects_item_of_the_wrong_type(self):
+        data = self.payload(
+            items=[{"catalogue_item": self.services_item.id, "quantity": 1}]
+        )
+        response = self.client.post(MY_BASE, data, format="json")
+        self.assertEqual(response.status_code, 400)
+
+    @requires_auth
+    def test_requires_login(self):
+        self.client.force_authenticate(None)
+        response = self.client.post(MY_BASE, self.payload(), format="json")
+        self.assertIn(response.status_code, (401, 403))
+
+
+class MyListAndDetailTests(MyRequisitionTestBase):
+    def test_list_returns_only_my_requests(self):
+        mine_draft = self.make_request()
+        mine_submitted = self.make_request(
+            request_status=Requisition.Status.SUBMITTED
+        )
+        self.make_request(user=self.other_user)
+        self.make_request(
+            user=self.other_user, request_status=Requisition.Status.SUBMITTED
+        )
+        response = self.client.get(MY_BASE)
+        self.assertEqual(response.status_code, 200)
+        results = response.data["results"]
+        self.assertEqual(
+            [r["id"] for r in results], [mine_submitted.id, mine_draft.id]
+        )
+
+    def test_list_filters_by_status(self):
+        mine_draft = self.make_request()
+        mine_submitted = self.make_request(
+            request_status=Requisition.Status.SUBMITTED
+        )
+
+        response = self.client.get(f"{MY_BASE}?status=draft")
+        self.assertEqual([r["id"] for r in response.data["results"]], [mine_draft.id])
+
+        response = self.client.get(f"{MY_BASE}?status=SUBMITTED")
+        self.assertEqual(
+            [r["id"] for r in response.data["results"]], [mine_submitted.id]
+        )
+
+    def test_list_searches_by_title(self):
+        chairs = self.make_request(title="Office chairs")
+        self.make_request(title="Cleaning contract")
+        response = self.client.get(f"{MY_BASE}?search=chair")
+        self.assertEqual([r["id"] for r in response.data["results"]], [chairs.id])
+
+    def test_list_is_paginated(self):
+        for _ in range(3):
+            self.make_request()
+        response = self.client.get(f"{MY_BASE}?page_size=2")
+        self.assertEqual(response.data["count"], 3)
+        self.assertEqual(len(response.data["results"]), 2)
+        self.assertIsNotNone(response.data["next"])
+
+    def test_submitted_requests_show_their_status(self):
+        mine = self.make_request(
+            request_status=Requisition.Status.SUBMITTED,
+            submitted_at=timezone.now(),
+        )
+        response = self.client.get(MY_BASE)
+        result = response.data["results"][0]
+        self.assertEqual(result["id"], mine.id)
+        self.assertEqual(result["status"], "SUBMITTED")
+        self.assertEqual(result["status_display"], "Submitted")
+        self.assertIsNotNone(result["submitted_at"])
+
+    def test_get_my_request(self):
+        mine = self.make_request()
+        response = self.client.get(f"{MY_BASE}{mine.id}/")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["title"], "Test request")
+
+    def test_cannot_see_someone_elses_request(self):
+        theirs = self.make_request(user=self.other_user)
+        response = self.client.get(f"{MY_BASE}{theirs.id}/")
+        self.assertEqual(response.status_code, 404)
+
+
+class MyUpdateDraftTests(MyRequisitionTestBase):
+    def test_patch_title_on_draft(self):
+        mine = self.make_request()
+        response = self.client.patch(
+            f"{MY_BASE}{mine.id}/", {"title": "New title"}, format="json"
+        )
+        self.assertEqual(response.status_code, 200)
+        mine.refresh_from_db()
+        self.assertEqual(mine.title, "New title")
+
+    def test_patch_replaces_items(self):
+        mine = self.make_request()
+        response = self.client.patch(
+            f"{MY_BASE}{mine.id}/",
+            {"items": [{"catalogue_item": self.goods_item.id, "quantity": 9}]},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(mine.items.count(), 1)
+        self.assertEqual(mine.items.first().quantity, 9)
+
+    def test_patch_keeps_items_when_omitted(self):
+        mine = self.make_request()
+        response = self.client.patch(
+            f"{MY_BASE}{mine.id}/", {"title": "Renamed"}, format="json"
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(mine.items.count(), 1)
+
+    def test_request_type_can_be_changed_while_draft(self):
+        mine = self.make_request(with_items=False)
+        response = self.client.patch(
+            f"{MY_BASE}{mine.id}/", {"request_type": "services"}, format="json"
+        )
+        self.assertEqual(response.status_code, 200)
+        mine.refresh_from_db()
+        self.assertEqual(mine.request_type, "services")
+
+    def test_emergency_flag_requires_justification(self):
+        mine = self.make_request()
+        response = self.client.patch(
+            f"{MY_BASE}{mine.id}/", {"is_emergency": True}, format="json"
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("emergency_justification", response.data)
+
+    def test_cannot_patch_after_submit(self):
+        mine = self.make_request(request_status=Requisition.Status.SUBMITTED)
+        response = self.client.patch(
+            f"{MY_BASE}{mine.id}/", {"title": "Late edit"}, format="json"
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("detail", response.data)
+
+    def test_cannot_patch_someone_elses_request(self):
+        theirs = self.make_request(user=self.other_user)
+        response = self.client.patch(
+            f"{MY_BASE}{theirs.id}/", {"title": "Their title"}, format="json"
+        )
+        self.assertEqual(response.status_code, 404)
+
+
+class MySubmitDraftTests(MyRequisitionTestBase):
+    def setUp(self):
+        super().setUp()
+        # Remove any seeded levels so the level below is the only one.
+        ApprovalLevel.objects.all().delete()
+        self.level_one = ApprovalLevel.objects.create(
+            name="Budget Holder", order=1, role="Budget Holder"
+        )
+
+    def test_submit_moves_draft_to_submitted(self):
+        mine = self.make_request()
+        response = self.client.post(f"{MY_BASE}{mine.id}/submit/")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["status"], "SUBMITTED")
+        self.assertEqual(response.data["current_level"], self.level_one.id)
+        mine.refresh_from_db()
+        self.assertIsNotNone(mine.submitted_at)
+
+    def test_submit_a_partial_draft_is_rejected(self):
+        created = self.client.post(MY_BASE, self.partial_payload(), format="json")
+        response = self.client.post(f"{MY_BASE}{created.data['id']}/submit/")
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("request_type", response.data)
+        self.assertIn("items", response.data)
+
+    def test_cannot_submit_without_items(self):
+        mine = self.make_request(with_items=False)
+        response = self.client.post(f"{MY_BASE}{mine.id}/submit/")
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("items", response.data)
+
+    def test_cannot_submit_without_a_department(self):
+        mine = self.make_request(department=None)
+        response = self.client.post(f"{MY_BASE}{mine.id}/submit/")
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("department", response.data)
+
+    def test_cannot_submit_twice(self):
+        mine = self.make_request()
+        self.client.post(f"{MY_BASE}{mine.id}/submit/")
+        response = self.client.post(f"{MY_BASE}{mine.id}/submit/")
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("detail", response.data)
+
+    def test_cannot_submit_someone_elses_request(self):
+        theirs = self.make_request(user=self.other_user)
+        response = self.client.post(f"{MY_BASE}{theirs.id}/submit/")
+        self.assertEqual(response.status_code, 404)
+
+    def test_emergency_submit_requires_justification(self):
+        mine = self.make_request(is_emergency=True)
+        response = self.client.post(f"{MY_BASE}{mine.id}/submit/")
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("emergency_justification", response.data)
+
+    def test_submit_blocked_by_pending_specification_delegation(self):
+        mine = self.make_request()
+        SpecificationDelegation.objects.create(
+            requisition=mine,
+            delegated_by=self.user,
+            delegated_to=self.other_user,
+        )
+        response = self.client.post(f"{MY_BASE}{mine.id}/submit/")
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("detail", response.data)
+
+    def test_mismatched_items_are_caught_at_submit(self):
+        # A goods item cannot ride along on a services request.
+        mine = self.make_request(request_type=Requisition.RequestType.SERVICES)
+        response = self.client.post(f"{MY_BASE}{mine.id}/submit/")
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("items", response.data)
+
+
+class MyAdminOverrideTests(MyRequisitionTestBase):
+    def setUp(self):
+        super().setUp()
+        self.admin = make_user("admin")
+        self.admin.is_staff = True
+        self.admin.save()
+
+    def test_admin_sees_everyones_requests(self):
+        mine = self.make_request()
+        theirs = self.make_request(user=self.other_user)
+        self.client.force_authenticate(self.admin)
+        response = self.client.get(MY_BASE)
+        self.assertEqual(
+            {r["id"] for r in response.data["results"]}, {mine.id, theirs.id}
+        )
+
+
+class MyAuditTests(MyRequisitionTestBase):
+    def my_audits(self):
+        return AuditLog.objects.filter(module="requisitions")
+
+    def test_save_draft_is_audited(self):
+        response = self.client.post(MY_BASE, self.payload(), format="json")
+        audit = self.my_audits().get()
+        self.assertEqual(audit.action, AuditLog.Action.CREATE)
+        self.assertEqual(audit.object_id, str(response.data["id"]))
+
+    def test_update_is_audited_with_changes(self):
+        mine = self.make_request()
+        self.client.patch(f"{MY_BASE}{mine.id}/", {"title": "Changed"}, format="json")
+        audit = self.my_audits().get()
+        self.assertEqual(audit.action, AuditLog.Action.UPDATE)
+        self.assertEqual(
+            audit.changes["title"], {"from": "Test request", "to": "Changed"}
+        )
+
+    def test_submit_is_audited(self):
+        mine = self.make_request()
+        self.client.post(f"{MY_BASE}{mine.id}/submit/")
+        audit = self.my_audits().get()
+        self.assertEqual(audit.action, AuditLog.Action.OTHER)
+        self.assertEqual(
+            audit.changes["status"]["to"], Requisition.Status.SUBMITTED
+        )
+
+    def test_failed_submit_is_not_audited(self):
+        mine = self.make_request(with_items=False)
+        self.client.post(f"{MY_BASE}{mine.id}/submit/")
+        self.assertFalse(self.my_audits().exists())
+
+
+class MyNotificationTests(MyRequisitionTestBase):
+    def requester_notifications(self):
+        return Notification.objects.filter(recipient=self.user)
+
+    def test_save_draft_notifies_requester(self):
+        response = self.client.post(MY_BASE, self.payload(), format="json")
+        notification = self.requester_notifications().get()
+        self.assertEqual(notification.title, "Draft saved")
+        self.assertEqual(notification.related_type, "requisitions.Requisition")
+        self.assertEqual(notification.related_id, str(response.data["id"]))
+
+    def test_update_notifies_requester(self):
+        mine = self.make_request()
+        self.client.patch(f"{MY_BASE}{mine.id}/", {"title": "Changed"}, format="json")
+        self.assertEqual(
+            self.requester_notifications()
+            .filter(title="Draft updated")
+            .count(),
+            1,
+        )
+
+    def test_list_and_detail_send_no_notification(self):
+        self.make_request()
+        self.client.get(MY_BASE)
+        self.assertFalse(Notification.objects.exists())
+
+    def test_submit_notifies_requester(self):
+        mine = self.make_request()
+        self.client.post(f"{MY_BASE}{mine.id}/submit/")
+        notification = self.requester_notifications().get()
+        self.assertEqual(notification.title, "Requisition submitted")
+        self.assertEqual(notification.related_id, str(mine.id))
+
+    def test_failed_submit_sends_no_notification(self):
+        mine = self.make_request(with_items=False)
+        self.client.post(f"{MY_BASE}{mine.id}/submit/")
+        self.assertFalse(Notification.objects.exists())
+
+
+class MyUrlTests(MyRequisitionTestBase):
+    def test_urls_reverse(self):
+        mine = self.make_request()
+        self.assertEqual(reverse("my-requisition-list"), MY_BASE)
+        self.assertEqual(
+            reverse("my-requisition-detail", args=[mine.id]), f"{MY_BASE}{mine.id}/"
+        )
+        self.assertEqual(
+            reverse("my-requisition-submit", args=[mine.id]),
+            f"{MY_BASE}{mine.id}/submit/",
+        )

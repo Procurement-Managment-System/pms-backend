@@ -1,0 +1,94 @@
+import re
+
+from rest_framework import serializers
+
+from .models import Supplier
+
+
+class SupplierSerializer(serializers.ModelSerializer):
+    registration_number = serializers.CharField(
+        required=False, allow_blank=True, allow_null=True, max_length=100,
+        validators=[],
+    )
+    status = serializers.ChoiceField(
+        choices=Supplier.Status.choices,
+        required=False,
+        default=Supplier.Status.ACTIVE,
+        error_messages={
+            "invalid_choice": "Must be one of: ACTIVE, INACTIVE, SUSPENDED."
+        },
+    )
+    updated_by = serializers.PrimaryKeyRelatedField(read_only=True)
+
+    class Meta:
+        model = Supplier
+        fields = [
+            "id",
+            "name",
+            "registration_number",
+            "tax_id",
+            "contact_person",
+            "email",
+            "phone",
+            "address",
+            "status",
+            "created_at",
+            "updated_at",
+            "updated_by",
+        ]
+        read_only_fields = ["id", "created_at", "updated_at", "updated_by"]
+
+    def validate_name(self, value):
+        name = value.strip()
+        matches = Supplier.objects.filter(name__iexact=name)
+        if self.instance is not None:
+            matches = matches.exclude(pk=self.instance.pk)
+        if matches.exists():
+            raise serializers.ValidationError(
+                "A supplier with this name already exists."
+            )
+        return name
+
+    def validate_registration_number(self, value):
+        if value is None:
+            return None
+        registration_number = value.strip()
+        if not registration_number:
+            return None
+        matches = Supplier.objects.filter(registration_number=registration_number)
+        if self.instance is not None:
+            matches = matches.exclude(pk=self.instance.pk)
+        if matches.exists():
+            raise serializers.ValidationError(
+                "A supplier with this registration number already exists."
+            )
+        return registration_number
+
+    def validate_email(self, value):
+        return value.strip().lower()
+
+    def validate_phone(self, value):
+        phone = value.strip()
+        if not phone:
+            return phone
+        if re.fullmatch(r"\+?[0-9 -]+", phone) is None:
+            raise serializers.ValidationError(
+                "Use digits with an optional leading +, spaces, and hyphens only."
+            )
+        digit_count = sum(character.isdigit() for character in phone)
+        if not 7 <= digit_count <= 15:
+            raise serializers.ValidationError(
+                "Phone number must contain between 7 and 15 digits."
+            )
+        return phone
+
+
+class SupplierPageSerializer(serializers.Serializer):
+    count = serializers.IntegerField()
+    next = serializers.URLField(allow_null=True)
+    previous = serializers.URLField(allow_null=True)
+    results = SupplierSerializer(many=True)
+
+
+class SupplierErrorSerializer(serializers.Serializer):
+    detail = serializers.CharField()
