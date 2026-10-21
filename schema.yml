@@ -1552,6 +1552,8 @@ paths:
           type: integer
       tags:
       - NOTIFICATION RULES
+      security:
+      - {}
       responses:
         '200':
           content:
@@ -1576,6 +1578,8 @@ paths:
             schema:
               $ref: '#/components/schemas/NotificationRule'
         required: true
+      security:
+      - {}
       responses:
         '201':
           content:
@@ -1595,6 +1599,8 @@ paths:
         required: true
       tags:
       - NOTIFICATION RULES
+      security:
+      - {}
       responses:
         '200':
           content:
@@ -1625,6 +1631,8 @@ paths:
             schema:
               $ref: '#/components/schemas/NotificationRule'
         required: true
+      security:
+      - {}
       responses:
         '200':
           content:
@@ -1654,6 +1662,8 @@ paths:
           multipart/form-data:
             schema:
               $ref: '#/components/schemas/PatchedNotificationRule'
+      security:
+      - {}
       responses:
         '200':
           content:
@@ -1672,6 +1682,8 @@ paths:
         required: true
       tags:
       - NOTIFICATION RULES
+      security:
+      - {}
       responses:
         '204':
           description: No response body
@@ -1693,6 +1705,8 @@ paths:
           type: integer
       tags:
       - NOTIFICATION TEMPLATES
+      security:
+      - {}
       responses:
         '200':
           content:
@@ -1717,6 +1731,8 @@ paths:
             schema:
               $ref: '#/components/schemas/NotificationTemplate'
         required: true
+      security:
+      - {}
       responses:
         '201':
           content:
@@ -1736,6 +1752,8 @@ paths:
         required: true
       tags:
       - NOTIFICATION TEMPLATES
+      security:
+      - {}
       responses:
         '200':
           content:
@@ -1766,6 +1784,8 @@ paths:
             schema:
               $ref: '#/components/schemas/NotificationTemplate'
         required: true
+      security:
+      - {}
       responses:
         '200':
           content:
@@ -1795,6 +1815,8 @@ paths:
           multipart/form-data:
             schema:
               $ref: '#/components/schemas/PatchedNotificationTemplate'
+      security:
+      - {}
       responses:
         '200':
           content:
@@ -1813,6 +1835,8 @@ paths:
         required: true
       tags:
       - NOTIFICATION TEMPLATES
+      security:
+      - {}
       responses:
         '204':
           description: No response body
@@ -1840,6 +1864,8 @@ paths:
         description: Only unread
       tags:
       - NOTIFICATIONS
+      security:
+      - {}
       responses:
         '200':
           content:
@@ -1859,6 +1885,8 @@ paths:
         required: true
       tags:
       - NOTIFICATIONS
+      security:
+      - {}
       responses:
         '200':
           content:
@@ -1878,6 +1906,8 @@ paths:
         required: true
       tags:
       - NOTIFICATIONS
+      security:
+      - {}
       responses:
         '200':
           content:
@@ -1891,6 +1921,8 @@ paths:
       summary: Mark all notifications as read
       tags:
       - NOTIFICATIONS
+      security:
+      - {}
       responses:
         '200':
           content:
@@ -2164,6 +2196,10 @@ paths:
         Drafts stay private to their owner, while anything submitted joins the
         shared pool (approval, procurement and delivery all work on it) and must
         show its emergency marking and workflow status.
+
+        A requisition that was returned for revision (DH-006) goes back to its
+        requester to be corrected, so it is private to them again until it is
+        resubmitted -- the same treatment a rejected request already gets.
       summary: List requisitions
       parameters:
       - in: query
@@ -2260,6 +2296,10 @@ paths:
         Drafts stay private to their owner, while anything submitted joins the
         shared pool (approval, procurement and delivery all work on it) and must
         show its emergency marking and workflow status.
+
+        A requisition that was returned for revision (DH-006) goes back to its
+        requester to be corrected, so it is private to them again until it is
+        resubmitted -- the same treatment a rejected request already gets.
       summary: Retrieve a requisition
       parameters:
       - in: path
@@ -2704,6 +2744,64 @@ paths:
           multipart/form-data:
             schema:
               $ref: '#/components/schemas/RequisitionReject'
+        required: true
+      security:
+      - {}
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Requisition'
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+        '403':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RequisitionError'
+          description: ''
+  /api/requisitions/{id}/return/:
+    post:
+      operationId: requisition_return
+      description: Sends a submitted requisition back to the requester so they can
+        correct the information, quantities or costs it carries. Only the Department
+        Head of the requisition's own department may do this, and a reason is required.
+        The requisition leaves the approval pool and the requester is notified with
+        the reason; they can then edit it and submit it again.
+      summary: Return a requisition for revision
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - REQUISITIONS
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RequisitionReturnForRevision'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/RequisitionReturnForRevision'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/RequisitionReturnForRevision'
         required: true
       security:
       - {}
@@ -6249,7 +6347,7 @@ components:
           readOnly: true
         status:
           allOf:
-          - $ref: '#/components/schemas/Status0b0Enum'
+          - $ref: '#/components/schemas/Status2eeEnum'
           readOnly: true
         status_display:
           type: string
@@ -6279,6 +6377,14 @@ components:
         technical_specifications:
           type: string
           readOnly: true
+        return_reason:
+          type: string
+          readOnly: true
+        returned_at:
+          type: string
+          format: date-time
+          readOnly: true
+          nullable: true
         submitted_at:
           type: string
           format: date-time
@@ -6848,7 +6954,7 @@ components:
           readOnly: true
         status:
           allOf:
-          - $ref: '#/components/schemas/Status0b0Enum'
+          - $ref: '#/components/schemas/Status2eeEnum'
           readOnly: true
         status_display:
           type: string
@@ -6878,6 +6984,14 @@ components:
         technical_specifications:
           type: string
           readOnly: true
+        return_reason:
+          type: string
+          readOnly: true
+        returned_at:
+          type: string
+          format: date-time
+          readOnly: true
+          nullable: true
         submitted_at:
           type: string
           format: date-time
@@ -6900,6 +7014,8 @@ components:
       - id
       - request_type_display
       - requester
+      - return_reason
+      - returned_at
       - status
       - status_display
       - submitted_at
@@ -6965,6 +7081,17 @@ components:
           type: string
       required:
       - reason
+    RequisitionReturnForRevision:
+      type: object
+      description: |-
+        The body of a "return for revision" request (DH-006).
+
+        The reason is not optional: the requester has to know what to correct.
+      properties:
+        reason:
+          type: string
+      required:
+      - reason
     RequisitionReview:
       type: object
       properties:
@@ -7020,7 +7147,7 @@ components:
           readOnly: true
         status:
           allOf:
-          - $ref: '#/components/schemas/Status0b0Enum'
+          - $ref: '#/components/schemas/Status2eeEnum'
           readOnly: true
         status_display:
           type: string
@@ -7249,10 +7376,16 @@ components:
       - roles_url
       - total_users
       - users_url
-    Status0b0Enum:
+    Status21cEnum:
+      enum:
+      - ready
+      type: string
+      description: '* `ready` - Ready'
+    Status2eeEnum:
       enum:
       - DRAFT
       - SUBMITTED
+      - RETURNED_FOR_REVISION
       - APPROVED
       - RECEIVED
       - DELIVERED
@@ -7262,16 +7395,12 @@ components:
       description: |-
         * `DRAFT` - Draft
         * `SUBMITTED` - Submitted
+        * `RETURNED_FOR_REVISION` - Returned for Revision
         * `APPROVED` - Approved
         * `RECEIVED` - Received
         * `DELIVERED` - Delivered
         * `VERIFIED` - Verified
         * `DISPUTED` - Disputed
-    Status21cEnum:
-      enum:
-      - ready
-      type: string
-      description: '* `ready` - Ready'
     Supplier:
       type: object
       properties:
