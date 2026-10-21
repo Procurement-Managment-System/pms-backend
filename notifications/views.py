@@ -4,11 +4,12 @@ from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework import status
 from rest_framework.generics import GenericAPIView
-from rest_framework.permissions import IsAuthenticated
+from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 
 from audit.services import audited_create, audited_delete, audited_update
 from core.permissions import IsAdminOrReadOnly
+from core.temp_auth import current_user
 
 from .models import Notification, NotificationRule, NotificationTemplate
 from .serializers import (
@@ -22,7 +23,7 @@ from .serializers import (
 class NotificationTemplateListView(GenericAPIView):
     queryset = NotificationTemplate.objects.all()
     serializer_class = NotificationTemplateSerializer
-    permission_classes = [IsAdminOrReadOnly]
+    permission_classes = [AllowAny]  # NOTE: Change to IsAdminOrReadOnly before wider deployment.
 
     def get_queryset(self):
         queryset = super().get_queryset()
@@ -61,7 +62,7 @@ class NotificationTemplateListView(GenericAPIView):
 class NotificationTemplateDetailView(GenericAPIView):
     queryset = NotificationTemplate.objects.all()
     serializer_class = NotificationTemplateSerializer
-    permission_classes = [IsAdminOrReadOnly]
+    permission_classes = [AllowAny]  # NOTE: Change to IsAdminOrReadOnly before wider deployment.
 
     @extend_schema(
         tags=["NOTIFICATION TEMPLATES"],
@@ -113,7 +114,7 @@ class NotificationTemplateDetailView(GenericAPIView):
 class NotificationRuleListView(GenericAPIView):
     queryset = NotificationRule.objects.select_related("template")
     serializer_class = NotificationRuleSerializer
-    permission_classes = [IsAdminOrReadOnly]
+    permission_classes = [AllowAny]  # NOTE: Change to IsAdminOrReadOnly before wider deployment.
 
     def get_queryset(self):
         queryset = super().get_queryset()
@@ -158,7 +159,7 @@ class NotificationRuleListView(GenericAPIView):
 class NotificationRuleDetailView(GenericAPIView):
     queryset = NotificationRule.objects.select_related("template")
     serializer_class = NotificationRuleSerializer
-    permission_classes = [IsAdminOrReadOnly]
+    permission_classes = [AllowAny]  # NOTE: Change to IsAdminOrReadOnly before wider deployment.
 
     @extend_schema(
         tags=["NOTIFICATION RULES"],
@@ -211,10 +212,13 @@ class NotificationListView(GenericAPIView):
     """A user's own notifications."""
 
     serializer_class = NotificationSerializer
-    permission_classes = [IsAuthenticated]
+    permission_classes = [AllowAny]  # NOTE: Change to IsAuthenticated before wider deployment.
 
     def get_queryset(self):
-        queryset = Notification.objects.filter(recipient=self.request.user)
+        user = current_user(self.request)
+        if user is None:
+            return Notification.objects.none()
+        queryset = Notification.objects.filter(recipient=user)
         unread = self.request.query_params.get("unread")
         if unread is not None and unread.lower() == "true":
             queryset = queryset.filter(is_read=False)
@@ -245,10 +249,13 @@ class NotificationListView(GenericAPIView):
 
 class NotificationDetailView(GenericAPIView):
     serializer_class = NotificationSerializer
-    permission_classes = [IsAuthenticated]
+    permission_classes = [AllowAny]  # NOTE: Change to IsAuthenticated before wider deployment.
 
     def get_queryset(self):
-        return Notification.objects.filter(recipient=self.request.user)
+        user = current_user(self.request)
+        if user is None:
+            return Notification.objects.none()
+        return Notification.objects.filter(recipient=user)
 
     @extend_schema(
         tags=["NOTIFICATIONS"],
@@ -262,10 +269,13 @@ class NotificationDetailView(GenericAPIView):
 
 class NotificationReadView(GenericAPIView):
     serializer_class = NotificationSerializer
-    permission_classes = [IsAuthenticated]
+    permission_classes = [AllowAny]  # NOTE: Change to IsAuthenticated before wider deployment.
 
     def get_queryset(self):
-        return Notification.objects.filter(recipient=self.request.user)
+        user = current_user(self.request)
+        if user is None:
+            return Notification.objects.none()
+        return Notification.objects.filter(recipient=user)
 
     @extend_schema(
         tags=["NOTIFICATIONS"],
@@ -284,7 +294,7 @@ class NotificationReadView(GenericAPIView):
 
 class NotificationReadAllView(GenericAPIView):
     serializer_class = NotificationSerializer
-    permission_classes = [IsAuthenticated]
+    permission_classes = [AllowAny]  # NOTE: Change to IsAuthenticated before wider deployment.
 
     @extend_schema(
         tags=["NOTIFICATIONS"],
@@ -293,7 +303,10 @@ class NotificationReadAllView(GenericAPIView):
         responses={200: {"type": "object", "properties": {"updated": {"type": "integer"}}}},
     )
     def post(self, request):
+        user = current_user(request)
+        if user is None:
+            return Response({"updated": 0}, status=status.HTTP_200_OK)
         updated = Notification.objects.filter(
-            recipient=request.user, is_read=False
+            recipient=user, is_read=False
         ).update(is_read=True, read_at=timezone.now())
         return Response({"updated": updated}, status=status.HTTP_200_OK)
