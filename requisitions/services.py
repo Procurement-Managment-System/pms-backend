@@ -28,9 +28,16 @@ User = get_user_model()
 # Draft workflow (DH-003: a Department Head's own requests)
 # --------------------------------------------------------------------------
 def is_editable(requisition):
-    """Only drafts can be changed; submitted requisitions are locked."""
+    """Only drafts and returned requests can be changed; submitted ones are locked.
 
-    return requisition.status == Requisition.Status.DRAFT
+    A requisition that was returned for revision (DH-006) goes back to the
+    requester, so it is editable again until it is resubmitted.
+    """
+
+    return requisition.status in (
+        Requisition.Status.DRAFT,
+        Requisition.Status.RETURNED_FOR_REVISION,
+    )
 
 
 def submittable_errors(requisition):
@@ -156,7 +163,19 @@ def route_requisition(requisition):
     level = get_first_level()
     requisition.status = Requisition.Status.SUBMITTED
     requisition.current_level = level
-    requisition.save(update_fields=["status", "current_level", "updated_at"])
+    # The return reason belongs to the previous round: once the requester has
+    # corrected the request and resubmitted it, the round starts clean (DH-006).
+    requisition.return_reason = ""
+    requisition.returned_at = None
+    requisition.save(
+        update_fields=[
+            "status",
+            "current_level",
+            "return_reason",
+            "returned_at",
+            "updated_at",
+        ]
+    )
 
     notify_user(
         requisition.requester,
@@ -231,6 +250,58 @@ def reject_requisition(requisition, reason):
         title="Requisition returned for changes",
         message=(
             f"Your requisition '{requisition.title}' was returned for changes: "
+            f"{reason}"
+        ),
+        related=requisition,
+    )
+
+
+# --------------------------------------------------------------------------
+# Return for revision (DH-006)
+# --------------------------------------------------------------------------
+def is_department_head(user, requisition):
+    """Whether ``user`` is the Department Head of the requisition's department.
+
+    Only the head of the requisition's own department may send a request back
+    for revision (DH-006). A head cannot return their own request, and an
+    inactive head no longer holds the role.
+    """
+    if user is None:
+        return False
+    head = requisition.department.head
+    if head is None or not head.is_active:
+        return False
+    return head.pk == user.pk and requisition.requester_id != user.pk
+
+
+def return_requisition(requisition, reason):
+    """Send a submitted requisition back to the requester for revision (DH-006).
+
+    The requisition leaves the approval pool and waits for the requester to
+    correct it. The reason is kept on the request so the requester can see
+    exactly what has to change.
+    """
+    requisition.status = Requisition.Status.RETURNED_FOR_REVISION
+    requisition.current_level = None
+    requisition.submitted_at = None
+    requisition.return_reason = reason
+    requisition.returned_at = timezone.now()
+    requisition.save(
+        update_fields=[
+            "status",
+            "current_level",
+            "submitted_at",
+            "return_reason",
+            "returned_at",
+            "updated_at",
+        ]
+    )
+    notify_user(
+        requisition.requester,
+        event=NotificationEvent.GENERAL,
+        title="Requisition returned for revision",
+        message=(
+            f"Your requisition '{requisition.title}' was returned for revision: "
             f"{reason}"
         ),
         related=requisition,
