@@ -9,6 +9,7 @@ from .views import (
     RequisitionListCreateView,
     RequisitionReceiveView,
     RequisitionRejectView,
+    RequisitionReturnView,
     RequisitionSubmitView,
     SpecificationDelegateView,
     SpecificationDelegationListView,
@@ -50,6 +51,11 @@ urlpatterns = [
         "<int:pk>/reject/",
         RequisitionRejectView.as_view(),
         name="requisition-reject",
+    ),
+    path(
+        "<int:pk>/return/",
+        RequisitionReturnView.as_view(),
+        name="requisition-return",
     ),
     path(
         "<int:pk>/receive/",

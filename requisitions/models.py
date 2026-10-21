@@ -11,6 +11,7 @@ class Requisition(models.Model):
     class Status(models.TextChoices):
         DRAFT = "DRAFT", "Draft"
         SUBMITTED = "SUBMITTED", "Submitted"
+        RETURNED_FOR_REVISION = "RETURNED_FOR_REVISION", "Returned for Revision"
         APPROVED = "APPROVED", "Approved"
         RECEIVED = "RECEIVED", "Received"
         DELIVERED = "DELIVERED", "Delivered"
@@ -57,6 +58,8 @@ class Requisition(models.Model):
     # Completed by the delegate (REQ-06) through the technical specification
     # endpoint; read-only everywhere else.
     technical_specifications = models.TextField(blank=True)
+    return_reason = models.TextField(blank=True)
+    returned_at = models.DateTimeField(null=True, blank=True)
     submitted_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)

@@ -872,6 +872,251 @@ class ApprovalDecisionTests(RequisitionTestBase):
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
 
 
+class ReturnForRevisionTests(RequisitionTestBase):
+    """Returning a requisition for revision (DH-006)."""
+
+    def setUp(self):
+        super().setUp()
+        ApprovalLevel.objects.all().delete()
+        self.level_one = ApprovalLevel.objects.create(
+            name="Department Head", order=1, role="Approver"
+        )
+        self.admin = make_user("admin")
+        self.admin.is_staff = True
+        self.admin.save()
+
+        self.other_department = Department.objects.create(
+            name="Mathematics", code="MAT", head=make_user("otherhead")
+        )
+
+    def submit(self, requisition=None, as_user=None):
+        requisition = requisition or self.make_requisition()
+        self.client.force_authenticate(as_user or self.user)
+        response = self.client.post(
+            f"{BASE}{requisition.pk}/submit/", format="json"
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
+        return requisition
+
+    def return_for_revision(self, requisition, as_user, **payload):
+        self.client.force_authenticate(as_user)
+        return self.client.post(
+            f"{BASE}{requisition.pk}/return/", payload, format="json"
+        )
+
+    # --------------------------------------------------------- the reason
+    def test_return_requires_a_reason(self):
+        requisition = self.submit()
+        response = self.return_for_revision(requisition, self.head)
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("reason", response.data)
+
+        requisition.refresh_from_db()
+        self.assertEqual(requisition.status, Requisition.Status.SUBMITTED)
+
+    def test_return_rejects_a_blank_reason(self):
+        requisition = self.submit()
+        response = self.return_for_revision(requisition, self.head, reason="   ")
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("reason", response.data)
+
+    # -------------------------------------------------------- permissions
+    def test_department_head_can_return_a_requisition(self):
+        requisition = self.submit()
+        response = self.return_for_revision(
+            requisition, self.head, reason="Correct the quantities."
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
+
+    def test_non_head_cannot_return_a_requisition(self):
+        requisition = self.submit()
+        response = self.return_for_revision(
+            requisition, self.other_user, reason="Nope."
+        )
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_head_of_another_department_cannot_return_a_requisition(self):
+        requisition = self.submit()
+        response = self.return_for_revision(
+            requisition, self.other_department.head, reason="Nope."
+        )
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_head_cannot_return_their_own_requisition(self):
+        requisition = self.submit(
+            self.make_requisition(user=self.head), as_user=self.head
+        )
+        response = self.return_for_revision(
+            requisition, self.head, reason="Nope."
+        )
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_administrator_cannot_return_a_requisition(self):
+        # Only the Department Head of the requisition's own department may
+        # send a request back for revision (DH-006).
+        requisition = self.submit()
+        response = self.return_for_revision(
+            requisition, self.admin, reason="Nope."
+        )
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+
+    # ----------------------------------------------------- status changes
+    def test_return_moves_the_requisition_to_returned_for_revision(self):
+        requisition = self.submit()
+        response = self.return_for_revision(
+            requisition, self.head, reason="Correct the quantities."
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
+        self.assertEqual(response.data["status"], "RETURNED_FOR_REVISION")
+        self.assertEqual(
+            response.data["status_display"], "Returned for Revision"
+        )
+        self.assertEqual(response.data["return_reason"], "Correct the quantities.")
+
+        requisition.refresh_from_db()
+        self.assertEqual(requisition.status, Requisition.Status.RETURNED_FOR_REVISION)
+        self.assertEqual(requisition.return_reason, "Correct the quantities.")
+        self.assertIsNotNone(requisition.returned_at)
+        self.assertIsNone(requisition.current_level)
+        self.assertIsNone(requisition.submitted_at)
+
+    def test_only_submitted_requisitions_can_be_returned(self):
+        # The status is checked before the permission, so the owner sees the
+        # "not pending" answer; everyone else cannot see the draft at all.
+        draft = self.make_requisition()
+        response = self.return_for_revision(draft, self.user, reason="Nope.")
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        draft.refresh_from_db()
+        self.assertEqual(draft.status, Requisition.Status.DRAFT)
+
+    def test_a_returned_requisition_cannot_be_returned_again(self):
+        requisition = self.submit()
+        self.return_for_revision(requisition, self.head, reason="First.")
+        response = self.return_for_revision(requisition, self.user, reason="Second.")
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_returned_requisition_cannot_be_approved(self):
+        requisition = self.submit()
+        self.return_for_revision(
+            requisition, self.head, reason="Correct the quantities."
+        )
+        self.client.force_authenticate(self.user)
+        response = self.client.post(
+            f"{BASE}{requisition.pk}/approve/", format="json"
+        )
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+    # ------------------------------------------------------- notifications
+    def test_return_notifies_the_requester_with_the_reason(self):
+        requisition = self.submit()
+        self.return_for_revision(
+            requisition, self.head, reason="Correct the quantities."
+        )
+        notification = Notification.objects.filter(
+            recipient=self.user, title="Requisition returned for revision"
+        ).latest("created_at")
+        self.assertIn("Correct the quantities.", notification.message)
+
+    # -------------------------------------------------------------- audit
+    def test_return_is_audited_with_the_reason_and_the_status_change(self):
+        requisition = self.submit()
+        self.return_for_revision(
+            requisition, self.head, reason="Correct the quantities."
+        )
+        audit = AuditLog.objects.filter(
+            module="requisitions",
+            object_id=str(requisition.pk),
+            action=AuditLog.Action.RETURN,
+        ).latest("created_at")
+
+        self.assertEqual(audit.actor, self.head)
+        self.assertIsNotNone(audit.created_at)
+        self.assertIn("Correct the quantities.", audit.details)
+        self.assertEqual(
+            audit.changes["status"]["from"], Requisition.Status.SUBMITTED
+        )
+        self.assertEqual(
+            audit.changes["status"]["to"], Requisition.Status.RETURNED_FOR_REVISION
+        )
+        self.assertEqual(
+            audit.changes["return_reason"]["to"], "Correct the quantities."
+        )
+
+    # ------------------------------------------------------ the new round
+    def test_returned_requisition_leaves_the_approval_pool(self):
+        requisition = self.submit()
+        self.return_for_revision(
+            requisition, self.head, reason="Correct the quantities."
+        )
+
+        self.client.force_authenticate(self.other_user)
+        listing = self.client.get(BASE)
+        self.assertEqual(listing.status_code, status.HTTP_200_OK)
+        self.assertEqual(listing.data["count"], 0)
+
+    def test_other_users_cannot_edit_a_returned_requisition(self):
+        requisition = self.submit()
+        self.return_for_revision(
+            requisition, self.head, reason="Correct the quantities."
+        )
+
+        self.client.force_authenticate(self.other_user)
+        patch = self.client.patch(
+            f"{BASE}{requisition.pk}/", {"title": "Hijacked"}, format="json"
+        )
+        self.assertEqual(patch.status_code, status.HTTP_404_NOT_FOUND)
+
+    def test_returned_requisition_can_be_edited_by_the_requester(self):
+        requisition = self.submit()
+        self.return_for_revision(
+            requisition, self.head, reason="Correct the quantities."
+        )
+
+        self.client.force_authenticate(self.user)
+        patch = self.client.patch(
+            f"{BASE}{requisition.pk}/",
+            {"items": [{"catalogue_item": self.goods_item.id, "quantity": 9}]},
+            format="json",
+        )
+        self.assertEqual(patch.status_code, status.HTTP_200_OK, patch.data)
+
+        requisition.refresh_from_db()
+        item = RequisitionItem.objects.filter(requisition=requisition).get()
+        self.assertEqual(item.quantity, 9)
+
+    def test_returned_requisition_can_be_resubmitted(self):
+        requisition = self.submit()
+        self.return_for_revision(
+            requisition, self.head, reason="Correct the quantities."
+        )
+
+        self.client.force_authenticate(self.user)
+        resubmit = self.client.post(
+            f"{BASE}{requisition.pk}/submit/", format="json"
+        )
+        self.assertEqual(resubmit.status_code, status.HTTP_200_OK, resubmit.data)
+
+        requisition.refresh_from_db()
+        self.assertEqual(requisition.status, Requisition.Status.SUBMITTED)
+        self.assertEqual(requisition.return_reason, "")
+        self.assertIsNone(requisition.returned_at)
+
+    def test_resubmitted_requisition_reaches_the_approver_again(self):
+        requisition = self.submit()
+        self.return_for_revision(
+            requisition, self.head, reason="Correct the quantities."
+        )
+
+        self.client.force_authenticate(self.user)
+        self.client.post(f"{BASE}{requisition.pk}/submit/", format="json")
+
+        self.assertTrue(
+            Notification.objects.filter(
+                recipient=self.head, event=NotificationEvent.APPROVAL_REQUEST
+            ).exists()
+        )
+
+
 class SpecificationDelegationTests(RequisitionTestBase):
     """Technical specification delegation (REQ-06)."""
 

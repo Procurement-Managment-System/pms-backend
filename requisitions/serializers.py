@@ -70,6 +70,8 @@ class RequisitionSerializer(serializers.ModelSerializer):
             "workflow_route_name",
             "items",
             "technical_specifications",
+            "return_reason",
+            "returned_at",
             "submitted_at",
             "created_at",
             "updated_at",
@@ -83,6 +85,10 @@ class RequisitionSerializer(serializers.ModelSerializer):
             # Only the assigned delegate may change the specifications, via
             # the dedicated technical specification endpoint (REQ-06).
             "technical_specifications",
+            # Set by the Department Head when the request is returned for
+            # revision (DH-006); the requester reads it, never writes it.
+            "return_reason",
+            "returned_at",
             "submitted_at",
             "created_at",
             "updated_at",
@@ -179,6 +185,23 @@ class RequisitionPageSerializer(serializers.Serializer):
 
 class RequisitionRejectSerializer(serializers.Serializer):
     reason = serializers.CharField()
+
+
+class RequisitionReturnForRevisionSerializer(serializers.Serializer):
+    """The body of a "return for revision" request (DH-006).
+
+    The reason is not optional: the requester has to know what to correct.
+    """
+
+    reason = serializers.CharField(allow_blank=False, trim_whitespace=True)
+
+    def validate_reason(self, value):
+        reason = value.strip()
+        if not reason:
+            raise serializers.ValidationError(
+                "A reason is required to return a requisition for revision."
+            )
+        return reason
 
 
 class RequisitionErrorSerializer(serializers.Serializer):
@@ -335,6 +358,8 @@ class RequisitionTrackingSerializer(serializers.ModelSerializer):
     def get_needs_changes(self, obj):
         """True when the requisition was sent back and is waiting for edits."""
         reviews = list(obj.reviews.all())
+        if obj.status == Requisition.Status.RETURNED_FOR_REVISION:
+            return True
         return (
             obj.status == Requisition.Status.DRAFT
             and bool(reviews)

@@ -27,6 +27,7 @@ from .serializers import (
     RequisitionErrorSerializer,
     RequisitionPageSerializer,
     RequisitionRejectSerializer,
+    RequisitionReturnForRevisionSerializer,
     RequisitionSerializer,
     RequisitionTrackingSerializer,
     SpecificationDelegationPageSerializer,
@@ -36,6 +37,7 @@ from .serializers import (
 from .services import (
     approve_requisition,
     get_approvers,
+    is_department_head,
     is_editable,
     notify_delegate_assignment,
     notify_draft_saved,
@@ -44,6 +46,7 @@ from .services import (
     pending_specification_delegation,
     receive_requisition,
     reject_requisition,
+    return_requisition,
     submittable_errors,
     submit_requisition,
 )
@@ -65,6 +68,10 @@ class RequisitionAccessMixin:
     Drafts stay private to their owner, while anything submitted joins the
     shared pool (approval, procurement and delivery all work on it) and must
     show its emergency marking and workflow status.
+
+    A requisition that was returned for revision (DH-006) goes back to its
+    requester to be corrected, so it is private to them again until it is
+    resubmitted -- the same treatment a rejected request already gets.
     """
 
     permission_classes = [AllowAny]  # NOTE: Change to IsAuthenticated before wider deployment.
@@ -79,7 +86,13 @@ class RequisitionAccessMixin:
         if user.is_staff or user.is_superuser:
             return queryset
         return queryset.filter(
-            Q(requester=user) | ~Q(status=Requisition.Status.DRAFT)
+            Q(requester=user)
+            | ~Q(
+                status__in=[
+                    Requisition.Status.DRAFT,
+                    Requisition.Status.RETURNED_FOR_REVISION,
+                ]
+            )
         )
 
     def get_object(self, pk):
@@ -194,11 +207,13 @@ def _retrieve_requisition(view, request, pk):
 
 
 def _update_requisition(view, request, pk):
-    """Update a draft; submitted requisitions are locked (DH-003)."""
+    """Update a draft or a returned requisition; submitted ones are locked (DH-003)."""
 
     requisition = view.get_object(pk)
     if not is_editable(requisition):
-        raise ValidationError({"detail": "Only draft requisitions can be edited."})
+        raise ValidationError(
+            {"detail": "Only draft or returned requisitions can be edited."}
+        )
     serializer = RequisitionSerializer(requisition, data=request.data, partial=True)
     serializer.is_valid(raise_exception=True)
     was_emergency = requisition.is_emergency
@@ -217,7 +232,11 @@ def _submit_requisition(view, request, pk):
 
     if not is_editable(requisition):
         return Response(
-            {"detail": "Only draft requisitions can be submitted."},
+            {
+                "detail": (
+                    "Only draft or returned requisitions can be submitted."
+                )
+            },
             status=status.HTTP_400_BAD_REQUEST,
         )
 
@@ -337,7 +356,9 @@ class RequisitionDetailView(RequisitionAccessMixin, APIView):
     )
     def delete(self, request, pk):
         requisition = self.get_object(pk)
-        if not is_editable(requisition):
+        # Only a draft can be thrown away: a request that has been submitted
+        # keeps its approval history, even after it was returned (DH-006).
+        if requisition.status != Requisition.Status.DRAFT:
             return Response(
                 {"detail": "Only draft requisitions can be deleted."},
                 status=status.HTTP_400_BAD_REQUEST,
@@ -509,6 +530,77 @@ class RequisitionRejectView(RequisitionAccessMixin, APIView):
             request=request,
             instance=requisition,
             details=f"Requisition rejected and returned to draft. Reason: {reason}",
+            changes=diff(before, snapshot(requisition)),
+        )
+
+        return Response(
+            RequisitionSerializer(requisition).data, status=status.HTTP_200_OK
+        )
+
+
+class RequisitionReturnView(RequisitionAccessMixin, APIView):
+    @extend_schema(
+        tags=["REQUISITIONS"],
+        summary="Return a requisition for revision",
+        description=(
+            "Sends a submitted requisition back to the requester so they can "
+            "correct the information, quantities or costs it carries. Only "
+            "the Department Head of the requisition's own department may do "
+            "this, and a reason is required. The requisition leaves the "
+            "approval pool and the requester is notified with the reason; "
+            "they can then edit it and submit it again."
+        ),
+        operation_id="requisition_return",
+        request=RequisitionReturnForRevisionSerializer,
+        responses={
+            200: RequisitionSerializer,
+            400: OpenApiTypes.OBJECT,
+            403: OpenApiTypes.OBJECT,
+            404: RequisitionErrorSerializer,
+        },
+    )
+    def post(self, request, pk):
+        requisition = self.get_object(pk)
+
+        if requisition.status != Requisition.Status.SUBMITTED:
+            return Response(
+                {
+                    "detail": (
+                        "Only submitted requisitions can be returned for "
+                        "revision."
+                    )
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        if not is_department_head(current_user(request), requisition):
+            return Response(
+                {
+                    "detail": (
+                        "Only the Department Head of this requisition's "
+                        "department can return it for revision."
+                    )
+                },
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        form = RequisitionReturnForRevisionSerializer(data=request.data)
+        form.is_valid(raise_exception=True)
+        reason = form.validated_data["reason"]
+
+        before = snapshot(requisition)
+        return_requisition(requisition, reason)
+        requisition.refresh_from_db()
+
+        record_audit(
+            action=AuditLog.Action.RETURN,
+            module=MODULE,
+            request=request,
+            instance=requisition,
+            details=(
+                "Requisition returned for revision by the Department Head. "
+                f"Reason: {reason}"
+            ),
             changes=diff(before, snapshot(requisition)),
         )
 
@@ -759,9 +851,9 @@ class TechnicalSpecificationView(RequisitionAccessMixin, APIView):
         )
 
 
-# --------------------------------------------------------------------------
+
 # My requisitions (DH-003): a Department Head's own requests
-# --------------------------------------------------------------------------
+
 class MyRequisitionListCreateView(MyRequisitionAccessMixin, APIView):
     @extend_schema(
         tags=["REQUISITIONS"],
