@@ -48,6 +48,11 @@ def submittable_errors(requisition):
 
     errors = {}
 
+    # A draft can be saved without a department; approval routing starts from
+    # the department, so it must be set before the request is submitted.
+    if requisition.department_id is None:
+        errors["department"] = ["Choose a department before submitting."]
+
     if not (requisition.request_type or "").strip():
         errors["request_type"] = ["Choose a request type before submitting."]
 
