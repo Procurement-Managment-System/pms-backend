@@ -192,3 +192,27 @@ class SupplierAPITests(APITestCase):
             self.assertEqual(response.data["status"], supplier_status)
             self.supplier.refresh_from_db()
             self.assertEqual(self.supplier.status, supplier_status)
+
+class FrontendSupplierTests(APITestCase):
+    def setUp(self):
+        self.supplier = Supplier.objects.create(name="Office supply", email="office@example.com", contact_person="Mary")
+        self.client.force_authenticate(User.objects.create_user(username="registry-admin", is_staff=True))
+
+    def test_registry_contract_and_suspend_restore(self):
+        response = self.client.get("/api/frontend/suppliers/")
+        self.assertEqual(response.status_code, 200)
+        row = response.data["results"][0]
+        self.assertEqual(row["id"], str(self.supplier.pk))
+        self.assertEqual(row["contact"], "office@example.com")
+        self.assertEqual(row["contactPerson"], "Mary")
+        self.assertEqual(row["qualification"], "Not recorded")
+        self.assertEqual(row["documents"], [])
+        url = f"/api/frontend/suppliers/{self.supplier.pk}/"
+        response = self.client.patch(url, {"portalAccess": "Suspended", "suspensionReason": "Review required"}, format="json")
+        self.assertEqual(response.status_code, 200, response.data)
+        self.supplier.refresh_from_db()
+        self.assertEqual(self.supplier.status, "SUSPENDED")
+        self.assertEqual(self.supplier.suspension_reason, "Review required")
+        response = self.client.patch(url, {"portalAccess": "Active", "suspensionReason": ""}, format="json")
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data["portalAccess"], "Active")
