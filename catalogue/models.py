@@ -7,6 +7,15 @@ class CatalogueItem(models.Model):
         SERVICES = "services", "Services"
 
     name = models.CharField(max_length=200)
+    code = models.CharField(max_length=100, blank=True)
+    review_status = models.CharField(
+        max_length=30,
+        choices=[(value, value) for value in (
+            "Approved", "Submitted to Finance", "Under review", "Rejected",
+        )],
+        default="Approved",
+    )
+    rejection_reason = models.TextField(blank=True)
     description = models.TextField(blank=True)
     type = models.CharField(
         max_length=20,
@@ -20,6 +29,20 @@ class CatalogueItem(models.Model):
 
     class Meta:
         ordering = ["name"]
+
+    def __str__(self):
+        return self.name
+
+
+class CatalogueCategory(models.Model):
+    name = models.CharField(max_length=100, unique=True)
+    code = models.CharField(max_length=50, unique=True)
+    type = models.CharField(max_length=20, choices=CatalogueItem.ItemType.choices)
+    is_active = models.BooleanField(default=True)
+    description = models.TextField(blank=True)
+
+    class Meta:
+        ordering = ["name", "pk"]
 
     def __str__(self):
         return self.name

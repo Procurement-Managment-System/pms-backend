@@ -125,9 +125,19 @@ def get_first_level():
 def get_approvers(level, requisition):
     """Users who should be asked to approve this requisition at this level.
 
-    For now the first level goes to the requester's department head.
+    The first active level goes to the requester's department head. Later
+    levels go to active members of the level's configured Django Group role.
     A head can never approve their own request (self-approval is blocked).
     """
+    if level is None or not level.is_active:
+        return []
+    first_level = get_first_level()
+    if first_level is None:
+        return []
+    if level.pk != first_level.pk:
+        return list(User.objects.filter(
+            is_active=True, groups__name=level.role,
+        ).exclude(pk=requisition.requester_id).distinct())
     head = requisition.department.head
     if head is None or not head.is_active or head.pk == requisition.requester_id:
         return []
