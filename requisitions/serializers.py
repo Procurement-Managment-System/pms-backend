@@ -28,14 +28,16 @@ class RequisitionSerializer(serializers.ModelSerializer):
     """Serializer for a requisition in any state.
 
     While a requisition is a draft (DH-003) partial data is allowed: only the
-    title and the department are needed to save one, and the request type and
-    the items can be completed before it is submitted.
+    title is needed to save one, and the department, the request type and the
+    items can be completed before it is submitted. Submitting enforces them.
     """
 
     items = RequisitionItemSerializer(many=True, required=False)
     requester = serializers.PrimaryKeyRelatedField(read_only=True)
+    # default=None: a draft saved without a department returns null here
+    # instead of leaving the field out of the response.
     department_name = serializers.CharField(
-        source="department.name", read_only=True
+        source="department.name", read_only=True, default=None
     )
     request_type_display = serializers.CharField(
         source="get_request_type_display", read_only=True
@@ -93,6 +95,8 @@ class RequisitionSerializer(serializers.ModelSerializer):
             "created_at",
             "updated_at",
         ]
+        # "department" needs no entry here: the model field is null=True,
+        # blank=True, so the ModelSerializer makes it optional and nullable.
         extra_kwargs = {
             "request_type": {"required": False, "allow_blank": True},
         }
@@ -206,6 +210,7 @@ class RequisitionReturnForRevisionSerializer(serializers.Serializer):
 
 class RequisitionErrorSerializer(serializers.Serializer):
     detail = serializers.CharField()
+
 
 class SpecificationDelegationSerializer(serializers.ModelSerializer):
     requisition_title = serializers.CharField(
