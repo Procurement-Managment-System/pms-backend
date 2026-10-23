@@ -10,8 +10,10 @@ from drf_spectacular.views import (
     SpectacularSwaggerView,
 )
 from dashboard.views import AdminUserRoleAssignmentView
+from dashboard.urls import department_urlpatterns
 
 urlpatterns = [
+    path("api/department/", include(department_urlpatterns)),
     path("admin/dashboard/", include("dashboard.urls")),
     path(
         "admin/users/<int:user_id>/role",

@@ -5,8 +5,11 @@ from django.contrib.auth.models import Group
 from django.db.models import Count, F, Q
 from django.db.models.functions import Coalesce, TruncDate
 from django.shortcuts import get_object_or_404
-from drf_spectacular.utils import OpenApiParameter, extend_schema
+from drf_spectacular.utils import OpenApiParameter, OpenApiResponse, extend_schema
 from rest_framework import serializers, status
+from rest_framework.authentication import SessionAuthentication
+from rest_framework.exceptions import PermissionDenied
+from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 from django.utils import timezone
@@ -18,11 +21,13 @@ from audit.services import record_audit
 from departments.models import Campus, Department
 from .permissions import IsSystemAdmin, CanViewWorkspace
 from .serializers import (
+    DepartmentDashboardQuerySerializer,
+    DepartmentDashboardSerializer,
     DashboardFilterSerializer,
     DashboardSerializer,
     FrontendDashboardSerializer,
 )
-from .services import build_dashboard
+from .services import build_dashboard, build_department_dashboard
 
 User = get_user_model()
 
@@ -345,3 +350,57 @@ class AdminUserRoleAssignmentView(APIView):
             changes={"roles": {"from": previous_roles, "to": [role.name]}},
         )
         return Response({"success": True}, status=status.HTTP_200_OK)
+
+
+class DepartmentDashboardView(APIView):
+    authentication_classes = [SessionAuthentication]
+    permission_classes = [IsAuthenticated]
+
+    @extend_schema(
+        tags=["DEPARTMENT DASHBOARD"],
+        summary="Department Head dashboard (DH-001)",
+        description=(
+            "Session authentication is required even in open-access mode. Heads default to "
+            "their assigned department; staff/superusers may select any department. "
+            "Admins without an assigned department must supply department. Pending means "
+            "SUBMITTED at the first active approval level, with an active department head, "
+            "excluding that head's own requests. Lists are newest first and bounded by limit; "
+            "counts cover all department requests. Recent Activity comes from audit records "
+            "targeting this department or its requisitions, regardless of actor. "
+            "Budget entry belongs to the future Budget Holder workflow. This dashboard "
+            "is read-only; budget status is awaiting_budget_holder and amounts are null "
+            "until that workflow supplies department budget data."
+        ),
+        parameters=[DepartmentDashboardQuerySerializer],
+        responses={
+            200: DepartmentDashboardSerializer,
+            400: OpenApiResponse(description="Invalid query parameters or department selection required."),
+            403: OpenApiResponse(description="Authentication required or department access denied."),
+            404: OpenApiResponse(description="Department not found."),
+        },
+    )
+    def get(self, request):
+        query = DepartmentDashboardQuerySerializer(data=request.query_params)
+        query.is_valid(raise_exception=True)
+        department_id = query.validated_data.get("department")
+        departments = Department.objects.all()
+        admin = request.user.is_staff or request.user.is_superuser
+        if not admin:
+            departments = departments.filter(head=request.user)
+            if not departments.exists():
+                raise PermissionDenied("Only department heads and administrators may view this dashboard.")
+            if department_id is not None and not departments.filter(pk=department_id).exists():
+                raise PermissionDenied("You may only view your own department.")
+        if department_id is None:
+            department = departments.filter(head=request.user).first()
+            if department is None:
+                raise serializers.ValidationError({"department": "Select a department."})
+        else:
+            department = get_object_or_404(departments, pk=department_id)
+
+        payload = build_department_dashboard(
+            department=department,
+            limit=query.validated_data["limit"],
+            request=request,
+        )
+        return Response(DepartmentDashboardSerializer(payload).data)
