@@ -5,6 +5,8 @@ from .views import (
     ConfigurationOverviewView,
     EscalationRuleDetailView,
     EscalationRuleListCreateView,
+    FinancialPeriodDetailView,
+    FinancialPeriodListCreateView,
     ProcurementRuleDetailView,
     ProcurementRuleListCreateView,
     SystemSettingDetailView,
@@ -17,6 +19,8 @@ from .views import (
 
 urlpatterns = [
     path("configuration/overview/", ConfigurationOverviewView.as_view(), name="configuration-overview"),
+    path("financial-periods/", FinancialPeriodListCreateView.as_view(), name="financialperiod-list"),
+    path("financial-periods/<int:pk>/", FinancialPeriodDetailView.as_view(), name="financialperiod-detail"),
     path("system-settings/", SystemSettingListCreateView.as_view(), name="systemsetting-list"),
     path("system-settings/<int:pk>/", SystemSettingDetailView.as_view(), name="systemsetting-detail"),
     path("procurement-rules/", ProcurementRuleListCreateView.as_view(), name="procurementrule-list"),
