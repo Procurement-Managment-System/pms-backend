@@ -1159,6 +1159,50 @@ paths:
               schema:
                 $ref: '#/components/schemas/DepartmentHeadCandidatePage'
           description: ''
+  /api/department/dashboard/:
+    get:
+      operationId: api_department_dashboard_retrieve
+      description: Session authentication is required even in open-access mode. Heads
+        default to their assigned department; staff/superusers may select any department.
+        Admins without an assigned department must supply department. Pending means
+        SUBMITTED at the first active approval level, with an active department head,
+        excluding that head's own requests. Lists are newest first and bounded by
+        limit; counts cover all department requests. Recent Activity comes from audit
+        records targeting this department or its requisitions, regardless of actor.
+        Budget entry belongs to the future Budget Holder workflow. This dashboard
+        is read-only; budget status is awaiting_budget_holder and amounts are null
+        until that workflow supplies department budget data.
+      summary: Department Head dashboard (DH-001)
+      parameters:
+      - in: query
+        name: department
+        schema:
+          type: integer
+          minimum: 1
+      - in: query
+        name: limit
+        schema:
+          type: integer
+          maximum: 100
+          minimum: 1
+          default: 10
+      tags:
+      - DEPARTMENT DASHBOARD
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DepartmentDashboard'
+          description: ''
+        '400':
+          description: Invalid query parameters or department selection required.
+        '403':
+          description: Authentication required or department access denied.
+        '404':
+          description: Department not found.
   /api/departments/:
     get:
       operationId: departments_list
@@ -4333,8 +4377,9 @@ components:
           maxLength: 150
         order:
           type: integer
-          maximum: 2147483647
+          maximum: 9223372036854775807
           minimum: 0
+          format: int64
           default: 0
         role:
           type: string
@@ -4391,8 +4436,9 @@ components:
           nullable: true
         required_approvals:
           type: integer
-          maximum: 2147483647
+          maximum: 9223372036854775807
           minimum: 0
+          format: int64
         description:
           type: string
         is_active:
@@ -4936,6 +4982,114 @@ components:
       - id
       - name
       - updated_at
+    DepartmentActivity:
+      type: object
+      properties:
+        id:
+          type: integer
+        actor_id:
+          type: integer
+          nullable: true
+        action:
+          type: string
+        details:
+          type: string
+        object_type:
+          type: string
+        object_id:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+      required:
+      - action
+      - actor_id
+      - created_at
+      - details
+      - id
+      - object_id
+      - object_type
+    DepartmentBudget:
+      type: object
+      properties:
+        department_id:
+          type: integer
+        managed_by:
+          $ref: '#/components/schemas/ManagedByEnum'
+        status:
+          $ref: '#/components/schemas/DepartmentBudgetStatusEnum'
+        available:
+          type: boolean
+        allocated:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,16}(?:\.\d{0,2})?$
+          nullable: true
+        spent:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,16}(?:\.\d{0,2})?$
+          nullable: true
+        remaining:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,16}(?:\.\d{0,2})?$
+          nullable: true
+        reason:
+          type: string
+      required:
+      - allocated
+      - available
+      - department_id
+      - managed_by
+      - reason
+      - remaining
+      - spent
+      - status
+    DepartmentBudgetStatusEnum:
+      enum:
+      - awaiting_budget_holder
+      - available
+      type: string
+      description: |-
+        * `awaiting_budget_holder` - awaiting_budget_holder
+        * `available` - available
+    DepartmentDashboard:
+      type: object
+      properties:
+        department:
+          $ref: '#/components/schemas/DepartmentIdentity'
+        total_requests:
+          type: integer
+        requests_by_status:
+          type: object
+          additionalProperties:
+            type: integer
+        requests:
+          type: array
+          items:
+            $ref: '#/components/schemas/DepartmentRequest'
+        pending_approvals_count:
+          type: integer
+        pending_approvals:
+          type: array
+          items:
+            $ref: '#/components/schemas/DepartmentRequest'
+        budget:
+          $ref: '#/components/schemas/DepartmentBudget'
+        recent_activity:
+          type: array
+          items:
+            $ref: '#/components/schemas/DepartmentActivity'
+      required:
+      - budget
+      - department
+      - pending_approvals
+      - pending_approvals_count
+      - recent_activity
+      - requests
+      - requests_by_status
+      - total_requests
     DepartmentHead:
       type: object
       properties:
@@ -5001,6 +5155,19 @@ components:
       - next
       - previous
       - results
+    DepartmentIdentity:
+      type: object
+      properties:
+        id:
+          type: integer
+        name:
+          type: string
+        code:
+          type: string
+      required:
+      - code
+      - id
+      - name
     DepartmentPage:
       type: object
       description: Paginated response returned by the department list endpoint.
@@ -5024,6 +5191,30 @@ components:
       - next
       - previous
       - results
+    DepartmentRequest:
+      type: object
+      properties:
+        id:
+          type: integer
+        title:
+          type: string
+        status:
+          type: string
+        requester_id:
+          type: integer
+        current_level_id:
+          type: integer
+          nullable: true
+        created_at:
+          type: string
+          format: date-time
+      required:
+      - created_at
+      - current_level_id
+      - id
+      - requester_id
+      - status
+      - title
     Detail:
       type: object
       properties:
@@ -5054,8 +5245,9 @@ components:
           readOnly: true
         escalate_after_hours:
           type: integer
-          maximum: 2147483647
+          maximum: 9223372036854775807
           minimum: 0
+          format: int64
         escalate_to_role:
           type: string
           maxLength: 100
@@ -5358,6 +5550,11 @@ components:
           type: boolean
       required:
       - authenticated
+    ManagedByEnum:
+      enum:
+      - budget_holder
+      type: string
+      description: '* `budget_holder` - budget_holder'
     MonthlyExpense:
       type: object
       properties:
@@ -5916,8 +6113,9 @@ components:
           maxLength: 150
         order:
           type: integer
-          maximum: 2147483647
+          maximum: 9223372036854775807
           minimum: 0
+          format: int64
           default: 0
         role:
           type: string
@@ -5968,8 +6166,9 @@ components:
           nullable: true
         required_approvals:
           type: integer
-          maximum: 2147483647
+          maximum: 9223372036854775807
           minimum: 0
+          format: int64
         description:
           type: string
         is_active:
@@ -6182,8 +6381,9 @@ components:
           readOnly: true
         escalate_after_hours:
           type: integer
-          maximum: 2147483647
+          maximum: 9223372036854775807
           minimum: 0
+          format: int64
         escalate_to_role:
           type: string
           maxLength: 100
@@ -6612,8 +6812,9 @@ components:
           maxLength: 150
         order:
           type: integer
-          maximum: 2147483647
+          maximum: 9223372036854775807
           minimum: 0
+          format: int64
           default: 0
         approval_level:
           type: integer
@@ -7044,8 +7245,9 @@ components:
           readOnly: true
         quantity:
           type: integer
-          maximum: 2147483647
+          maximum: 9223372036854775807
           minimum: 0
+          format: int64
         notes:
           type: string
       required:
@@ -7843,8 +8045,9 @@ components:
           maxLength: 150
         order:
           type: integer
-          maximum: 2147483647
+          maximum: 9223372036854775807
           minimum: 0
+          format: int64
           default: 0
         approval_level:
           type: integer

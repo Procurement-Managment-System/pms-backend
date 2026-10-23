@@ -261,3 +261,54 @@ class FrontendDashboardSerializer(serializers.Serializer):
     workspaces = FrontendDashboardWorkspaceSerializer(many=True)
     currentWorkspaceId = serializers.CharField(allow_blank=True)
     profile = FrontendDashboardProfileSerializer()
+
+class DepartmentDashboardQuerySerializer(serializers.Serializer):
+    department = serializers.IntegerField(required=False, min_value=1)
+    limit = serializers.IntegerField(required=False, default=10, min_value=1, max_value=100)
+
+
+class DepartmentIdentitySerializer(serializers.Serializer):
+    id = serializers.IntegerField()
+    name = serializers.CharField()
+    code = serializers.CharField()
+
+
+class DepartmentBudgetSerializer(serializers.Serializer):
+    department_id = serializers.IntegerField()
+    managed_by = serializers.ChoiceField(choices=["budget_holder"])
+    status = serializers.ChoiceField(choices=["awaiting_budget_holder", "available"])
+    available = serializers.BooleanField()
+    allocated = serializers.DecimalField(max_digits=18, decimal_places=2, allow_null=True)
+    spent = serializers.DecimalField(max_digits=18, decimal_places=2, allow_null=True)
+    remaining = serializers.DecimalField(max_digits=18, decimal_places=2, allow_null=True)
+    reason = serializers.CharField()
+
+
+class DepartmentRequestSerializer(serializers.Serializer):
+    id = serializers.IntegerField()
+    title = serializers.CharField()
+    status = serializers.CharField()
+    requester_id = serializers.IntegerField()
+    current_level_id = serializers.IntegerField(allow_null=True)
+    created_at = serializers.DateTimeField()
+
+
+class DepartmentActivitySerializer(serializers.Serializer):
+    id = serializers.IntegerField()
+    actor_id = serializers.IntegerField(allow_null=True)
+    action = serializers.CharField()
+    details = serializers.CharField()
+    object_type = serializers.CharField()
+    object_id = serializers.CharField()
+    created_at = serializers.DateTimeField()
+
+
+class DepartmentDashboardSerializer(serializers.Serializer):
+    department = DepartmentIdentitySerializer()
+    total_requests = serializers.IntegerField()
+    requests_by_status = serializers.DictField(child=serializers.IntegerField())
+    requests = DepartmentRequestSerializer(many=True)
+    pending_approvals_count = serializers.IntegerField()
+    pending_approvals = DepartmentRequestSerializer(many=True)
+    budget = DepartmentBudgetSerializer()
+    recent_activity = DepartmentActivitySerializer(many=True)

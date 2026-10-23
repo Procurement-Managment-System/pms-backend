@@ -5,6 +5,12 @@ from core.testing import requires_auth
 
 from unittest.mock import patch
 
+from django.test import override_settings
+from approvals.models import ApprovalLevel
+from requisitions.models import Requisition
+from requisitions.services import approve_requisition, submit_requisition
+from notifications.models import NotificationEvent
+
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group
 from rest_framework import status
@@ -17,6 +23,7 @@ from notifications.models import Notification
 User = get_user_model()
 URL = "/api/admin/dashboard/summary/"
 FRONTEND_URL = "/api/admin/dashboard/"
+DEPARTMENT_URL = "/api/department/dashboard/"
 SECTIONS = (
     "stats",
     "system_activity",
@@ -331,3 +338,121 @@ class AdminDashboardTests(APITestCase):
             "average_time",
         ):
             self.assertEqual(data[section]["items"], [])
+
+@override_settings(PMS_OPEN_ACCESS=True)
+class DepartmentDashboardTests(APITestCase):
+    def setUp(self):
+        users = get_user_model().objects
+        self.head = users.create_user(username="head", password="test-pass")
+        self.other = users.create_user(username="other-head")
+        self.requester = users.create_user(username="requester")
+        self.admin = users.create_user(username="admin", is_staff=True)
+        self.department = Department.objects.create(name="IT", code="IT", head=self.head)
+        self.other_department = Department.objects.create(name="HR", code="HR", head=self.other)
+        self.first = ApprovalLevel.objects.create(name="Head", order=1, role="Approver")
+        self.finance = ApprovalLevel.objects.create(name="Finance", order=2, role="Finance")
+        self.client.force_authenticate(self.head)
+
+    def make_request(self, **kwargs):
+        data = dict(title="Computers", requester=self.requester, department=self.department)
+        data.update(kwargs)
+        return Requisition.objects.create(**data)
+
+    def test_anonymous_and_non_head_denied_even_in_open_mode(self):
+        self.client.force_authenticate(None)
+        self.assertEqual(self.client.get(DEPARTMENT_URL).status_code, 403)
+        self.client.force_authenticate(self.requester)
+        self.assertEqual(self.client.get(DEPARTMENT_URL).status_code, 403)
+
+    def test_head_cannot_select_another_department(self):
+        self.assertEqual(self.client.get(DEPARTMENT_URL, {"department": self.other_department.pk}).status_code, 403)
+
+    def test_admin_can_select_any_department_and_must_select_one(self):
+        self.client.force_authenticate(self.admin)
+        self.assertEqual(self.client.get(DEPARTMENT_URL).status_code, 400)
+        response = self.client.get(DEPARTMENT_URL, {"department": self.other_department.pk})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["department"]["id"], self.other_department.pk)
+        self.assertEqual(self.client.get(DEPARTMENT_URL, {"department": 99999}).status_code, 404)
+
+    def test_response_pending_rules_and_scope(self):
+        pending = self.make_request(status="SUBMITTED", current_level=self.first)
+        self.make_request(status="SUBMITTED", current_level=self.finance)
+        self.make_request(status="SUBMITTED", current_level=self.first, requester=self.head)
+        self.make_request(status="RETURNED_FOR_REVISION")
+        self.make_request()
+        self.make_request(department=self.other_department)
+        response = self.client.get(DEPARTMENT_URL, {"limit": 1})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["total_requests"], 5)
+        self.assertEqual(response.data["requests_by_status"]["SUBMITTED"], 3)
+        self.assertEqual(response.data["pending_approvals_count"], 1)
+        self.assertEqual(response.data["pending_approvals"][0]["id"], pending.pk)
+        self.assertEqual(len(response.data["requests"]), 1)
+        self.assertFalse(response.data["budget"]["available"])
+        self.assertIsNone(response.data["budget"]["spent"])
+        self.assertEqual(response.data["budget"]["department_id"], self.department.pk)
+        self.assertEqual(response.data["budget"]["managed_by"], "budget_holder")
+        self.assertEqual(response.data["budget"]["status"], "awaiting_budget_holder")
+
+    def test_dashboard_does_not_accept_budget_writes(self):
+        for method in (self.client.post, self.client.put, self.client.patch, self.client.delete):
+            response = method(DEPARTMENT_URL, {"allocated": "50000.00"}, format="json")
+            self.assertEqual(response.status_code, 405)
+
+    def test_admin_budget_summary_uses_selected_department(self):
+        self.client.force_authenticate(self.admin)
+        response = self.client.get(DEPARTMENT_URL, {"department": self.other_department.pk})
+        self.assertEqual(response.data["budget"]["department_id"], self.other_department.pk)
+
+    def test_missing_or_inactive_level_and_inactive_head_have_no_pending(self):
+        self.make_request(status="SUBMITTED", current_level=self.first)
+        self.head.is_active = False
+        self.head.save()
+        self.client.force_authenticate(self.admin)
+        self.assertEqual(self.client.get(DEPARTMENT_URL, {"department": self.department.pk}).data["pending_approvals_count"], 0)
+        self.head.is_active = True
+        self.head.save()
+        self.client.force_authenticate(self.head)
+        self.first.is_active = False
+        self.first.save()
+        self.assertEqual(self.client.get(DEPARTMENT_URL).data["pending_approvals_count"], 0)
+        ApprovalLevel.objects.all().delete()
+        self.assertEqual(self.client.get(DEPARTMENT_URL).data["pending_approvals_count"], 0)
+
+    def test_recent_activity_uses_target_scope_and_view_is_audited(self):
+        own = self.make_request()
+        foreign = self.make_request(department=self.other_department)
+        included = AuditLog.objects.create(actor=self.admin, module="requisitions", action="create",
+            object_type="requisitions.Requisition", object_id=str(own.pk))
+        excluded = AuditLog.objects.create(actor=self.head, module="requisitions", action="create",
+            object_type="requisitions.Requisition", object_id=str(foreign.pk))
+        response = self.client.get(DEPARTMENT_URL)
+        ids = {row["id"] for row in response.data["recent_activity"]}
+        self.assertIn(included.pk, ids)
+        self.assertNotIn(excluded.pk, ids)
+        self.assertTrue(AuditLog.objects.filter(actor=self.head, module="dashboard", action="view",
+            object_type="departments.Department", object_id=str(self.department.pk)).exists())
+
+    def test_submission_notifies_head_and_advancement_notifies_finance(self):
+        finance_user = get_user_model().objects.create_user(username="finance")
+        finance_user.groups.add(Group.objects.create(name="Finance"))
+        requisition = self.make_request()
+        submit_requisition(requisition)
+        self.assertEqual(Notification.objects.filter(recipient=self.head, event=NotificationEvent.APPROVAL_REQUEST).count(), 1)
+        self.assertEqual(self.client.get(DEPARTMENT_URL).data["pending_approvals_count"], 1)
+        approve_requisition(requisition)
+        self.assertEqual(self.client.get(DEPARTMENT_URL).data["pending_approvals_count"], 0)
+        self.assertEqual(Notification.objects.filter(recipient=self.head, event=NotificationEvent.APPROVAL_REQUEST).count(), 1)
+        self.assertTrue(Notification.objects.filter(recipient=finance_user, event=NotificationEvent.APPROVAL_REQUEST).exists())
+
+    def test_session_authentication_works_with_global_auth_disabled(self):
+        self.client.force_authenticate(None)
+        self.client.force_login(self.head)
+        self.assertEqual(self.client.get(DEPARTMENT_URL).status_code, 200)
+
+    def test_invalid_query_and_denied_access_do_not_record_successful_views(self):
+        for params in ({"limit": 0}, {"limit": 101}, {"department": "abc"}):
+            self.assertEqual(self.client.get(DEPARTMENT_URL, params).status_code, 400)
+        self.client.get(DEPARTMENT_URL, {"department": self.other_department.pk})
+        self.assertFalse(AuditLog.objects.filter(module="dashboard").exists())
