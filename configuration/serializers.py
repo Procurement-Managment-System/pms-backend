@@ -2,11 +2,88 @@ from rest_framework import serializers
 
 from .models import (
     EscalationRule,
+    FinancialPeriod,
     ProcurementRule,
     SystemSetting,
     WorkflowRoute,
     WorkflowRouteStage,
 )
+
+
+class FinancialPeriodSerializer(serializers.ModelSerializer):
+    status = serializers.SerializerMethodField(read_only=True)
+    term_count = serializers.SerializerMethodField(read_only=True)
+
+    class Meta:
+        model = FinancialPeriod
+        fields = [
+            "id",
+            "name",
+            "code",
+            "kind",
+            "parent",
+            "start_date",
+            "end_date",
+            "is_closed",
+            "status",
+            "term_count",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = ["status", "term_count", "created_at", "updated_at"]
+
+    def get_status(self, obj):
+        return obj.status
+
+    def get_term_count(self, obj):
+        return obj.terms.count() if obj.kind == FinancialPeriod.Kind.FINANCIAL_YEAR else None
+
+    def validate(self, attrs):
+        instance = self.instance
+        kind = attrs.get("kind", getattr(instance, "kind", FinancialPeriod.Kind.FINANCIAL_YEAR))
+        start_date = attrs.get("start_date", getattr(instance, "start_date", None))
+        end_date = attrs.get("end_date", getattr(instance, "end_date", None))
+        parent = attrs.get("parent", getattr(instance, "parent", None))
+
+        if start_date is not None and end_date is not None and start_date >= end_date:
+            raise serializers.ValidationError({"start_date": "Start date must be before end date."})
+
+        if start_date is None or end_date is None:
+            if instance is not None:
+                start_date = start_date or instance.start_date
+                end_date = end_date or instance.end_date
+            else:
+                raise serializers.ValidationError({"__all__": "Start date and end date are required."})
+
+        if kind == FinancialPeriod.Kind.BUDGET_PERIOD:
+            parent_period = parent
+            if parent_period is None and instance is not None:
+                parent_period = instance.parent
+            if parent_period is None:
+                raise serializers.ValidationError({"parent": "Budget periods require a parent financial year."})
+            if parent_period.kind != FinancialPeriod.Kind.FINANCIAL_YEAR:
+                raise serializers.ValidationError({"parent": "Parent must be a financial year."})
+            if start_date < parent_period.start_date or end_date > parent_period.end_date:
+                raise serializers.ValidationError({"__all__": "Budget period must fall within its parent financial year."})
+
+            queryset = FinancialPeriod.objects.filter(kind=FinancialPeriod.Kind.BUDGET_PERIOD, parent=parent_period).exclude(pk=getattr(instance, "pk", None))
+            for period in queryset:
+                if start_date < period.end_date and period.start_date < end_date:
+                    raise serializers.ValidationError({"__all__": "Budget periods under the same year cannot overlap."})
+        else:
+            if parent is not None:
+                raise serializers.ValidationError({"parent": "Financial years cannot have a parent."})
+            queryset = FinancialPeriod.objects.filter(kind=FinancialPeriod.Kind.FINANCIAL_YEAR).exclude(pk=getattr(instance, "pk", None))
+            for period in queryset:
+                if start_date < period.end_date and period.start_date < end_date:
+                    raise serializers.ValidationError({"__all__": "Financial years cannot overlap."})
+
+        if instance is not None and instance.kind == FinancialPeriod.Kind.FINANCIAL_YEAR:
+            for term in instance.terms.all():
+                if term.start_date < start_date or term.end_date > end_date:
+                    raise serializers.ValidationError({"end_date": "Parent financial year dates cannot exclude existing terms."})
+
+        return attrs
 
 
 class SystemSettingSerializer(serializers.ModelSerializer):
