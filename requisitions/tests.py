@@ -730,13 +730,13 @@ class ApprovalDecisionTests(RequisitionTestBase):
                 recipient=self.head,
                 event=NotificationEvent.APPROVAL_REQUEST,
             ).count(),
-            2,
+            1,
         )
 
     def test_final_approval_marks_the_requisition_approved(self):
         requisition = self.submit()
         self.approve(requisition, self.head)
-        response = self.approve(requisition, self.head)
+        response = self.approve(requisition, self.admin)
         self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
 
         requisition.refresh_from_db()
@@ -847,7 +847,7 @@ class ApprovalDecisionTests(RequisitionTestBase):
     def test_administrator_receives_an_approved_requisition(self):
         requisition = self.submit()
         self.approve(requisition, self.head)
-        self.approve(requisition, self.head)
+        self.approve(requisition, self.admin)
 
         self.client.force_authenticate(self.admin)
         response = self.client.post(f"{BASE}{requisition.pk}/receive/", format="json")
