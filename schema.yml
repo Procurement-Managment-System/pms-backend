@@ -1543,6 +1543,208 @@ paths:
       responses:
         '204':
           description: No response body
+  /api/frontend/catalogue/:
+    get:
+      operationId: api_frontend_catalogue_list
+      parameters:
+      - name: page
+        required: false
+        in: query
+        description: A page number within the paginated result set.
+        schema:
+          type: integer
+      tags:
+      - api
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedFrontendCatalogueItemList'
+          description: ''
+    post:
+      operationId: api_frontend_catalogue_create
+      tags:
+      - api
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FrontendCatalogueItem'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/FrontendCatalogueItem'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/FrontendCatalogueItem'
+        required: true
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FrontendCatalogueItem'
+          description: ''
+  /api/frontend/catalogue/{id}/:
+    get:
+      operationId: api_frontend_catalogue_retrieve
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - api
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FrontendCatalogueItem'
+          description: ''
+    patch:
+      operationId: api_frontend_catalogue_partial_update
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - api
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PatchedFrontendCatalogueItem'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/PatchedFrontendCatalogueItem'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/PatchedFrontendCatalogueItem'
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FrontendCatalogueItem'
+          description: ''
+    delete:
+      operationId: api_frontend_catalogue_destroy
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - api
+      responses:
+        '204':
+          description: No response body
+  /api/frontend/categories/:
+    get:
+      operationId: api_frontend_categories_list
+      parameters:
+      - name: page
+        required: false
+        in: query
+        description: A page number within the paginated result set.
+        schema:
+          type: integer
+      tags:
+      - api
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedCatalogueCategoryList'
+          description: ''
+    post:
+      operationId: api_frontend_categories_create
+      tags:
+      - api
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CatalogueCategory'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/CatalogueCategory'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/CatalogueCategory'
+        required: true
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CatalogueCategory'
+          description: ''
+  /api/frontend/categories/{id}/:
+    get:
+      operationId: api_frontend_categories_retrieve
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - api
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CatalogueCategory'
+          description: ''
+    patch:
+      operationId: api_frontend_categories_partial_update
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - api
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PatchedCatalogueCategory'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/PatchedCatalogueCategory'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/PatchedCatalogueCategory'
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CatalogueCategory'
+          description: ''
+    delete:
+      operationId: api_frontend_categories_destroy
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - api
+      responses:
+        '204':
+          description: No response body
   /api/frontend/dashboard/:
     get:
       operationId: api_frontend_dashboard_retrieve
@@ -1572,6 +1774,71 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/FrontendDashboard'
+          description: ''
+  /api/frontend/suppliers/:
+    get:
+      operationId: api_frontend_suppliers_list
+      parameters:
+      - name: page
+        required: false
+        in: query
+        description: A page number within the paginated result set.
+        schema:
+          type: integer
+      tags:
+      - api
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedFrontendSupplierList'
+          description: ''
+  /api/frontend/suppliers/{id}/:
+    get:
+      operationId: api_frontend_suppliers_retrieve
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - api
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FrontendSupplier'
+          description: ''
+    patch:
+      operationId: api_frontend_suppliers_partial_update
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - api
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PatchedFrontendSupplier'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/PatchedFrontendSupplier'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/PatchedFrontendSupplier'
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FrontendSupplier'
           description: ''
   /api/notification-rules/:
     get:
@@ -2297,7 +2564,7 @@ paths:
     post:
       operationId: requisition_create
       description: 'Saves a draft requisition for the authenticated user. Partial
-        data is allowed: only the title and the department are required, and the request
+        data is allowed: only the title is required, and the department, the request
         type and the items can be completed before it is submitted. Flagging it as
         an emergency request requires a justification.'
       summary: Create a requisition
@@ -2934,10 +3201,10 @@ paths:
   /api/requisitions/{id}/submit/:
     post:
       operationId: requisition_submit
-      description: 'Submits a draft requisition. The draft must be complete: a request
-        type and at least one matching item are required, and an emergency requisition
-        needs its justification. Emergency requisitions are routed to the expedited
-        approval path; approvers are notified immediately.'
+      description: 'Submits a draft requisition. The draft must be complete: a department,
+        a request type and at least one matching item are required, and an emergency
+        requisition needs its justification. Emergency requisitions are routed to
+        the expedited approval path; approvers are notified immediately.'
       summary: Submit a requisition
       parameters:
       - in: path
@@ -3057,8 +3324,8 @@ paths:
     post:
       operationId: my_requisition_create_draft
       description: 'Saves a draft requisition for the authenticated user. Partial
-        data is allowed: only the title and the department are required to save a
-        draft, and the request type and the items can be completed before it is submitted.'
+        data is allowed: only the title is required to save a draft, and the department,
+        the request type and the items can be completed before it is submitted.'
       summary: Save a requisition draft
       tags:
       - REQUISITIONS
@@ -3172,9 +3439,9 @@ paths:
     post:
       operationId: my_requisition_submit
       description: 'Submits a draft requisition for approval. The draft must be complete:
-        a request type and at least one item are required, and an emergency request
-        needs its justification. Submitted requisitions are locked and the requester
-        is notified.'
+        a department, a request type and at least one item are required, and an emergency
+        request needs its justification. Submitted requisitions are locked and the
+        requester is notified.'
       summary: Submit a requisition draft
       parameters:
       - in: path
@@ -4377,9 +4644,8 @@ components:
           maxLength: 150
         order:
           type: integer
-          maximum: 9223372036854775807
+          maximum: 2147483647
           minimum: 0
-          format: int64
           default: 0
         role:
           type: string
@@ -4436,9 +4702,8 @@ components:
           nullable: true
         required_approvals:
           type: integer
-          maximum: 9223372036854775807
+          maximum: 2147483647
           minimum: 0
-          format: int64
         description:
           type: string
         is_active:
@@ -4594,6 +4859,50 @@ components:
       - name
       - owner
       - updated_at
+    CatalogueCategory:
+      type: object
+      properties:
+        id:
+          type: string
+          readOnly: true
+        name:
+          type: string
+          maxLength: 100
+        code:
+          type: string
+          maxLength: 50
+        type:
+          $ref: '#/components/schemas/CatalogueCategoryTypeEnum'
+        status:
+          $ref: '#/components/schemas/CatalogueCategoryStatusEnum'
+        description:
+          type: string
+        itemCount:
+          type: integer
+          readOnly: true
+      required:
+      - code
+      - id
+      - itemCount
+      - name
+      - status
+      - type
+    CatalogueCategoryStatusEnum:
+      enum:
+      - Active
+      - Inactive
+      type: string
+      description: |-
+        * `Active` - Active
+        * `Inactive` - Inactive
+    CatalogueCategoryTypeEnum:
+      enum:
+      - Goods
+      - Services
+      type: string
+      description: |-
+        * `Goods` - Goods
+        * `Services` - Services
     CatalogueItem:
       type: object
       properties:
@@ -4606,7 +4915,7 @@ components:
         description:
           type: string
         type:
-          $ref: '#/components/schemas/TypeEnum'
+          $ref: '#/components/schemas/Type86bEnum'
         type_display:
           type: string
           readOnly: true
@@ -5245,9 +5554,8 @@ components:
           readOnly: true
         escalate_after_hours:
           type: integer
-          maximum: 9223372036854775807
+          maximum: 2147483647
           minimum: 0
-          format: int64
         escalate_to_role:
           type: string
           maxLength: 100
@@ -5317,6 +5625,54 @@ components:
       - available
       - series
       - year
+    FrontendCatalogueItem:
+      type: object
+      properties:
+        id:
+          type: string
+          readOnly: true
+        name:
+          type: string
+          maxLength: 200
+        description:
+          type: string
+        category:
+          type: string
+          maxLength: 100
+        type:
+          $ref: '#/components/schemas/FrontendCatalogueItemTypeEnum'
+        status:
+          $ref: '#/components/schemas/FrontendCatalogueItemStatusEnum'
+        code:
+          type: string
+          maxLength: 100
+        rejectionReason:
+          type: string
+      required:
+      - id
+      - name
+      - status
+      - type
+    FrontendCatalogueItemStatusEnum:
+      enum:
+      - Approved
+      - Submitted to Finance
+      - Under review
+      - Rejected
+      type: string
+      description: |-
+        * `Approved` - Approved
+        * `Submitted to Finance` - Submitted to Finance
+        * `Under review` - Under review
+        * `Rejected` - Rejected
+    FrontendCatalogueItemTypeEnum:
+      enum:
+      - Goods
+      - Service
+      type: string
+      description: |-
+        * `Goods` - Goods
+        * `Service` - Service
     FrontendDashboard:
       type: object
       properties:
@@ -5527,6 +5883,57 @@ components:
       required:
       - id
       - name
+    FrontendSupplier:
+      type: object
+      properties:
+        id:
+          type: string
+          readOnly: true
+        name:
+          type: string
+          maxLength: 255
+        code:
+          type: string
+          readOnly: true
+          nullable: true
+        location:
+          type: string
+        category:
+          type: string
+          readOnly: true
+          default: ''
+        contact:
+          type: string
+          format: email
+        qualification:
+          type: string
+          readOnly: true
+          default: Not recorded
+        portalAccess:
+          $ref: '#/components/schemas/PortalAccessEnum'
+        contactPerson:
+          type: string
+        phone:
+          type: string
+          maxLength: 32
+        registration:
+          type: string
+          nullable: true
+        taxId:
+          type: string
+        documents:
+          type: array
+          items: {}
+          readOnly: true
+        suspensionReason:
+          type: string
+      required:
+      - category
+      - code
+      - documents
+      - id
+      - name
+      - qualification
     GroupEnum:
       enum:
       - general
@@ -5849,6 +6256,29 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/AuditLog'
+    PaginatedCatalogueCategoryList:
+      type: object
+      required:
+      - count
+      - results
+      properties:
+        count:
+          type: integer
+          example: 123
+        next:
+          type: string
+          nullable: true
+          format: uri
+          example: http://api.example.org/accounts/?page=4
+        previous:
+          type: string
+          nullable: true
+          format: uri
+          example: http://api.example.org/accounts/?page=2
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/CatalogueCategory'
     PaginatedDelegationList:
       type: object
       required:
@@ -5895,6 +6325,52 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/EscalationRule'
+    PaginatedFrontendCatalogueItemList:
+      type: object
+      required:
+      - count
+      - results
+      properties:
+        count:
+          type: integer
+          example: 123
+        next:
+          type: string
+          nullable: true
+          format: uri
+          example: http://api.example.org/accounts/?page=4
+        previous:
+          type: string
+          nullable: true
+          format: uri
+          example: http://api.example.org/accounts/?page=2
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/FrontendCatalogueItem'
+    PaginatedFrontendSupplierList:
+      type: object
+      required:
+      - count
+      - results
+      properties:
+        count:
+          type: integer
+          example: 123
+        next:
+          type: string
+          nullable: true
+          format: uri
+          example: http://api.example.org/accounts/?page=4
+        previous:
+          type: string
+          nullable: true
+          format: uri
+          example: http://api.example.org/accounts/?page=2
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/FrontendSupplier'
     PaginatedNotificationList:
       type: object
       required:
@@ -6113,9 +6589,8 @@ components:
           maxLength: 150
         order:
           type: integer
-          maximum: 9223372036854775807
+          maximum: 2147483647
           minimum: 0
-          format: int64
           default: 0
         role:
           type: string
@@ -6166,9 +6641,8 @@ components:
           nullable: true
         required_approvals:
           type: integer
-          maximum: 9223372036854775807
+          maximum: 2147483647
           minimum: 0
-          format: int64
         description:
           type: string
         is_active:
@@ -6220,6 +6694,27 @@ components:
           type: string
           format: date-time
           readOnly: true
+    PatchedCatalogueCategory:
+      type: object
+      properties:
+        id:
+          type: string
+          readOnly: true
+        name:
+          type: string
+          maxLength: 100
+        code:
+          type: string
+          maxLength: 50
+        type:
+          $ref: '#/components/schemas/CatalogueCategoryTypeEnum'
+        status:
+          $ref: '#/components/schemas/CatalogueCategoryStatusEnum'
+        description:
+          type: string
+        itemCount:
+          type: integer
+          readOnly: true
     PatchedCatalogueItem:
       type: object
       properties:
@@ -6232,7 +6727,7 @@ components:
         description:
           type: string
         type:
-          $ref: '#/components/schemas/TypeEnum'
+          $ref: '#/components/schemas/Type86bEnum'
         type_display:
           type: string
           readOnly: true
@@ -6381,9 +6876,8 @@ components:
           readOnly: true
         escalate_after_hours:
           type: integer
-          maximum: 9223372036854775807
+          maximum: 2147483647
           minimum: 0
-          format: int64
         escalate_to_role:
           type: string
           maxLength: 100
@@ -6401,6 +6895,73 @@ components:
           type: string
           format: date-time
           readOnly: true
+    PatchedFrontendCatalogueItem:
+      type: object
+      properties:
+        id:
+          type: string
+          readOnly: true
+        name:
+          type: string
+          maxLength: 200
+        description:
+          type: string
+        category:
+          type: string
+          maxLength: 100
+        type:
+          $ref: '#/components/schemas/FrontendCatalogueItemTypeEnum'
+        status:
+          $ref: '#/components/schemas/FrontendCatalogueItemStatusEnum'
+        code:
+          type: string
+          maxLength: 100
+        rejectionReason:
+          type: string
+    PatchedFrontendSupplier:
+      type: object
+      properties:
+        id:
+          type: string
+          readOnly: true
+        name:
+          type: string
+          maxLength: 255
+        code:
+          type: string
+          readOnly: true
+          nullable: true
+        location:
+          type: string
+        category:
+          type: string
+          readOnly: true
+          default: ''
+        contact:
+          type: string
+          format: email
+        qualification:
+          type: string
+          readOnly: true
+          default: Not recorded
+        portalAccess:
+          $ref: '#/components/schemas/PortalAccessEnum'
+        contactPerson:
+          type: string
+        phone:
+          type: string
+          maxLength: 32
+        registration:
+          type: string
+          nullable: true
+        taxId:
+          type: string
+        documents:
+          type: array
+          items: {}
+          readOnly: true
+        suspensionReason:
+          type: string
     PatchedNotificationRule:
       type: object
       properties:
@@ -6521,8 +7082,8 @@ components:
         Serializer for a requisition in any state.
 
         While a requisition is a draft (DH-003) partial data is allowed: only the
-        title and the department are needed to save one, and the request type and
-        the items can be completed before it is submitted.
+        title is needed to save one, and the department, the request type and the
+        items can be completed before it is submitted. Submitting enforces them.
       properties:
         id:
           type: integer
@@ -6535,6 +7096,7 @@ components:
           maxLength: 255
         department:
           type: integer
+          nullable: true
         department_name:
           type: string
           readOnly: true
@@ -6812,9 +7374,8 @@ components:
           maxLength: 150
         order:
           type: integer
-          maximum: 9223372036854775807
+          maximum: 2147483647
           minimum: 0
-          format: int64
           default: 0
         approval_level:
           type: integer
@@ -6834,6 +7395,16 @@ components:
           type: string
           format: date-time
           readOnly: true
+    PortalAccessEnum:
+      enum:
+      - Active
+      - Suspended
+      - Inactive
+      type: string
+      description: |-
+        * `Active` - Active
+        * `Suspended` - Suspended
+        * `Inactive` - Inactive
     ProcurementMethodEnum:
       enum:
       - open_tender
@@ -7129,8 +7700,8 @@ components:
         Serializer for a requisition in any state.
 
         While a requisition is a draft (DH-003) partial data is allowed: only the
-        title and the department are needed to save one, and the request type and
-        the items can be completed before it is submitted.
+        title is needed to save one, and the department, the request type and the
+        items can be completed before it is submitted. Submitting enforces them.
       properties:
         id:
           type: integer
@@ -7143,6 +7714,7 @@ components:
           maxLength: 255
         department:
           type: integer
+          nullable: true
         department_name:
           type: string
           readOnly: true
@@ -7210,7 +7782,6 @@ components:
       - created_at
       - current_level
       - current_level_name
-      - department
       - department_name
       - id
       - request_type_display
@@ -7245,9 +7816,8 @@ components:
           readOnly: true
         quantity:
           type: integer
-          maximum: 9223372036854775807
+          maximum: 2147483647
           minimum: 0
-          format: int64
         notes:
           type: string
       required:
@@ -7836,7 +8406,7 @@ components:
       required:
       - available
       - items
-    TypeEnum:
+    Type86bEnum:
       enum:
       - goods
       - services
@@ -8045,9 +8615,8 @@ components:
           maxLength: 150
         order:
           type: integer
-          maximum: 9223372036854775807
+          maximum: 2147483647
           minimum: 0
-          format: int64
           default: 0
         approval_level:
           type: integer

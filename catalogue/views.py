@@ -1,7 +1,7 @@
 from django.db.models import Q
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiParameter, extend_schema
-from rest_framework import status
+from rest_framework import generics, status
 from rest_framework.exceptions import NotFound
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.permissions import AllowAny
@@ -11,8 +11,10 @@ from rest_framework.views import APIView
 from audit.services import audited_create, audited_update
 from core.permissions import IsAdminOrReadOnly
 
-from .models import CatalogueItem
+from .models import CatalogueCategory, CatalogueItem
 from .serializers import (
+    CatalogueCategorySerializer,
+    FrontendCatalogueItemSerializer,
     CatalogueItemErrorSerializer,
     CatalogueItemPageSerializer,
     CatalogueItemSerializer,
@@ -144,3 +146,51 @@ class CatalogueItemDetailView(APIView):
         serializer.is_valid(raise_exception=True)
         audited_update(serializer, request, "catalogue")
         return Response(serializer.data, status=status.HTTP_200_OK)
+
+class FrontendCatalogueListView(generics.ListCreateAPIView):
+    permission_classes = [IsAdminOrReadOnly]
+    serializer_class = FrontendCatalogueItemSerializer
+    queryset = CatalogueItem.objects.filter(is_active=True).order_by("name", "pk")
+
+    def perform_create(self, serializer):
+        audited_create(serializer, self.request, "catalogue")
+
+
+class FrontendCatalogueDetailView(generics.RetrieveUpdateDestroyAPIView):
+    permission_classes = [IsAdminOrReadOnly]
+    serializer_class = FrontendCatalogueItemSerializer
+    queryset = CatalogueItem.objects.filter(is_active=True)
+    http_method_names = ["get", "patch", "delete", "head", "options"]
+
+    def perform_update(self, serializer):
+        audited_update(serializer, self.request, "catalogue")
+
+    def perform_destroy(self, instance):
+        serializer = CatalogueItemSerializer(instance, data={"is_active": False}, partial=True)
+        serializer.is_valid(raise_exception=True)
+        audited_update(serializer, self.request, "catalogue")
+
+
+class CatalogueCategoryListView(generics.ListCreateAPIView):
+    permission_classes = [IsAdminOrReadOnly]
+    serializer_class = CatalogueCategorySerializer
+    queryset = CatalogueCategory.objects.all()
+
+    def perform_create(self, serializer):
+        audited_create(serializer, self.request, "catalogue")
+
+
+class CatalogueCategoryDetailView(generics.RetrieveUpdateDestroyAPIView):
+    permission_classes = [IsAdminOrReadOnly]
+    serializer_class = CatalogueCategorySerializer
+    queryset = CatalogueCategory.objects.all()
+    http_method_names = ["get", "patch", "delete", "head", "options"]
+
+    def perform_update(self, serializer):
+        audited_update(serializer, self.request, "catalogue")
+
+    def perform_destroy(self, instance):
+        from rest_framework.exceptions import ValidationError
+        if CatalogueItem.objects.filter(category=instance.name, is_active=True).exists():
+            raise ValidationError({"detail": "Remove or reassign this category's catalogue items first."})
+        instance.delete()

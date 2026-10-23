@@ -1,7 +1,7 @@
 from django.db.models import Q
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiParameter, extend_schema
-from rest_framework import status
+from rest_framework import generics, status
 from rest_framework.exceptions import NotFound
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.permissions import AllowAny
@@ -9,9 +9,11 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from audit.services import audited_create, audited_update
+from core.permissions import IsAdminOrReadOnly
 
 from .models import Supplier
 from .serializers import (
+    FrontendSupplierSerializer,
     SupplierErrorSerializer,
     SupplierPageSerializer,
     SupplierSerializer,
@@ -126,3 +128,19 @@ class SupplierDetailView(APIView):
             updated_by=user,
         )
         return Response(serializer.data, status=status.HTTP_200_OK)
+
+class FrontendSupplierListView(generics.ListAPIView):
+    permission_classes = [IsAdminOrReadOnly]
+    serializer_class = FrontendSupplierSerializer
+    queryset = Supplier.objects.order_by("name", "pk")
+
+
+class FrontendSupplierDetailView(generics.RetrieveUpdateAPIView):
+    permission_classes = [IsAdminOrReadOnly]
+    serializer_class = FrontendSupplierSerializer
+    queryset = Supplier.objects.all()
+    http_method_names = ["get", "patch", "head", "options"]
+
+    def perform_update(self, serializer):
+        user = self.request.user if self.request.user.is_authenticated else None
+        audited_update(serializer, self.request, "suppliers", notify=False, updated_by=user)
