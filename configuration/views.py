@@ -1,3 +1,5 @@
+from datetime import date
+
 from django.db.models import Q
 from django.shortcuts import get_object_or_404
 from drf_spectacular.types import OpenApiTypes
@@ -13,6 +15,7 @@ from core.permissions import IsAdminOrReadOnly, IsSystemAdmin
 
 from .models import (
     EscalationRule,
+    FinancialPeriod,
     ProcurementRule,
     SystemSetting,
     WorkflowRoute,
@@ -20,6 +23,7 @@ from .models import (
 )
 from .serializers import (
     EscalationRuleSerializer,
+    FinancialPeriodSerializer,
     ProcurementRuleSerializer,
     SystemSettingSerializer,
     WorkflowRouteSerializer,
@@ -32,6 +36,108 @@ MODULE = "configuration"
 IS_ACTIVE = OpenApiParameter(
     "is_active", bool, description="Filter by active status (true or false)."
 )
+
+
+# ------------------------------------------------- Financial periods
+class FinancialPeriodListCreateView(GenericAPIView):
+    queryset = FinancialPeriod.objects.select_related("parent")
+    serializer_class = FinancialPeriodSerializer
+    permission_classes = [AllowAny]  # NOTE: Change to IsAdminOrReadOnly before wider deployment.
+
+    def get_queryset(self):
+        queryset = self.queryset.order_by("start_date", "code")
+        year = self.request.query_params.get("year")
+        if year:
+            queryset = queryset.filter(start_date__year=year)
+        status = self.request.query_params.get("status")
+        if status:
+            queryset = queryset.filter(start_date__lte="9999-12-31")
+            if status == "active":
+                queryset = queryset.filter(start_date__lte=date.today(), end_date__gte=date.today())
+                queryset = queryset.exclude(is_closed=True)
+            elif status == "closed":
+                queryset = queryset.filter(is_closed=True) | queryset.filter(end_date__lt=date.today())
+            elif status == "upcoming":
+                queryset = queryset.filter(start_date__gt=date.today())
+        kind = self.request.query_params.get("kind")
+        if kind:
+            queryset = queryset.filter(kind=kind)
+        search = self.request.query_params.get("search")
+        if search:
+            queryset = queryset.filter(Q(name__icontains=search) | Q(code__icontains=search))
+        return queryset
+
+    @extend_schema(
+        summary="List financial periods",
+        parameters=[
+            OpenApiParameter("year", int, description="Filter by financial year start date year."),
+            OpenApiParameter("status", str, description="Filter by status: active, closed, or upcoming."),
+            OpenApiParameter("kind", str, description="Filter by financial period kind."),
+            OpenApiParameter("search", str, description="Search in name or code."),
+        ],
+        responses=FinancialPeriodSerializer(many=True),
+        tags=["FINANCIAL PERIODS"],
+    )
+    def get(self, request):
+        queryset = self.get_queryset()
+        page = self.paginate_queryset(queryset)
+        if page is not None:
+            return self.get_paginated_response(self.get_serializer(page, many=True).data)
+        return Response(self.get_serializer(queryset, many=True).data)
+
+    @extend_schema(
+        summary="Create a financial period",
+        request=FinancialPeriodSerializer,
+        responses={201: FinancialPeriodSerializer},
+        tags=["FINANCIAL PERIODS"],
+    )
+    def post(self, request):
+        serializer = self.get_serializer(data=request.data)
+        if not serializer.is_valid():
+            return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+        audited_create(serializer, request, MODULE, notify=True)
+        return Response(serializer.data, status=status.HTTP_201_CREATED)
+
+
+class FinancialPeriodDetailView(GenericAPIView):
+    queryset = FinancialPeriod.objects.select_related("parent")
+    serializer_class = FinancialPeriodSerializer
+    permission_classes = [AllowAny]  # NOTE: Change to IsAdminOrReadOnly before wider deployment.
+
+    @extend_schema(
+        summary="Get a financial period",
+        responses=FinancialPeriodSerializer,
+        tags=["FINANCIAL PERIODS"],
+    )
+    def get(self, request, pk):
+        instance = get_object_or_404(self.get_queryset(), pk=pk)
+        return Response(self.get_serializer(instance).data)
+
+    @extend_schema(
+        summary="Update a financial period",
+        request=FinancialPeriodSerializer,
+        responses=FinancialPeriodSerializer,
+        tags=["FINANCIAL PERIODS"],
+    )
+    def patch(self, request, pk):
+        instance = get_object_or_404(self.get_queryset(), pk=pk)
+        serializer = self.get_serializer(instance, data=request.data, partial=True)
+        if not serializer.is_valid():
+            return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+        audited_update(serializer, request, MODULE, notify=True)
+        return Response(serializer.data, status=status.HTTP_200_OK)
+
+    @extend_schema(
+        summary="Delete a financial period",
+        responses={204: None},
+        tags=["FINANCIAL PERIODS"],
+    )
+    def delete(self, request, pk):
+        instance = get_object_or_404(self.get_queryset(), pk=pk)
+        if instance.kind == FinancialPeriod.Kind.FINANCIAL_YEAR and instance.terms.exists():
+            return Response({"detail": "Financial years with terms cannot be deleted."}, status=status.HTTP_400_BAD_REQUEST)
+        audited_delete(instance, request, MODULE, notify=True)
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
 
 # ------------------------------------------------------- System settings
