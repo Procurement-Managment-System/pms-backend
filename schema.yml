@@ -2367,6 +2367,35 @@ paths:
               schema:
                 $ref: '#/components/schemas/RequisitionError'
           description: ''
+  /api/requisitions/{id}/approval-history/:
+    get:
+      operationId: requisition_approval_history
+      description: Returns approval actions from the audit log. Department Heads may
+        view their own requisitions; administrators may view all requisitions.
+      summary: Get requisition approval history
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - REQUISITIONS
+      security:
+      - {}
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApprovalHistory'
+          description: ''
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RequisitionError'
+          description: ''
   /api/requisitions/{id}/approve/:
     post:
       operationId: requisition_approve
@@ -2886,6 +2915,36 @@ paths:
               schema:
                 type: object
                 additionalProperties: {}
+          description: ''
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RequisitionError'
+          description: ''
+  /api/requisitions/{id}/tracking/:
+    get:
+      operationId: requisition_tracking
+      description: The current status and approval level of a requisition, with every
+        review decision and comment. When a requisition has been returned, needs_changes
+        is true and latest_review holds the approver's reason.
+      summary: Track a requisition
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - REQUISITIONS
+      security:
+      - {}
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RequisitionTracking'
           description: ''
         '404':
           content:
@@ -4260,6 +4319,63 @@ components:
       - module
       - performed_by
       - status
+    ApprovalHistory:
+      type: object
+      properties:
+        requisition:
+          type: integer
+        title:
+          type: string
+        current_stage:
+          type: string
+          nullable: true
+        pending_approvers:
+          type: array
+          items:
+            $ref: '#/components/schemas/PendingApprover'
+        history:
+          type: array
+          items:
+            $ref: '#/components/schemas/ApprovalHistoryEntry'
+      required:
+      - current_stage
+      - history
+      - pending_approvers
+      - requisition
+      - title
+    ApprovalHistoryEntry:
+      type: object
+      properties:
+        id:
+          type: integer
+        action:
+          $ref: '#/components/schemas/ActionEnum'
+        stage:
+          type: string
+          nullable: true
+        stage_id:
+          type: integer
+          nullable: true
+        approver:
+          type: string
+          nullable: true
+        approver_id:
+          type: integer
+          nullable: true
+        details:
+          type: string
+        timestamp:
+          type: string
+          format: date-time
+      required:
+      - action
+      - approver
+      - approver_id
+      - details
+      - id
+      - stage
+      - stage_id
+      - timestamp
     ApprovalLevel:
       type: object
       properties:
@@ -4271,8 +4387,9 @@ components:
           maxLength: 150
         order:
           type: integer
-          maximum: 2147483647
+          maximum: 9223372036854775807
           minimum: 0
+          format: int64
           default: 0
         role:
           type: string
@@ -4329,8 +4446,9 @@ components:
           nullable: true
         required_approvals:
           type: integer
-          maximum: 2147483647
+          maximum: 9223372036854775807
           minimum: 0
+          format: int64
         description:
           type: string
         is_active:
@@ -4662,6 +4780,14 @@ components:
       - system_configuration
       - top_requesters
       - user_activity
+    DecisionEnum:
+      enum:
+      - approved
+      - rejected
+      type: string
+      description: |-
+        * `approved` - Approved
+        * `rejected` - Rejected
     Delegation:
       type: object
       properties:
@@ -4984,8 +5110,9 @@ components:
           readOnly: true
         escalate_after_hours:
           type: integer
-          maximum: 2147483647
+          maximum: 9223372036854775807
           minimum: 0
+          format: int64
         escalate_to_role:
           type: string
           maxLength: 100
@@ -5846,8 +5973,9 @@ components:
           maxLength: 150
         order:
           type: integer
-          maximum: 2147483647
+          maximum: 9223372036854775807
           minimum: 0
+          format: int64
           default: 0
         role:
           type: string
@@ -5898,8 +6026,9 @@ components:
           nullable: true
         required_approvals:
           type: integer
-          maximum: 2147483647
+          maximum: 9223372036854775807
           minimum: 0
+          format: int64
         description:
           type: string
         is_active:
@@ -6112,8 +6241,9 @@ components:
           readOnly: true
         escalate_after_hours:
           type: integer
-          maximum: 2147483647
+          maximum: 9223372036854775807
           minimum: 0
+          format: int64
         escalate_to_role:
           type: string
           maxLength: 100
@@ -6277,7 +6407,7 @@ components:
           readOnly: true
         status:
           allOf:
-          - $ref: '#/components/schemas/RequisitionStatusEnum'
+          - $ref: '#/components/schemas/Status2eeEnum'
           readOnly: true
         status_display:
           type: string
@@ -6292,6 +6422,11 @@ components:
           nullable: true
         current_level_name:
           type: string
+          readOnly: true
+        pending_approvers:
+          type: array
+          items:
+            $ref: '#/components/schemas/PendingApprover'
           readOnly: true
         workflow_route:
           type: integer
@@ -6542,8 +6677,9 @@ components:
           maxLength: 150
         order:
           type: integer
-          maximum: 2147483647
+          maximum: 9223372036854775807
           minimum: 0
+          format: int64
           default: 0
         approval_level:
           type: integer
@@ -6563,6 +6699,16 @@ components:
           type: string
           format: date-time
           readOnly: true
+    PendingApprover:
+      type: object
+      properties:
+        id:
+          type: integer
+        name:
+          type: string
+      required:
+      - id
+      - name
     ProcurementMethodEnum:
       enum:
       - open_tender
@@ -6884,7 +7030,7 @@ components:
           readOnly: true
         status:
           allOf:
-          - $ref: '#/components/schemas/RequisitionStatusEnum'
+          - $ref: '#/components/schemas/Status2eeEnum'
           readOnly: true
         status_display:
           type: string
@@ -6899,6 +7045,11 @@ components:
           nullable: true
         current_level_name:
           type: string
+          readOnly: true
+        pending_approvers:
+          type: array
+          items:
+            $ref: '#/components/schemas/PendingApprover'
           readOnly: true
         workflow_route:
           type: integer
@@ -6942,6 +7093,7 @@ components:
       - department
       - department_name
       - id
+      - pending_approvers
       - request_type_display
       - requester
       - return_reason
@@ -6974,8 +7126,9 @@ components:
           readOnly: true
         quantity:
           type: integer
-          maximum: 2147483647
+          maximum: 9223372036854775807
           minimum: 0
+          format: int64
         notes:
           type: string
       required:
@@ -7022,26 +7175,124 @@ components:
           type: string
       required:
       - reason
-    RequisitionStatusEnum:
-      enum:
-      - DRAFT
-      - SUBMITTED
-      - RETURNED_FOR_REVISION
-      - APPROVED
-      - RECEIVED
-      - DELIVERED
-      - VERIFIED
-      - DISPUTED
-      type: string
-      description: |-
-        * `DRAFT` - Draft
-        * `SUBMITTED` - Submitted
-        * `RETURNED_FOR_REVISION` - Returned for Revision
-        * `APPROVED` - Approved
-        * `RECEIVED` - Received
-        * `DELIVERED` - Delivered
-        * `VERIFIED` - Verified
-        * `DISPUTED` - Disputed
+    RequisitionReview:
+      type: object
+      properties:
+        id:
+          type: integer
+          readOnly: true
+        decision:
+          allOf:
+          - $ref: '#/components/schemas/DecisionEnum'
+          readOnly: true
+        decision_display:
+          type: string
+          readOnly: true
+        comment:
+          type: string
+          readOnly: true
+        reviewer:
+          type: integer
+          readOnly: true
+          nullable: true
+        reviewer_name:
+          type: string
+          readOnly: true
+        level:
+          type: integer
+          readOnly: true
+          nullable: true
+        level_name:
+          type: string
+          readOnly: true
+        created_at:
+          type: string
+          format: date-time
+          readOnly: true
+      required:
+      - comment
+      - created_at
+      - decision
+      - decision_display
+      - id
+      - level
+      - level_name
+      - reviewer
+      - reviewer_name
+    RequisitionTracking:
+      type: object
+      properties:
+        id:
+          type: integer
+          readOnly: true
+        title:
+          type: string
+          readOnly: true
+        status:
+          allOf:
+          - $ref: '#/components/schemas/Status2eeEnum'
+          readOnly: true
+        status_display:
+          type: string
+          readOnly: true
+        is_emergency:
+          type: boolean
+          readOnly: true
+        current_level:
+          type: integer
+          readOnly: true
+          nullable: true
+        current_level_name:
+          type: string
+          readOnly: true
+        pending_approvers:
+          type: array
+          items:
+            $ref: '#/components/schemas/PendingApprover'
+          readOnly: true
+        workflow_route:
+          type: integer
+          readOnly: true
+          nullable: true
+        workflow_route_name:
+          type: string
+          readOnly: true
+        submitted_at:
+          type: string
+          format: date-time
+          readOnly: true
+          nullable: true
+        updated_at:
+          type: string
+          format: date-time
+          readOnly: true
+        needs_changes:
+          type: string
+          readOnly: true
+        latest_review:
+          type: string
+          readOnly: true
+        reviews:
+          type: array
+          items:
+            $ref: '#/components/schemas/RequisitionReview'
+          readOnly: true
+      required:
+      - current_level
+      - current_level_name
+      - id
+      - is_emergency
+      - latest_review
+      - needs_changes
+      - pending_approvers
+      - reviews
+      - status
+      - status_display
+      - submitted_at
+      - title
+      - updated_at
+      - workflow_route
+      - workflow_route_name
     RequisitionTypeEnum:
       enum:
       - goods
@@ -7219,6 +7470,26 @@ components:
       - ready
       type: string
       description: '* `ready` - Ready'
+    Status2eeEnum:
+      enum:
+      - DRAFT
+      - SUBMITTED
+      - RETURNED_FOR_REVISION
+      - APPROVED
+      - RECEIVED
+      - DELIVERED
+      - VERIFIED
+      - DISPUTED
+      type: string
+      description: |-
+        * `DRAFT` - Draft
+        * `SUBMITTED` - Submitted
+        * `RETURNED_FOR_REVISION` - Returned for Revision
+        * `APPROVED` - Approved
+        * `RECEIVED` - Received
+        * `DELIVERED` - Delivered
+        * `VERIFIED` - Verified
+        * `DISPUTED` - Disputed
     Supplier:
       type: object
       properties:
@@ -7661,8 +7932,9 @@ components:
           maxLength: 150
         order:
           type: integer
-          maximum: 2147483647
+          maximum: 9223372036854775807
           minimum: 0
+          format: int64
           default: 0
         approval_level:
           type: integer
