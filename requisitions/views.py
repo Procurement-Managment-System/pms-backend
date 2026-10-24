@@ -11,6 +11,7 @@ from rest_framework.permissions import IsAuthenticated, AllowAny
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from approvals.models import ApprovalLevel
 from audit.models import AuditLog
 from audit.services import (
     audited_create,
@@ -24,6 +25,7 @@ from core.permissions import IsSystemAdmin
 
 from .models import Requisition, RequisitionReview, SpecificationDelegation
 from .serializers import (
+    ApprovalHistorySerializer,
     RequisitionErrorSerializer,
     RequisitionPageSerializer,
     RequisitionRejectSerializer,
@@ -387,6 +389,107 @@ class RequisitionTrackingView(RequisitionAccessMixin, APIView):
         )
 
 
+class RequisitionApprovalHistoryView(RequisitionAccessMixin, APIView):
+    @extend_schema(
+        tags=["REQUISITIONS"],
+        summary="Get requisition approval history",
+        description=(
+            "Returns approval actions from the audit log. Department Heads may "
+            "view their own requisitions; administrators may view all requisitions."
+        ),
+        operation_id="requisition_approval_history",
+        request=None,
+        responses={200: ApprovalHistorySerializer, 404: RequisitionErrorSerializer},
+    )
+    def get(self, request, pk):
+        requisition = self.get_object(pk)
+        user = current_user(request)
+        if user is None or (
+            not (user.is_staff or user.is_superuser)
+            and requisition.requester_id != user.pk
+        ):
+            # Do not disclose whether another request exists.
+            return Response({"detail": "Not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        level_ids = set()
+        audits = list(
+            AuditLog.objects.filter(
+                module=MODULE,
+                object_type="requisitions.Requisition",
+                object_id=str(requisition.pk),
+            )
+            .filter(
+                Q(
+                    action__in=[
+                        AuditLog.Action.APPROVE,
+                        AuditLog.Action.RETURN,
+                        AuditLog.Action.REJECT,
+                    ]
+                )
+                | Q(
+                    action=AuditLog.Action.OTHER,
+                    details__icontains="Requisition approved",
+                )
+                | Q(
+                    action=AuditLog.Action.OTHER,
+                    details__icontains="Requisition rejected",
+                )
+            )
+            .select_related("actor")
+            .order_by("created_at", "pk")
+        )
+        for audit in audits:
+            stage_id = audit.changes.get("current_level", {}).get("from")
+            if stage_id is not None:
+                level_ids.add(stage_id)
+        stages = {
+            level.pk: level.name
+            for level in ApprovalLevel.objects.filter(pk__in=level_ids)
+        }
+
+        history = []
+        for audit in audits:
+            stage_id = audit.changes.get("current_level", {}).get("from")
+            actor = audit.actor
+            action = audit.action
+            if action == AuditLog.Action.OTHER:
+                action = (
+                    AuditLog.Action.APPROVE
+                    if "approved" in audit.details.lower()
+                    else AuditLog.Action.REJECT
+                )
+            history.append(
+                {
+                    "id": audit.pk,
+                    "action": action,
+                    "stage": stages.get(stage_id),
+                    "stage_id": stage_id,
+                    "approver": (
+                        actor.get_full_name().strip() or actor.get_username()
+                        if actor
+                        else None
+                    ),
+                    "approver_id": actor.pk if actor else None,
+                    "details": audit.details,
+                    "timestamp": audit.created_at,
+                }
+            )
+
+        tracking = RequisitionTrackingSerializer(requisition).data
+        return Response(
+            {
+                "requisition": requisition.pk,
+                "title": requisition.title,
+                "current_stage": (
+                    requisition.current_level.name if requisition.current_level else None
+                ),
+                "pending_approvers": tracking["pending_approvers"],
+                "history": history,
+            },
+            status=status.HTTP_200_OK,
+        )
+
+
 class RequisitionSubmitView(RequisitionAccessMixin, APIView):
     @extend_schema(
         tags=["REQUISITIONS"],
@@ -462,11 +565,15 @@ class RequisitionApproveView(RequisitionAccessMixin, APIView):
             else f"Requisition approved. Moved to approval level '{level.name}'."
         )
         record_audit(
-            action=AuditLog.Action.OTHER,
+            action=AuditLog.Action.APPROVE,
             module=MODULE,
             request=request,
             instance=requisition,
-            details=details,
+            details=(
+                f"Approval recorded at '{level_before.name}'. {details}"
+                if level_before
+                else details
+            ),
             changes=diff(before, snapshot(requisition)),
         )
 
@@ -525,11 +632,16 @@ class RequisitionRejectView(RequisitionAccessMixin, APIView):
             )
         requisition.refresh_from_db()
         record_audit(
-            action=AuditLog.Action.OTHER,
+            action=AuditLog.Action.REJECT,
             module=MODULE,
             request=request,
             instance=requisition,
-            details=f"Requisition rejected and returned to draft. Reason: {reason}",
+            details=(
+                f"Requisition rejected at '{level_before.name}' and returned "
+                f"to draft. Reason: {reason}"
+                if level_before
+                else f"Requisition rejected and returned to draft. Reason: {reason}"
+            ),
             changes=diff(before, snapshot(requisition)),
         )
 

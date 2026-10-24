@@ -723,6 +723,86 @@ class ApprovalDecisionTests(RequisitionTestBase):
             ).exists()
         )
 
+    def test_tracking_shows_the_current_stage_and_pending_approver(self):
+        requisition = self.submit()
+
+        response = self.client.get(f"{BASE}{requisition.pk}/tracking/")
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["current_level"], self.level_one.pk)
+        self.assertEqual(response.data["current_level_name"], self.level_one.name)
+        self.assertEqual(
+            response.data["pending_approvers"],
+            [{"id": self.head.pk, "name": self.head.get_username()}],
+        )
+
+    def test_approval_history_uses_audit_records_in_stage_order(self):
+        requisition = self.submit()
+        self.approve(requisition, self.head)
+        self.approve(requisition, self.head)
+
+        self.client.force_authenticate(self.user)
+        response = self.client.get(f"{BASE}{requisition.pk}/approval-history/")
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["current_stage"], None)
+        self.assertEqual(
+            [entry["action"] for entry in response.data["history"]],
+            [AuditLog.Action.APPROVE, AuditLog.Action.APPROVE],
+        )
+        self.assertEqual(
+            [entry["stage"] for entry in response.data["history"]],
+            [self.level_one.name, self.level_two.name],
+        )
+        self.assertEqual(
+            [entry["approver_id"] for entry in response.data["history"]],
+            [self.head.pk, self.head.pk],
+        )
+        self.assertTrue(all(entry["timestamp"] for entry in response.data["history"]))
+
+    def test_approval_history_records_rejections_and_returns(self):
+        rejected = self.submit()
+        self.reject(rejected, self.head, reason="Add a missing quotation.")
+
+        returned = self.submit()
+        self.client.force_authenticate(self.head)
+        return_response = self.client.post(
+            f"{BASE}{returned.pk}/return/",
+            {"reason": "Correct the budget code."},
+            format="json",
+        )
+        self.assertEqual(return_response.status_code, status.HTTP_200_OK)
+
+        self.client.force_authenticate(self.user)
+        rejected_history = self.client.get(
+            f"{BASE}{rejected.pk}/approval-history/"
+        )
+        returned_history = self.client.get(
+            f"{BASE}{returned.pk}/approval-history/"
+        )
+        self.assertEqual(
+            rejected_history.data["history"][0]["action"], AuditLog.Action.REJECT
+        )
+        self.assertEqual(
+            rejected_history.data["history"][0]["stage"], self.level_one.name
+        )
+        self.assertEqual(
+            returned_history.data["history"][0]["action"], AuditLog.Action.RETURN
+        )
+        self.assertEqual(
+            returned_history.data["history"][0]["stage"], self.level_one.name
+        )
+
+    def test_requester_and_admin_can_view_history_but_other_users_cannot(self):
+        requisition = self.submit()
+        self.client.force_authenticate(self.other_user)
+        forbidden = self.client.get(f"{BASE}{requisition.pk}/approval-history/")
+        self.assertEqual(forbidden.status_code, status.HTTP_404_NOT_FOUND)
+
+        self.client.force_authenticate(self.admin)
+        allowed = self.client.get(f"{BASE}{requisition.pk}/approval-history/")
+        self.assertEqual(allowed.status_code, status.HTTP_200_OK)
+
     # -------------------------------------------------------------- reject
     def test_rejection_returns_the_requisition_to_draft(self):
         requisition = self.submit()

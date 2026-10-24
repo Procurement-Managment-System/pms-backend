@@ -1,7 +1,33 @@
+from django.contrib.auth import get_user_model
 from django.db import transaction
 from rest_framework import serializers
+from drf_spectacular.utils import extend_schema_field
 
+from audit.models import AuditLog
+from .services import get_approvers
 from .models import Requisition, RequisitionItem, SpecificationDelegation, RequisitionReview
+
+User = get_user_model()
+
+
+def _pending_approvers(requisition):
+    if requisition.status != Requisition.Status.SUBMITTED or requisition.current_level is None:
+        return []
+    approvers = get_approvers(requisition.current_level, requisition)
+    if not approvers:
+        approvers = User.objects.filter(is_active=True, is_staff=True).order_by("id")
+    return [
+        {
+            "id": approver.pk,
+            "name": approver.get_full_name().strip() or approver.get_username(),
+        }
+        for approver in approvers
+    ]
+
+
+class PendingApproverSerializer(serializers.Serializer):
+    id = serializers.IntegerField()
+    name = serializers.CharField()
 
 
 class RequisitionItemSerializer(serializers.ModelSerializer):
@@ -46,6 +72,7 @@ class RequisitionSerializer(serializers.ModelSerializer):
     current_level_name = serializers.CharField(
         source="current_level.name", read_only=True, default=None
     )
+    pending_approvers = serializers.SerializerMethodField()
     workflow_route_name = serializers.CharField(
         source="workflow_route.name", read_only=True, default=None
     )
@@ -66,6 +93,7 @@ class RequisitionSerializer(serializers.ModelSerializer):
             "emergency_justification",
             "current_level",
             "current_level_name",
+            "pending_approvers",
             "workflow_route",
             "workflow_route_name",
             "items",
@@ -102,6 +130,10 @@ class RequisitionSerializer(serializers.ModelSerializer):
         if not title:
             raise serializers.ValidationError("Title cannot be blank.")
         return title
+
+    @extend_schema_field(PendingApproverSerializer(many=True))
+    def get_pending_approvers(self, obj):
+        return _pending_approvers(obj)
 
     def validate(self, attrs):
         # Emergency requests must explain why.
@@ -330,6 +362,7 @@ class RequisitionTrackingSerializer(serializers.ModelSerializer):
     needs_changes = serializers.SerializerMethodField()
     latest_review = serializers.SerializerMethodField()
     reviews = RequisitionReviewSerializer(many=True, read_only=True)
+    pending_approvers = serializers.SerializerMethodField()
 
     class Meta:
         model = Requisition
@@ -341,6 +374,7 @@ class RequisitionTrackingSerializer(serializers.ModelSerializer):
             "is_emergency",
             "current_level",
             "current_level_name",
+            "pending_approvers",
             "workflow_route",
             "workflow_route_name",
             "submitted_at",
@@ -355,6 +389,10 @@ class RequisitionTrackingSerializer(serializers.ModelSerializer):
         reviews = list(obj.reviews.all())
         return RequisitionReviewSerializer(reviews[-1]).data if reviews else None
 
+    @extend_schema_field(PendingApproverSerializer(many=True))
+    def get_pending_approvers(self, obj):
+        return _pending_approvers(obj)
+
     def get_needs_changes(self, obj):
         """True when the requisition was sent back and is waiting for edits."""
         reviews = list(obj.reviews.all())
@@ -365,3 +403,22 @@ class RequisitionTrackingSerializer(serializers.ModelSerializer):
             and bool(reviews)
             and reviews[-1].decision == RequisitionReview.Decision.REJECTED
         )
+
+
+class ApprovalHistoryEntrySerializer(serializers.Serializer):
+    id = serializers.IntegerField()
+    action = serializers.ChoiceField(choices=AuditLog.Action.choices)
+    stage = serializers.CharField(allow_null=True)
+    stage_id = serializers.IntegerField(allow_null=True)
+    approver = serializers.CharField(allow_null=True)
+    approver_id = serializers.IntegerField(allow_null=True)
+    details = serializers.CharField()
+    timestamp = serializers.DateTimeField()
+
+
+class ApprovalHistorySerializer(serializers.Serializer):
+    requisition = serializers.IntegerField()
+    title = serializers.CharField()
+    current_stage = serializers.CharField(allow_null=True)
+    pending_approvers = PendingApproverSerializer(many=True)
+    history = ApprovalHistoryEntrySerializer(many=True)
