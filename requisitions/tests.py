@@ -848,8 +848,10 @@ class ApprovalDecisionTests(RequisitionTestBase):
 
     def test_approval_history_uses_audit_records_in_stage_order(self):
         requisition = self.submit()
-        self.approve(requisition, self.head)
-        self.approve(requisition, self.head)
+        first_approval = self.approve(requisition, self.head)
+        second_approval = self.approve(requisition, self.admin)
+        self.assertEqual(first_approval.status_code, status.HTTP_200_OK)
+        self.assertEqual(second_approval.status_code, status.HTTP_200_OK)
 
         self.client.force_authenticate(self.user)
         response = self.client.get(f"{BASE}{requisition.pk}/approval-history/")
@@ -866,7 +868,7 @@ class ApprovalDecisionTests(RequisitionTestBase):
         )
         self.assertEqual(
             [entry["approver_id"] for entry in response.data["history"]],
-            [self.head.pk, self.head.pk],
+            [self.head.pk, self.admin.pk],
         )
         self.assertTrue(all(entry["timestamp"] for entry in response.data["history"]))
 
