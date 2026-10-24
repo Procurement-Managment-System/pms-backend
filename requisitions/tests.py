@@ -677,6 +677,13 @@ class ApprovalDecisionTests(RequisitionTestBase):
             ).count(),
             2,
         )
+        stage_notification = Notification.objects.get(
+            recipient=self.user,
+            title="Approval stage updated",
+            related_id=str(requisition.pk),
+        )
+        self.assertIn(self.level_one.name, stage_notification.message)
+        self.assertIn(self.level_two.name, stage_notification.message)
 
     def test_final_approval_marks_the_requisition_approved(self):
         requisition = self.submit()
