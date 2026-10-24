@@ -235,7 +235,8 @@ def approve_requisition(requisition):
     is marked approved once the last level has signed off. Returns the level
     the requisition now waits on (None when it is fully approved).
     """
-    level = next_level(requisition.current_level)
+    previous_level = requisition.current_level
+    level = next_level(previous_level)
     requisition.current_level = level
 
     if level is None:
@@ -252,6 +253,17 @@ def approve_requisition(requisition):
 
     requisition.save(update_fields=["current_level", "updated_at"])
     alert_approvers(level, requisition)
+    notify_user(
+        requisition.requester,
+        event=NotificationEvent.GENERAL,
+        title="Approval stage updated",
+        message=(
+            f"Your requisition '{requisition.title}' was approved at "
+            f"'{previous_level.name}' and is now waiting for approval at "
+            f"'{level.name}'."
+        ),
+        related=requisition,
+    )
     return level
 
 

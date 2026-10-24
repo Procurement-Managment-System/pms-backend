@@ -1543,6 +1543,142 @@ paths:
       responses:
         '204':
           description: No response body
+  /api/financial-periods/:
+    get:
+      operationId: api_financial_periods_list
+      summary: List financial periods
+      parameters:
+      - in: query
+        name: kind
+        schema:
+          type: string
+        description: Filter by financial period kind.
+      - name: page
+        required: false
+        in: query
+        description: A page number within the paginated result set.
+        schema:
+          type: integer
+      - in: query
+        name: search
+        schema:
+          type: string
+        description: Search in name or code.
+      - in: query
+        name: status
+        schema:
+          type: string
+        description: 'Filter by status: active, closed, or upcoming.'
+      - in: query
+        name: year
+        schema:
+          type: integer
+        description: Filter by financial year start date year.
+      tags:
+      - FINANCIAL PERIODS
+      security:
+      - {}
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedFinancialPeriodList'
+          description: ''
+    post:
+      operationId: api_financial_periods_create
+      summary: Create a financial period
+      tags:
+      - FINANCIAL PERIODS
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FinancialPeriod'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/FinancialPeriod'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/FinancialPeriod'
+        required: true
+      security:
+      - {}
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FinancialPeriod'
+          description: ''
+  /api/financial-periods/{id}/:
+    get:
+      operationId: api_financial_periods_retrieve
+      summary: Get a financial period
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - FINANCIAL PERIODS
+      security:
+      - {}
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FinancialPeriod'
+          description: ''
+    patch:
+      operationId: api_financial_periods_partial_update
+      summary: Update a financial period
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - FINANCIAL PERIODS
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PatchedFinancialPeriod'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/PatchedFinancialPeriod'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/PatchedFinancialPeriod'
+      security:
+      - {}
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FinancialPeriod'
+          description: ''
+    delete:
+      operationId: api_financial_periods_destroy
+      summary: Delete a financial period
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - FINANCIAL PERIODS
+      security:
+      - {}
+      responses:
+        '204':
+          description: No response body
   /api/frontend/catalogue/:
     get:
       operationId: api_frontend_catalogue_list
@@ -2703,6 +2839,35 @@ paths:
               schema:
                 type: object
                 additionalProperties: {}
+          description: ''
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RequisitionError'
+          description: ''
+  /api/requisitions/{id}/approval-history/:
+    get:
+      operationId: requisition_approval_history
+      description: Returns approval actions from the audit log. Department Heads may
+        view their own requisitions; administrators may view all requisitions.
+      summary: Get requisition approval history
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - REQUISITIONS
+      security:
+      - {}
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApprovalHistory'
           description: ''
         '404':
           content:
@@ -4633,6 +4798,63 @@ components:
       - module
       - performed_by
       - status
+    ApprovalHistory:
+      type: object
+      properties:
+        requisition:
+          type: integer
+        title:
+          type: string
+        current_stage:
+          type: string
+          nullable: true
+        pending_approvers:
+          type: array
+          items:
+            $ref: '#/components/schemas/PendingApprover'
+        history:
+          type: array
+          items:
+            $ref: '#/components/schemas/ApprovalHistoryEntry'
+      required:
+      - current_stage
+      - history
+      - pending_approvers
+      - requisition
+      - title
+    ApprovalHistoryEntry:
+      type: object
+      properties:
+        id:
+          type: integer
+        action:
+          $ref: '#/components/schemas/ActionEnum'
+        stage:
+          type: string
+          nullable: true
+        stage_id:
+          type: integer
+          nullable: true
+        approver:
+          type: string
+          nullable: true
+        approver_id:
+          type: integer
+          nullable: true
+        details:
+          type: string
+        timestamp:
+          type: string
+          format: date-time
+      required:
+      - action
+      - approver
+      - approver_id
+      - details
+      - id
+      - stage
+      - stage_id
+      - timestamp
     ApprovalLevel:
       type: object
       properties:
@@ -4644,8 +4866,9 @@ components:
           maxLength: 150
         order:
           type: integer
-          maximum: 2147483647
+          maximum: 9223372036854775807
           minimum: 0
+          format: int64
           default: 0
         role:
           type: string
@@ -4702,8 +4925,9 @@ components:
           nullable: true
         required_approvals:
           type: integer
-          maximum: 2147483647
+          maximum: 9223372036854775807
           minimum: 0
+          format: int64
         description:
           type: string
         is_active:
@@ -5554,8 +5778,9 @@ components:
           readOnly: true
         escalate_after_hours:
           type: integer
-          maximum: 2147483647
+          maximum: 9223372036854775807
           minimum: 0
+          format: int64
         escalate_to_role:
           type: string
           maxLength: 100
@@ -5625,6 +5850,55 @@ components:
       - available
       - series
       - year
+    FinancialPeriod:
+      type: object
+      properties:
+        id:
+          type: integer
+          readOnly: true
+        name:
+          type: string
+          maxLength: 150
+        code:
+          type: string
+          maxLength: 50
+        kind:
+          $ref: '#/components/schemas/KindEnum'
+        parent:
+          type: integer
+          nullable: true
+        start_date:
+          type: string
+          format: date
+        end_date:
+          type: string
+          format: date
+        is_closed:
+          type: boolean
+        status:
+          type: string
+          readOnly: true
+        term_count:
+          type: string
+          readOnly: true
+        created_at:
+          type: string
+          format: date-time
+          readOnly: true
+        updated_at:
+          type: string
+          format: date-time
+          readOnly: true
+      required:
+      - code
+      - created_at
+      - end_date
+      - id
+      - name
+      - start_date
+      - status
+      - term_count
+      - updated_at
     FrontendCatalogueItem:
       type: object
       properties:
@@ -5950,6 +6224,14 @@ components:
         * `notifications` - Notifications
         * `finance` - Finance
         * `security` - Security
+    KindEnum:
+      enum:
+      - financial_year
+      - budget_period
+      type: string
+      description: |-
+        * `financial_year` - Financial year
+        * `budget_period` - Budget period
     Logout:
       type: object
       properties:
@@ -6325,6 +6607,29 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/EscalationRule'
+    PaginatedFinancialPeriodList:
+      type: object
+      required:
+      - count
+      - results
+      properties:
+        count:
+          type: integer
+          example: 123
+        next:
+          type: string
+          nullable: true
+          format: uri
+          example: http://api.example.org/accounts/?page=4
+        previous:
+          type: string
+          nullable: true
+          format: uri
+          example: http://api.example.org/accounts/?page=2
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/FinancialPeriod'
     PaginatedFrontendCatalogueItemList:
       type: object
       required:
@@ -6589,8 +6894,9 @@ components:
           maxLength: 150
         order:
           type: integer
-          maximum: 2147483647
+          maximum: 9223372036854775807
           minimum: 0
+          format: int64
           default: 0
         role:
           type: string
@@ -6641,8 +6947,9 @@ components:
           nullable: true
         required_approvals:
           type: integer
-          maximum: 2147483647
+          maximum: 9223372036854775807
           minimum: 0
+          format: int64
         description:
           type: string
         is_active:
@@ -6876,8 +7183,9 @@ components:
           readOnly: true
         escalate_after_hours:
           type: integer
-          maximum: 2147483647
+          maximum: 9223372036854775807
           minimum: 0
+          format: int64
         escalate_to_role:
           type: string
           maxLength: 100
@@ -6887,6 +7195,45 @@ components:
           type: string
         is_active:
           type: boolean
+        created_at:
+          type: string
+          format: date-time
+          readOnly: true
+        updated_at:
+          type: string
+          format: date-time
+          readOnly: true
+    PatchedFinancialPeriod:
+      type: object
+      properties:
+        id:
+          type: integer
+          readOnly: true
+        name:
+          type: string
+          maxLength: 150
+        code:
+          type: string
+          maxLength: 50
+        kind:
+          $ref: '#/components/schemas/KindEnum'
+        parent:
+          type: integer
+          nullable: true
+        start_date:
+          type: string
+          format: date
+        end_date:
+          type: string
+          format: date
+        is_closed:
+          type: boolean
+        status:
+          type: string
+          readOnly: true
+        term_count:
+          type: string
+          readOnly: true
         created_at:
           type: string
           format: date-time
@@ -7124,6 +7471,11 @@ components:
           nullable: true
         current_level_name:
           type: string
+          readOnly: true
+        pending_approvers:
+          type: array
+          items:
+            $ref: '#/components/schemas/PendingApprover'
           readOnly: true
         workflow_route:
           type: integer
@@ -7374,8 +7726,9 @@ components:
           maxLength: 150
         order:
           type: integer
-          maximum: 2147483647
+          maximum: 9223372036854775807
           minimum: 0
+          format: int64
           default: 0
         approval_level:
           type: integer
@@ -7395,6 +7748,16 @@ components:
           type: string
           format: date-time
           readOnly: true
+    PendingApprover:
+      type: object
+      properties:
+        id:
+          type: integer
+        name:
+          type: string
+      required:
+      - id
+      - name
     PortalAccessEnum:
       enum:
       - Active
@@ -7743,6 +8106,11 @@ components:
         current_level_name:
           type: string
           readOnly: true
+        pending_approvers:
+          type: array
+          items:
+            $ref: '#/components/schemas/PendingApprover'
+          readOnly: true
         workflow_route:
           type: integer
           readOnly: true
@@ -7784,6 +8152,7 @@ components:
       - current_level_name
       - department_name
       - id
+      - pending_approvers
       - request_type_display
       - requester
       - return_reason
@@ -7816,8 +8185,9 @@ components:
           readOnly: true
         quantity:
           type: integer
-          maximum: 2147483647
+          maximum: 9223372036854775807
           minimum: 0
+          format: int64
         notes:
           type: string
       required:
@@ -7934,6 +8304,11 @@ components:
         current_level_name:
           type: string
           readOnly: true
+        pending_approvers:
+          type: array
+          items:
+            $ref: '#/components/schemas/PendingApprover'
+          readOnly: true
         workflow_route:
           type: integer
           readOnly: true
@@ -7968,6 +8343,7 @@ components:
       - is_emergency
       - latest_review
       - needs_changes
+      - pending_approvers
       - reviews
       - status
       - status_display
@@ -8615,8 +8991,9 @@ components:
           maxLength: 150
         order:
           type: integer
-          maximum: 2147483647
+          maximum: 9223372036854775807
           minimum: 0
+          format: int64
           default: 0
         approval_level:
           type: integer
