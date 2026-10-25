@@ -1,5 +1,6 @@
 import json
 from decimal import Decimal
+from django.conf import settings
 
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group
@@ -8,6 +9,7 @@ from django.db.models import Q, Sum
 from django.utils import timezone
 from django.utils.text import slugify
 from rest_framework.exceptions import PermissionDenied, ValidationError
+from rest_framework import serializers
 
 from approvals.models import ApprovalLevel, ApprovalRule, Delegation
 
@@ -68,16 +70,35 @@ def configuration_overview():
 
 # The workspace adapts existing domain models; it does not maintain copies of them.
 SETTING_TABS = {
-    "Purchasing policies", "Budget controls", "Requisition controls",
-    "Purchase orders & receipts", "Contracts", "Evaluation boards",
-    "Emergency & exceptions", "Qualification", "RFQ rules", "Evaluation criteria",
-    "Performance", "SAGE integration", "Documents & numbering",
-    "Archive & retention", "Compliance controls",
+    "Purchasing policies",
+    "Budget controls",
+    "Requisition controls",
+    "Purchase orders & receipts",
+    "Contracts",
+    "Evaluation boards",
+    "Emergency & exceptions",
+    "Qualification",
+    "RFQ rules",
+    "Evaluation criteria",
+    "Performance",
+    "SAGE integration",
+    "Documents & numbering",
+    "Archive & retention",
+    "Compliance controls",
 }
 WORKSPACE_TABS = SETTING_TABS | {
-    "Schools & departments", "Cost centres", "Financial years", "Budget lines",
-    "Sourcing thresholds", "Catalogue & categories", "Approval matrix",
-    "Delegation", "Escalation", "Notifications",
+    "Schools & departments",
+    "Cost centres",
+    "Financial years",
+    "Budget lines",
+    "Sourcing thresholds",
+    "Catalogue & categories",
+    "Approval matrix",
+    "Delegation",
+    "Escalation",
+    "Notifications",
+    "Approval levels",
+    "Notification delivery",
 }
 
 
@@ -85,10 +106,21 @@ def _name(user):
     return (user.get_full_name() or user.get_username()) if user else "Unassigned"
 
 
-def _row(instance, prefix, *, scope="All schools", owner="System Administrator", value="", **extra):
+def _row(
+    instance,
+    prefix,
+    *,
+    scope="All schools",
+    owner="System Administrator",
+    value="",
+    **extra,
+):
     return {
-        "id": f"{prefix}:{instance.pk}", "name": instance.name,
-        "scope": scope, "owner": owner, "value": value,
+        "id": f"{prefix}:{instance.pk}",
+        "name": instance.name,
+        "scope": scope,
+        "owner": owner,
+        "value": value,
         "status": "Active" if getattr(instance, "is_active", True) else "Inactive",
         **extra,
     }
@@ -98,7 +130,11 @@ def workspace_data(financial_year_id=None, user=None):
     from audit.models import AuditLog
     from catalogue.models import CatalogueCategory
     from departments.models import Campus, CostCenter, Department
-    from notifications.models import NotificationEvent, NotificationTemplate
+    from notifications.models import (
+        NotificationEvent,
+        NotificationTemplate,
+        NotificationRule,
+    )
 
     years = FinancialYear.objects.all()
     if financial_year_id is not None:
@@ -107,133 +143,363 @@ def workspace_data(financial_year_id=None, user=None):
             raise ValidationError({"financial_year": "Unknown financial year."})
     else:
         today = timezone.localdate()
-        year = years.filter(start_date__lte=today, end_date__gte=today, is_closed=False).first()
+        year = years.filter(
+            start_date__lte=today, end_date__gte=today, is_closed=False
+        ).first()
     campuses = list(Campus.objects.select_related("owner"))
     departments = list(Department.objects.select_related("head"))
     centres = list(CostCenter.objects.select_related("owner", "department"))
-    allocations = {
-        allocation.cost_center_id: allocation
-        for allocation in BudgetAllocation.objects.filter(financial_year=year)
-    } if year else {}
+    allocations = (
+        {
+            allocation.cost_center_id: allocation
+            for allocation in BudgetAllocation.objects.filter(financial_year=year)
+        }
+        if year
+        else {}
+    )
     records = {tab: [] for tab in WORKSPACE_TABS}
     records["Schools & departments"] = [
-        _row(c, "campus", scope=c.name, owner=_name(c.owner), value=c.address,
-             kind="School", code=c.code, details={"owner_id": c.owner_id, "address": c.address, "phone": c.phone, "region": c.region})
+        _row(
+            c,
+            "campus",
+            scope=c.name,
+            owner=_name(c.owner),
+            value=c.address,
+            kind="School",
+            code=c.code,
+            details={
+                "owner_id": c.owner_id,
+                "address": c.address,
+                "phone": c.phone,
+                "region": c.region,
+            },
+        )
         for c in campuses
     ] + [
-        _row(d, "department", scope=d.campus or "All schools", owner=_name(d.head), value=d.description,
-             kind="Department", code=d.code, details={"head_id": d.head_id})
+        _row(
+            d,
+            "department",
+            scope=d.campus or "All schools",
+            owner=_name(d.head),
+            value=d.description,
+            kind="Department",
+            code=d.code,
+            details={"head_id": d.head_id},
+        )
         for d in departments
     ]
     records["Cost centres"] = [
-        _row(c, "costcenter", scope=c.campus or c.department.campus or "All schools", owner=_name(c.owner),
-             value=c.department.name, code=c.code,
-             budget=float(allocations[c.pk].amount) if c.pk in allocations else None,
-             reserved=None, spent=None,
-             details={"department_id": c.department_id, "owner_id": c.owner_id,
-                      "financial_year_id": year.pk if year else None,
-                      "allocation_id": allocations[c.pk].pk if c.pk in allocations else None})
+        _row(
+            c,
+            "costcenter",
+            scope=c.campus or c.department.campus or "All schools",
+            owner=_name(c.owner),
+            value=c.department.name,
+            code=c.code,
+            budget=float(allocations[c.pk].amount) if c.pk in allocations else None,
+            reserved=None,
+            spent=None,
+            details={
+                "department_id": c.department_id,
+                "owner_id": c.owner_id,
+                "financial_year_id": year.pk if year else None,
+                "allocation_id": allocations[c.pk].pk if c.pk in allocations else None,
+            },
+        )
         for c in centres
     ]
     records["Financial years"] = [
-        _row(y, "year", value=f"{y.start_date} – {y.end_date}", status="Closed" if y.is_closed else "Active",
-             details={"start_date": str(y.start_date), "end_date": str(y.end_date), "is_closed": y.is_closed})
+        _row(
+            y,
+            "year",
+            value=f"{y.start_date} – {y.end_date}",
+            status="Closed" if y.is_closed else "Active",
+            details={
+                "start_date": str(y.start_date),
+                "end_date": str(y.end_date),
+                "is_closed": y.is_closed,
+            },
+        )
         for y in years
     ]
-    records["Budget lines"] = [
-        _row(line, "budgetline", scope=line.allocation.cost_center.campus or "All schools",
-             owner=_name(line.allocation.cost_center.owner), code=line.code,
-             value=f"{line.allocation.cost_center.code} · GL {line.gl_code} · UGX {line.amount:,.2f}",
-             budget=float(line.amount), details={"allocation_id": line.allocation_id, "gl_code": line.gl_code})
-        for line in BudgetLine.objects.filter(allocation__financial_year=year).select_related("allocation__cost_center__owner")
-    ] if year else []
+    records["Budget lines"] = (
+        [
+            _row(
+                line,
+                "budgetline",
+                scope=line.allocation.cost_center.campus or "All schools",
+                owner=_name(line.allocation.cost_center.owner),
+                code=line.code,
+                value=f"{line.allocation.cost_center.code} · GL {line.gl_code} · UGX {line.amount:,.2f}",
+                budget=float(line.amount),
+                details={"allocation_id": line.allocation_id, "gl_code": line.gl_code},
+            )
+            for line in BudgetLine.objects.filter(
+                allocation__financial_year=year
+            ).select_related("allocation__cost_center__owner")
+        ]
+        if year
+        else []
+    )
     records["Sourcing thresholds"] = [
-        _row(rule, "procurement", value=rule.get_procurement_method_display(), code=rule.code,
-             min=float(rule.min_amount), max=float(rule.max_amount) if rule.max_amount is not None else None,
-             quotes=rule.minimum_quotes, method=rule.procurement_method,
-             details={"requires_rfq": rule.requires_rfq, "requires_board_approval": rule.requires_board_approval})
+        _row(
+            rule,
+            "procurement",
+            value=rule.get_procurement_method_display(),
+            code=rule.code,
+            min=float(rule.min_amount),
+            max=float(rule.max_amount) if rule.max_amount is not None else None,
+            quotes=rule.minimum_quotes,
+            method=rule.procurement_method,
+            details={
+                "requires_rfq": rule.requires_rfq,
+                "requires_board_approval": rule.requires_board_approval,
+            },
+        )
         for rule in ProcurementRule.objects.all()
     ]
     records["Catalogue & categories"] = [
-        _row(category, "category", code=category.code, value=category.description, details={"type": category.type})
+        _row(
+            category,
+            "category",
+            code=category.code,
+            value=category.description,
+            details={"type": category.type},
+        )
         for category in CatalogueCategory.objects.all()
     ]
     records["Approval matrix"] = [
-        _row(route, "route", code=route.code, value=route.description,
-             owner=" → ".join(stage.approval_level.role for stage in route.stages.all() if stage.approval_level) or "Unassigned",
-             details={"requisition_type": route.requisition_type, "is_emergency_path": route.is_emergency_path,
-                      "stages": [{"name": stage.name, "order": stage.order, "approval_level": stage.approval_level_id,
-                                  "is_parallel": stage.is_parallel, "is_required": stage.is_required} for stage in route.stages.all()]})
+        _row(
+            route,
+            "route",
+            code=route.code,
+            value=route.description,
+            owner=" → ".join(
+                stage.approval_level.role
+                for stage in route.stages.all()
+                if stage.approval_level
+            )
+            or "Unassigned",
+            details={
+                "requisition_type": route.requisition_type,
+                "is_emergency_path": route.is_emergency_path,
+                "stages": [
+                    {
+                        "name": stage.name,
+                        "order": stage.order,
+                        "approval_level": stage.approval_level_id,
+                        "is_parallel": stage.is_parallel,
+                        "is_required": stage.is_required,
+                    }
+                    for stage in route.stages.all()
+                ],
+            },
+        )
         for route in WorkflowRoute.objects.prefetch_related("stages__approval_level")
     ]
     records["Delegation"] = [
-        {"id": f"delegation:{d.pk}", "name": f"{_name(d.delegator)} absence cover", "scope": d.scope or "All schools",
-         "owner": _name(d.delegator), "value": f"{_name(d.delegate)} · {d.start_date} – {d.end_date}",
-         "status": "Active" if d.is_active else "Inactive", "details": {
-             "delegator_id": d.delegator_id, "delegate_id": d.delegate_id,
-             "start_date": str(d.start_date), "end_date": str(d.end_date), "reason": d.reason}}
+        {
+            "id": f"delegation:{d.pk}",
+            "name": f"{_name(d.delegator)} absence cover",
+            "scope": d.scope or "All schools",
+            "owner": _name(d.delegator),
+            "value": f"{_name(d.delegate)} · {d.start_date} – {d.end_date}",
+            "status": "Active" if d.is_active else "Inactive",
+            "details": {
+                "delegator_id": d.delegator_id,
+                "delegate_id": d.delegate_id,
+                "start_date": str(d.start_date),
+                "end_date": str(d.end_date),
+                "reason": d.reason,
+            },
+        }
         for d in Delegation.objects.select_related("delegator", "delegate")
     ]
     records["Escalation"] = [
-        _row(rule, "escalation", owner=rule.escalate_to_role or "Unassigned", value=rule.description,
-             deadline=rule.escalate_after_hours,
-             details={"route_id": rule.route_id, "approval_level_id": rule.approval_level_id, "notify_delegator": rule.notify_delegator})
+        _row(
+            rule,
+            "escalation",
+            owner=rule.escalate_to_role or "Unassigned",
+            value=rule.description,
+            deadline=rule.escalate_after_hours,
+            details={
+                "route_id": rule.route_id,
+                "approval_level_id": rule.approval_level_id,
+                "notify_delegator": rule.notify_delegator,
+            },
+        )
         for rule in EscalationRule.objects.all()
     ]
     records["Notifications"] = [
-        _row(template, "template", value=template.body_template,
-             details={"event": template.event, "channel": template.channel,
-                      "subject": template.subject_template, "body": template.body_template})
+        _row(
+            template,
+            "template",
+            value=template.body_template,
+            details={
+                "event": template.event,
+                "channel": template.channel,
+                "subject": template.subject_template,
+                "body": template.body_template,
+            },
+        )
         for template in NotificationTemplate.objects.all()
     ]
-    for setting in SystemSetting.objects.filter(key__startswith="workspace.", is_secret=False):
+    records["Approval levels"] = [
+        _row(
+            level,
+            "level",
+            owner=level.role,
+            value=level.description,
+            details={"order": level.order, "role": level.role},
+        )
+        for level in ApprovalLevel.objects.all()
+    ]
+    records["Notification delivery"] = [
+        _row(
+            rule,
+            "notificationrule",
+            value=rule.recipient_roles,
+            details={
+                "event": rule.event,
+                "template_id": rule.template_id,
+                "recipient_roles": rule.recipient_roles,
+            },
+        )
+        for rule in NotificationRule.objects.all()
+    ]
+    for setting in SystemSetting.objects.filter(
+        key__startswith="workspace.", is_secret=False
+    ):
         content = setting.cast_value()
         if not isinstance(content, dict) or content.get("tab") not in SETTING_TABS:
             continue
         record = dict(content.get("record", {}))
-        record.update(id=f"setting:{setting.pk}", status="Active")
+        record.update(
+            id=f"setting:{setting.pk}",
+            status="Inactive" if record.get("status") == "Inactive" else "Active",
+        )
         records[content["tab"]].append(record)
     records["Role references"] = [
-        {"id": str(group.pk), "name": group.name, "scope": "All schools", "owner": "Shared authentication", "value": ", ".join(group.permissions.values_list("name", flat=True)), "status": "Read only"}
+        {
+            "id": str(group.pk),
+            "name": group.name,
+            "scope": "All schools",
+            "owner": "Shared authentication",
+            "value": ", ".join(group.permissions.values_list("name", flat=True)),
+            "status": "Read only",
+        }
         for group in Group.objects.prefetch_related("permissions")
     ]
-    users = list(get_user_model().objects.filter(is_active=True).prefetch_related("groups"))
+    users = list(
+        get_user_model().objects.filter(is_active=True).prefetch_related("groups")
+    )
     records["User references"] = [
-        {"id": str(u.pk), "name": _name(u), "scope": "All schools", "owner": "Shared authentication", "value": ", ".join(g.name for g in u.groups.all()), "status": "Read only"}
+        {
+            "id": str(u.pk),
+            "name": _name(u),
+            "scope": "All schools",
+            "owner": "Shared authentication",
+            "value": ", ".join(g.name for g in u.groups.all()),
+            "status": "Read only",
+        }
         for u in users
     ]
     records["Permissions"] = records["Role references"]
     changes = ConfigurationChange.objects.select_related("proposed_by", "reviewed_by")
     from .serializers import ConfigurationChangeSerializer
+
     return {
         "records": records,
-        "schools": [{"id": c.name, "record_id": f"campus:{c.pk}", "name": c.name, "code": c.code, "address": c.address,
-                     "departments": [{"id": f"department:{d.pk}", "name": d.name, "head": _name(d.head),
-                                      "centres": [centre.code for centre in centres if centre.department_id == d.pk]} for d in departments if d.campus == c.name]}
-                    for c in campuses],
+        "schools": [
+            {
+                "id": c.name,
+                "record_id": f"campus:{c.pk}",
+                "name": c.name,
+                "code": c.code,
+                "address": c.address,
+                "departments": [
+                    {
+                        "id": f"department:{d.pk}",
+                        "name": d.name,
+                        "head": _name(d.head),
+                        "centres": [
+                            centre.code
+                            for centre in centres
+                            if centre.department_id == d.pk
+                        ],
+                    }
+                    for d in departments
+                    if d.campus == c.name
+                ],
+            }
+            for c in campuses
+        ],
         "changes": ConfigurationChangeSerializer(changes, many=True).data,
-        "financial_year": {"id": year.pk, "name": year.name, "is_closed": year.is_closed} if year else None,
-        "summary": {"organisational_units": len(campuses), "allocation": str(sum((a.amount for a in allocations.values()), Decimal("0"))),
-                    "drafts": changes.filter(status="Draft").count(), "pending_review": changes.filter(status="Pending review").count()},
+        "financial_year": (
+            {"id": year.pk, "name": year.name, "is_closed": year.is_closed}
+            if year
+            else None
+        ),
+        "summary": {
+            "organisational_units": len(campuses),
+            "allocation": str(
+                sum((a.amount for a in allocations.values()), Decimal("0"))
+            ),
+            "drafts": changes.filter(status="Draft").count(),
+            "pending_review": changes.filter(status="Pending review").count(),
+        },
         "users": [{"id": u.pk, "name": _name(u)} for u in users],
-        "approval_levels": list(ApprovalLevel.objects.filter(is_active=True).values("id", "name", "role")),
-        "notification_events": [{"id": code, "name": label} for code, label in NotificationEvent.choices],
-        "audit": [{"id": str(log.pk), "action": log.action, "name": log.object_repr, "details": log.details,
-                   "actor": _name(log.actor), "date": log.created_at.isoformat()} for log in AuditLog.objects.filter(module="configuration").select_related("actor")[:100]],
+        "approval_levels": list(
+            ApprovalLevel.objects.filter(is_active=True).values("id", "name", "role")
+        ),
+        "notification_events": [
+            {"id": code, "name": label} for code, label in NotificationEvent.choices
+        ],
+        "audit": [
+            {
+                "id": str(log.pk),
+                "action": log.action,
+                "name": log.object_repr,
+                "details": log.details,
+                "actor": _name(log.actor),
+                "date": log.created_at.isoformat(),
+            }
+            for log in AuditLog.objects.filter(module="configuration").select_related(
+                "actor"
+            )[:100]
+        ],
         "current_user_id": user.pk if user and user.is_authenticated else None,
+        "open_access": settings.PMS_OPEN_ACCESS,
     }
 
 
 def _binding(tab, record):
     from catalogue.serializers import CatalogueCategorySerializer
-    from departments.serializers import CampusSerializer, CostCenterSerializer, DepartmentSerializer
-    from notifications.serializers import NotificationTemplateSerializer
-    from approvals.serializers import DelegationSerializer
-    from .serializers import (FinancialYearSerializer, BudgetLineSerializer, ProcurementRuleSerializer,
-                              WorkflowRouteSerializer, EscalationRuleSerializer, SystemSettingSerializer)
+    from departments.serializers import (
+        CampusSerializer,
+        CostCenterSerializer,
+        DepartmentSerializer,
+    )
+    from notifications.serializers import (
+        NotificationTemplateSerializer,
+        NotificationRuleSerializer,
+    )
+    from approvals.serializers import DelegationSerializer, ApprovalLevelSerializer
+    from .serializers import (
+        FinancialYearSerializer,
+        BudgetLineSerializer,
+        ProcurementRuleSerializer,
+        WorkflowRouteSerializer,
+        EscalationRuleSerializer,
+        SystemSettingSerializer,
+    )
 
     bindings = {
-        "Schools & departments": ("campus", CampusSerializer) if record.get("kind") == "School" else ("department", DepartmentSerializer),
+        "Schools & departments": (
+            ("campus", CampusSerializer)
+            if record.get("kind") == "School"
+            else ("department", DepartmentSerializer)
+        ),
         "Cost centres": ("costcenter", CostCenterSerializer),
         "Financial years": ("year", FinancialYearSerializer),
         "Budget lines": ("budgetline", BudgetLineSerializer),
@@ -243,11 +509,15 @@ def _binding(tab, record):
         "Delegation": ("delegation", DelegationSerializer),
         "Escalation": ("escalation", EscalationRuleSerializer),
         "Notifications": ("template", NotificationTemplateSerializer),
+        "Approval levels": ("level", ApprovalLevelSerializer),
+        "Notification delivery": ("notificationrule", NotificationRuleSerializer),
     }
     if tab in SETTING_TABS:
         return "setting", SystemSettingSerializer
     if tab not in bindings:
-        raise ValidationError({"tab": "This configuration area is unknown or read-only."})
+        raise ValidationError(
+            {"tab": "This configuration area is unknown or read-only."}
+        )
     return bindings[tab]
 
 
@@ -258,7 +528,9 @@ def _target(tab, record, lock=False):
         return None
     kind, pk = identifier.split(":", 1)
     if kind != prefix or not pk.isdigit():
-        raise ValidationError({"record": "The record does not belong to this configuration area."})
+        raise ValidationError(
+            {"record": "The record does not belong to this configuration area."}
+        )
     queryset = serializer.Meta.model.objects.all()
     if lock:
         queryset = queryset.select_for_update()
@@ -266,18 +538,27 @@ def _target(tab, record, lock=False):
     if target is None:
         raise ValidationError({"record": "The original record no longer exists."})
     if prefix == "setting":
-        if target.is_secret or not target.key.startswith("workspace.") or target.cast_value().get("tab") != tab:
-            raise ValidationError({"record": "This setting is not managed by this workspace."})
+        if (
+            target.is_secret
+            or not target.key.startswith("workspace.")
+            or target.cast_value().get("tab") != tab
+        ):
+            raise ValidationError(
+                {"record": "This setting is not managed by this workspace."}
+            )
     return target
 
 
 def _baseline(instance):
     from audit.services import snapshot
+
     if instance is None:
         return {}
     result = snapshot(instance)
     if instance._meta.model_name == "costcenter":
-        result["allocations"] = [snapshot(a) for a in instance.budget_allocations.order_by("pk")]
+        result["allocations"] = [
+            snapshot(a) for a in instance.budget_allocations.order_by("pk")
+        ]
     if isinstance(instance, WorkflowRoute):
         result["stages"] = [snapshot(stage) for stage in instance.stages.all()]
     return result
@@ -289,39 +570,125 @@ def _payload(tab, record, target):
     scope = "" if record["scope"] == "All schools" else record["scope"]
     prefix, _ = _binding(tab, record)
     if prefix == "campus":
-        return {**base, "code": record.get("code", ""), "address": record["value"],
-                "owner_id": details.get("owner_id"), "region": details.get("region", ""), "phone": details.get("phone", "")}
+        return {
+            **base,
+            "code": record.get("code", ""),
+            "address": record["value"],
+            "owner_id": details.get("owner_id"),
+            "region": details.get("region", ""),
+            "phone": details.get("phone", ""),
+        }
     if prefix == "department":
-        return {**base, "code": record.get("code", ""), "campus": scope,
-                "head_id": details.get("head_id"), "description": record["value"]}
+        return {
+            **base,
+            "code": record.get("code", ""),
+            "campus": scope,
+            "head_id": details.get("head_id"),
+            "description": record["value"],
+        }
     if prefix == "costcenter":
-        return {**base, "code": record.get("code", ""), "campus": scope,
-                "department_id": details.get("department_id"), "owner_id": details.get("owner_id")}
+        return {
+            **base,
+            "code": record.get("code", ""),
+            "campus": scope,
+            "department_id": details.get("department_id"),
+            "owner_id": details.get("owner_id"),
+        }
     if prefix == "year":
-        return {"name": record["name"], "start_date": details.get("start_date"), "end_date": details.get("end_date"), "is_closed": details.get("is_closed", False)}
+        return {
+            "name": record["name"],
+            "start_date": details.get("start_date"),
+            "end_date": details.get("end_date"),
+            "is_closed": details.get("is_closed", False),
+        }
     if prefix == "budgetline":
-        return {"name": record["name"], "code": record.get("code", ""), "allocation": details.get("allocation_id"), "gl_code": details.get("gl_code", ""), "amount": record.get("budget")}
+        return {
+            "name": record["name"],
+            "code": record.get("code", ""),
+            "allocation": details.get("allocation_id"),
+            "gl_code": details.get("gl_code", ""),
+            "amount": record.get("budget"),
+        }
     if prefix == "procurement":
-        return {**base, "code": record.get("code", ""), "description": record["value"], "procurement_method": record.get("method", "direct"),
-                "min_amount": record.get("min", 0), "max_amount": record.get("max"), "minimum_quotes": record.get("quotes", 1),
-                "requires_rfq": details.get("requires_rfq", record.get("method") == "rfq"), "requires_board_approval": details.get("requires_board_approval", False)}
+        return {
+            **base,
+            "code": record.get("code", ""),
+            "description": record["value"],
+            "procurement_method": record.get("method", "direct"),
+            "min_amount": record.get("min", 0),
+            "max_amount": record.get("max"),
+            "minimum_quotes": record.get("quotes", 1),
+            "requires_rfq": details.get("requires_rfq", record.get("method") == "rfq"),
+            "requires_board_approval": details.get("requires_board_approval", False),
+        }
     if prefix == "category":
-        return {"name": record["name"], "status": "Active" if base["is_active"] else "Inactive", "code": record.get("code", ""), "type": details.get("type", "goods").title(), "description": record["value"]}
+        return {
+            "name": record["name"],
+            "status": "Active" if base["is_active"] else "Inactive",
+            "code": record.get("code", ""),
+            "type": details.get("type", "goods").title(),
+            "description": record["value"],
+        }
     if prefix == "route":
-        return {**base, "code": record.get("code", ""), "description": record["value"], "requisition_type": details.get("requisition_type", "any"), "is_emergency_path": details.get("is_emergency_path", False)}
+        return {
+            **base,
+            "code": record.get("code", ""),
+            "description": record["value"],
+            "requisition_type": details.get("requisition_type", "any"),
+            "is_emergency_path": details.get("is_emergency_path", False),
+        }
     if prefix == "delegation":
-        return {"delegator": details.get("delegator_id"), "delegate": details.get("delegate_id"), "scope": scope,
-                "start_date": details.get("start_date"), "end_date": details.get("end_date"), "reason": details.get("reason", record["value"]), "is_active": base["is_active"]}
+        return {
+            "delegator": details.get("delegator_id"),
+            "delegate": details.get("delegate_id"),
+            "scope": scope,
+            "start_date": details.get("start_date"),
+            "end_date": details.get("end_date"),
+            "reason": details.get("reason", record["value"]),
+            "is_active": base["is_active"],
+        }
     if prefix == "escalation":
-        return {**base, "route": details.get("route_id"), "approval_level": details.get("approval_level_id"),
-                "escalate_after_hours": record.get("deadline", 24), "escalate_to_role": record["owner"],
-                "notify_delegator": details.get("notify_delegator", True), "description": record["value"]}
+        return {
+            **base,
+            "route": details.get("route_id"),
+            "approval_level": details.get("approval_level_id"),
+            "escalate_after_hours": record.get("deadline", 24),
+            "escalate_to_role": record["owner"],
+            "notify_delegator": details.get("notify_delegator", True),
+            "description": record["value"],
+        }
     if prefix == "template":
-        return {**base, "event": details.get("event"), "channel": details.get("channel", "in_app"),
-                "subject_template": details.get("subject", ""), "body_template": details.get("body", record["value"])}
+        return {
+            **base,
+            "event": details.get("event"),
+            "channel": details.get("channel", "in_app"),
+            "subject_template": details.get("subject", ""),
+            "body_template": record["value"],
+        }
+    if prefix == "level":
+        return {
+            **base,
+            "role": record["owner"],
+            "order": details.get("order", 1),
+            "description": record["value"],
+        }
+    if prefix == "notificationrule":
+        return {
+            **base,
+            "event": details.get("event"),
+            "template": details.get("template_id"),
+            "recipient_roles": record["value"],
+        }
     key = target.key if target else f"workspace.{slugify(tab)}.{slugify(record['id'])}"
-    return {"key": key, "label": record["name"], "value_type": "json", "group": "procurement",
-            "value": json.dumps({"tab": tab, "record": record}), "is_editable": True, "is_secret": False}
+    return {
+        "key": key,
+        "label": record["name"],
+        "value_type": "json",
+        "group": "procurement",
+        "value": json.dumps({"tab": tab, "record": record}),
+        "is_editable": True,
+        "is_secret": False,
+    }
 
 
 def prepare_workspace_change(tab, record, lock=False):
@@ -333,65 +700,166 @@ def prepare_workspace_change(tab, record, lock=False):
     serializer.is_valid(raise_exception=True)
     if tab == "Sourcing thresholds" and payload["is_active"]:
         minimum = Decimal(str(payload["min_amount"]))
-        maximum = Decimal(str(payload["max_amount"])) if payload["max_amount"] is not None else None
+        maximum = (
+            Decimal(str(payload["max_amount"]))
+            if payload["max_amount"] is not None
+            else None
+        )
         if maximum is not None and maximum <= minimum:
-            raise ValidationError({"max": "The upper bound must be greater than the lower bound."})
-        rules = ProcurementRule.objects.filter(is_active=True).exclude(pk=target.pk if target else None)
+            raise ValidationError(
+                {"max": "The upper bound must be greater than the lower bound."}
+            )
+        rules = ProcurementRule.objects.filter(is_active=True).exclude(
+            pk=target.pk if target else None
+        )
         rules = rules.filter(Q(max_amount__isnull=True) | Q(max_amount__gt=minimum))
         if maximum is not None:
             rules = rules.filter(min_amount__lt=maximum)
         if rules.exists():
-            raise ValidationError({"min": "This sourcing band overlaps an active rule."})
+            raise ValidationError(
+                {"min": "This sourcing band overlaps an active rule."}
+            )
     if tab == "Cost centres" and record.get("budget") is not None:
-        year = FinancialYear.objects.filter(pk=record.get("details", {}).get("financial_year_id"), is_closed=False).first()
-        if year is None:
-            raise ValidationError({"financial_year": "Select an open financial year for this allocation."})
+        year = serializers.PrimaryKeyRelatedField(
+            queryset=FinancialYear.objects.filter(is_closed=False)
+        ).run_validation(record.get("details", {}).get("financial_year_id"))
         if target:
-            allocation = BudgetAllocation.objects.filter(cost_center=target, financial_year=year).first()
+            allocation = BudgetAllocation.objects.filter(
+                cost_center=target, financial_year=year
+            ).first()
             if allocation:
                 from .serializers import BudgetAllocationSerializer
-                allocation_serializer = BudgetAllocationSerializer(allocation, data={"amount": record["budget"]}, partial=True)
+
+                allocation_serializer = BudgetAllocationSerializer(
+                    allocation, data={"amount": record["budget"]}, partial=True
+                )
                 allocation_serializer.is_valid(raise_exception=True)
     if tab == "Approval matrix":
-        from .serializers import WorkflowRouteStageSerializer
-        stages = record.get("details", {}).get("stages", [])
-        if not stages:
-            raise ValidationError({"stages": "Configure at least one approval stage."})
-        orders = set()
-        for stage in stages:
-            level = ApprovalLevel.objects.filter(pk=stage.get("approval_level"), is_active=True).first()
-            if level is None or not stage.get("name") or int(stage.get("order", 0)) < 1 or stage["order"] in orders:
-                raise ValidationError({"stages": "Stages need unique positive orders, names and active approval levels."})
-            orders.add(stage["order"])
+        from .serializers import WorkspaceStageSerializer
+
+        stages = WorkspaceStageSerializer(
+            data=record.get("details", {}).get("stages", []),
+            many=True,
+            allow_empty=False,
+        )
+        stages.is_valid(raise_exception=True)
+        values = list(stages.data)
+        if len({stage["order"] for stage in values}) != len(values):
+            raise ValidationError({"stages": "Approval stage orders must be unique."})
+        record.setdefault("details", {})["stages"] = values
+    if tab == "Delegation":
+        if (
+            not serializer.validated_data["delegator"].is_active
+            or not serializer.validated_data["delegate"].is_active
+        ):
+            raise ValidationError({"delegate": "Delegation requires active users."})
     if tab in SETTING_TABS:
         _validate_policy(tab, record.get("details", {}))
     return _baseline(target)
 
 
 def _validate_policy(tab, details):
-    if tab == "Evaluation criteria":
-        weights = details.get("weights", [])
-        if not weights or any(not isinstance(w.get("weight"), (int, float)) or not 0 <= w["weight"] <= 100 for w in weights) or sum(w["weight"] for w in weights) != 100:
+    if tab == "Evaluation criteria" or "weights" in details:
+        weights = serializers.ListField(
+            child=serializers.DictField(), allow_empty=False
+        ).run_validation(details.get("weights", []))
+        for weight in weights:
+            weight["name"] = serializers.CharField(max_length=150).run_validation(
+                weight.get("name")
+            )
+            weight["id"] = serializers.CharField(max_length=100).run_validation(
+                weight.get("id", slugify(weight["name"]))
+            )
+            weight["weight"] = serializers.IntegerField(
+                min_value=0, max_value=100
+            ).run_validation(weight.get("weight"))
+        if sum(weight["weight"] for weight in weights) != 100:
             raise ValidationError({"weights": "Evaluation weights must total 100%."})
-    if tab == "Budget controls" and not 1 <= details.get("warning", 80) <= 100:
-        raise ValidationError({"warning": "The utilisation warning must be between 1 and 100%."})
-    if tab in {"Qualification", "Performance", "RFQ rules"}:
-        if not 0 <= details.get("scorePass", 70) <= 100 or details.get("expiryDays", 30) < 1:
-            raise ValidationError({"policy": "Check the performance score and expiry warning period."})
+        details["weights"] = weights
+    limits = {
+        "warning": (1, 100),
+        "scorePass": (0, 100),
+        "expiryDays": (1, 3650),
+        "quorum": (2, 100),
+    }
+    for key, (minimum, maximum) in limits.items():
+        if key in details:
+            details[key] = serializers.IntegerField(
+                min_value=minimum, max_value=maximum
+            ).run_validation(details[key])
+    for key in [
+        "reserveAtSubmission",
+        "blockInsufficient",
+        "releaseOnCancellation",
+        "independentTransfer",
+        "bankReview",
+        "blockExpired",
+        "coi",
+    ]:
+        if key in details:
+            details[key] = serializers.BooleanField().run_validation(details[key])
+    if "safeguards" in details:
+        details["safeguards"] = serializers.ListField(
+            child=serializers.BooleanField(), min_length=4, max_length=4
+        ).run_validation(details["safeguards"])
+    if "requirements" in details:
+        requirements = serializers.ListField(
+            child=serializers.DictField()
+        ).run_validation(details["requirements"])
+        for requirement in requirements:
+            requirement["name"] = serializers.CharField(max_length=150).run_validation(
+                requirement.get("name")
+            )
+            requirement["id"] = serializers.CharField(max_length=100).run_validation(
+                requirement.get("id", slugify(requirement["name"]))
+            )
+            requirement["reviewer"] = serializers.CharField(
+                max_length=150
+            ).run_validation(requirement.get("reviewer", "Procurement"))
+            for key in ["required", "expiry"]:
+                requirement[key] = serializers.BooleanField().run_validation(
+                    requirement.get(key, False)
+                )
+        details["requirements"] = requirements
+    for key in [
+        "id",
+        "name",
+        "owner",
+        "scope",
+        "status",
+        "reviewFrequency",
+        "competitionMethod",
+        "remediation",
+        "exceptionAuthority",
+    ]:
+        if key in details:
+            details[key] = serializers.CharField(
+                max_length=2000, allow_blank=True
+            ).run_validation(details[key])
 
 
 @transaction.atomic
 def review_configuration_change(change_id, action, request, note=""):
     from audit.models import AuditLog
-    from audit.services import record_audit, audited_create, audited_update, notify_config_change
+    from audit.services import (
+        record_audit,
+        audited_create,
+        audited_update,
+        notify_config_change,
+    )
 
-    change = ConfigurationChange.objects.select_for_update().filter(pk=change_id).first()
+    change = (
+        ConfigurationChange.objects.select_for_update().filter(pk=change_id).first()
+    )
     if change is None:
         from rest_framework.exceptions import NotFound
+
         raise NotFound("Configuration change not found.")
     user = request.user
     if not user.is_authenticated:
-        raise PermissionDenied("Sign in before submitting or reviewing a configuration change.")
+        raise PermissionDenied(
+            "Sign in before submitting or reviewing a configuration change."
+        )
     if action == "submit":
         if change.status != ConfigurationChange.Status.DRAFT:
             raise ValidationError("Only a draft can be submitted.")
@@ -402,39 +870,87 @@ def review_configuration_change(change_id, action, request, note=""):
     else:
         if change.status != ConfigurationChange.Status.PENDING:
             raise ValidationError("Only a pending change can be reviewed.")
-        if change.proposed_by_id == user.pk:
-            raise PermissionDenied("An independent administrator must review this proposal.")
+        if change.proposed_by_id == user.pk and not settings.PMS_OPEN_ACCESS:
+            raise PermissionDenied(
+                "An independent administrator must review this proposal."
+            )
         if action == "reject" and not note.strip():
             raise ValidationError({"note": "Explain why this proposal was rejected."})
         if action == "approve":
             if change.effective > timezone.localdate():
-                raise ValidationError({"effective": "This proposal cannot be activated before its effective date."})
+                raise ValidationError(
+                    {
+                        "effective": "This proposal cannot be activated before its effective date."
+                    }
+                )
             # Serialize all workspace releases before checking cross-record financial limits.
             list(FinancialYear.objects.select_for_update().values_list("pk", flat=True))
             target = _target(change.tab, change.record, lock=True)
             if _baseline(target) != change.before:
-                raise ValidationError("The underlying record changed. Create a new proposal from the current record.")
+                raise ValidationError(
+                    "The underlying record changed. Create a new proposal from the current record."
+                )
             prepare_workspace_change(change.tab, change.record)
             _, serializer_class = _binding(change.tab, change.record)
-            serializer = serializer_class(target, data=_payload(change.tab, change.record, target))
+            serializer = serializer_class(
+                target, data=_payload(change.tab, change.record, target)
+            )
             serializer.is_valid(raise_exception=True)
-            instance = audited_update(serializer, request, "configuration") if target else audited_create(serializer, request, "configuration")
+            instance = (
+                audited_update(serializer, request, "configuration")
+                if target
+                else audited_create(serializer, request, "configuration")
+            )
             if change.tab == "Cost centres" and change.record.get("budget") is not None:
                 from .serializers import BudgetAllocationSerializer
+
                 year_id = change.record["details"]["financial_year_id"]
-                allocation = BudgetAllocation.objects.select_for_update().filter(cost_center=instance, financial_year_id=year_id).first()
-                budget = BudgetAllocationSerializer(allocation, data={"cost_center": instance.pk, "financial_year": year_id, "amount": change.record["budget"]})
+                allocation = (
+                    BudgetAllocation.objects.select_for_update()
+                    .filter(cost_center=instance, financial_year_id=year_id)
+                    .first()
+                )
+                budget = BudgetAllocationSerializer(
+                    allocation,
+                    data={
+                        "cost_center": instance.pk,
+                        "financial_year": year_id,
+                        "amount": change.record["budget"],
+                    },
+                )
                 budget.is_valid(raise_exception=True)
-                audited_update(budget, request, "configuration") if allocation else audited_create(budget, request, "configuration")
+                (
+                    audited_update(budget, request, "configuration")
+                    if allocation
+                    else audited_create(budget, request, "configuration")
+                )
             if change.tab == "Approval matrix":
                 from .models import WorkflowRouteStage
+
                 instance.stages.all().delete()
                 for stage in change.record["details"]["stages"]:
-                    WorkflowRouteStage.objects.create(route=instance, name=stage["name"], order=stage["order"], approval_level_id=stage["approval_level"], is_parallel=stage.get("is_parallel", False), is_required=stage.get("is_required", True))
-            if change.tab == "Schools & departments" and change.record.get("kind") == "School" and target and change.before["name"] != instance.name:
+                    WorkflowRouteStage.objects.create(
+                        route=instance,
+                        name=stage["name"],
+                        order=stage["order"],
+                        approval_level_id=stage["approval_level"],
+                        is_parallel=stage.get("is_parallel", False),
+                        is_required=stage.get("is_required", True),
+                    )
+            if (
+                change.tab == "Schools & departments"
+                and change.record.get("kind") == "School"
+                and target
+                and change.before["name"] != instance.name
+            ):
                 from departments.models import Department, CostCenter
-                Department.objects.filter(campus=change.before["name"]).update(campus=instance.name)
-                CostCenter.objects.filter(campus=change.before["name"]).update(campus=instance.name)
+
+                Department.objects.filter(campus=change.before["name"]).update(
+                    campus=instance.name
+                )
+                CostCenter.objects.filter(campus=change.before["name"]).update(
+                    campus=instance.name
+                )
             notify_config_change(instance, "updated" if target else "created")
             change.status = ConfigurationChange.Status.APPROVED
         else:
@@ -443,7 +959,13 @@ def review_configuration_change(change_id, action, request, note=""):
         change.review_note = note
         change.reviewed_at = timezone.now()
     change.save()
-    record_audit(action=AuditLog.Action.CONFIGURE, module="configuration", request=request, instance=change, details=f"Configuration proposal {change.status.lower()}.")
+    record_audit(
+        action=AuditLog.Action.CONFIGURE,
+        module="configuration",
+        request=request,
+        instance=change,
+        details=f"Configuration proposal {change.status.lower()}.",
+    )
     return change
 
 
@@ -452,25 +974,77 @@ def simulate_route(data):
     amount = data["amount"]
     available = data.get("available")
     if data.get("cost_center_id"):
-        allocation = BudgetAllocation.objects.filter(cost_center_id=data["cost_center_id"], financial_year_id=data.get("financial_year_id"), financial_year__is_closed=False).first()
+        allocation = BudgetAllocation.objects.filter(
+            cost_center_id=data["cost_center_id"],
+            financial_year_id=data.get("financial_year_id"),
+            financial_year__is_closed=False,
+        ).first()
         if allocation is None:
-            return {"blocked": True, "reason": "No open budget allocation exists for this cost centre and year.", "steps": []}
+            return {
+                "blocked": True,
+                "reason": "No open budget allocation exists for this cost centre and year.",
+                "steps": [],
+            }
         available = allocation.amount
     if not data["eligible"]:
-        return {"blocked": True, "reason": "Resolve the eligible Budget Holder before routing.", "steps": []}
+        return {
+            "blocked": True,
+            "reason": "Resolve the eligible Budget Holder before routing.",
+            "steps": [],
+        }
     if available is None:
-        raise ValidationError({"available": "Select a cost centre allocation or provide a scenario budget."})
+        raise ValidationError(
+            {
+                "available": "Select a cost centre allocation or provide a scenario budget."
+            }
+        )
     if amount > available:
-        return {"blocked": True, "reason": "The request exceeds its allocation. Independent exception approval is required.", "steps": ["Budget exception", "Budget Holder + Finance", "CFO decision"]}
-    rules = list(ProcurementRule.objects.filter(is_active=True, min_amount__lte=amount).filter(Q(max_amount__isnull=True) | Q(max_amount__gt=amount)))
+        return {
+            "blocked": True,
+            "reason": "The request exceeds its allocation. Independent exception approval is required.",
+            "steps": ["Budget exception", "Budget Holder + Finance", "CFO decision"],
+        }
+    rules = list(
+        ProcurementRule.objects.filter(is_active=True, min_amount__lte=amount).filter(
+            Q(max_amount__isnull=True) | Q(max_amount__gt=amount)
+        )
+    )
     if len(rules) != 1:
-        return {"blocked": True, "reason": "Sourcing policy has a gap or overlap. Resolve the active rules.", "steps": []}
+        return {
+            "blocked": True,
+            "reason": "Sourcing policy has a gap or overlap. Resolve the active rules.",
+            "steps": [],
+        }
     rule = rules[0]
-    routes = WorkflowRoute.objects.filter(is_active=True, is_emergency_path=data["emergency"]).filter(requisition_type__in=[data["requisition_type"], "any"]).prefetch_related("stages__approval_level")
+    routes = (
+        WorkflowRoute.objects.filter(
+            is_active=True, is_emergency_path=data["emergency"]
+        )
+        .filter(requisition_type__in=[data["requisition_type"], "any"])
+        .prefetch_related("stages__approval_level")
+    )
     route = routes.order_by("requisition_type", "pk").first()
     if route is None or not route.stages.exists():
-        return {"blocked": True, "reason": "No matching active approval route has configured stages.", "steps": []}
-    if any(not stage.approval_level or not stage.approval_level.is_active for stage in route.stages.all()):
-        return {"blocked": True, "reason": "Resolve missing or inactive approval authority in this route.", "steps": []}
-    return {"blocked": False, "reason": f"{rule.get_procurement_method_display()} · {rule.minimum_quotes} quotation(s). Allocation check excludes unintegrated expenditure; this trace does not approve a purchase.",
-            "steps": ["Budget allocation check", rule.get_procurement_method_display()] + [stage.name for stage in route.stages.all()] + ["Approved purchase order"], "policy": rule.name, "route": route.name}
+        return {
+            "blocked": True,
+            "reason": "No matching active approval route has configured stages.",
+            "steps": [],
+        }
+    if any(
+        not stage.approval_level or not stage.approval_level.is_active
+        for stage in route.stages.all()
+    ):
+        return {
+            "blocked": True,
+            "reason": "Resolve missing or inactive approval authority in this route.",
+            "steps": [],
+        }
+    return {
+        "blocked": False,
+        "reason": f"{rule.get_procurement_method_display()} · {rule.minimum_quotes} quotation(s). Allocation check excludes unintegrated expenditure; this trace does not approve a purchase.",
+        "steps": ["Budget allocation check", rule.get_procurement_method_display()]
+        + [stage.name for stage in route.stages.all()]
+        + ["Approved purchase order"],
+        "policy": rule.name,
+        "route": route.name,
+    }

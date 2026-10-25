@@ -1,3 +1,4 @@
+from django.conf import settings
 from django.db import IntegrityError, transaction
 from django.db.models import Q
 from django.shortcuts import get_object_or_404
@@ -5,14 +6,14 @@ from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework import status
 from rest_framework.generics import GenericAPIView
-from rest_framework.authentication import SessionAuthentication, BasicAuthentication
 from rest_framework.exceptions import PermissionDenied, ValidationError
-from rest_framework.permissions import AllowAny, IsAuthenticated
+from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from audit.services import audited_create, audited_delete, audited_update
 from core.permissions import IsAdminOrReadOnly, IsSystemAdmin
+from core.temp_auth import current_user
 
 from .models import (
     EscalationRule,
@@ -31,8 +32,14 @@ from .serializers import (
     ConfigurationChangeSerializer,
     ConfigurationReviewSerializer,
     RouteSimulationSerializer,
+    NotificationPreviewSerializer,
 )
-from .services import configuration_overview, workspace_data, review_configuration_change, simulate_route
+from .services import (
+    configuration_overview,
+    workspace_data,
+    review_configuration_change,
+    simulate_route,
+)
 
 MODULE = "configuration"
 
@@ -45,7 +52,9 @@ IS_ACTIVE = OpenApiParameter(
 class SystemSettingBase:
     queryset = SystemSetting.objects.select_related("updated_by")
     serializer_class = SystemSettingSerializer
-    permission_classes = [AllowAny]  # NOTE: Change to IsAdminOrReadOnly before wider deployment.
+    permission_classes = [
+        AllowAny
+    ]  # NOTE: Change to IsAdminOrReadOnly before wider deployment.
 
     def get_queryset(self):
         queryset = super().get_queryset()
@@ -75,7 +84,9 @@ class SystemSettingListCreateView(SystemSettingBase, GenericAPIView):
         parameters=[
             OpenApiParameter("group", str, description="Filter by setting group."),
             OpenApiParameter(
-                "is_editable", bool, description="Filter by editable status (true or false)."
+                "is_editable",
+                bool,
+                description="Filter by editable status (true or false).",
             ),
             OpenApiParameter(
                 "search", str, description="Search in key, label and description."
@@ -88,7 +99,9 @@ class SystemSettingListCreateView(SystemSettingBase, GenericAPIView):
         queryset = self.get_queryset()
         page = self.paginate_queryset(queryset)
         if page is not None:
-            return self.get_paginated_response(self.get_serializer(page, many=True).data)
+            return self.get_paginated_response(
+                self.get_serializer(page, many=True).data
+            )
         return Response(self.get_serializer(queryset, many=True).data)
 
     @extend_schema(
@@ -148,7 +161,9 @@ class SystemSettingDetailView(SystemSettingBase, GenericAPIView):
 class ProcurementRuleBase:
     queryset = ProcurementRule.objects.all()
     serializer_class = ProcurementRuleSerializer
-    permission_classes = [AllowAny]  # NOTE: Change to IsAdminOrReadOnly before wider deployment.
+    permission_classes = [
+        AllowAny
+    ]  # NOTE: Change to IsAdminOrReadOnly before wider deployment.
 
     def get_queryset(self):
         queryset = super().get_queryset()
@@ -177,7 +192,9 @@ class ProcurementRuleListCreateView(ProcurementRuleBase, GenericAPIView):
         queryset = self.get_queryset()
         page = self.paginate_queryset(queryset)
         if page is not None:
-            return self.get_paginated_response(self.get_serializer(page, many=True).data)
+            return self.get_paginated_response(
+                self.get_serializer(page, many=True).data
+            )
         return Response(self.get_serializer(queryset, many=True).data)
 
     @extend_schema(
@@ -233,7 +250,9 @@ class ProcurementRuleDetailView(ProcurementRuleBase, GenericAPIView):
 class WorkflowRouteBase:
     queryset = WorkflowRoute.objects.prefetch_related("stages__approval_level")
     serializer_class = WorkflowRouteSerializer
-    permission_classes = [AllowAny]  # NOTE: Change to IsAdminOrReadOnly before wider deployment.
+    permission_classes = [
+        AllowAny
+    ]  # NOTE: Change to IsAdminOrReadOnly before wider deployment.
 
     def get_queryset(self):
         queryset = super().get_queryset()
@@ -262,7 +281,9 @@ class WorkflowRouteListCreateView(WorkflowRouteBase, GenericAPIView):
         queryset = self.get_queryset()
         page = self.paginate_queryset(queryset)
         if page is not None:
-            return self.get_paginated_response(self.get_serializer(page, many=True).data)
+            return self.get_paginated_response(
+                self.get_serializer(page, many=True).data
+            )
         return Response(self.get_serializer(queryset, many=True).data)
 
     @extend_schema(
@@ -318,7 +339,9 @@ class WorkflowRouteDetailView(WorkflowRouteBase, GenericAPIView):
 class WorkflowRouteStageBase:
     queryset = WorkflowRouteStage.objects.select_related("route", "approval_level")
     serializer_class = WorkflowRouteStageSerializer
-    permission_classes = [AllowAny]  # NOTE: Change to IsAdminOrReadOnly before wider deployment.
+    permission_classes = [
+        AllowAny
+    ]  # NOTE: Change to IsAdminOrReadOnly before wider deployment.
 
     def get_queryset(self):
         queryset = super().get_queryset()
@@ -341,7 +364,9 @@ class WorkflowRouteStageListCreateView(WorkflowRouteStageBase, GenericAPIView):
         queryset = self.get_queryset()
         page = self.paginate_queryset(queryset)
         if page is not None:
-            return self.get_paginated_response(self.get_serializer(page, many=True).data)
+            return self.get_paginated_response(
+                self.get_serializer(page, many=True).data
+            )
         return Response(self.get_serializer(queryset, many=True).data)
 
     @extend_schema(
@@ -397,7 +422,9 @@ class WorkflowRouteStageDetailView(WorkflowRouteStageBase, GenericAPIView):
 class EscalationRuleBase:
     queryset = EscalationRule.objects.select_related("route", "approval_level")
     serializer_class = EscalationRuleSerializer
-    permission_classes = [AllowAny]  # NOTE: Change to IsAdminOrReadOnly before wider deployment.
+    permission_classes = [
+        AllowAny
+    ]  # NOTE: Change to IsAdminOrReadOnly before wider deployment.
 
     def get_queryset(self):
         queryset = super().get_queryset()
@@ -418,7 +445,9 @@ class EscalationRuleListCreateView(EscalationRuleBase, GenericAPIView):
         queryset = self.get_queryset()
         page = self.paginate_queryset(queryset)
         if page is not None:
-            return self.get_paginated_response(self.get_serializer(page, many=True).data)
+            return self.get_paginated_response(
+                self.get_serializer(page, many=True).data
+            )
         return Response(self.get_serializer(queryset, many=True).data)
 
     @extend_schema(
@@ -474,7 +503,9 @@ class EscalationRuleDetailView(EscalationRuleBase, GenericAPIView):
 class ConfigurationOverviewView(APIView):
     """Single read endpoint returning the configured procurement environment."""
 
-    permission_classes = [AllowAny]  # NOTE: Change to IsSystemAdmin before wider deployment.
+    permission_classes = [
+        AllowAny
+    ]  # NOTE: Change to IsSystemAdmin before wider deployment.
 
     @extend_schema(
         summary="Procurement configuration overview",
@@ -485,25 +516,42 @@ class ConfigurationOverviewView(APIView):
         return Response(configuration_overview())
 
 
+class ConfigurationActorMixin:
+    """Use the project's existing temporary-user convention while auth is deferred."""
+
+    def actor(self, request):
+        user = current_user(request) if settings.PMS_OPEN_ACCESS else request.user
+        if not user or not user.is_authenticated or not user.is_active:
+            raise ValidationError(
+                "An active PMS user is required to record configuration changes."
+            )
+        request.user = user
+        return user
+
+
 class ConfigurationWorkspaceView(APIView):
-    authentication_classes = [SessionAuthentication, BasicAuthentication]
     permission_classes = [IsSystemAdmin]
 
     @extend_schema(tags=["PROCUREMENT CONFIGURATION"], responses=OpenApiTypes.OBJECT)
     def get(self, request):
         year_id = request.query_params.get("financial_year")
         if year_id and not year_id.isdigit():
-            raise ValidationError({"financial_year": "Use a financial year identifier."})
-        return Response(workspace_data(int(year_id) if year_id else None, request.user))
+            raise ValidationError(
+                {"financial_year": "Use a financial year identifier."}
+            )
+        actor = current_user(request) if settings.PMS_OPEN_ACCESS else request.user
+        return Response(workspace_data(int(year_id) if year_id else None, actor))
 
 
-class ConfigurationChangeListView(GenericAPIView):
-    authentication_classes = [SessionAuthentication, BasicAuthentication]
-    permission_classes = [IsAuthenticated, IsSystemAdmin]
+class ConfigurationChangeListView(ConfigurationActorMixin, GenericAPIView):
+    permission_classes = [IsSystemAdmin]
     serializer_class = ConfigurationChangeSerializer
     queryset = ConfigurationChange.objects.select_related("proposed_by", "reviewed_by")
 
-    @extend_schema(tags=["PROCUREMENT CONFIGURATION"], responses=ConfigurationChangeSerializer(many=True))
+    @extend_schema(
+        tags=["PROCUREMENT CONFIGURATION"],
+        responses=ConfigurationChangeSerializer(many=True),
+    )
     def get(self, request):
         queryset = self.get_queryset()
         if request.query_params.get("status"):
@@ -511,23 +559,27 @@ class ConfigurationChangeListView(GenericAPIView):
         page = self.paginate_queryset(queryset)
         return self.get_paginated_response(self.get_serializer(page, many=True).data)
 
-    @extend_schema(tags=["PROCUREMENT CONFIGURATION"], responses={201: ConfigurationChangeSerializer})
+    @extend_schema(
+        tags=["PROCUREMENT CONFIGURATION"],
+        responses={201: ConfigurationChangeSerializer},
+    )
     def post(self, request):
+        actor = self.actor(request)
         serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         with transaction.atomic():
-            audited_create(serializer, request, MODULE, proposed_by=request.user)
+            audited_create(serializer, request, MODULE, proposed_by=actor)
         return Response(serializer.data, status=status.HTTP_201_CREATED)
 
 
-class ConfigurationChangeDetailView(GenericAPIView):
-    authentication_classes = [SessionAuthentication, BasicAuthentication]
-    permission_classes = [IsAuthenticated, IsSystemAdmin]
+class ConfigurationChangeDetailView(ConfigurationActorMixin, GenericAPIView):
+    permission_classes = [IsSystemAdmin]
     serializer_class = ConfigurationChangeSerializer
     queryset = ConfigurationChange.objects.select_related("proposed_by", "reviewed_by")
 
     @extend_schema(tags=["PROCUREMENT CONFIGURATION"])
     def patch(self, request, pk):
+        self.actor(request)
         with transaction.atomic():
             instance = get_object_or_404(self.get_queryset().select_for_update(), pk=pk)
             if instance.proposed_by_id != request.user.pk:
@@ -539,32 +591,44 @@ class ConfigurationChangeDetailView(GenericAPIView):
 
     @extend_schema(tags=["PROCUREMENT CONFIGURATION"], responses={204: None})
     def delete(self, request, pk):
+        self.actor(request)
         with transaction.atomic():
             instance = get_object_or_404(self.get_queryset().select_for_update(), pk=pk)
-            if instance.proposed_by_id != request.user.pk or instance.status != ConfigurationChange.Status.DRAFT:
+            if (
+                instance.proposed_by_id != request.user.pk
+                or instance.status != ConfigurationChange.Status.DRAFT
+            ):
                 raise PermissionDenied("Only the proposer can discard a draft.")
             audited_delete(instance, request, MODULE)
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
-class ConfigurationChangeReviewView(GenericAPIView):
-    authentication_classes = [SessionAuthentication, BasicAuthentication]
-    permission_classes = [IsAuthenticated, IsSystemAdmin]
+class ConfigurationChangeReviewView(ConfigurationActorMixin, GenericAPIView):
+    permission_classes = [IsSystemAdmin]
     serializer_class = ConfigurationReviewSerializer
 
-    @extend_schema(tags=["PROCUREMENT CONFIGURATION"], responses=ConfigurationChangeSerializer)
+    @extend_schema(
+        tags=["PROCUREMENT CONFIGURATION"], responses=ConfigurationChangeSerializer
+    )
     def post(self, request, pk):
+        self.actor(request)
         serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         try:
-            change = review_configuration_change(pk, serializer.validated_data["action"], request, serializer.validated_data.get("note", ""))
+            change = review_configuration_change(
+                pk,
+                serializer.validated_data["action"],
+                request,
+                serializer.validated_data.get("note", ""),
+            )
         except IntegrityError:
-            raise ValidationError("Another change conflicts with this proposal. Reload the workspace before retrying.")
+            raise ValidationError(
+                "Another change conflicts with this proposal. Reload the workspace before retrying."
+            )
         return Response(ConfigurationChangeSerializer(change).data)
 
 
 class ConfigurationRouteSimulationView(GenericAPIView):
-    authentication_classes = [SessionAuthentication, BasicAuthentication]
     permission_classes = [IsSystemAdmin]
     serializer_class = RouteSimulationSerializer
 
@@ -573,3 +637,69 @@ class ConfigurationRouteSimulationView(GenericAPIView):
         serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         return Response(simulate_route(serializer.validated_data))
+
+
+class ConfigurationNotificationPreviewView(ConfigurationActorMixin, GenericAPIView):
+    permission_classes = [IsSystemAdmin]
+    serializer_class = NotificationPreviewSerializer
+
+    @extend_schema(tags=["PROCUREMENT CONFIGURATION"], responses=OpenApiTypes.OBJECT)
+    def get(self, request):
+        self.actor(request)
+        from notifications.models import Notification
+
+        messages = Notification.objects.filter(
+            recipient=request.user, related_type="configuration.preview"
+        )[:50]
+        return Response(
+            [
+                {
+                    "id": str(message.pk),
+                    "subject": message.title,
+                    "body": message.message,
+                }
+                for message in messages
+            ]
+        )
+
+    @extend_schema(tags=["PROCUREMENT CONFIGURATION"], responses=OpenApiTypes.OBJECT)
+    def post(self, request):
+        self.actor(request)
+        import re
+        from notifications.models import Notification
+
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        missing = set()
+
+        def substitute(match):
+            key = match.group(1) or match.group(2)
+            if key not in data["context"]:
+                missing.add(key)
+            return data["context"].get(key, match.group(0))
+
+        pattern = r"\{\{([a-zA-Z_][a-zA-Z0-9_]*)\}\}|\{([a-zA-Z_][a-zA-Z0-9_]*)\}"
+        subject = re.sub(pattern, substitute, data["subject"])
+        body = re.sub(pattern, substitute, data["body"])
+        if data["send"]:
+            if missing:
+                raise ValidationError(
+                    {"context": "Provide values for: " + ", ".join(sorted(missing))}
+                )
+            message = Notification.objects.create(
+                recipient=request.user,
+                title=subject or "Configuration template test",
+                message=body,
+                related_type="configuration.preview",
+            )
+            return Response(
+                {
+                    "id": str(message.pk),
+                    "subject": subject,
+                    "body": body,
+                    "missing": [],
+                },
+                status=201,
+            )
+        return Response({"subject": subject, "body": body, "missing": sorted(missing)})

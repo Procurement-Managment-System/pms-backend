@@ -44,7 +44,13 @@ class WorkflowRouteStageInline(admin.TabularInline):
 
 @admin.register(WorkflowRoute)
 class WorkflowRouteAdmin(admin.ModelAdmin):
-    list_display = ("code", "name", "requisition_type", "is_emergency_path", "is_active")
+    list_display = (
+        "code",
+        "name",
+        "requisition_type",
+        "is_emergency_path",
+        "is_active",
+    )
     list_filter = ("requisition_type", "is_emergency_path", "is_active")
     search_fields = ("code", "name")
     inlines = [WorkflowRouteStageInline]
@@ -52,7 +58,14 @@ class WorkflowRouteAdmin(admin.ModelAdmin):
 
 @admin.register(WorkflowRouteStage)
 class WorkflowRouteStageAdmin(admin.ModelAdmin):
-    list_display = ("route", "order", "name", "approval_level", "is_parallel", "is_required")
+    list_display = (
+        "route",
+        "order",
+        "name",
+        "approval_level",
+        "is_parallel",
+        "is_required",
+    )
     list_filter = ("route", "is_parallel", "is_required")
     ordering = ("route", "order")
 
@@ -94,7 +107,20 @@ class BudgetLineAdmin(admin.ModelAdmin):
 class ConfigurationChangeAdmin(admin.ModelAdmin):
     list_display = ("id", "tab", "status", "proposed_by", "reviewed_by", "effective")
     list_filter = ("tab", "status")
-    readonly_fields = ("tab", "record", "before", "reason", "effective", "status", "proposed_by", "reviewed_by", "review_note", "reviewed_at", "created_at", "updated_at")
+    readonly_fields = (
+        "tab",
+        "record",
+        "before",
+        "reason",
+        "effective",
+        "status",
+        "proposed_by",
+        "reviewed_by",
+        "review_note",
+        "reviewed_at",
+        "created_at",
+        "updated_at",
+    )
 
     def has_add_permission(self, request):
         return False
