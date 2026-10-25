@@ -1,6 +1,7 @@
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db import models
+from django.db.models import F, Q
 
 from approvals.models import ApprovalLevel, ProcurementMethod
 
@@ -83,6 +84,7 @@ class ProcurementRule(models.Model):
         max_digits=14, decimal_places=2, null=True, blank=True
     )
     requires_rfq = models.BooleanField(default=False)
+    minimum_quotes = models.PositiveSmallIntegerField(default=1)
     requires_board_approval = models.BooleanField(default=False)
     currency = models.CharField(max_length=8, default="UGX")
     is_active = models.BooleanField(default=True)
@@ -187,3 +189,91 @@ class EscalationRule(models.Model):
 
     def __str__(self):
         return self.name
+
+
+class FinancialYear(models.Model):
+    name = models.CharField(max_length=80, unique=True)
+    start_date = models.DateField()
+    end_date = models.DateField()
+    is_closed = models.BooleanField(default=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-start_date"]
+        constraints = [
+            models.CheckConstraint(condition=Q(end_date__gte=F("start_date")), name="financial_year_valid_dates"),
+        ]
+
+    def __str__(self):
+        return self.name
+
+
+class BudgetAllocation(models.Model):
+    """Approved allocation for one existing cost centre and financial year."""
+
+    cost_center = models.ForeignKey("departments.CostCenter", on_delete=models.PROTECT, related_name="budget_allocations")
+    financial_year = models.ForeignKey(FinancialYear, on_delete=models.PROTECT, related_name="allocations")
+    amount = models.DecimalField(max_digits=16, decimal_places=2)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["cost_center__name"]
+        constraints = [
+            models.UniqueConstraint(fields=["cost_center", "financial_year"], name="unique_cost_center_year_allocation"),
+            models.CheckConstraint(condition=Q(amount__gte=0), name="budget_allocation_nonnegative"),
+        ]
+
+    def __str__(self):
+        return f"{self.cost_center.code} / {self.financial_year.name}"
+
+
+class BudgetLine(models.Model):
+    allocation = models.ForeignKey(BudgetAllocation, on_delete=models.PROTECT, related_name="lines")
+    name = models.CharField(max_length=150)
+    code = models.CharField(max_length=50)
+    gl_code = models.CharField(max_length=50, blank=True)
+    amount = models.DecimalField(max_digits=16, decimal_places=2)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["allocation", "code"]
+        constraints = [
+            models.UniqueConstraint(fields=["allocation", "code"], name="unique_allocation_budget_line_code"),
+            models.CheckConstraint(condition=Q(amount__gte=0), name="budget_line_nonnegative"),
+        ]
+
+    def __str__(self):
+        return f"{self.code} / {self.name}"
+
+
+class ConfigurationChange(models.Model):
+    """Versioned proposal; existing business records change only on approval."""
+
+    class Status(models.TextChoices):
+        DRAFT = "Draft", "Draft"
+        PENDING = "Pending review", "Pending review"
+        APPROVED = "Approved", "Approved"
+        REJECTED = "Rejected", "Rejected"
+
+    tab = models.CharField(max_length=80)
+    record = models.JSONField()
+    before = models.JSONField(default=dict, blank=True)
+    reason = models.TextField()
+    effective = models.DateField()
+    status = models.CharField(max_length=20, choices=Status.choices, default=Status.DRAFT)
+    proposed_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL, related_name="configuration_proposals")
+    reviewed_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="configuration_reviews")
+    review_note = models.TextField(blank=True)
+    reviewed_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-created_at", "-pk"]
+        indexes = [models.Index(fields=["status", "tab"])]
+
+    def __str__(self):
+        return f"{self.tab}: {self.record.get('name', self.pk)}"

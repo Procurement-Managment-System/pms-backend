@@ -1,10 +1,13 @@
+from django.db import IntegrityError, transaction
 from django.db.models import Q
 from django.shortcuts import get_object_or_404
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework import status
 from rest_framework.generics import GenericAPIView
-from rest_framework.permissions import AllowAny
+from rest_framework.authentication import SessionAuthentication, BasicAuthentication
+from rest_framework.exceptions import PermissionDenied, ValidationError
+from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -17,6 +20,7 @@ from .models import (
     SystemSetting,
     WorkflowRoute,
     WorkflowRouteStage,
+    ConfigurationChange,
 )
 from .serializers import (
     EscalationRuleSerializer,
@@ -24,8 +28,11 @@ from .serializers import (
     SystemSettingSerializer,
     WorkflowRouteSerializer,
     WorkflowRouteStageSerializer,
+    ConfigurationChangeSerializer,
+    ConfigurationReviewSerializer,
+    RouteSimulationSerializer,
 )
-from .services import configuration_overview
+from .services import configuration_overview, workspace_data, review_configuration_change, simulate_route
 
 MODULE = "configuration"
 
@@ -476,3 +483,93 @@ class ConfigurationOverviewView(APIView):
     )
     def get(self, request):
         return Response(configuration_overview())
+
+
+class ConfigurationWorkspaceView(APIView):
+    authentication_classes = [SessionAuthentication, BasicAuthentication]
+    permission_classes = [IsSystemAdmin]
+
+    @extend_schema(tags=["PROCUREMENT CONFIGURATION"], responses=OpenApiTypes.OBJECT)
+    def get(self, request):
+        year_id = request.query_params.get("financial_year")
+        if year_id and not year_id.isdigit():
+            raise ValidationError({"financial_year": "Use a financial year identifier."})
+        return Response(workspace_data(int(year_id) if year_id else None, request.user))
+
+
+class ConfigurationChangeListView(GenericAPIView):
+    authentication_classes = [SessionAuthentication, BasicAuthentication]
+    permission_classes = [IsAuthenticated, IsSystemAdmin]
+    serializer_class = ConfigurationChangeSerializer
+    queryset = ConfigurationChange.objects.select_related("proposed_by", "reviewed_by")
+
+    @extend_schema(tags=["PROCUREMENT CONFIGURATION"], responses=ConfigurationChangeSerializer(many=True))
+    def get(self, request):
+        queryset = self.get_queryset()
+        if request.query_params.get("status"):
+            queryset = queryset.filter(status=request.query_params["status"])
+        page = self.paginate_queryset(queryset)
+        return self.get_paginated_response(self.get_serializer(page, many=True).data)
+
+    @extend_schema(tags=["PROCUREMENT CONFIGURATION"], responses={201: ConfigurationChangeSerializer})
+    def post(self, request):
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        with transaction.atomic():
+            audited_create(serializer, request, MODULE, proposed_by=request.user)
+        return Response(serializer.data, status=status.HTTP_201_CREATED)
+
+
+class ConfigurationChangeDetailView(GenericAPIView):
+    authentication_classes = [SessionAuthentication, BasicAuthentication]
+    permission_classes = [IsAuthenticated, IsSystemAdmin]
+    serializer_class = ConfigurationChangeSerializer
+    queryset = ConfigurationChange.objects.select_related("proposed_by", "reviewed_by")
+
+    @extend_schema(tags=["PROCUREMENT CONFIGURATION"])
+    def patch(self, request, pk):
+        with transaction.atomic():
+            instance = get_object_or_404(self.get_queryset().select_for_update(), pk=pk)
+            if instance.proposed_by_id != request.user.pk:
+                raise PermissionDenied("Only the proposer can edit a draft.")
+            serializer = self.get_serializer(instance, data=request.data, partial=True)
+            serializer.is_valid(raise_exception=True)
+            audited_update(serializer, request, MODULE)
+        return Response(serializer.data)
+
+    @extend_schema(tags=["PROCUREMENT CONFIGURATION"], responses={204: None})
+    def delete(self, request, pk):
+        with transaction.atomic():
+            instance = get_object_or_404(self.get_queryset().select_for_update(), pk=pk)
+            if instance.proposed_by_id != request.user.pk or instance.status != ConfigurationChange.Status.DRAFT:
+                raise PermissionDenied("Only the proposer can discard a draft.")
+            audited_delete(instance, request, MODULE)
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class ConfigurationChangeReviewView(GenericAPIView):
+    authentication_classes = [SessionAuthentication, BasicAuthentication]
+    permission_classes = [IsAuthenticated, IsSystemAdmin]
+    serializer_class = ConfigurationReviewSerializer
+
+    @extend_schema(tags=["PROCUREMENT CONFIGURATION"], responses=ConfigurationChangeSerializer)
+    def post(self, request, pk):
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            change = review_configuration_change(pk, serializer.validated_data["action"], request, serializer.validated_data.get("note", ""))
+        except IntegrityError:
+            raise ValidationError("Another change conflicts with this proposal. Reload the workspace before retrying.")
+        return Response(ConfigurationChangeSerializer(change).data)
+
+
+class ConfigurationRouteSimulationView(GenericAPIView):
+    authentication_classes = [SessionAuthentication, BasicAuthentication]
+    permission_classes = [IsSystemAdmin]
+    serializer_class = RouteSimulationSerializer
+
+    @extend_schema(tags=["PROCUREMENT CONFIGURATION"], responses=OpenApiTypes.OBJECT)
+    def post(self, request):
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        return Response(simulate_route(serializer.validated_data))
