@@ -5,6 +5,8 @@ from .views import (
     ConfigurationOverviewView,
     EscalationRuleDetailView,
     EscalationRuleListCreateView,
+    FinancialPeriodDetailView,
+    FinancialPeriodListCreateView,
     ProcurementRuleDetailView,
     ProcurementRuleListCreateView,
     SystemSettingDetailView,
@@ -22,6 +24,16 @@ from .views import (
 )
 
 urlpatterns = [
+    path(
+        "financial-periods/",
+        FinancialPeriodListCreateView.as_view(),
+        name="financialperiod-list",
+    ),
+    path(
+        "financial-periods/<int:pk>/",
+        FinancialPeriodDetailView.as_view(),
+        name="financialperiod-detail",
+    ),
     path(
         "configuration/notification-preview/",
         ConfigurationNotificationPreviewView.as_view(),
