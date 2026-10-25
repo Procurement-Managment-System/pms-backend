@@ -13,9 +13,19 @@ from .views import (
     WorkflowRouteListCreateView,
     WorkflowRouteStageDetailView,
     WorkflowRouteStageListCreateView,
+    ConfigurationWorkspaceView,
+    ConfigurationChangeListView,
+    ConfigurationChangeDetailView,
+    ConfigurationChangeReviewView,
+    ConfigurationRouteSimulationView,
 )
 
 urlpatterns = [
+    path("configuration/workspace/", ConfigurationWorkspaceView.as_view(), name="configuration-workspace"),
+    path("configuration/changes/", ConfigurationChangeListView.as_view(), name="configuration-change-list"),
+    path("configuration/changes/<int:pk>/", ConfigurationChangeDetailView.as_view(), name="configuration-change-detail"),
+    path("configuration/changes/<int:pk>/review/", ConfigurationChangeReviewView.as_view(), name="configuration-change-review"),
+    path("configuration/simulate/", ConfigurationRouteSimulationView.as_view(), name="configuration-simulate"),
     path("configuration/overview/", ConfigurationOverviewView.as_view(), name="configuration-overview"),
     path("system-settings/", SystemSettingListCreateView.as_view(), name="systemsetting-list"),
     path("system-settings/<int:pk>/", SystemSettingDetailView.as_view(), name="systemsetting-detail"),
