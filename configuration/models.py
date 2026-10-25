@@ -202,7 +202,10 @@ class FinancialYear(models.Model):
     class Meta:
         ordering = ["-start_date"]
         constraints = [
-            models.CheckConstraint(condition=Q(end_date__gte=F("start_date")), name="financial_year_valid_dates"),
+            models.CheckConstraint(
+                condition=Q(end_date__gte=F("start_date")),
+                name="financial_year_valid_dates",
+            ),
         ]
 
     def __str__(self):
@@ -212,8 +215,14 @@ class FinancialYear(models.Model):
 class BudgetAllocation(models.Model):
     """Approved allocation for one existing cost centre and financial year."""
 
-    cost_center = models.ForeignKey("departments.CostCenter", on_delete=models.PROTECT, related_name="budget_allocations")
-    financial_year = models.ForeignKey(FinancialYear, on_delete=models.PROTECT, related_name="allocations")
+    cost_center = models.ForeignKey(
+        "departments.CostCenter",
+        on_delete=models.PROTECT,
+        related_name="budget_allocations",
+    )
+    financial_year = models.ForeignKey(
+        FinancialYear, on_delete=models.PROTECT, related_name="allocations"
+    )
     amount = models.DecimalField(max_digits=16, decimal_places=2)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -221,8 +230,13 @@ class BudgetAllocation(models.Model):
     class Meta:
         ordering = ["cost_center__name"]
         constraints = [
-            models.UniqueConstraint(fields=["cost_center", "financial_year"], name="unique_cost_center_year_allocation"),
-            models.CheckConstraint(condition=Q(amount__gte=0), name="budget_allocation_nonnegative"),
+            models.UniqueConstraint(
+                fields=["cost_center", "financial_year"],
+                name="unique_cost_center_year_allocation",
+            ),
+            models.CheckConstraint(
+                condition=Q(amount__gte=0), name="budget_allocation_nonnegative"
+            ),
         ]
 
     def __str__(self):
@@ -230,7 +244,9 @@ class BudgetAllocation(models.Model):
 
 
 class BudgetLine(models.Model):
-    allocation = models.ForeignKey(BudgetAllocation, on_delete=models.PROTECT, related_name="lines")
+    allocation = models.ForeignKey(
+        BudgetAllocation, on_delete=models.PROTECT, related_name="lines"
+    )
     name = models.CharField(max_length=150)
     code = models.CharField(max_length=50)
     gl_code = models.CharField(max_length=50, blank=True)
@@ -241,8 +257,12 @@ class BudgetLine(models.Model):
     class Meta:
         ordering = ["allocation", "code"]
         constraints = [
-            models.UniqueConstraint(fields=["allocation", "code"], name="unique_allocation_budget_line_code"),
-            models.CheckConstraint(condition=Q(amount__gte=0), name="budget_line_nonnegative"),
+            models.UniqueConstraint(
+                fields=["allocation", "code"], name="unique_allocation_budget_line_code"
+            ),
+            models.CheckConstraint(
+                condition=Q(amount__gte=0), name="budget_line_nonnegative"
+            ),
         ]
 
     def __str__(self):
@@ -263,9 +283,22 @@ class ConfigurationChange(models.Model):
     before = models.JSONField(default=dict, blank=True)
     reason = models.TextField()
     effective = models.DateField()
-    status = models.CharField(max_length=20, choices=Status.choices, default=Status.DRAFT)
-    proposed_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL, related_name="configuration_proposals")
-    reviewed_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="configuration_reviews")
+    status = models.CharField(
+        max_length=20, choices=Status.choices, default=Status.DRAFT
+    )
+    proposed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        on_delete=models.SET_NULL,
+        related_name="configuration_proposals",
+    )
+    reviewed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="configuration_reviews",
+    )
     review_note = models.TextField(blank=True)
     reviewed_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
