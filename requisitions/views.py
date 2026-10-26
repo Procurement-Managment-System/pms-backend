@@ -7,6 +7,7 @@ from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework import status
 from rest_framework.exceptions import ValidationError
 from rest_framework.pagination import PageNumberPagination
+from rest_framework.parsers import FormParser, MultiPartParser
 from rest_framework.permissions import IsAuthenticated, AllowAny
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -26,10 +27,13 @@ from core.permissions import IsSystemAdmin
 from .models import Requisition, RequisitionReview, SpecificationDelegation
 from .serializers import (
     ApprovalHistorySerializer,
+    RequisitionAttachmentSerializer,
+    RequisitionAttachmentUploadSerializer,
     RequisitionErrorSerializer,
     RequisitionPageSerializer,
     RequisitionRejectSerializer,
     RequisitionReturnForRevisionSerializer,
+    RequisitionReviewDetailSerializer,
     RequisitionSerializer,
     RequisitionTrackingSerializer,
     SpecificationDelegationPageSerializer,
@@ -182,7 +186,7 @@ def _list_requisitions(view, request):
 
 
 def _create_requisition(view, request):
-    """Save a draft requisition, audit it and tell the requester (DH-003)."""
+    """Save a draft requisition, audit it and tell the requester (DH-002)."""
 
     requester = current_user(request)
     if requester is None:
@@ -228,7 +232,7 @@ def _update_requisition(view, request, pk):
 
 
 def _submit_requisition(view, request, pk):
-    """Submit a complete draft and hand it to the approval workflow (DH-003)."""
+    """Submit a complete draft and hand it to the approval workflow (DH-002)."""
 
     requisition = view.get_object(pk)
 
@@ -496,10 +500,10 @@ class RequisitionSubmitView(RequisitionAccessMixin, APIView):
         summary="Submit a requisition",
         description=(
             "Submits a draft requisition. The draft must be complete: a "
-            "department, a request type and at least one matching item are "
-            "required, and an emergency requisition needs its justification. "
-            "Emergency requisitions are routed to the expedited approval "
-            "path; approvers are notified immediately."
+            "department, a request type and at least one matching item with "
+            "an estimated cost are required, and an emergency requisition "
+            "needs its justification. Emergency requisitions are routed to "
+            "the expedited approval path; approvers are notified immediately."
         ),
         operation_id="requisition_submit",
         request=None,
@@ -963,8 +967,7 @@ class TechnicalSpecificationView(RequisitionAccessMixin, APIView):
         )
 
 
-
-# My requisitions (DH-003): a Department Head's own requests
+# My requisitions (DH-002 / DH-003): a Department Head's own requests
 
 class MyRequisitionListCreateView(MyRequisitionAccessMixin, APIView):
     @extend_schema(
@@ -1007,8 +1010,8 @@ class MyRequisitionListCreateView(MyRequisitionAccessMixin, APIView):
         description=(
             "Saves a draft requisition for the authenticated user. Partial "
             "data is allowed: only the title is required to save a draft, "
-            "and the department, the request type and the items can be "
-            "completed before it is submitted."
+            "and the department, the request type, the items and their "
+            "estimated costs can be completed before it is submitted."
         ),
         operation_id="my_requisition_create_draft",
         request=RequisitionSerializer,
@@ -1055,9 +1058,9 @@ class MyRequisitionSubmitView(MyRequisitionAccessMixin, APIView):
         description=(
             "Submits a draft requisition for approval. The draft must be "
             "complete: a department, a request type and at least one item "
-            "are required, and an emergency request needs its "
-            "justification. Submitted requisitions are locked and the "
-            "requester is notified."
+            "with an estimated cost are required, and an emergency request "
+            "needs its justification. Submitted requisitions are locked and "
+            "the requester is notified."
         ),
         operation_id="my_requisition_submit",
         request=None,
@@ -1069,3 +1072,195 @@ class MyRequisitionSubmitView(MyRequisitionAccessMixin, APIView):
     )
     def post(self, request, pk):
         return _submit_requisition(self, request, pk)
+
+
+# Supporting documents (DH-002): the requester attaches files to their own request
+
+class MyRequisitionAttachmentListCreateView(MyRequisitionAccessMixin, APIView):
+    parser_classes = [MultiPartParser, FormParser]
+
+    @extend_schema(
+        tags=["REQUISITIONS"],
+        summary="List supporting documents of my purchase request",
+        operation_id="my_requisition_attachment_list",
+        request=None,
+        responses={
+            200: RequisitionAttachmentSerializer(many=True),
+            404: RequisitionErrorSerializer,
+        },
+    )
+    def get(self, request, pk):
+        requisition = self.get_object(pk)
+        return Response(
+            RequisitionAttachmentSerializer(
+                requisition.attachments.all(),
+                many=True,
+                context={"request": request},
+            ).data
+        )
+
+    @extend_schema(
+        tags=["REQUISITIONS"],
+        summary="Attach a supporting document to a purchase request",
+        description=(
+            "Uploads a supporting document (PDF, image, Word or Excel, up to "
+            "5 MB). Only draft or returned purchase requests accept uploads."
+        ),
+        operation_id="my_requisition_attachment_create",
+        request={"multipart/form-data": RequisitionAttachmentUploadSerializer},
+        responses={
+            201: RequisitionAttachmentUploadSerializer,
+            400: OpenApiTypes.OBJECT,
+            404: RequisitionErrorSerializer,
+        },
+    )
+    def post(self, request, pk):
+        requisition = self.get_object(pk)
+        if not is_editable(requisition):
+            return Response(
+                {
+                    "detail": (
+                        "Documents can only be added to draft or returned "
+                        "requisitions."
+                    )
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        serializer = RequisitionAttachmentUploadSerializer(
+            data=request.data, context={"request": request}
+        )
+        serializer.is_valid(raise_exception=True)
+        attachment = serializer.save(
+            requisition=requisition,
+            uploaded_by=current_user(request),
+            original_name=serializer.validated_data["file"].name,
+        )
+        record_audit(
+            action=AuditLog.Action.CREATE,
+            module=MODULE,
+            request=request,
+            instance=attachment,
+            details=f"Supporting document '{attachment.original_name}' added.",
+        )
+        return Response(serializer.data, status=status.HTTP_201_CREATED)
+
+
+class MyRequisitionAttachmentDetailView(MyRequisitionAccessMixin, APIView):
+    @extend_schema(
+        tags=["REQUISITIONS"],
+        summary="Remove a supporting document from my purchase request",
+        operation_id="my_requisition_attachment_delete",
+        request=None,
+        responses={
+            204: None,
+            400: OpenApiTypes.OBJECT,
+            404: RequisitionErrorSerializer,
+        },
+    )
+    def delete(self, request, pk, attachment_id):
+        requisition = self.get_object(pk)
+        if not is_editable(requisition):
+            return Response(
+                {
+                    "detail": (
+                        "Documents can only be removed from draft or returned "
+                        "requisitions."
+                    )
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        attachment = get_object_or_404(requisition.attachments, pk=attachment_id)
+        attachment.file.delete(save=False)
+        audited_delete(attachment, request, MODULE)
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+# Request review (DH-004): a Department Head reviews their department's requests
+
+def _can_review(user, requisition):
+    """The Department Head of the request's department, or an administrator."""
+    if user is None or requisition.department_id is None:
+        return False
+    if user.is_staff or user.is_superuser:
+        return True
+    return is_department_head(user, requisition)
+
+
+class RequisitionReviewListView(RequisitionAccessMixin, APIView):
+    @extend_schema(
+        tags=["REQUISITIONS"],
+        summary="List purchase requests available for review",
+        description=(
+            "Returns the submitted purchase requests of the departments the "
+            "authenticated Department Head leads, most recent first."
+        ),
+        operation_id="requisition_review_list",
+        request=None,
+        parameters=[
+            OpenApiParameter("search", str, description="Search the title."),
+            OpenApiParameter("page", int, description="Page number."),
+            OpenApiParameter(
+                "page_size", int, description="Number of results per page."
+            ),
+        ],
+        responses={200: RequisitionPageSerializer, 400: OpenApiTypes.OBJECT},
+    )
+    def get(self, request):
+        user = current_user(request)
+        requisitions = self.get_queryset().filter(
+            status=Requisition.Status.SUBMITTED, department__isnull=False
+        )
+        if user is None:
+            requisitions = requisitions.none()
+        elif not (user.is_staff or user.is_superuser):
+            # The head of the department, never their own request.
+            requisitions = requisitions.filter(department__head=user).exclude(
+                requester=user
+            )
+        search = request.query_params.get("search", "").strip()
+        if search:
+            requisitions = requisitions.filter(title__icontains=search)
+
+        paginator = PageNumberPagination()
+        paginator.page_size_query_param = "page_size"
+        page = paginator.paginate_queryset(requisitions, request, view=self)
+        return paginator.get_paginated_response(
+            RequisitionSerializer(page, many=True).data
+        )
+
+
+class RequisitionReviewDetailView(RequisitionAccessMixin, APIView):
+    @extend_schema(
+        tags=["REQUISITIONS"],
+        summary="View the details of a purchase request for review",
+        description=(
+            "Returns the request information, items with estimated costs, "
+            "supporting documents and current status. Only the Department "
+            "Head of the request's department can open it."
+        ),
+        operation_id="requisition_review_retrieve",
+        request=None,
+        responses={
+            200: RequisitionReviewDetailSerializer,
+            403: RequisitionErrorSerializer,
+            404: RequisitionErrorSerializer,
+        },
+    )
+    def get(self, request, pk):
+        requisition = self.get_object(pk)
+        if not _can_review(current_user(request), requisition):
+            return Response(
+                {
+                    "detail": (
+                        "Only the Department Head of this request's "
+                        "department can review it."
+                    )
+                },
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        return Response(
+            RequisitionReviewDetailSerializer(
+                requisition, context={"request": request}
+            ).data,
+            status=status.HTTP_200_OK,
+        )
