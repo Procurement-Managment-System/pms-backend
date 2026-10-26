@@ -1,3 +1,5 @@
+from decimal import Decimal
+from drf_spectacular.types import OpenApiTypes
 from django.contrib.auth import get_user_model
 from django.db import transaction
 from rest_framework import serializers
@@ -5,7 +7,7 @@ from drf_spectacular.utils import extend_schema_field
 
 from audit.models import AuditLog
 from .services import get_approvers
-from .models import Requisition, RequisitionItem, SpecificationDelegation, RequisitionReview
+from .models import Requisition, RequisitionItem, SpecificationDelegation, RequisitionReview, RequisitionAttachment
 
 User = get_user_model()
 
@@ -37,7 +39,14 @@ class RequisitionItemSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = RequisitionItem
-        fields = ["id", "catalogue_item", "catalogue_item_name", "quantity", "notes"]
+        fields = [
+            "id",
+            "catalogue_item",
+            "catalogue_item_name",
+            "quantity",
+            "estimated_unit_cost",
+            "notes",
+        ]
 
     def validate_catalogue_item(self, item):
         if not item.is_active:
@@ -47,6 +56,14 @@ class RequisitionItemSerializer(serializers.ModelSerializer):
     def validate_quantity(self, value):
         if value < 1:
             raise serializers.ValidationError("Quantity must be at least 1.")
+        return value
+
+    def validate_estimated_unit_cost(self, value):
+        # Optional on a draft; submitting requires it (DH-002).
+        if value is not None and value <= 0:
+            raise serializers.ValidationError(
+                "Estimated cost must be greater than zero."
+            )
         return value
 
 
@@ -427,3 +444,89 @@ class ApprovalHistorySerializer(serializers.Serializer):
     current_stage = serializers.CharField(allow_null=True)
     pending_approvers = PendingApproverSerializer(many=True)
     history = ApprovalHistoryEntrySerializer(many=True)
+
+
+# Supporting documents (DH-002 upload, DH-004 review)
+
+MAX_ATTACHMENT_SIZE = 5 * 1024 * 1024  # 5 MB
+ALLOWED_ATTACHMENT_EXTENSIONS = (
+    ".pdf",
+    ".png",
+    ".jpg",
+    ".jpeg",
+    ".doc",
+    ".docx",
+    ".xls",
+    ".xlsx",
+)
+
+
+class RequisitionAttachmentSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = RequisitionAttachment
+        fields = ["id", "file", "original_name", "uploaded_by", "uploaded_at"]
+        read_only_fields = fields
+
+
+class RequisitionAttachmentUploadSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = RequisitionAttachment
+        fields = ["id", "file", "original_name", "uploaded_by", "uploaded_at"]
+        read_only_fields = ["id", "original_name", "uploaded_by", "uploaded_at"]
+
+    def validate_file(self, value):
+        if not value.name.lower().endswith(ALLOWED_ATTACHMENT_EXTENSIONS):
+            raise serializers.ValidationError("This file type is not allowed.")
+        if value.size > MAX_ATTACHMENT_SIZE:
+            raise serializers.ValidationError("Files can be at most 5 MB.")
+        return value
+
+
+# Request review (DH-004)
+
+class RequisitionReviewItemSerializer(RequisitionItemSerializer):
+    """An item with its estimated cost, as the Department Head reviews it (DH-004)."""
+
+    line_total = serializers.SerializerMethodField()
+
+    class Meta(RequisitionItemSerializer.Meta):
+        fields = RequisitionItemSerializer.Meta.fields + ["line_total"]
+        read_only_fields = ["estimated_unit_cost", "line_total"]
+
+    @extend_schema_field(OpenApiTypes.DECIMAL)
+    def get_line_total(self, obj):
+        if obj.estimated_unit_cost is None:
+            return None
+        return obj.estimated_unit_cost * obj.quantity
+
+
+class RequisitionReviewDetailSerializer(RequisitionSerializer):
+    """A purchase request as the Department Head reviews it (DH-004).
+
+    Everything in RequisitionSerializer, plus estimated costs and the
+    supporting documents. Read only.
+    """
+
+    items = RequisitionReviewItemSerializer(many=True, read_only=True)
+    estimated_total = serializers.SerializerMethodField()
+    attachments = RequisitionAttachmentSerializer(many=True, read_only=True)
+
+    class Meta(RequisitionSerializer.Meta):
+        fields = RequisitionSerializer.Meta.fields + [
+            "estimated_total",
+            "attachments",
+        ]
+
+    @extend_schema_field(OpenApiTypes.DECIMAL)
+    def get_estimated_total(self, obj):
+        items = list(obj.items.all())
+        if not items:
+            return None
+        return sum(
+            (
+                item.estimated_unit_cost * item.quantity
+                for item in items
+                if item.estimated_unit_cost is not None
+            ),
+            Decimal("0"),
+        )
