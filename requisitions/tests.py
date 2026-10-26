@@ -1,10 +1,17 @@
 """Tests for the requisitions app: the shared workflow, emergency escalation
-(REQ-05) and a Department Head's own requests (DH-003)."""
+(REQ-05), a Department Head's own requests (DH-002 / DH-003) and the request
+review (DH-004)."""
+import shutil
+import tempfile
+from decimal import Decimal
+
 from core.testing import requires_auth
 
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group
+from django.core.files.uploadedfile import SimpleUploadedFile
 from django.core.management import call_command
+from django.test import override_settings
 from django.urls import reverse
 from django.utils import timezone
 from rest_framework import status
@@ -18,6 +25,7 @@ from notifications.models import Notification, NotificationEvent
 
 from .models import (
     Requisition,
+    RequisitionAttachment,
     RequisitionItem,
     RequisitionReview,
     SpecificationDelegation,
@@ -27,6 +35,10 @@ User = get_user_model()
 
 BASE = "/api/requisitions/"
 MY_BASE = "/api/requisitions/my/"
+REVIEW_BASE = "/api/requisitions/review/"
+
+# Uploaded test files are written here and removed when the tests finish.
+MEDIA_TMP = tempfile.mkdtemp()
 
 
 def make_user(name):
@@ -34,6 +46,10 @@ def make_user(name):
     field = User.USERNAME_FIELD
     value = f"{name}@example.com" if field == "email" else name
     return User.objects.create_user(**{field: value}, password="pass12345")
+
+
+def pdf(name="quote.pdf", content=b"%PDF-1.4 test document"):
+    return SimpleUploadedFile(name, content, content_type="application/pdf")
 
 
 class RequisitionTestBase(APITestCase):
@@ -62,12 +78,18 @@ class RequisitionTestBase(APITestCase):
             "title": "Office chairs",
             "department": self.department.id,
             "request_type": "goods",
-            "items": [{"catalogue_item": self.goods_item.id, "quantity": 5}],
+            "items": [
+                {
+                    "catalogue_item": self.goods_item.id,
+                    "quantity": 5,
+                    "estimated_unit_cost": "10.00",
+                }
+            ],
         }
         data.update(overrides)
         return data
 
-    def make_requisition(self, user=None, with_items=True):
+    def make_requisition(self, user=None, with_items=True, with_cost=True):
         requisition = Requisition.objects.create(
             requester=user or self.user,
             department=self.department,
@@ -76,7 +98,10 @@ class RequisitionTestBase(APITestCase):
         )
         if with_items:
             RequisitionItem.objects.create(
-                requisition=requisition, catalogue_item=self.goods_item, quantity=2
+                requisition=requisition,
+                catalogue_item=self.goods_item,
+                quantity=2,
+                estimated_unit_cost=Decimal("10.00") if with_cost else None,
             )
         return requisition
 
@@ -92,7 +117,13 @@ class CreateRequisitionTests(RequisitionTestBase):
     def test_create_services_requisition(self):
         data = self.payload(
             request_type="services",
-            items=[{"catalogue_item": self.services_item.id, "quantity": 1}],
+            items=[
+                {
+                    "catalogue_item": self.services_item.id,
+                    "quantity": 1,
+                    "estimated_unit_cost": "50.00",
+                }
+            ],
         )
         response = self.client.post(BASE, data, format="json")
         self.assertEqual(response.status_code, 201)
@@ -133,7 +164,15 @@ class CreateRequisitionTests(RequisitionTestBase):
 
         self.client.patch(
             f"{BASE}{requisition_id}/",
-            {"items": [{"catalogue_item": self.goods_item.id, "quantity": 2}]},
+            {
+                "items": [
+                    {
+                        "catalogue_item": self.goods_item.id,
+                        "quantity": 2,
+                        "estimated_unit_cost": "10.00",
+                    }
+                ]
+            },
             format="json",
         )
         submitted = self.client.post(f"{BASE}{requisition_id}/submit/")
@@ -188,7 +227,13 @@ class CreateRequisitionTests(RequisitionTestBase):
             {
                 "department": self.department.id,
                 "request_type": "goods",
-                "items": [{"catalogue_item": self.goods_item.id, "quantity": 2}],
+                "items": [
+                    {
+                        "catalogue_item": self.goods_item.id,
+                        "quantity": 2,
+                        "estimated_unit_cost": "10.00",
+                    }
+                ],
             },
             format="json",
         )
@@ -203,6 +248,103 @@ class CreateRequisitionTests(RequisitionTestBase):
         self.client.force_authenticate(None)
         response = self.client.post(BASE, self.payload(), format="json")
         self.assertIn(response.status_code, (401, 403))
+
+
+class EstimatedCostTests(RequisitionTestBase):
+    """DH-002: estimated costs on the items of a purchase request."""
+
+    def test_cost_is_saved_and_returned(self):
+        response = self.client.post(
+            BASE,
+            self.payload(
+                items=[
+                    {
+                        "catalogue_item": self.goods_item.id,
+                        "quantity": 3,
+                        "estimated_unit_cost": "12.50",
+                    }
+                ]
+            ),
+            format="json",
+        )
+        self.assertEqual(response.status_code, 201, response.data)
+        item = response.data["items"][0]
+        self.assertEqual(Decimal(str(item["estimated_unit_cost"])), Decimal("12.50"))
+        stored = RequisitionItem.objects.get(requisition_id=response.data["id"])
+        self.assertEqual(stored.estimated_unit_cost, Decimal("12.50"))
+
+    def test_draft_can_be_saved_without_a_cost(self):
+        response = self.client.post(
+            BASE,
+            self.payload(
+                items=[{"catalogue_item": self.goods_item.id, "quantity": 3}]
+            ),
+            format="json",
+        )
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertIsNone(response.data["items"][0]["estimated_unit_cost"])
+
+    def test_rejects_a_zero_cost(self):
+        response = self.client.post(
+            BASE,
+            self.payload(
+                items=[
+                    {
+                        "catalogue_item": self.goods_item.id,
+                        "quantity": 1,
+                        "estimated_unit_cost": "0",
+                    }
+                ]
+            ),
+            format="json",
+        )
+        self.assertEqual(response.status_code, 400)
+
+    def test_rejects_a_negative_cost(self):
+        response = self.client.post(
+            BASE,
+            self.payload(
+                items=[
+                    {
+                        "catalogue_item": self.goods_item.id,
+                        "quantity": 1,
+                        "estimated_unit_cost": "-5.00",
+                    }
+                ]
+            ),
+            format="json",
+        )
+        self.assertEqual(response.status_code, 400)
+
+    def test_submit_requires_a_cost_on_every_item(self):
+        mine = self.make_requisition(with_cost=False)
+        response = self.client.post(f"{BASE}{mine.id}/submit/")
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("items", response.data)
+        message = " ".join(response.data["items"])
+        self.assertIn("estimated cost", message)
+        self.assertIn("Office chair", message)
+        mine.refresh_from_db()
+        self.assertEqual(mine.status, Requisition.Status.DRAFT)
+
+    def test_submit_works_once_the_cost_is_added(self):
+        mine = self.make_requisition(with_cost=False)
+        self.client.patch(
+            f"{BASE}{mine.id}/",
+            {
+                "items": [
+                    {
+                        "catalogue_item": self.goods_item.id,
+                        "quantity": 2,
+                        "estimated_unit_cost": "10.00",
+                    }
+                ]
+            },
+            format="json",
+        )
+        response = self.client.post(f"{BASE}{mine.id}/submit/")
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data["status"], "SUBMITTED")
 
 
 class ListAndDetailTests(RequisitionTestBase):
@@ -258,7 +400,15 @@ class UpdateAndDeleteTests(RequisitionTestBase):
         mine = self.make_requisition()
         response = self.client.patch(
             f"{BASE}{mine.id}/",
-            {"items": [{"catalogue_item": self.goods_item.id, "quantity": 9}]},
+            {
+                "items": [
+                    {
+                        "catalogue_item": self.goods_item.id,
+                        "quantity": 9,
+                        "estimated_unit_cost": "10.00",
+                    }
+                ]
+            },
             format="json",
         )
         self.assertEqual(response.status_code, 200)
@@ -350,7 +500,10 @@ class SubmitRequisitionTests(RequisitionTestBase):
             request_type=Requisition.RequestType.SERVICES,
         )
         RequisitionItem.objects.create(
-            requisition=mine, catalogue_item=self.services_item, quantity=1
+            requisition=mine,
+            catalogue_item=self.services_item,
+            quantity=1,
+            estimated_unit_cost=Decimal("50.00"),
         )
         response = self.client.post(f"{BASE}{mine.id}/submit/")
         self.assertEqual(response.status_code, 200)
@@ -527,7 +680,13 @@ class EmergencyRequisitionTests(APITestCase):
             "title": "Generator fuel",
             "department": self.department.pk,
             "request_type": "goods",
-            "items": [{"catalogue_item": self.goods_item.pk, "quantity": 1}],
+            "items": [
+                {
+                    "catalogue_item": self.goods_item.pk,
+                    "quantity": 1,
+                    "estimated_unit_cost": "10.00",
+                }
+            ],
         }
         payload.update(overrides)
         self.client.force_authenticate(self.requester)
@@ -1212,7 +1371,15 @@ class ReturnForRevisionTests(RequisitionTestBase):
         self.client.force_authenticate(self.user)
         patch = self.client.patch(
             f"{BASE}{requisition.pk}/",
-            {"items": [{"catalogue_item": self.goods_item.id, "quantity": 9}]},
+            {
+                "items": [
+                    {
+                        "catalogue_item": self.goods_item.id,
+                        "quantity": 9,
+                        "estimated_unit_cost": "10.00",
+                    }
+                ]
+            },
             format="json",
         )
         self.assertEqual(patch.status_code, status.HTTP_200_OK, patch.data)
@@ -1453,7 +1620,221 @@ class StatusTrackingTests(RequisitionTestBase):
 
 
 # --------------------------------------------------------------------------
-# My requisitions (DH-003): a Department Head's own requests
+# Request review (DH-004): a Department Head reviews their department's requests
+# --------------------------------------------------------------------------
+@override_settings(MEDIA_ROOT=MEDIA_TMP)
+class RequestReviewTests(RequisitionTestBase):
+    def setUp(self):
+        super().setUp()
+        ApprovalLevel.objects.all().delete()
+        self.admin = make_user("admin")
+        self.admin.is_staff = True
+        self.admin.save()
+
+        self.other_head = make_user("otherhead")
+        self.other_department = Department.objects.create(
+            name="Mathematics", code="MAT", head=self.other_head
+        )
+
+    @classmethod
+    def tearDownClass(cls):
+        super().tearDownClass()
+        shutil.rmtree(MEDIA_TMP, ignore_errors=True)
+
+    def submitted(self, user=None, **overrides):
+        requisition = self.make_requisition(user=user)
+        requisition.status = Requisition.Status.SUBMITTED
+        requisition.submitted_at = timezone.now()
+        for field, value in overrides.items():
+            setattr(requisition, field, value)
+        requisition.save()
+        return requisition
+
+    def as_head(self):
+        self.client.force_authenticate(self.head)
+
+    # ---------------------------------------------------------------- list
+    def test_head_sees_submitted_requests_of_their_department(self):
+        mine = self.submitted()
+        self.as_head()
+        response = self.client.get(REVIEW_BASE)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual([r["id"] for r in response.data["results"]], [mine.id])
+
+    def test_drafts_are_not_listed_for_review(self):
+        self.make_requisition()
+        self.as_head()
+        response = self.client.get(REVIEW_BASE)
+        self.assertEqual(response.data["count"], 0)
+
+    def test_returned_requests_are_not_listed_for_review(self):
+        self.submitted(status=Requisition.Status.RETURNED_FOR_REVISION)
+        self.as_head()
+        response = self.client.get(REVIEW_BASE)
+        self.assertEqual(response.data["count"], 0)
+
+    def test_requests_of_other_departments_are_not_listed(self):
+        self.submitted(department=self.other_department)
+        self.as_head()
+        response = self.client.get(REVIEW_BASE)
+        self.assertEqual(response.data["count"], 0)
+
+    def test_heads_own_requests_are_not_listed_for_review(self):
+        self.submitted(user=self.head)
+        self.as_head()
+        response = self.client.get(REVIEW_BASE)
+        self.assertEqual(response.data["count"], 0)
+
+    def test_a_user_who_is_not_a_head_sees_an_empty_list(self):
+        self.submitted()
+        self.client.force_authenticate(self.other_user)
+        response = self.client.get(REVIEW_BASE)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["count"], 0)
+
+    def test_list_searches_by_title(self):
+        chairs = self.submitted(title="Office chairs")
+        self.submitted(title="Cleaning contract")
+        self.as_head()
+        response = self.client.get(f"{REVIEW_BASE}?search=chair")
+        self.assertEqual([r["id"] for r in response.data["results"]], [chairs.id])
+
+    def test_list_is_paginated(self):
+        for _ in range(3):
+            self.submitted()
+        self.as_head()
+        response = self.client.get(f"{REVIEW_BASE}?page_size=2")
+        self.assertEqual(response.data["count"], 3)
+        self.assertEqual(len(response.data["results"]), 2)
+        self.assertIsNotNone(response.data["next"])
+
+    def test_admin_sees_every_submitted_request(self):
+        first = self.submitted()
+        second = self.submitted(department=self.other_department)
+        self.client.force_authenticate(self.admin)
+        response = self.client.get(REVIEW_BASE)
+        self.assertEqual(
+            {r["id"] for r in response.data["results"]}, {first.id, second.id}
+        )
+
+    # -------------------------------------------------------------- detail
+    def test_detail_shows_information_costs_and_status(self):
+        requisition = self.submitted()
+        self.as_head()
+        response = self.client.get(f"{REVIEW_BASE}{requisition.id}/")
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data["title"], "Test request")
+        self.assertEqual(response.data["status"], "SUBMITTED")
+        self.assertEqual(response.data["department_name"], "Science")
+
+        item = response.data["items"][0]
+        self.assertEqual(item["catalogue_item_name"], "Office chair")
+        self.assertEqual(item["quantity"], 2)
+        self.assertEqual(Decimal(str(item["estimated_unit_cost"])), Decimal("10.00"))
+        self.assertEqual(Decimal(str(item["line_total"])), Decimal("20.00"))
+        self.assertEqual(
+            Decimal(str(response.data["estimated_total"])), Decimal("20.00")
+        )
+
+    def test_detail_total_adds_up_every_item(self):
+        requisition = self.submitted()
+        RequisitionItem.objects.create(
+            requisition=requisition,
+            catalogue_item=self.goods_item,
+            quantity=3,
+            estimated_unit_cost=Decimal("5.50"),
+        )
+        self.as_head()
+        response = self.client.get(f"{REVIEW_BASE}{requisition.id}/")
+        self.assertEqual(
+            Decimal(str(response.data["estimated_total"])), Decimal("36.50")
+        )
+
+    def test_detail_without_items_has_no_total(self):
+        requisition = self.submitted()
+        requisition.items.all().delete()
+        self.as_head()
+        response = self.client.get(f"{REVIEW_BASE}{requisition.id}/")
+        self.assertEqual(response.status_code, 200)
+        self.assertIsNone(response.data["estimated_total"])
+        self.assertEqual(response.data["items"], [])
+
+    def test_detail_shows_the_attachments(self):
+        requisition = self.submitted()
+        RequisitionAttachment.objects.create(
+            requisition=requisition,
+            file=pdf("quotation.pdf"),
+            original_name="quotation.pdf",
+            uploaded_by=self.user,
+        )
+        self.as_head()
+        response = self.client.get(f"{REVIEW_BASE}{requisition.id}/")
+        self.assertEqual(len(response.data["attachments"]), 1)
+        attachment = response.data["attachments"][0]
+        self.assertEqual(attachment["original_name"], "quotation.pdf")
+        self.assertEqual(attachment["uploaded_by"], self.user.id)
+        self.assertTrue(attachment["file"])
+
+    def test_detail_without_attachments_returns_an_empty_list(self):
+        requisition = self.submitted()
+        self.as_head()
+        response = self.client.get(f"{REVIEW_BASE}{requisition.id}/")
+        self.assertEqual(response.data["attachments"], [])
+
+    def test_admin_can_open_the_review(self):
+        requisition = self.submitted()
+        self.client.force_authenticate(self.admin)
+        response = self.client.get(f"{REVIEW_BASE}{requisition.id}/")
+        self.assertEqual(response.status_code, 200)
+
+    def test_non_head_cannot_open_the_review(self):
+        requisition = self.submitted()
+        self.client.force_authenticate(self.other_user)
+        response = self.client.get(f"{REVIEW_BASE}{requisition.id}/")
+        self.assertEqual(response.status_code, 403)
+
+    def test_head_of_another_department_cannot_open_the_review(self):
+        requisition = self.submitted()
+        self.client.force_authenticate(self.other_head)
+        response = self.client.get(f"{REVIEW_BASE}{requisition.id}/")
+        self.assertEqual(response.status_code, 403)
+
+    def test_head_cannot_review_their_own_request(self):
+        requisition = self.submitted(user=self.head)
+        self.as_head()
+        response = self.client.get(f"{REVIEW_BASE}{requisition.id}/")
+        self.assertEqual(response.status_code, 403)
+
+    def test_draft_without_a_department_is_refused_not_an_error(self):
+        draft = self.make_requisition()
+        draft.department = None
+        draft.save()
+        response = self.client.get(f"{REVIEW_BASE}{draft.id}/")
+        self.assertEqual(response.status_code, 403)
+
+    def test_unknown_request_is_not_found(self):
+        self.as_head()
+        response = self.client.get(f"{REVIEW_BASE}999999/")
+        self.assertEqual(response.status_code, 404)
+
+    def test_someone_elses_draft_is_not_found(self):
+        draft = self.make_requisition(user=self.other_user)
+        self.as_head()
+        response = self.client.get(f"{REVIEW_BASE}{draft.id}/")
+        self.assertEqual(response.status_code, 404)
+
+    def test_review_does_not_change_the_request(self):
+        requisition = self.submitted()
+        self.as_head()
+        self.client.get(f"{REVIEW_BASE}{requisition.id}/")
+        requisition.refresh_from_db()
+        self.assertEqual(requisition.status, Requisition.Status.SUBMITTED)
+        self.assertFalse(Notification.objects.exists())
+        self.assertFalse(AuditLog.objects.exists())
+
+
+# --------------------------------------------------------------------------
+# My requisitions (DH-002 / DH-003): a Department Head's own requests
 # --------------------------------------------------------------------------
 class MyRequisitionTestBase(APITestCase):
     def setUp(self):
@@ -1479,7 +1860,13 @@ class MyRequisitionTestBase(APITestCase):
             "title": "Office chairs",
             "department": self.department.id,
             "request_type": "goods",
-            "items": [{"catalogue_item": self.goods_item.id, "quantity": 5}],
+            "items": [
+                {
+                    "catalogue_item": self.goods_item.id,
+                    "quantity": 5,
+                    "estimated_unit_cost": "10.00",
+                }
+            ],
         }
         data.update(overrides)
         return data
@@ -1494,6 +1881,7 @@ class MyRequisitionTestBase(APITestCase):
         user=None,
         request_status=Requisition.Status.DRAFT,
         with_items=True,
+        with_cost=True,
         **overrides,
     ):
         fields = dict(
@@ -1507,7 +1895,10 @@ class MyRequisitionTestBase(APITestCase):
         my_request = Requisition.objects.create(**fields)
         if with_items:
             RequisitionItem.objects.create(
-                requisition=my_request, catalogue_item=self.goods_item, quantity=2
+                requisition=my_request,
+                catalogue_item=self.goods_item,
+                quantity=2,
+                estimated_unit_cost=Decimal("10.00") if with_cost else None,
             )
         return my_request
 
@@ -1527,13 +1918,27 @@ class MySaveDraftTests(MyRequisitionTestBase):
         self.assertEqual(response.data["request_type"], "")
         self.assertEqual(response.data["items"], [])
 
+    def test_save_draft_keeps_the_estimated_cost(self):
+        response = self.client.post(MY_BASE, self.payload(), format="json")
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(
+            Decimal(str(response.data["items"][0]["estimated_unit_cost"])),
+            Decimal("10.00"),
+        )
+
     def test_partial_draft_can_be_completed_later(self):
         created = self.client.post(MY_BASE, self.partial_payload(), format="json")
         response = self.client.patch(
             f"{MY_BASE}{created.data['id']}/",
             {
                 "request_type": "goods",
-                "items": [{"catalogue_item": self.goods_item.id, "quantity": 3}],
+                "items": [
+                    {
+                        "catalogue_item": self.goods_item.id,
+                        "quantity": 3,
+                        "estimated_unit_cost": "10.00",
+                    }
+                ],
             },
             format="json",
         )
@@ -1579,6 +1984,19 @@ class MySaveDraftTests(MyRequisitionTestBase):
     def test_rejects_zero_quantity(self):
         data = self.payload(
             items=[{"catalogue_item": self.goods_item.id, "quantity": 0}]
+        )
+        response = self.client.post(MY_BASE, data, format="json")
+        self.assertEqual(response.status_code, 400)
+
+    def test_rejects_a_zero_estimated_cost(self):
+        data = self.payload(
+            items=[
+                {
+                    "catalogue_item": self.goods_item.id,
+                    "quantity": 1,
+                    "estimated_unit_cost": "0",
+                }
+            ]
         )
         response = self.client.post(MY_BASE, data, format="json")
         self.assertEqual(response.status_code, 400)
@@ -1680,12 +2098,38 @@ class MyUpdateDraftTests(MyRequisitionTestBase):
         mine = self.make_request()
         response = self.client.patch(
             f"{MY_BASE}{mine.id}/",
-            {"items": [{"catalogue_item": self.goods_item.id, "quantity": 9}]},
+            {
+                "items": [
+                    {
+                        "catalogue_item": self.goods_item.id,
+                        "quantity": 9,
+                        "estimated_unit_cost": "10.00",
+                    }
+                ]
+            },
             format="json",
         )
         self.assertEqual(response.status_code, 200)
         self.assertEqual(mine.items.count(), 1)
         self.assertEqual(mine.items.first().quantity, 9)
+
+    def test_patch_updates_the_estimated_cost(self):
+        mine = self.make_request(with_cost=False)
+        response = self.client.patch(
+            f"{MY_BASE}{mine.id}/",
+            {
+                "items": [
+                    {
+                        "catalogue_item": self.goods_item.id,
+                        "quantity": 2,
+                        "estimated_unit_cost": "15.75",
+                    }
+                ]
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(mine.items.first().estimated_unit_cost, Decimal("15.75"))
 
     def test_patch_keeps_items_when_omitted(self):
         mine = self.make_request()
@@ -1759,6 +2203,15 @@ class MySubmitDraftTests(MyRequisitionTestBase):
         self.assertEqual(response.status_code, 400)
         self.assertIn("items", response.data)
 
+    def test_cannot_submit_without_an_estimated_cost(self):
+        mine = self.make_request(with_cost=False)
+        response = self.client.post(f"{MY_BASE}{mine.id}/submit/")
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("items", response.data)
+        self.assertIn("estimated cost", " ".join(response.data["items"]))
+        mine.refresh_from_db()
+        self.assertEqual(mine.status, Requisition.Status.DRAFT)
+
     def test_cannot_submit_without_a_department(self):
         mine = self.make_request(department=None)
         response = self.client.post(f"{MY_BASE}{mine.id}/submit/")
@@ -1802,6 +2255,148 @@ class MySubmitDraftTests(MyRequisitionTestBase):
         self.assertIn("items", response.data)
 
 
+# --------------------------------------------------------------------------
+# Supporting documents (DH-002)
+# --------------------------------------------------------------------------
+@override_settings(MEDIA_ROOT=MEDIA_TMP)
+class MyAttachmentTests(MyRequisitionTestBase):
+    @classmethod
+    def tearDownClass(cls):
+        super().tearDownClass()
+        shutil.rmtree(MEDIA_TMP, ignore_errors=True)
+
+    def url(self, requisition):
+        return f"{MY_BASE}{requisition.id}/attachments/"
+
+    def attach(self, requisition, name="quotation.pdf"):
+        return RequisitionAttachment.objects.create(
+            requisition=requisition,
+            file=pdf(name),
+            original_name=name,
+            uploaded_by=self.user,
+        )
+
+    def test_upload_attaches_a_document(self):
+        mine = self.make_request()
+        response = self.client.post(
+            self.url(mine), {"file": pdf("quotation.pdf")}, format="multipart"
+        )
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertEqual(response.data["original_name"], "quotation.pdf")
+        self.assertEqual(response.data["uploaded_by"], self.user.id)
+        self.assertEqual(mine.attachments.count(), 1)
+
+    def test_upload_is_audited(self):
+        mine = self.make_request()
+        self.client.post(
+            self.url(mine), {"file": pdf("quotation.pdf")}, format="multipart"
+        )
+        self.assertTrue(
+            AuditLog.objects.filter(
+                module="requisitions",
+                action=AuditLog.Action.CREATE,
+                details__icontains="quotation.pdf",
+            ).exists()
+        )
+
+    def test_upload_requires_a_file(self):
+        mine = self.make_request()
+        response = self.client.post(self.url(mine), {}, format="multipart")
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("file", response.data)
+
+    def test_rejects_a_disallowed_file_type(self):
+        mine = self.make_request()
+        response = self.client.post(
+            self.url(mine),
+            {"file": SimpleUploadedFile("virus.exe", b"MZ")},
+            format="multipart",
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("file", response.data)
+        self.assertEqual(mine.attachments.count(), 0)
+
+    def test_rejects_an_oversized_file(self):
+        mine = self.make_request()
+        big = SimpleUploadedFile("big.pdf", b"x" * (5 * 1024 * 1024 + 1))
+        response = self.client.post(
+            self.url(mine), {"file": big}, format="multipart"
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("file", response.data)
+        self.assertEqual(mine.attachments.count(), 0)
+
+    def test_cannot_upload_after_submit(self):
+        mine = self.make_request(request_status=Requisition.Status.SUBMITTED)
+        response = self.client.post(
+            self.url(mine), {"file": pdf()}, format="multipart"
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(mine.attachments.count(), 0)
+
+    def test_returned_requisition_accepts_uploads(self):
+        mine = self.make_request(
+            request_status=Requisition.Status.RETURNED_FOR_REVISION
+        )
+        response = self.client.post(
+            self.url(mine), {"file": pdf()}, format="multipart"
+        )
+        self.assertEqual(response.status_code, 201, response.data)
+
+    def test_cannot_upload_to_someone_elses_request(self):
+        theirs = self.make_request(user=self.other_user)
+        response = self.client.post(
+            self.url(theirs), {"file": pdf()}, format="multipart"
+        )
+        self.assertEqual(response.status_code, 404)
+
+    def test_list_returns_the_attachments(self):
+        mine = self.make_request()
+        self.attach(mine, "first.pdf")
+        self.attach(mine, "second.pdf")
+        response = self.client.get(self.url(mine))
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            [a["original_name"] for a in response.data],
+            ["first.pdf", "second.pdf"],
+        )
+
+    def test_cannot_list_someone_elses_attachments(self):
+        theirs = self.make_request(user=self.other_user)
+        self.attach(theirs)
+        response = self.client.get(self.url(theirs))
+        self.assertEqual(response.status_code, 404)
+
+    def test_delete_removes_a_document(self):
+        mine = self.make_request()
+        attachment = self.attach(mine)
+        response = self.client.delete(f"{self.url(mine)}{attachment.id}/")
+        self.assertEqual(response.status_code, 204)
+        self.assertEqual(mine.attachments.count(), 0)
+
+    def test_cannot_delete_after_submit(self):
+        mine = self.make_request()
+        attachment = self.attach(mine)
+        mine.status = Requisition.Status.SUBMITTED
+        mine.save()
+        response = self.client.delete(f"{self.url(mine)}{attachment.id}/")
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(mine.attachments.count(), 1)
+
+    def test_cannot_delete_a_document_of_another_request(self):
+        mine = self.make_request()
+        other_mine = self.make_request()
+        attachment = self.attach(other_mine)
+        response = self.client.delete(f"{self.url(mine)}{attachment.id}/")
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(other_mine.attachments.count(), 1)
+
+    def test_attachments_are_deleted_with_the_draft(self):
+        mine = self.make_request()
+        self.attach(mine)
+        response = self.client.delete(f"{BASE}{mine.id}/")
+        self.assertEqual(response.status_code, 204)
+        self.assertEqual(RequisitionAttachment.objects.count(), 0)
 class MyAdminOverrideTests(MyRequisitionTestBase):
     def setUp(self):
         super().setUp()
@@ -1902,4 +2497,20 @@ class MyUrlTests(MyRequisitionTestBase):
         self.assertEqual(
             reverse("my-requisition-submit", args=[mine.id]),
             f"{MY_BASE}{mine.id}/submit/",
+        )
+        self.assertEqual(
+            reverse("my-requisition-attachments", args=[mine.id]),
+            f"{MY_BASE}{mine.id}/attachments/",
+        )
+        self.assertEqual(
+            reverse("my-requisition-attachment-detail", args=[mine.id, 7]),
+            f"{MY_BASE}{mine.id}/attachments/7/",
+        )
+
+    def test_review_urls_reverse(self):
+        mine = self.make_request()
+        self.assertEqual(reverse("requisition-review-list"), REVIEW_BASE)
+        self.assertEqual(
+            reverse("requisition-review-detail", args=[mine.id]),
+            f"{REVIEW_BASE}{mine.id}/",
         )
