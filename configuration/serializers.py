@@ -1,12 +1,96 @@
+from decimal import Decimal
+
 from rest_framework import serializers
+from approvals.models import ApprovalLevel
 
 from .models import (
     EscalationRule,
+    FinancialPeriod,
     ProcurementRule,
     SystemSetting,
     WorkflowRoute,
     WorkflowRouteStage,
+    FinancialYear,
+    BudgetAllocation,
+    BudgetLine,
+    ConfigurationChange,
 )
+
+
+class FinancialPeriodSerializer(serializers.ModelSerializer):
+    status = serializers.SerializerMethodField(read_only=True)
+    term_count = serializers.SerializerMethodField(read_only=True)
+
+    class Meta:
+        model = FinancialPeriod
+        fields = [
+            "id",
+            "name",
+            "code",
+            "kind",
+            "parent",
+            "start_date",
+            "end_date",
+            "is_closed",
+            "status",
+            "term_count",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = ["status", "term_count", "created_at", "updated_at"]
+
+    def get_status(self, obj):
+        return obj.status
+
+    def get_term_count(self, obj):
+        return obj.terms.count() if obj.kind == FinancialPeriod.Kind.FINANCIAL_YEAR else None
+
+    def validate(self, attrs):
+        instance = self.instance
+        kind = attrs.get("kind", getattr(instance, "kind", FinancialPeriod.Kind.FINANCIAL_YEAR))
+        start_date = attrs.get("start_date", getattr(instance, "start_date", None))
+        end_date = attrs.get("end_date", getattr(instance, "end_date", None))
+        parent = attrs.get("parent", getattr(instance, "parent", None))
+
+        if start_date is not None and end_date is not None and start_date >= end_date:
+            raise serializers.ValidationError({"start_date": "Start date must be before end date."})
+
+        if start_date is None or end_date is None:
+            if instance is not None:
+                start_date = start_date or instance.start_date
+                end_date = end_date or instance.end_date
+            else:
+                raise serializers.ValidationError({"__all__": "Start date and end date are required."})
+
+        if kind == FinancialPeriod.Kind.BUDGET_PERIOD:
+            parent_period = parent
+            if parent_period is None and instance is not None:
+                parent_period = instance.parent
+            if parent_period is None:
+                raise serializers.ValidationError({"parent": "Budget periods require a parent financial year."})
+            if parent_period.kind != FinancialPeriod.Kind.FINANCIAL_YEAR:
+                raise serializers.ValidationError({"parent": "Parent must be a financial year."})
+            if start_date < parent_period.start_date or end_date > parent_period.end_date:
+                raise serializers.ValidationError({"__all__": "Budget period must fall within its parent financial year."})
+
+            queryset = FinancialPeriod.objects.filter(kind=FinancialPeriod.Kind.BUDGET_PERIOD, parent=parent_period).exclude(pk=getattr(instance, "pk", None))
+            for period in queryset:
+                if start_date < period.end_date and period.start_date < end_date:
+                    raise serializers.ValidationError({"__all__": "Budget periods under the same year cannot overlap."})
+        else:
+            if parent is not None:
+                raise serializers.ValidationError({"parent": "Financial years cannot have a parent."})
+            queryset = FinancialPeriod.objects.filter(kind=FinancialPeriod.Kind.FINANCIAL_YEAR).exclude(pk=getattr(instance, "pk", None))
+            for period in queryset:
+                if start_date < period.end_date and period.start_date < end_date:
+                    raise serializers.ValidationError({"__all__": "Financial years cannot overlap."})
+
+        if instance is not None and instance.kind == FinancialPeriod.Kind.FINANCIAL_YEAR:
+            for term in instance.terms.all():
+                if term.start_date < start_date or term.end_date > end_date:
+                    raise serializers.ValidationError({"end_date": "Parent financial year dates cannot exclude existing terms."})
+
+        return attrs
 
 
 class SystemSettingSerializer(serializers.ModelSerializer):
@@ -50,7 +134,8 @@ class SystemSettingSerializer(serializers.ModelSerializer):
                 )
         value = attrs.get("value")
         value_type = attrs.get(
-            "value_type", getattr(instance, "value_type", SystemSetting.ValueType.STRING)
+            "value_type",
+            getattr(instance, "value_type", SystemSetting.ValueType.STRING),
         )
         if value is not None:
             self._validate_value(value, value_type)
@@ -74,7 +159,16 @@ class SystemSettingSerializer(serializers.ModelSerializer):
             except (InvalidOperation, TypeError, ValueError):
                 raise serializers.ValidationError({"value": "A decimal is required."})
         elif value_type == SystemSetting.ValueType.BOOLEAN:
-            if str(value).strip().lower() not in {"1", "0", "true", "false", "yes", "no", "on", "off"}:
+            if str(value).strip().lower() not in {
+                "1",
+                "0",
+                "true",
+                "false",
+                "yes",
+                "no",
+                "on",
+                "off",
+            }:
                 raise serializers.ValidationError(
                     {"value": "A boolean value is required."}
                 )
@@ -102,6 +196,7 @@ class ProcurementRuleSerializer(serializers.ModelSerializer):
             "min_amount",
             "max_amount",
             "requires_rfq",
+            "minimum_quotes",
             "requires_board_approval",
             "currency",
             "is_active",
@@ -112,9 +207,7 @@ class ProcurementRuleSerializer(serializers.ModelSerializer):
 
     def validate(self, attrs):
         min_amount = attrs.get("min_amount", getattr(self.instance, "min_amount", 0))
-        max_amount = attrs.get(
-            "max_amount", getattr(self.instance, "max_amount", None)
-        )
+        max_amount = attrs.get("max_amount", getattr(self.instance, "max_amount", None))
         if max_amount is not None and max_amount < min_amount:
             raise serializers.ValidationError(
                 {"max_amount": "Maximum amount cannot be less than minimum amount."}
@@ -192,3 +285,238 @@ class EscalationRuleSerializer(serializers.ModelSerializer):
             "updated_at",
         ]
         read_only_fields = ["created_at", "updated_at"]
+
+
+class FinancialYearSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = FinancialYear
+        fields = ["id", "name", "start_date", "end_date", "is_closed"]
+
+    def validate(self, attrs):
+        start = attrs.get("start_date", getattr(self.instance, "start_date", None))
+        end = attrs.get("end_date", getattr(self.instance, "end_date", None))
+        if start and end and start > end:
+            raise serializers.ValidationError(
+                {"end_date": "End date must follow the start date."}
+            )
+        years = FinancialYear.objects.filter(start_date__lte=end, end_date__gte=start)
+        if self.instance:
+            years = years.exclude(pk=self.instance.pk)
+        if years.exists():
+            raise serializers.ValidationError("Financial years cannot overlap.")
+        return attrs
+
+
+class BudgetAllocationSerializer(serializers.ModelSerializer):
+    amount = serializers.DecimalField(max_digits=16, decimal_places=2, min_value=0)
+
+    class Meta:
+        model = BudgetAllocation
+        fields = ["id", "cost_center", "financial_year", "amount"]
+
+    def validate(self, attrs):
+        year = attrs.get(
+            "financial_year", getattr(self.instance, "financial_year", None)
+        )
+        if year and year.is_closed:
+            raise serializers.ValidationError(
+                {"financial_year": "A closed financial year cannot be changed."}
+            )
+        if self.instance:
+            from django.db.models import Sum
+
+            total = self.instance.lines.aggregate(total=Sum("amount"))["total"] or 0
+            if attrs.get("amount", self.instance.amount) < total:
+                raise serializers.ValidationError(
+                    {"amount": "Allocation cannot fall below its budget line total."}
+                )
+        return attrs
+
+
+class BudgetLineSerializer(serializers.ModelSerializer):
+    amount = serializers.DecimalField(max_digits=16, decimal_places=2, min_value=0)
+
+    class Meta:
+        model = BudgetLine
+        fields = ["id", "allocation", "name", "code", "gl_code", "amount"]
+
+    def validate(self, attrs):
+        from django.db.models import Sum
+
+        allocation = attrs.get("allocation", getattr(self.instance, "allocation", None))
+        if not allocation:
+            return attrs
+        if allocation.financial_year.is_closed:
+            raise serializers.ValidationError(
+                {"allocation": "The allocation belongs to a closed financial year."}
+            )
+        lines = allocation.lines.all()
+        if self.instance:
+            lines = lines.exclude(pk=self.instance.pk)
+        total = lines.aggregate(total=Sum("amount"))["total"] or 0
+        if (
+            total + attrs.get("amount", getattr(self.instance, "amount", 0))
+            > allocation.amount
+        ):
+            raise serializers.ValidationError(
+                {"amount": "Budget lines cannot exceed their parent allocation."}
+            )
+        return attrs
+
+
+class WorkspaceRecordSerializer(serializers.Serializer):
+    id = serializers.CharField(max_length=100)
+    name = serializers.CharField(max_length=150)
+    scope = serializers.CharField(max_length=120)
+    owner = serializers.CharField(max_length=150)
+    value = serializers.CharField(allow_blank=True)
+    status = serializers.CharField(required=False, default="Active")
+    kind = serializers.ChoiceField(choices=["School", "Department"], required=False)
+    code = serializers.CharField(max_length=50, required=False, allow_blank=True)
+    budget = serializers.DecimalField(
+        max_digits=16, decimal_places=2, min_value=0, required=False, allow_null=True
+    )
+    reserved = serializers.DecimalField(
+        max_digits=16, decimal_places=2, required=False, allow_null=True, read_only=True
+    )
+    spent = serializers.DecimalField(
+        max_digits=16, decimal_places=2, required=False, allow_null=True, read_only=True
+    )
+    min = serializers.DecimalField(
+        max_digits=14, decimal_places=2, min_value=0, required=False
+    )
+    max = serializers.DecimalField(
+        max_digits=14, decimal_places=2, min_value=0, required=False, allow_null=True
+    )
+    quotes = serializers.IntegerField(min_value=1, max_value=100, required=False)
+    method = serializers.ChoiceField(
+        choices=["direct", "rfq", "open_tender", "restricted_tender", "single_source"],
+        required=False,
+    )
+    deadline = serializers.IntegerField(min_value=1, max_value=720, required=False)
+    details = serializers.JSONField(required=False, default=dict)
+
+    def validate_details(self, value):
+        if not isinstance(value, dict):
+            raise serializers.ValidationError(
+                "Configuration details must be an object."
+            )
+        # Credentials stay in server environment settings, never in configuration JSON.
+        import json
+        import re
+
+        if re.search(
+            r'"(?:password|secret|api_key|access_token|client_secret)"\s*:',
+            json.dumps(value),
+            re.I,
+        ):
+            raise serializers.ValidationError(
+                "Store credentials in server environment settings."
+            )
+        return value
+
+
+class WorkspaceStageSerializer(serializers.Serializer):
+    name = serializers.CharField(max_length=150)
+    order = serializers.IntegerField(min_value=1)
+    approval_level = serializers.PrimaryKeyRelatedField(
+        queryset=ApprovalLevel.objects.filter(is_active=True)
+    )
+    is_parallel = serializers.BooleanField(default=False)
+    is_required = serializers.BooleanField(default=True)
+
+
+class ConfigurationChangeSerializer(serializers.ModelSerializer):
+    id = serializers.CharField(read_only=True)
+    record = WorkspaceRecordSerializer()
+    proposed_by_name = serializers.SerializerMethodField()
+    reviewed_by_name = serializers.SerializerMethodField()
+
+    class Meta:
+        model = ConfigurationChange
+        fields = [
+            "id",
+            "tab",
+            "record",
+            "reason",
+            "effective",
+            "status",
+            "proposed_by",
+            "proposed_by_name",
+            "reviewed_by",
+            "reviewed_by_name",
+            "review_note",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = [
+            "id",
+            "status",
+            "proposed_by",
+            "proposed_by_name",
+            "reviewed_by",
+            "reviewed_by_name",
+            "review_note",
+            "created_at",
+            "updated_at",
+        ]
+
+    def get_proposed_by_name(self, obj):
+        return (
+            (obj.proposed_by.get_full_name() or obj.proposed_by.get_username())
+            if obj.proposed_by
+            else ""
+        )
+
+    def get_reviewed_by_name(self, obj):
+        return (
+            (obj.reviewed_by.get_full_name() or obj.reviewed_by.get_username())
+            if obj.reviewed_by
+            else ""
+        )
+
+    def validate(self, attrs):
+        from .services import prepare_workspace_change
+        from django.core.serializers.json import DjangoJSONEncoder
+        import json
+
+        if self.instance and self.instance.status != ConfigurationChange.Status.DRAFT:
+            raise serializers.ValidationError("Only drafts can be edited.")
+        tab = attrs.get("tab", getattr(self.instance, "tab", ""))
+        record = attrs.get("record", getattr(self.instance, "record", {}))
+        # DecimalField returns Decimal; store the same exact value as a JSON string.
+        record = json.loads(json.dumps(record, cls=DjangoJSONEncoder))
+        before = prepare_workspace_change(tab, record)
+        attrs.update(record=record, before=before)
+        return attrs
+
+
+class ConfigurationReviewSerializer(serializers.Serializer):
+    action = serializers.ChoiceField(choices=["submit", "approve", "reject"])
+    note = serializers.CharField(required=False, allow_blank=True, max_length=2000)
+
+
+class RouteSimulationSerializer(serializers.Serializer):
+    amount = serializers.DecimalField(
+        max_digits=14, decimal_places=2, min_value=Decimal("0.01")
+    )
+    available = serializers.DecimalField(
+        max_digits=16, decimal_places=2, min_value=0, required=False
+    )
+    cost_center_id = serializers.IntegerField(min_value=1, required=False)
+    financial_year_id = serializers.IntegerField(min_value=1, required=False)
+    scope = serializers.CharField(max_length=120, required=False, default="All schools")
+    eligible = serializers.BooleanField(default=True)
+    emergency = serializers.BooleanField(default=False)
+    requisition_type = serializers.ChoiceField(
+        choices=["goods", "services", "any"], default="any"
+    )
+
+
+class NotificationPreviewSerializer(serializers.Serializer):
+    subject = serializers.CharField(max_length=255, allow_blank=True)
+    body = serializers.CharField(max_length=20000)
+    context = serializers.DictField(
+        child=serializers.CharField(max_length=2000), default=dict
+    )
+    send = serializers.BooleanField(default=False)

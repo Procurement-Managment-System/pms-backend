@@ -8,6 +8,7 @@ from approvals.models import (
 )
 from configuration.models import (
     EscalationRule,
+    FinancialPeriod,
     ProcurementRule,
     SystemSetting,
     WorkflowRoute,
@@ -150,6 +151,7 @@ class Command(BaseCommand):
     @transaction.atomic
     def handle(self, *args, **options):
         self._seed_settings()
+        self._seed_financial_periods()
         levels = self._seed_approval_levels()
         self._seed_procurement_rules(levels)
         self._seed_workflow_routes(levels)
@@ -169,6 +171,56 @@ class Command(BaseCommand):
                 },
             )
         self.stdout.write(f"  settings: {len(SETTINGS)}")
+
+    def _seed_financial_periods(self):
+        years = [
+            {
+                "code": "FY-2026",
+                "name": "Financial year 2026",
+                "kind": FinancialPeriod.Kind.FINANCIAL_YEAR,
+                "start_date": "2026-01-01",
+                "end_date": "2026-12-31",
+            },
+            {
+                "code": "FY-2027",
+                "name": "Financial year 2027",
+                "kind": FinancialPeriod.Kind.FINANCIAL_YEAR,
+                "start_date": "2027-01-01",
+                "end_date": "2027-12-31",
+            },
+        ]
+        for item in years:
+            FinancialPeriod.objects.update_or_create(
+                code=item["code"],
+                defaults={
+                    "name": item["name"],
+                    "kind": item["kind"],
+                    "start_date": item["start_date"],
+                    "end_date": item["end_date"],
+                    "is_closed": False,
+                    "parent": None,
+                },
+            )
+
+        fy_2026 = FinancialPeriod.objects.get(code="FY-2026")
+        terms = [
+            {"code": "TERM-1-FY-2026", "name": "Term 1", "start_date": "2026-01-01", "end_date": "2026-04-30"},
+            {"code": "TERM-2-FY-2026", "name": "Term 2", "start_date": "2026-05-01", "end_date": "2026-08-31"},
+            {"code": "TERM-3-FY-2026", "name": "Term 3", "start_date": "2026-09-01", "end_date": "2026-12-31"},
+        ]
+        for term in terms:
+            FinancialPeriod.objects.update_or_create(
+                code=term["code"],
+                defaults={
+                    "name": term["name"],
+                    "kind": FinancialPeriod.Kind.BUDGET_PERIOD,
+                    "parent": fy_2026,
+                    "start_date": term["start_date"],
+                    "end_date": term["end_date"],
+                    "is_closed": False,
+                },
+            )
+        self.stdout.write(f"  financial periods: {FinancialPeriod.objects.count()}")
 
     def _seed_approval_levels(self):
         levels = {}

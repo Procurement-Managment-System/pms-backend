@@ -5,6 +5,8 @@ from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.db.models import (
     Avg,
+    CharField,
+    Subquery,
     Count,
     DurationField,
     ExpressionWrapper,
@@ -12,9 +14,15 @@ from django.db.models import (
     Q,
     Sum,
 )
-from django.db.models.functions import Coalesce, TruncDate, TruncMonth
+from django.db.models.functions import Cast, Coalesce, TruncDate, TruncMonth
 from django.urls import NoReverseMatch, reverse
 from django.utils import timezone
+
+from audit.models import AuditLog
+from audit.services import record_audit
+from departments.models import Department
+from requisitions.models import Requisition
+from requisitions.services import get_first_level
 
 ACTIVITY_DAYS = 30
 USER_ACTIVITY_LIMIT = 3
@@ -464,3 +472,62 @@ def build_dashboard(days=ACTIVITY_DAYS, filters=None, procurement=True):
             }
         )
     return data
+
+
+def department_budget_summary(department):
+    """Return the budget state for one already-authorized department.
+
+    No zero balances are inferred while Budget Holder entry is unavailable.
+    Spending and remaining balances also require an agreed expenditure source.
+    """
+    return {
+        "department_id": department.pk,
+        "managed_by": "budget_holder",
+        "status": "awaiting_budget_holder",
+        "available": False,
+        "allocated": None,
+        "spent": None,
+        "remaining": None,
+        "reason": "Budget information will be supplied through the Budget Holder workflow.",
+    }
+
+
+def build_department_dashboard(*, department, limit, request):
+    """Build request, approval, budget and audit data for an authorized department."""
+    requests = Requisition.objects.filter(department=department)
+    first = get_first_level()
+    pending = requests.none()
+    if first and department.head_id and department.head.is_active:
+        pending = requests.filter(
+            status=Requisition.Status.SUBMITTED, current_level=first,
+        ).exclude(requester_id=department.head_id)
+    counts = dict.fromkeys(Requisition.Status.values, 0)
+    counts.update({
+        row["status"]: row["count"]
+        for row in requests.values("status").annotate(count=Count("id"))
+    })
+    # Object scope prevents cross-department leaks from a shared admin actor.
+    request_ids = (
+        requests.order_by()
+        .annotate(text_id=Cast("pk", CharField()))
+        .values("text_id")
+    )
+    activity = AuditLog.objects.filter(
+        Q(object_type=Department._meta.label, object_id=str(department.pk))
+        | Q(object_type=Requisition._meta.label, object_id__in=Subquery(request_ids))
+    ).order_by("-created_at", "-pk")
+    record_audit(
+        action=AuditLog.Action.VIEW, module="dashboard", request=request,
+        instance=department, details="Viewed department dashboard.",
+    )
+    fields = ("id", "title", "status", "requester_id", "current_level_id", "created_at")
+    return {
+        "department": department,
+        "total_requests": sum(counts.values()),
+        "requests_by_status": counts,
+        "requests": requests.order_by("-created_at", "-pk").values(*fields)[:limit],
+        "pending_approvals_count": pending.count(),
+        "pending_approvals": pending.order_by("-created_at", "-pk").values(*fields)[:limit],
+        "budget": department_budget_summary(department),
+        "recent_activity": activity[:limit],
+    }

@@ -36,6 +36,13 @@ RENDER_EXTERNAL_HOSTNAME = config('RENDER_EXTERNAL_HOSTNAME', default='')
 if RENDER_EXTERNAL_HOSTNAME:
     ALLOWED_HOSTS.append(RENDER_EXTERNAL_HOSTNAME)
 
+# DigitalOcean App Platform: optionally set an env var APP_DOMAIN to the value
+# ${APP_DOMAIN} (a bindable variable that gives this app's xxxx.ondigitalocean.app
+# address, without https://). Skip it if you list the domain in ALLOWED_HOSTS.
+APP_DOMAIN = config('APP_DOMAIN', default='')
+if APP_DOMAIN:
+    ALLOWED_HOSTS.append(APP_DOMAIN)
+
 CORS_ALLOWED_ORIGINS = config('CORS_ALLOWED_ORIGINS', cast=Csv())
 CSRF_TRUSTED_ORIGINS = config('CSRF_TRUSTED_ORIGINS', cast=Csv(), default='')
 if not CSRF_TRUSTED_ORIGINS:
@@ -114,12 +121,14 @@ WSGI_APPLICATION = 'core.wsgi.application'
 DATABASE_URL = config('DATABASE_URL', default='')
 
 if DATABASE_URL:
-    # On Render: a single connection string
+    # Hosted (Render, or Neon on DigitalOcean): a single connection string.
+    # A Neon string already ends in ?sslmode=require, so SSL is handled.
     DATABASES = {
         'default': dj_database_url.parse(DATABASE_URL, conn_max_age=600),
     }
 else:
-    # Local Docker: separate DB_* values from .env
+    # Local Docker / local Postgres, or Neon with separate values:
+    # separate DB_* values from .env
     DATABASES = {
         'default': {
             'ENGINE': 'django.db.backends.postgresql',
@@ -128,6 +137,11 @@ else:
             'PASSWORD': config('DB_PASSWORD'),
             'HOST': config('DB_HOST'),
             'PORT': config('DB_PORT', cast=int),
+            # Local Postgres: leave unset ('prefer'). Neon requires
+            # DB_SSLMODE=require, so set that in the hosting environment.
+            'OPTIONS': {
+                'sslmode': config('DB_SSLMODE', default='prefer'),
+            },
         }
     }
 
@@ -182,7 +196,7 @@ STORAGES = {
     },
     'staticfiles': {
         # The compressed/manifest version needs collectstatic to have run,
-        # so it is only used when DEBUG is off (i.e. on Render).
+        # so it is only used when DEBUG is off (i.e. when deployed).
         'BACKEND': (
             'django.contrib.staticfiles.storage.StaticFilesStorage'
             if DEBUG
@@ -224,16 +238,17 @@ EMAIL_BACKEND = 'django.core.mail.backends.console.EmailBackend'
 SYSTEM_VERSION = config('SYSTEM_VERSION', default='1.0.0')
 
 
-# Security (only when running with DEBUG off, e.g. on Render)
+# Security (only when running with DEBUG off, i.e. when deployed)
 
 if not DEBUG:
-    # Render terminates HTTPS in front of the app and forwards this header
+    # The host (Render / DigitalOcean) terminates HTTPS in front of the app and
+    # forwards this header
     SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
     SESSION_COOKIE_SECURE = True
     CSRF_COOKIE_SECURE = True
 
 
-    # Shared GreenHill authentication
+# Shared GreenHill authentication
 OIDC_ISSUER = config('OIDC_ISSUER', default='')
 OIDC_CLIENT_ID = config('OIDC_CLIENT_ID', default='')
 OIDC_CLIENT_SECRET = config('OIDC_CLIENT_SECRET', default='')

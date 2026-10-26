@@ -1,6 +1,6 @@
 from rest_framework import serializers
 
-from .models import CatalogueItem
+from .models import CatalogueCategory, CatalogueItem
 
 
 class CatalogueItemSerializer(serializers.ModelSerializer):
@@ -11,6 +11,7 @@ class CatalogueItemSerializer(serializers.ModelSerializer):
         fields = [
             "id",
             "name",
+            "code",
             "description",
             "type",
             "type_display",
@@ -47,3 +48,77 @@ class CatalogueItemPageSerializer(serializers.Serializer):
 
 class CatalogueItemErrorSerializer(serializers.Serializer):
     detail = serializers.CharField()
+
+
+class FrontendCatalogueItemSerializer(CatalogueItemSerializer):
+    id = serializers.CharField(read_only=True)
+    type = serializers.ChoiceField(choices=["Goods", "Service"])
+    status = serializers.ChoiceField(source="review_status", choices=[
+        "Approved", "Submitted to Finance", "Under review", "Rejected",
+    ])
+    rejectionReason = serializers.CharField(source="rejection_reason", required=False, allow_blank=True)
+
+    class Meta(CatalogueItemSerializer.Meta):
+        fields = ["id", "name", "description", "category", "type", "status", "code", "rejectionReason"]
+        read_only_fields = ["id"]
+
+    def validate_type(self, value):
+        return "goods" if value == "Goods" else "services"
+
+    def validate_category(self, value):
+        from .models import CatalogueCategory
+        value = super().validate_category(value)
+        if not CatalogueCategory.objects.filter(name=value, is_active=True).exists():
+            raise serializers.ValidationError("Choose an active catalogue category.")
+        return value
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        data["type"] = "Goods" if instance.type == "goods" else "Service"
+        data["code"] = instance.code or f"CAT-{instance.pk:04d}"
+        return data
+
+
+class CategoryStatusField(serializers.ChoiceField):
+    def __init__(self, **kwargs):
+        super().__init__(choices=["Active", "Inactive"], **kwargs)
+
+    def to_internal_value(self, data):
+        return super().to_internal_value(data) == "Active"
+
+    def to_representation(self, value):
+        return "Active" if value else "Inactive"
+
+
+class CatalogueCategorySerializer(serializers.ModelSerializer):
+    id = serializers.CharField(read_only=True)
+    type = serializers.ChoiceField(choices=["Goods", "Services"])
+    status = CategoryStatusField(source="is_active")
+    itemCount = serializers.SerializerMethodField()
+
+    class Meta:
+        model = CatalogueCategory
+        fields = ["id", "name", "code", "type", "status", "description", "itemCount"]
+
+    def get_itemCount(self, obj) -> int:
+        return CatalogueItem.objects.filter(category=obj.name, is_active=True).count()
+
+    def to_internal_value(self, data):
+        values = super().to_internal_value(data)
+        if "type" in values:
+            values["type"] = values["type"].lower()
+        return values
+
+    def to_representation(self, obj):
+        data = super().to_representation(obj)
+        data["type"] = "Goods" if obj.type == "goods" else "Services"
+        return data
+
+    def update(self, instance, validated_data):
+        from django.db import transaction
+        with transaction.atomic():
+            old_name = instance.name
+            instance = super().update(instance, validated_data)
+            if old_name != instance.name:
+                CatalogueItem.objects.filter(category=old_name).update(category=instance.name)
+            return instance

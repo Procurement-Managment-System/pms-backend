@@ -92,3 +92,47 @@ class SupplierPageSerializer(serializers.Serializer):
 
 class SupplierErrorSerializer(serializers.Serializer):
     detail = serializers.CharField()
+
+class SupplierPortalAccessField(serializers.ChoiceField):
+    labels = {"ACTIVE": "Active", "SUSPENDED": "Suspended", "INACTIVE": "Inactive"}
+
+    def __init__(self, **kwargs):
+        super().__init__(choices=list(self.labels.values()), **kwargs)
+
+    def to_internal_value(self, data):
+        label = super().to_internal_value(data)
+        return next(value for value, text in self.labels.items() if text == label)
+
+    def to_representation(self, value):
+        return self.labels[value]
+
+
+class FrontendSupplierSerializer(SupplierSerializer):
+    id = serializers.CharField(read_only=True)
+    code = serializers.CharField(source="registration_number", read_only=True, allow_null=True)
+    location = serializers.CharField(source="address", required=False, allow_blank=True)
+    contact = serializers.EmailField(source="email", required=False)
+    contactPerson = serializers.CharField(source="contact_person", required=False, allow_blank=True)
+    registration = serializers.CharField(source="registration_number", required=False, allow_blank=True, allow_null=True)
+    taxId = serializers.CharField(source="tax_id", required=False, allow_blank=True)
+    portalAccess = SupplierPortalAccessField(source="status", required=False)
+    category = serializers.CharField(read_only=True, default="")
+    qualification = serializers.CharField(read_only=True, default="Not recorded")
+    documents = serializers.ListField(read_only=True, default=list)
+    suspensionReason = serializers.CharField(source="suspension_reason", required=False, allow_blank=True)
+
+    class Meta(SupplierSerializer.Meta):
+        fields = ["id", "name", "code", "location", "category", "contact", "qualification",
+                  "portalAccess", "contactPerson", "phone", "registration", "taxId", "documents", "suspensionReason"]
+        read_only_fields = ["id"]
+
+    def validate_contact(self, value):
+        return super().validate_email(value)
+
+    def validate_registration(self, value):
+        return super().validate_registration_number(value)
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        data["code"] = instance.registration_number or f"SUP-{instance.pk:04d}"
+        return data

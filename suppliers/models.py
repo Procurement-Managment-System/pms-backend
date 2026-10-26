@@ -23,6 +23,7 @@ class Supplier(models.Model):
         choices=Status.choices,
         default=Status.ACTIVE,
     )
+    suspension_reason = models.TextField(blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
     updated_by = models.ForeignKey(
