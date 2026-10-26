@@ -107,6 +107,11 @@ class RequisitionTestBase(APITestCase):
 
 
 class CreateRequisitionTests(RequisitionTestBase):
+    def setUp(self):
+        super().setUp()
+        self.department.head = self.user
+        self.department.save(update_fields=["head"])
+
     def test_create_goods_requisition(self):
         response = self.client.post(BASE, self.payload(), format="json")
         self.assertEqual(response.status_code, 201)
@@ -252,6 +257,11 @@ class CreateRequisitionTests(RequisitionTestBase):
 
 class EstimatedCostTests(RequisitionTestBase):
     """DH-002: estimated costs on the items of a purchase request."""
+    def setUp(self):
+        super().setUp()
+        self.department.head = self.user
+        self.department.save(update_fields=["head"])
+
 
     def test_cost_is_saved_and_returned(self):
         response = self.client.post(
@@ -546,6 +556,11 @@ class SubmitRequisitionTests(RequisitionTestBase):
 
 
 class EmergencyTests(RequisitionTestBase):
+    def setUp(self):
+        super().setUp()
+        self.department.head = self.user
+        self.department.save(update_fields=["head"])
+
     def test_emergency_requires_justification(self):
         response = self.client.post(
             BASE, self.payload(is_emergency=True), format="json"
@@ -566,6 +581,11 @@ class EmergencyTests(RequisitionTestBase):
 
 
 class AuditTests(RequisitionTestBase):
+    def setUp(self):
+        super().setUp()
+        self.department.head = self.user
+        self.department.save(update_fields=["head"])
+
     def audit_count(self):
         return AuditLog.objects.filter(
             object_type="requisitions.Requisition"
@@ -669,7 +689,7 @@ class EmergencyRequisitionTests(APITestCase):
         cls.finance.groups.add(finance_group)
 
         cls.department = Department.objects.create(
-            name="Theatres", code="THTR"
+            name="Theatres", code="THTR", head=cls.requester
         )
         cls.goods_item = CatalogueItem.objects.create(
             name="Generator fuel", type=CatalogueItem.ItemType.GOODS
@@ -2514,3 +2534,82 @@ class MyUrlTests(MyRequisitionTestBase):
             reverse("requisition-review-detail", args=[mine.id]),
             f"{REVIEW_BASE}{mine.id}/",
         )
+@override_settings(PMS_OPEN_ACCESS=True)
+class PurchaseRequestPermissionTests(MyRequisitionTestBase):
+    """Financial controls must apply even during open-access integration."""
+
+    def test_anonymous_cannot_create_on_either_endpoint(self):
+        self.client.force_authenticate(None)
+        for url in (BASE, MY_BASE):
+            with self.subTest(url=url):
+                response = self.client.post(url, self.payload(), format="json")
+                self.assertEqual(response.status_code, 403)
+        self.assertFalse(Requisition.objects.exists())
+
+    def test_non_head_cannot_create_on_either_endpoint(self):
+        self.client.force_authenticate(self.other_user)
+        for url in (BASE, MY_BASE):
+            with self.subTest(url=url):
+                response = self.client.post(url, self.payload(), format="json")
+                self.assertEqual(response.status_code, 403)
+        self.assertFalse(Requisition.objects.exists())
+        self.assertFalse(AuditLog.objects.exists())
+        self.assertFalse(Notification.objects.exists())
+
+    def test_head_cannot_create_for_another_department(self):
+        other_department = Department.objects.create(name="Finance", code="FIN")
+        for url in (BASE, MY_BASE):
+            with self.subTest(url=url):
+                response = self.client.post(
+                    url, self.payload(department=other_department.pk), format="json",
+                )
+                self.assertEqual(response.status_code, 403)
+        self.assertFalse(Requisition.objects.exists())
+
+    def test_inactive_department_cannot_create(self):
+        self.department.is_active = False
+        self.department.save(update_fields=["is_active"])
+        response = self.client.post(MY_BASE, self.payload(), format="json")
+        self.assertEqual(response.status_code, 403)
+
+    def test_admin_without_head_assignment_cannot_create(self):
+        self.other_user.is_staff = True
+        self.other_user.save(update_fields=["is_staff"])
+        self.client.force_authenticate(self.other_user)
+        response = self.client.post(MY_BASE, self.payload(), format="json")
+        self.assertEqual(response.status_code, 403)
+
+    def test_cannot_move_draft_to_another_department(self):
+        mine = self.make_request()
+        other_department = Department.objects.create(name="Finance", code="FIN")
+        for prefix in (BASE, MY_BASE):
+            with self.subTest(prefix=prefix):
+                response = self.client.patch(
+                    f"{prefix}{mine.pk}/", {"department": other_department.pk}, format="json",
+                )
+                self.assertEqual(response.status_code, 403)
+        mine.refresh_from_db()
+        self.assertEqual(mine.department_id, self.department.pk)
+
+    def test_head_can_create_using_session_with_global_auth_disabled(self):
+        self.client.force_authenticate(None)
+        self.client.force_login(self.user)
+        response = self.client.post(MY_BASE, self.payload(), format="json")
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertEqual(response.data["requester"], self.user.pk)
+
+    def test_head_and_admin_cannot_approve_their_own_request(self):
+        level = ApprovalLevel.objects.create(name="Head", order=1, role="Approver")
+        mine = self.make_request(request_status=Requisition.Status.SUBMITTED, current_level=level)
+        for admin in (False, True):
+            with self.subTest(admin=admin):
+                self.user.is_staff = admin
+                self.user.is_superuser = admin
+                self.user.save(update_fields=["is_staff", "is_superuser"])
+                response = self.client.post(f"{BASE}{mine.pk}/approve/", format="json")
+                self.assertEqual(response.status_code, 403)
+        mine.refresh_from_db()
+        self.assertEqual(mine.status, Requisition.Status.SUBMITTED)
+        self.assertEqual(mine.current_level_id, level.pk)
+        self.assertFalse(RequisitionReview.objects.exists())
+        self.assertFalse(AuditLog.objects.filter(action=AuditLog.Action.APPROVE).exists())

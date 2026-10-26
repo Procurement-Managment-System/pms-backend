@@ -1,18 +1,19 @@
-from django.contrib.auth import get_user_model
 from django.db import transaction
 from django.db.models import Q
 from django.shortcuts import get_object_or_404
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework import status
-from rest_framework.exceptions import ValidationError
+from rest_framework.authentication import SessionAuthentication
+from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.parsers import FormParser, MultiPartParser
-from rest_framework.permissions import IsAuthenticated, AllowAny
+from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from approvals.models import ApprovalLevel
+from departments.models import Department
 from audit.models import AuditLog
 from audit.services import (
     audited_create,
@@ -61,11 +62,9 @@ MODULE = "requisitions"
 
 
 def current_user(request):
-    # TEMPORARY: authentication is switched off, so fall back to the first
-    # active user. Remove this and go back to request.user when auth is connected.
     if request.user.is_authenticated:
         return request.user
-    return get_user_model().objects.filter(is_active=True).order_by("id").first()
+    return None
 
 
 class RequisitionAccessMixin:
@@ -80,7 +79,8 @@ class RequisitionAccessMixin:
     resubmitted -- the same treatment a rejected request already gets.
     """
 
-    permission_classes = [AllowAny]  # NOTE: Change to IsAuthenticated before wider deployment.
+    authentication_classes = [SessionAuthentication]
+    permission_classes = [IsAuthenticated]
 
     def get_queryset(self):
         queryset = Requisition.objects.select_related(
@@ -125,9 +125,9 @@ class MyRequisitionAccessMixin(RequisitionAccessMixin):
 def _can_decide(user, requisition):
     """Whether ``user`` may approve or reject this requisition.
 
-    Approvers of the current level decide; administrators can always decide.
+    Approvers and administrators may decide, but never on their own request.
     """
-    if user is None:
+    if user is None or not user.is_active or user.pk == requisition.requester_id:
         return False
     if user.is_staff or user.is_superuser:
         return True
@@ -188,14 +188,18 @@ def _list_requisitions(view, request):
 def _create_requisition(view, request):
     """Save a draft requisition, audit it and tell the requester (DH-002)."""
 
-    requester = current_user(request)
-    if requester is None:
-        return Response(
-            {"detail": "No active user exists to act as the requester."},
-            status=status.HTTP_400_BAD_REQUEST,
-        )
+    requester = request.user
+    if not requester.is_active or not Department.objects.filter(
+        head=requester, is_active=True,
+    ).exists():
+        raise PermissionDenied("Only an active Department Head may create a purchase request.")
     serializer = RequisitionSerializer(data=request.data)
     serializer.is_valid(raise_exception=True)
+    department = serializer.validated_data.get("department")
+    if department is not None and (
+        department.head_id != requester.pk or not department.is_active
+    ):
+        raise PermissionDenied("You may only create requests for your own active department.")
     requisition = audited_create(
         serializer, request, MODULE, notify=False, requester=requester
     )
@@ -222,6 +226,11 @@ def _update_requisition(view, request, pk):
         )
     serializer = RequisitionSerializer(requisition, data=request.data, partial=True)
     serializer.is_valid(raise_exception=True)
+    department = serializer.validated_data.get("department")
+    if department is not None and (
+        department.head_id != request.user.pk or not department.is_active
+    ):
+        raise PermissionDenied("You may only assign requests to your own active department.")
     was_emergency = requisition.is_emergency
     audited_update(serializer, request, MODULE, notify=False)
     requisition.refresh_from_db()
@@ -726,7 +735,7 @@ class RequisitionReturnView(RequisitionAccessMixin, APIView):
 
 
 class RequisitionReceiveView(RequisitionAccessMixin, APIView):
-    permission_classes = [AllowAny]  # NOTE: Change to IsSystemAdmin before wider deployment.
+    permission_classes = [IsAuthenticated]
 
     @extend_schema(
         tags=["REQUISITIONS"],
