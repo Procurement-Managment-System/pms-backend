@@ -321,7 +321,8 @@ class RequisitionListCreateView(RequisitionAccessMixin, APIView):
         tags=["REQUISITIONS"],
         summary="Create a requisition",
         description=(
-            "Saves a draft requisition for the authenticated user. Partial "
+            "Requires a signed-in, active Department Head. A selected department must "
+            "be their own active department, including for administrators. Saves a draft. Partial "
             "data is allowed: only the title is required, and the department, "
             "the request type and the items can be completed before it is "
             "submitted. Flagging it as an emergency request requires a "
@@ -329,7 +330,7 @@ class RequisitionListCreateView(RequisitionAccessMixin, APIView):
         ),
         operation_id="requisition_create",
         request=RequisitionSerializer,
-        responses={201: RequisitionSerializer, 400: OpenApiTypes.OBJECT},
+        responses={201: RequisitionSerializer, 400: OpenApiTypes.OBJECT, 403: OpenApiTypes.OBJECT},
     )
     def post(self, request):
         return _create_requisition(self, request)
@@ -532,7 +533,8 @@ class RequisitionApproveView(RequisitionAccessMixin, APIView):
         summary="Approve a requisition",
         description=(
             "Records an approval from the current approver (or an "
-            "administrator). While approval levels remain, the requisition "
+            "administrator). Requesters cannot approve their own requests, including "
+            "administrators. While approval levels remain, the requisition "
             "moves to the next one and its approvers are notified; once the "
             "last level signs off the status becomes APPROVED."
         ),
@@ -1017,14 +1019,15 @@ class MyRequisitionListCreateView(MyRequisitionAccessMixin, APIView):
         tags=["REQUISITIONS"],
         summary="Save a requisition draft",
         description=(
-            "Saves a draft requisition for the authenticated user. Partial "
+            "Requires a signed-in, active Department Head. A selected department must "
+            "be their own active department, including for administrators. Saves a draft. Partial "
             "data is allowed: only the title is required to save a draft, "
             "and the department, the request type, the items and their "
             "estimated costs can be completed before it is submitted."
         ),
         operation_id="my_requisition_create_draft",
         request=RequisitionSerializer,
-        responses={201: RequisitionSerializer, 400: OpenApiTypes.OBJECT},
+        responses={201: RequisitionSerializer, 400: OpenApiTypes.OBJECT, 403: OpenApiTypes.OBJECT},
     )
     def post(self, request):
         return _create_requisition(self, request)
