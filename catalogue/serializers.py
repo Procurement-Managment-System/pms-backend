@@ -11,6 +11,7 @@ class CatalogueItemSerializer(serializers.ModelSerializer):
         fields = [
             "id",
             "name",
+            "code",
             "description",
             "type",
             "type_display",
