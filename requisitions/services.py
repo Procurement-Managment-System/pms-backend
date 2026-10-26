@@ -87,6 +87,18 @@ def submittable_errors(requisition):
                 f"{', '.join(mismatched)}."
             ]
 
+    # DH-002: every item needs an estimated cost before the request is
+    # submitted (a draft can be saved without them).
+    missing_cost = [
+        item.catalogue_item.name
+        for item in requisition.items.select_related("catalogue_item")
+        if not item.estimated_unit_cost
+    ]
+    if missing_cost:
+        errors.setdefault("items", []).append(
+            f"Add an estimated cost for: {', '.join(missing_cost)}."
+        )
+
     return errors
 
 
