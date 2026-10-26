@@ -2,6 +2,7 @@ from decimal import Decimal
 from drf_spectacular.types import OpenApiTypes
 from django.contrib.auth import get_user_model
 from django.db import transaction
+from django.db.models import Q
 from rest_framework import serializers
 from drf_spectacular.utils import extend_schema_field
 
@@ -17,7 +18,12 @@ def _pending_approvers(requisition):
         return []
     approvers = get_approvers(requisition.current_level, requisition)
     if not approvers:
-        approvers = User.objects.filter(is_active=True, is_staff=True).order_by("id")
+        approvers = (
+            User.objects.filter(is_active=True)
+            .filter(Q(is_staff=True) | Q(is_superuser=True))
+            .exclude(pk=requisition.requester_id)
+            .order_by("id")
+        )
     return [
         {
             "id": approver.pk,
