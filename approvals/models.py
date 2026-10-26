@@ -21,6 +21,12 @@ class ApprovalLevel(models.Model):
         help_text="Role responsible for approving at this level (e.g. Finance).",
     )
     description = models.TextField(blank=True)
+    # Largest requisition total this level can give final approval to.
+    # Empty means the level never finishes the workflow early.
+    approval_limit = models.DecimalField(
+        max_digits=14, decimal_places=2, null=True, blank=True
+    )
+    is_active = models.BooleanField(default=True)
     is_active = models.BooleanField(default=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
