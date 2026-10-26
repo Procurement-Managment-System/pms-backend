@@ -100,6 +100,17 @@ class CatalogueItemAPITests(APITestCase):
         self.assertEqual(response.data["count"], 1)
         self.assertEqual(response.data["results"][0]["name"], "Office Cleaning")
 
+    def test_filter_by_category(self):
+        self.client.force_authenticate(self.user)
+
+        response = self.client.get(self.list_url, {"category": "Stationery"})
+
+        self.assertEqual(response.data["count"], 2)
+        self.assertEqual(
+            [item["name"] for item in response.data["results"]],
+            ["A4 Printing Paper", "Toner Cartridge"],
+        )
+
     def test_type_filter_is_case_insensitive(self):
         self.client.force_authenticate(self.user)
 
@@ -146,6 +157,7 @@ class CatalogueItemAPITests(APITestCase):
             self.list_url,
             {
                 "name": "Printer Ink",
+                "code": "INK-001",
                 "type": "goods",
                 "category": "Stationery",
                 "description": "Black ink cartridge",
@@ -155,6 +167,7 @@ class CatalogueItemAPITests(APITestCase):
 
         self.assertEqual(response.status_code, status.HTTP_201_CREATED)
         self.assertEqual(response.data["name"], "Printer Ink")
+        self.assertEqual(response.data["code"], "INK-001")
         self.assertEqual(response.data["type_display"], "Goods")
         self.assertTrue(CatalogueItem.objects.filter(name="Printer Ink").exists())
 
