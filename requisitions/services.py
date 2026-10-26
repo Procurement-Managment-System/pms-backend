@@ -11,10 +11,12 @@ Two mechanisms run side by side when a requisition is submitted:
   matching their request type (falling back to an ``any`` route).
 """
 
+from decimal import Decimal
+
 from django.contrib.auth import get_user_model
 from django.utils import timezone
 
-from approvals.models import ApprovalLevel
+from approvals.models import ApprovalLevel, ApprovalRule
 from configuration.models import WorkflowRoute
 from notifications.models import NotificationEvent
 from notifications.services import notify_staff, notify_user, notify_users
@@ -240,15 +242,54 @@ def next_level(current):
     )
 
 
+def requisition_total(requisition):
+    """The estimated total of a requisition (items without a cost count as 0)."""
+    total = Decimal("0")
+    for item in requisition.items.all():
+        if item.estimated_unit_cost is not None:
+            total += item.estimated_unit_cost * item.quantity
+    return total
+
+
+def within_approval_limit(level, requisition):
+    """Whether ``level`` can give the final approval to ``requisition`` (DH-005).
+
+    The limits are not hard coded: administrators configure them as approval
+    rules (the approval matrix). An active rule for ``level`` with no
+    procurement method covers a value band: the level can finish the workflow
+    on its own when the request's estimated total falls inside that band
+    (``min_amount`` up to ``max_amount``, or with no upper bound when
+    ``max_amount`` is empty). A level with no matching rule never finishes
+    early, so the chain continues exactly as before.
+    """
+    if level is None:
+        return False
+    total = requisition_total(requisition)
+    rules = ApprovalRule.objects.filter(
+        level=level,
+        is_active=True,
+        procurement_method="",
+        min_amount__lte=total,
+    )
+    return any(
+        rule.max_amount is None or total <= rule.max_amount for rule in rules
+    )
+
+
 def approve_requisition(requisition):
     """Record an approval decision.
 
     The requisition advances to the next approval level when one exists, and
-    is marked approved once the last level has signed off. Returns the level
-    the requisition now waits on (None when it is fully approved).
+    is marked approved once the last level has signed off. A request within
+    the approving level's authority (DH-005) is marked approved right there.
+    Returns the level the requisition now waits on (None when it is fully
+    approved).
     """
     previous_level = requisition.current_level
-    level = next_level(previous_level)
+    if within_approval_limit(previous_level, requisition):
+        level = None
+    else:
+        level = next_level(previous_level)
     requisition.current_level = level
 
     if level is None:
