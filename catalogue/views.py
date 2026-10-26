@@ -57,6 +57,11 @@ class CatalogueItemListView(APIView):
                 description="Filter by item type: goods or services.",
             ),
             OpenApiParameter(
+                "category",
+                str,
+                description="Filter by exact category name.",
+            ),
+            OpenApiParameter(
                 "is_active",
                 str,
                 description="Filter by active status (default true, only the approved list).",
@@ -78,6 +83,10 @@ class CatalogueItemListView(APIView):
         item_type = request.query_params.get("type", "").strip()
         if item_type:
             items = items.filter(type__iexact=item_type)
+
+        category = request.query_params.get("category", "").strip()
+        if category:
+            items = items.filter(category=category)
 
         # The catalogue is an "approved list" used to pick items, so by default
         # only active items are returned.
