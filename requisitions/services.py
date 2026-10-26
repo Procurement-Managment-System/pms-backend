@@ -1,14 +1,8 @@
 """Routing and notification helpers for requisitions.
 
-Two mechanisms run side by side when a requisition is submitted:
-
-* ``current_level`` -- the classic approval level chain, which decides who is
-  asked to approve (department head, then later Finance/CFO) and notifies the
-  requester.
-* ``workflow_route`` -- the configured ``WorkflowRoute`` the requisition
-  follows. Emergency requisitions are steered to the expedited route, the one
-  flagged ``is_emergency_path``; everything else goes to the standard route
-  matching their request type (falling back to an ``any`` route).
+Configured route stages determine the current and next approval levels.
+Requests without a configured route retain the legacy global level chain.
+Emergency requests use the expedited route and its configured role holders.
 """
 
 from django.contrib.auth import get_user_model
@@ -132,7 +126,7 @@ def notify_draft_updated(requisition):
 # Approval level chain (who signs off)
 # --------------------------------------------------------------------------
 def get_first_level(requisition=None):
-    """The first active approval level (lowest order), or None if none exist."""
+    """The route's first level, or the legacy first active global level."""
     if requisition is not None and requisition.workflow_route_id:
         stages = _approval_stages(requisition)
         return stages[0].approval_level
@@ -142,14 +136,20 @@ def get_first_level(requisition=None):
 def _approval_stages(requisition):
     """Validate the configured chain before advancing a request through it."""
     route = requisition.workflow_route
-    stages = list(route.stages.select_related("approval_level").order_by("order", "pk"))
+    stages = list(
+        route.stages.select_related("approval_level").order_by("order", "pk")
+    )
     levels = [stage.approval_level_id for stage in stages]
     if (
         not route.is_active or not stages or None in levels
         or len(set(levels)) != len(levels)
         or any(not stage.approval_level.is_active or stage.is_parallel for stage in stages)
     ):
-        raise ValidationError({"workflow_route": "Configure an active sequential route with distinct active approval levels."})
+        raise ValidationError({
+            "workflow_route": (
+                "Configure an active sequential route with distinct active approval levels."
+            ),
+        })
     return stages
 
 

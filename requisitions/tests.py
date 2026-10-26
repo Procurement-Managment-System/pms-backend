@@ -3,7 +3,11 @@
 review (DH-004)."""
 import shutil
 import tempfile
+import unittest
+from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
+from threading import Barrier
+from unittest.mock import patch
 
 from core.testing import requires_auth
 
@@ -11,11 +15,12 @@ from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.core.management import call_command
+from django.db import close_old_connections, connection
 from django.test import override_settings
 from django.urls import reverse
 from django.utils import timezone
 from rest_framework import status
-from rest_framework.test import APITestCase
+from rest_framework.test import APIClient, APITestCase, APITransactionTestCase
 
 from approvals.models import ApprovalLevel
 from audit.models import AuditLog
@@ -2676,7 +2681,7 @@ class ConfiguredApprovalTests(RequisitionTestBase):
         self.assertEqual(audit.actor_id, self.head.pk)
         self.assertIsNotNone(audit.created_at)
         self.assertEqual(audit.changes["current_level"], {"from": self.head_level.pk, "to": self.finance_level.pk})
-        self.assertNotIn("status", audit.changes)  # Still pending Finance.
+        self.assertEqual(audit.changes["status"], {"from": "SUBMITTED", "to": "SUBMITTED"})
 
     def test_final_stage_marks_approved_and_audits_status(self):
         requisition = self.pending()
@@ -2749,3 +2754,65 @@ class ConfiguredApprovalTests(RequisitionTestBase):
         self.assertEqual(response.status_code, 200, response.data)
         self.assertEqual(response.data["status"], "SUBMITTED")
         self.assertEqual(response.data["current_level"], self.finance_level.pk)
+
+    def test_head_dashboard_tracks_the_configured_department_stage(self):
+        requisition = self.pending()
+        self.client.force_authenticate(self.head)
+        response = self.client.get("/api/department/dashboard/")
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data["pending_approvals_count"], 1)
+        self.assertEqual(response.data["pending_approvals"][0]["id"], requisition.pk)
+        self.assertEqual(self.approve_as(requisition).status_code, 200)
+        self.assertEqual(self.client.get("/api/department/dashboard/").data["pending_approvals_count"], 0)
+
+    def test_audit_failure_rolls_back_decision_status_and_notifications(self):
+        requisition = self.pending()
+        notification_count = Notification.objects.count()
+        self.client.force_authenticate(self.head)
+        with patch("requisitions.views.record_audit", side_effect=RuntimeError("Audit unavailable")):
+            with self.assertRaises(RuntimeError):
+                self.client.post(f"{BASE}{requisition.pk}/approve/", format="json")
+        requisition.refresh_from_db()
+        self.assertEqual(requisition.status, "SUBMITTED")
+        self.assertEqual(requisition.current_level_id, self.head_level.pk)
+        self.assertFalse(RequisitionReview.objects.exists())
+        self.assertEqual(Notification.objects.count(), notification_count)
+
+
+@unittest.skipUnless(connection.vendor == "postgresql", "Verifies PostgreSQL row locking.")
+class ConcurrentApprovalTests(APITransactionTestCase):
+    def test_simultaneous_head_confirmations_record_only_one_decision(self):
+        requester = make_user("concurrent-requester")
+        head = make_user("concurrent-head")
+        department = Department.objects.create(name="Science", code="SCI", head=head)
+        level = ApprovalLevel.objects.create(name="Head", order=1, role="Head", approval_limit="100.00")
+        finance = ApprovalLevel.objects.create(name="Finance", order=2, role="Finance")
+        item = CatalogueItem.objects.create(name="Chair", type="goods")
+        requisition = Requisition.objects.create(
+            requester=requester, department=department, title="Chairs", request_type="goods",
+            status="SUBMITTED", current_level=level,
+        )
+        RequisitionItem.objects.create(requisition=requisition, catalogue_item=item, quantity=1, estimated_unit_cost="10.00")
+        barrier = Barrier(2)
+
+        def confirm():
+            close_old_connections()
+            try:
+                client = APIClient()
+                client.force_authenticate(User.objects.get(pk=head.pk))
+                barrier.wait(timeout=30)
+                response = client.post(f"{BASE}{requisition.pk}/approve/", format="json")
+                return response.status_code, response.data
+            finally:
+                close_old_connections()
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            attempts = [executor.submit(confirm) for _ in range(2)]
+            responses = [attempt.result(timeout=60) for attempt in attempts]
+        self.assertEqual(sorted(code for code, _ in responses), [200, 403], responses)
+        requisition.refresh_from_db()
+        self.assertEqual(requisition.status, "SUBMITTED")
+        self.assertEqual(requisition.current_level_id, finance.pk)
+        self.assertEqual(RequisitionReview.objects.filter(requisition=requisition).count(), 1)
+        self.assertEqual(AuditLog.objects.filter(action=AuditLog.Action.APPROVE, object_id=str(requisition.pk)).count(), 1)
+        self.assertEqual(Notification.objects.filter(recipient=requester, title="Approval stage updated").count(), 1)

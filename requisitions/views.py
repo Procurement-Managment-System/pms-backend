@@ -535,8 +535,16 @@ class RequisitionApproveView(RequisitionAccessMixin, APIView):
             "Records an approval from the current approver (or an "
             "administrator). Requesters cannot approve their own requests, including "
             "administrators. While approval levels remain, the requisition "
-            "moves to the next one and its approvers are notified; once the "
-            "last level signs off the status becomes APPROVED."
+            "stays SUBMITTED and advances in configured route stage order. "
+            "Only the assigned department head may approve the department stage; "
+            "later stages use their configured role holders. Administrators are "
+            "fallback approvers only when no eligible stage approver exists. "
+            "The sum of quantity times estimated unit cost must be within the "
+            "current level's approval_limit, including for administrators. A null "
+            "limit imposes no amount cap. Missing costs, inactive levels and invalid "
+            "routes block approval. The requester and next approver are notified. "
+            "The final stage sets APPROVED. Decisions, notifications and audits "
+            "are recorded atomically; repeated confirmations cannot repeat a stage."
         ),
         operation_id="requisition_approve",
         request=None,
@@ -550,7 +558,8 @@ class RequisitionApproveView(RequisitionAccessMixin, APIView):
     @transaction.atomic
     def post(self, request, pk):
         requisition = get_object_or_404(
-            self.get_queryset().select_for_update(of=("self",)), pk=pk,
+            self.get_queryset().select_related(None).prefetch_related(None).select_for_update(),
+            pk=pk,
         )
 
         if requisition.status != Requisition.Status.SUBMITTED:
@@ -583,14 +592,13 @@ class RequisitionApproveView(RequisitionAccessMixin, APIView):
 
         before = snapshot(requisition)
         level_before = requisition.current_level
-        with transaction.atomic():
-            level = approve_requisition(requisition)
-            RequisitionReview.objects.create(
-                requisition=requisition,
-                reviewer=current_user(request),
-                level=level_before,
-                decision=RequisitionReview.Decision.APPROVED,
-            )
+        level = approve_requisition(requisition)
+        RequisitionReview.objects.create(
+            requisition=requisition,
+            reviewer=user,
+            level=level_before,
+            decision=RequisitionReview.Decision.APPROVED,
+        )
         requisition.refresh_from_db()
 
         details = (
@@ -608,7 +616,10 @@ class RequisitionApproveView(RequisitionAccessMixin, APIView):
                 if level_before
                 else details
             ),
-            changes=diff(before, snapshot(requisition)),
+            changes={
+                **diff(before, snapshot(requisition)),
+                "status": {"from": before["status"], "to": requisition.status},
+            },
         )
 
         return Response(
