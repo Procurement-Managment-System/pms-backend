@@ -58,11 +58,13 @@ def notify_users(users, *, event, title, message, channel=NotificationChannel.IN
     ]
 
 
-def notify_staff(*, event, title, message, related=None):
+def notify_staff(*, event, title, message, related=None, exclude_user=None):
     """Notify all active administrators (in-app)."""
 
     User = get_user_model()
     admins = User.objects.filter(is_active=True).filter(
         Q(is_staff=True) | Q(is_superuser=True)
     )
+    if exclude_user is not None:
+        admins = admins.exclude(pk=exclude_user.pk)
     return notify_users(admins, event=event, title=title, message=message, related=related)

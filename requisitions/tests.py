@@ -2613,3 +2613,20 @@ class PurchaseRequestPermissionTests(MyRequisitionTestBase):
         self.assertEqual(mine.current_level_id, level.pk)
         self.assertFalse(RequisitionReview.objects.exists())
         self.assertFalse(AuditLog.objects.filter(action=AuditLog.Action.APPROVE).exists())
+
+    def test_admin_requester_is_not_notified_or_listed_as_own_approver(self):
+        self.user.is_staff = True
+        self.user.save(update_fields=["is_staff"])
+        self.other_user.is_superuser = True
+        self.other_user.save(update_fields=["is_superuser"])
+        ApprovalLevel.objects.create(name="Head", order=1, role="Approver")
+        mine = self.make_request()
+        response = self.client.post(f"{MY_BASE}{mine.pk}/submit/", format="json")
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(
+            [person["id"] for person in response.data["pending_approvers"]],
+            [self.other_user.pk],
+        )
+        approvals = Notification.objects.filter(event=NotificationEvent.APPROVAL_REQUEST)
+        self.assertFalse(approvals.filter(recipient=self.user).exists())
+        self.assertTrue(approvals.filter(recipient=self.other_user).exists())

@@ -186,6 +186,7 @@ def alert_approvers(level, requisition):
             title="Approval request (no approver available)",
             message=message,
             related=requisition,
+            exclude_user=requisition.requester,
         )
 
 
@@ -420,7 +421,7 @@ def notify_emergency_approvers(requisition, route):
         f"{requisition.emergency_justification}"
     )
 
-    recipients = approver_recipients(route)
+    recipients = approver_recipients(route).exclude(pk=requisition.requester_id)
     if recipients.exists():
         return notify_users(
             recipients,
@@ -435,6 +436,7 @@ def notify_emergency_approvers(requisition, route):
         title=title,
         message=message,
         related=requisition,
+        exclude_user=requisition.requester,
     )
 
 
