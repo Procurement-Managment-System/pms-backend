@@ -1,6 +1,8 @@
 from django.urls import path
 
 from .views import (
+    MyRequisitionAttachmentDetailView,
+    MyRequisitionAttachmentListCreateView,
     MyRequisitionDetailView,
     MyRequisitionListCreateView,
     MyRequisitionSubmitView,
@@ -11,18 +13,23 @@ from .views import (
     RequisitionReceiveView,
     RequisitionRejectView,
     RequisitionReturnView,
+    RequisitionReviewDetailView,
+    RequisitionReviewListView,
     RequisitionSubmitView,
     RequisitionTrackingView,
     SpecificationDelegateView,
     SpecificationDelegationListView,
     TechnicalSpecificationView,
-    RequisitionTrackingView,
 )
 
 urlpatterns = [
-    # My requisitions (DH-003): a Department Head's own requests, drafts
-    # included. The owner-only scoping lives in the views.
-    path("my/", MyRequisitionListCreateView.as_view(), name="my-requisition-list"),
+    # My requisitions (DH-002 / DH-003): a Department Head's own requests,
+    # drafts included. The owner-only scoping lives in the views.
+    path(
+        "my/", 
+        MyRequisitionListCreateView.as_view(), 
+        name="my-requisition-list"
+    ),
     path(
         "my/<int:pk>/",
         MyRequisitionDetailView.as_view(),
@@ -33,7 +40,34 @@ urlpatterns = [
         MyRequisitionSubmitView.as_view(),
         name="my-requisition-submit",
     ),
-    path("", RequisitionListCreateView.as_view(), name="requisition-list"),
+    # Supporting documents (DH-002): the requester attaches files to a draft.
+    path(
+        "my/<int:pk>/attachments/",
+        MyRequisitionAttachmentListCreateView.as_view(),
+        name="my-requisition-attachments",
+    ),
+    path(
+        "my/<int:pk>/attachments/<int:attachment_id>/",
+        MyRequisitionAttachmentDetailView.as_view(),
+        name="my-requisition-attachment-detail",
+    ),
+    # Request review (DH-004): a Department Head reviews their department's
+    # submitted requests.
+    path(
+        "review/",
+        RequisitionReviewListView.as_view(),
+        name="requisition-review-list",
+    ),
+    path(
+        "review/<int:pk>/",
+        RequisitionReviewDetailView.as_view(),
+        name="requisition-review-detail",
+    ),
+    path(
+        "", 
+        RequisitionListCreateView.as_view(), 
+        name="requisition-list"
+    ),
     path(
         "<int:pk>/",
         RequisitionDetailView.as_view(),
@@ -89,9 +123,4 @@ urlpatterns = [
         SpecificationDelegationListView.as_view(),
         name="specification-delegation-list",
     ),
-    path("<int:pk>/tracking/", 
-         RequisitionTrackingView.as_view(), 
-         name="requisition-tracking"
-         ),
-
 ]
