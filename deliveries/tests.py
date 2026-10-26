@@ -1,4 +1,6 @@
 """Tests for delivery notifications (Sprint 02): record, notify, verify."""
+from decimal import Decimal
+
 from core.testing import requires_auth
 
 from django.contrib.auth import get_user_model
@@ -52,8 +54,13 @@ class DeliveryTestBase(APITestCase):
             request_type=Requisition.RequestType.GOODS,
             status=requisition_status,
         )
+        # Submitting a purchase request needs an estimated cost on every item
+        # (DH-002).
         RequisitionItem.objects.create(
-            requisition=requisition, catalogue_item=self.item, quantity=2
+            requisition=requisition,
+            catalogue_item=self.item,
+            quantity=2,
+            estimated_unit_cost=Decimal("10.00"),
         )
         return requisition
 
