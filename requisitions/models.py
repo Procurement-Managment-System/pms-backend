@@ -189,3 +189,32 @@ class RequisitionReview(models.Model):
 
     def __str__(self):
         return f"{self.requisition_id}: {self.decision}"
+    
+    
+    
+def requisition_attachment_path(instance, filename):
+    return f"requisitions/{instance.requisition_id}/{filename}"
+
+
+class RequisitionAttachment(models.Model):
+    """A supporting document on a requisition (shown in DH-004)."""
+
+    requisition = models.ForeignKey(
+        Requisition, on_delete=models.CASCADE, related_name="attachments"
+    )
+    file = models.FileField(upload_to=requisition_attachment_path)
+    original_name = models.CharField(max_length=255)
+    uploaded_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="requisition_attachments",
+    )
+    uploaded_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["uploaded_at", "id"]
+
+    def __str__(self):
+        return f"{self.requisition_id}: {self.original_name}"
