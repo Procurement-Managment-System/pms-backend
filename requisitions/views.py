@@ -1258,9 +1258,15 @@ class RequisitionReviewDetailView(RequisitionAccessMixin, APIView):
                 },
                 status=status.HTTP_403_FORBIDDEN,
             )
+        user = current_user(request)
+        can_approve = (
+            requisition.status == Requisition.Status.SUBMITTED
+            and _can_decide(user, requisition)
+        )
         return Response(
             RequisitionReviewDetailSerializer(
-                requisition, context={"request": request}
+                requisition,
+                context={"request": request, "can_approve": can_approve},
             ).data,
             status=status.HTTP_200_OK,
         )
