@@ -1165,7 +1165,8 @@ paths:
       description: Session authentication is required even in open-access mode. Heads
         default to their assigned department; staff/superusers may select any department.
         Admins without an assigned department must supply department. Pending means
-        SUBMITTED at the first active approval level, with an active department head,
+        SUBMITTED at the first stage of an active standard route (or the first active
+        global level for a request without a route), with an active department head,
         excluding that head's own requests. Lists are newest first and bounded by
         limit; counts cover all department requests. Recent Activity comes from audit
         records targeting this department or its requisitions, regardless of actor.
@@ -2888,8 +2889,16 @@ paths:
       operationId: requisition_approve
       description: Records an approval from the current approver (or an administrator).
         Requesters cannot approve their own requests, including administrators. While
-        approval levels remain, the requisition moves to the next one and its approvers
-        are notified; once the last level signs off the status becomes APPROVED.
+        approval levels remain, the requisition stays SUBMITTED and advances in configured
+        route stage order. Only the assigned department head may approve the department
+        stage; later stages use their configured role holders. Administrators are
+        fallback approvers only when no eligible stage approver exists. The sum of
+        quantity times estimated unit cost must be within the current level's approval_limit,
+        including for administrators. A null limit imposes no amount cap. Missing
+        costs, inactive levels and invalid routes block approval. The requester and
+        next approver are notified. The final stage sets APPROVED. Decisions, notifications
+        and audits are recorded atomically; repeated confirmations cannot repeat a
+        stage.
       summary: Approve a requisition
       parameters:
       - in: path
@@ -4885,9 +4894,8 @@ components:
           maxLength: 150
         order:
           type: integer
-          maximum: 9223372036854775807
+          maximum: 2147483647
           minimum: 0
-          format: int64
           default: 0
         role:
           type: string
@@ -4895,6 +4903,13 @@ components:
           maxLength: 100
         description:
           type: string
+        approval_limit:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,12}(?:\.\d{0,2})?$
+          nullable: true
+          description: Maximum request total this level may approve. Null means no
+            amount cap. Approval still advances through all configured route stages.
         is_active:
           type: boolean
         created_at:
@@ -6913,9 +6928,8 @@ components:
           maxLength: 150
         order:
           type: integer
-          maximum: 9223372036854775807
+          maximum: 2147483647
           minimum: 0
-          format: int64
           default: 0
         role:
           type: string
@@ -6923,6 +6937,13 @@ components:
           maxLength: 100
         description:
           type: string
+        approval_limit:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,12}(?:\.\d{0,2})?$
+          nullable: true
+          description: Maximum request total this level may approve. Null means no
+            amount cap. Approval still advances through all configured route stages.
         is_active:
           type: boolean
         created_at:
