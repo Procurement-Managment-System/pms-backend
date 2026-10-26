@@ -17,7 +17,7 @@ from django.utils import timezone
 from rest_framework import status
 from rest_framework.test import APITestCase
 
-from approvals.models import ApprovalLevel
+from approvals.models import ApprovalLevel, ApprovalRule
 from audit.models import AuditLog
 from catalogue.models import CatalogueItem
 from departments.models import Department
@@ -969,6 +969,148 @@ class ApprovalDecisionTests(RequisitionTestBase):
         requisition.refresh_from_db()
         self.assertEqual(requisition.current_level, self.level_two)
 
+    # ------------------------------------------- approval authority (DH-005)
+    def set_limit(self, level, max_amount, min_amount="0", **extra):
+        """Configure an approval rule (the admin approval matrix) for a level."""
+        return ApprovalRule.objects.create(
+            name=f"{level.name} band",
+            level=level,
+            min_amount=Decimal(min_amount),
+            max_amount=None if max_amount is None else Decimal(max_amount),
+            **extra,
+        )
+
+    def test_approval_within_the_levels_limit_finishes_the_workflow(self):
+        # The requisition totals 20.00 (2 x 10.00).
+        self.set_limit(self.level_one, "100.00")
+        requisition = self.submit()
+
+        response = self.approve(requisition, self.head)
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
+
+        requisition.refresh_from_db()
+        self.assertEqual(requisition.status, Requisition.Status.APPROVED)
+        self.assertIsNone(requisition.current_level)
+        self.assertTrue(
+            Notification.objects.filter(
+                recipient=self.user, title="Requisition approved"
+            ).exists()
+        )
+
+    def test_approval_exactly_at_the_limit_finishes_the_workflow(self):
+        self.set_limit(self.level_one, "20.00")
+        requisition = self.submit()
+
+        self.approve(requisition, self.head)
+
+        requisition.refresh_from_db()
+        self.assertEqual(requisition.status, Requisition.Status.APPROVED)
+
+    def test_approval_over_the_limit_moves_to_the_next_level(self):
+        self.set_limit(self.level_one, "19.99")
+        requisition = self.submit()
+
+        response = self.approve(requisition, self.head)
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
+
+        requisition.refresh_from_db()
+        self.assertEqual(requisition.status, Requisition.Status.SUBMITTED)
+        self.assertEqual(requisition.current_level, self.level_two)
+
+    def test_a_level_without_a_rule_never_finishes_early(self):
+        requisition = self.submit()
+
+        self.approve(requisition, self.head)
+
+        requisition.refresh_from_db()
+        self.assertEqual(requisition.status, Requisition.Status.SUBMITTED)
+        self.assertEqual(requisition.current_level, self.level_two)
+
+    def test_a_rule_with_no_upper_limit_covers_every_amount_above_its_minimum(self):
+        self.set_limit(self.level_one, None, min_amount="10.00")
+        requisition = self.submit()
+
+        self.approve(requisition, self.head)
+
+        requisition.refresh_from_db()
+        self.assertEqual(requisition.status, Requisition.Status.APPROVED)
+
+    def test_a_rule_whose_band_starts_above_the_total_does_not_apply(self):
+        self.set_limit(self.level_one, "100.00", min_amount="50.00")
+        requisition = self.submit()
+
+        self.approve(requisition, self.head)
+
+        requisition.refresh_from_db()
+        self.assertEqual(requisition.current_level, self.level_two)
+
+    def test_an_inactive_rule_is_ignored(self):
+        self.set_limit(self.level_one, "100.00", is_active=False)
+        requisition = self.submit()
+
+        self.approve(requisition, self.head)
+
+        requisition.refresh_from_db()
+        self.assertEqual(requisition.current_level, self.level_two)
+
+    def test_a_rule_of_another_level_is_ignored(self):
+        self.set_limit(self.level_two, "100.00")
+        requisition = self.submit()
+
+        self.approve(requisition, self.head)
+
+        requisition.refresh_from_db()
+        self.assertEqual(requisition.status, Requisition.Status.SUBMITTED)
+        self.assertEqual(requisition.current_level, self.level_two)
+
+    def test_a_rule_for_a_procurement_method_is_ignored(self):
+        self.set_limit(self.level_one, "100.00", procurement_method="rfq")
+        requisition = self.submit()
+
+        self.approve(requisition, self.head)
+
+        requisition.refresh_from_db()
+        self.assertEqual(requisition.current_level, self.level_two)
+
+    def test_changing_the_limit_changes_the_outcome(self):
+        rule = self.set_limit(self.level_one, "100.00")
+        first = self.submit()
+        self.approve(first, self.head)
+        first.refresh_from_db()
+        self.assertEqual(first.status, Requisition.Status.APPROVED)
+
+        rule.max_amount = Decimal("5.00")
+        rule.save()
+        second = self.submit(self.make_requisition())
+        self.approve(second, self.head)
+        second.refresh_from_db()
+        self.assertEqual(second.current_level, self.level_two)
+
+    def test_approval_within_the_limit_is_recorded_in_the_history(self):
+        self.set_limit(self.level_one, "100.00")
+        requisition = self.submit()
+        self.approve(requisition, self.head)
+
+        review = RequisitionReview.objects.get(requisition=requisition)
+        self.assertEqual(review.decision, RequisitionReview.Decision.APPROVED)
+        self.assertEqual(review.level, self.level_one)
+        self.assertEqual(review.reviewer, self.head)
+
+        self.client.force_authenticate(self.user)
+        history = self.client.get(f"{BASE}{requisition.pk}/approval-history/")
+        self.assertEqual(history.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(history.data["history"]), 1)
+        self.assertEqual(history.data["history"][0]["stage"], self.level_one.name)
+
+    def test_request_approved_within_the_limit_can_be_received(self):
+        self.set_limit(self.level_one, "100.00")
+        requisition = self.submit()
+        self.approve(requisition, self.head)
+
+        self.client.force_authenticate(self.admin)
+        response = self.client.post(f"{BASE}{requisition.pk}/receive/", format="json")
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
+
     def test_non_approver_cannot_approve(self):
         requisition = self.submit()
         response = self.approve(requisition, self.other_user)
@@ -1781,6 +1923,44 @@ class RequestReviewTests(RequisitionTestBase):
         response = self.client.get(f"{REVIEW_BASE}{requisition.id}/")
         self.assertEqual(response.data["attachments"], [])
 
+    def test_detail_tells_the_head_they_can_approve(self):
+        level = ApprovalLevel.objects.create(name="Department Head", order=1, role="Approver")
+        requisition = self.submitted(current_level=level)
+        self.as_head()
+        response = self.client.get(f"{REVIEW_BASE}{requisition.id}/")
+        self.assertTrue(response.data["can_approve"])
+
+    def test_detail_says_no_when_the_request_is_not_at_my_level(self):
+        requisition = self.submitted()
+        self.as_head()
+        response = self.client.get(f"{REVIEW_BASE}{requisition.id}/")
+        self.assertFalse(response.data["can_approve"])
+
+    def test_detail_says_no_when_the_request_is_not_submitted(self):
+        level = ApprovalLevel.objects.create(name="Department Head", order=1, role="Approver")
+        requisition = self.submitted(current_level=level, status=Requisition.Status.APPROVED)
+        self.as_head()
+        response = self.client.get(f"{REVIEW_BASE}{requisition.id}/")
+        self.assertFalse(response.data["can_approve"])
+
+    def test_detail_shows_when_approval_completes_the_workflow(self):
+        level = ApprovalLevel.objects.create(name="Department Head", order=1, role="Approver")
+        requisition = self.submitted(current_level=level)
+        self.as_head()
+
+        without_rule = self.client.get(f"{REVIEW_BASE}{requisition.id}/")
+        self.assertFalse(without_rule.data["approval_completes_workflow"])
+
+        ApprovalRule.objects.create(
+            name="Head band", level=level, min_amount=0, max_amount=Decimal("100.00")
+        )
+        with_rule = self.client.get(f"{REVIEW_BASE}{requisition.id}/")
+        self.assertTrue(with_rule.data["approval_completes_workflow"])
+
+        ApprovalRule.objects.all().update(max_amount=Decimal("5.00"))
+        over = self.client.get(f"{REVIEW_BASE}{requisition.id}/")
+        self.assertFalse(over.data["approval_completes_workflow"])
+
     def test_admin_can_open_the_review(self):
         requisition = self.submitted()
         self.client.force_authenticate(self.admin)
@@ -2397,6 +2577,8 @@ class MyAttachmentTests(MyRequisitionTestBase):
         response = self.client.delete(f"{BASE}{mine.id}/")
         self.assertEqual(response.status_code, 204)
         self.assertEqual(RequisitionAttachment.objects.count(), 0)
+
+
 class MyAdminOverrideTests(MyRequisitionTestBase):
     def setUp(self):
         super().setUp()
