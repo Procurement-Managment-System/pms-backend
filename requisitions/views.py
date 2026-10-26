@@ -547,8 +547,11 @@ class RequisitionApproveView(RequisitionAccessMixin, APIView):
             404: RequisitionErrorSerializer,
         },
     )
+    @transaction.atomic
     def post(self, request, pk):
-        requisition = self.get_object(pk)
+        requisition = get_object_or_404(
+            self.get_queryset().select_for_update(of=("self",)), pk=pk,
+        )
 
         if requisition.status != Requisition.Status.SUBMITTED:
             return Response(
@@ -556,11 +559,27 @@ class RequisitionApproveView(RequisitionAccessMixin, APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        if not _can_decide(current_user(request), requisition):
+        if requisition.current_level is None or not requisition.current_level.is_active:
+            raise ValidationError({"detail": "An active pending approval level is required."})
+
+        user = current_user(request)
+        approvers = get_approvers(requisition.current_level, requisition)
+        if not _can_decide(user, requisition) or (approvers and user not in approvers):
             return Response(
                 {"detail": "You are not an approver for this requisition."},
                 status=status.HTTP_403_FORBIDDEN,
             )
+
+        items = list(requisition.items.all())
+        if not items or any(
+            item.quantity <= 0 or item.estimated_unit_cost is None or item.estimated_unit_cost <= 0
+            for item in items
+        ):
+            raise ValidationError({"items": "Every item needs a positive quantity and estimated cost before approval."})
+        total = sum(item.quantity * item.estimated_unit_cost for item in items)
+        limit = requisition.current_level.approval_limit
+        if limit is not None and total > limit:
+            raise PermissionDenied("The request total exceeds the current level's approval limit.")
 
         before = snapshot(requisition)
         level_before = requisition.current_level

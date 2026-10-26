@@ -12,6 +12,8 @@ Two mechanisms run side by side when a requisition is submitted:
 """
 
 from django.contrib.auth import get_user_model
+from django.db import transaction
+from rest_framework.exceptions import ValidationError
 from django.utils import timezone
 
 from approvals.models import ApprovalLevel
@@ -129,9 +131,26 @@ def notify_draft_updated(requisition):
 # --------------------------------------------------------------------------
 # Approval level chain (who signs off)
 # --------------------------------------------------------------------------
-def get_first_level():
+def get_first_level(requisition=None):
     """The first active approval level (lowest order), or None if none exist."""
+    if requisition is not None and requisition.workflow_route_id:
+        stages = _approval_stages(requisition)
+        return stages[0].approval_level
     return ApprovalLevel.objects.filter(is_active=True).order_by("order").first()
+
+
+def _approval_stages(requisition):
+    """Validate the configured chain before advancing a request through it."""
+    route = requisition.workflow_route
+    stages = list(route.stages.select_related("approval_level").order_by("order", "pk"))
+    levels = [stage.approval_level_id for stage in stages]
+    if (
+        not route.is_active or not stages or None in levels
+        or len(set(levels)) != len(levels)
+        or any(not stage.approval_level.is_active or stage.is_parallel for stage in stages)
+    ):
+        raise ValidationError({"workflow_route": "Configure an active sequential route with distinct active approval levels."})
+    return stages
 
 
 def get_approvers(level, requisition):
@@ -143,14 +162,18 @@ def get_approvers(level, requisition):
     """
     if level is None or not level.is_active:
         return []
-    first_level = get_first_level()
+    first_level = get_first_level(requisition)
     if first_level is None:
         return []
-    if level.pk != first_level.pk:
+    if level.pk != first_level.pk or (
+        requisition.workflow_route_id and requisition.workflow_route.is_emergency_path
+    ):
         return list(User.objects.filter(
             is_active=True, groups__name=level.role,
         ).exclude(pk=requisition.requester_id).distinct())
-    head = requisition.department.head
+    head = requisition.department.head if requisition.department_id else None
+    if requisition.department_id and not requisition.department.is_active:
+        return []
     if head is None or not head.is_active or head.pk == requisition.requester_id:
         return []
     return [head]
@@ -192,7 +215,7 @@ def alert_approvers(level, requisition):
 
 def route_requisition(requisition):
     """Move a requisition to the first approval level and alert people."""
-    level = get_first_level()
+    level = get_first_level(requisition)
     requisition.status = Requisition.Status.SUBMITTED
     requisition.current_level = level
     # The return reason belongs to the previous round: once the requester has
@@ -226,7 +249,7 @@ def route_requisition(requisition):
 # --------------------------------------------------------------------------
 # Approval decisions (approve / reject / receive)
 # --------------------------------------------------------------------------
-def next_level(current):
+def next_level(current, requisition=None):
     """The active approval level after ``current``, or None when it is the last.
 
     ``None`` input means no level is waiting on the requisition, which counts
@@ -234,6 +257,12 @@ def next_level(current):
     """
     if current is None:
         return None
+    if requisition is not None and requisition.workflow_route_id:
+        stages = _approval_stages(requisition)
+        for index, stage in enumerate(stages):
+            if stage.approval_level_id == current.pk:
+                return stages[index + 1].approval_level if index + 1 < len(stages) else None
+        raise ValidationError({"workflow_route": "The current approval level is not part of this request's route."})
     return (
         ApprovalLevel.objects.filter(is_active=True, order__gt=current.order)
         .order_by("order")
@@ -249,7 +278,7 @@ def approve_requisition(requisition):
     the requisition now waits on (None when it is fully approved).
     """
     previous_level = requisition.current_level
-    level = next_level(previous_level)
+    level = next_level(previous_level, requisition)
     requisition.current_level = level
 
     if level is None:
@@ -440,6 +469,7 @@ def notify_emergency_approvers(requisition, route):
     )
 
 
+@transaction.atomic
 def submit_requisition(requisition):
     """Submit a requisition: set the approval level, the workflow route, and
     tell everyone who needs to know.
@@ -449,10 +479,10 @@ def submit_requisition(requisition):
     first.
     """
 
-    route_requisition(requisition)
-
     route = resolve_workflow_route(requisition)
     requisition.workflow_route = route
+    # Resolve the route before selecting and notifying its first approver.
+    route_requisition(requisition)
     requisition.submitted_at = timezone.now()
     requisition.save(
         update_fields=["workflow_route", "submitted_at", "updated_at"]

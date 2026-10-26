@@ -23,6 +23,8 @@ from catalogue.models import CatalogueItem
 from departments.models import Department
 from notifications.models import Notification, NotificationEvent
 
+from configuration.models import WorkflowRoute, WorkflowRouteStage
+
 from .models import (
     Requisition,
     RequisitionAttachment,
@@ -982,12 +984,12 @@ class ApprovalDecisionTests(RequisitionTestBase):
             ).exists()
         )
 
-    def test_administrator_can_approve(self):
+    def test_administrator_cannot_bypass_the_assigned_department_head(self):
         requisition = self.submit()
         response = self.approve(requisition, self.admin)
-        self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN, response.data)
         requisition.refresh_from_db()
-        self.assertEqual(requisition.current_level, self.level_two)
+        self.assertEqual(requisition.current_level, self.level_one)
 
     def test_non_approver_cannot_approve(self):
         requisition = self.submit()
@@ -2630,3 +2632,120 @@ class PurchaseRequestPermissionTests(MyRequisitionTestBase):
         approvals = Notification.objects.filter(event=NotificationEvent.APPROVAL_REQUEST)
         self.assertFalse(approvals.filter(recipient=self.user).exists())
         self.assertTrue(approvals.filter(recipient=self.other_user).exists())
+
+class ConfiguredApprovalTests(RequisitionTestBase):
+    def setUp(self):
+        super().setUp()
+        # Global order deliberately differs from the configured route order.
+        self.unrelated = ApprovalLevel.objects.create(name="Unrelated", order=1, role="Other")
+        self.head_level = ApprovalLevel.objects.create(
+            name="Head", order=10, role="Head", approval_limit="20.00",
+        )
+        self.finance_level = ApprovalLevel.objects.create(name="Finance", order=5, role="Finance")
+        self.finance = make_user("finance")
+        self.finance.groups.add(Group.objects.create(name="Finance"))
+        self.route = WorkflowRoute.objects.create(name="Goods", code="GOODS", requisition_type="goods")
+        WorkflowRouteStage.objects.create(route=self.route, name="Head review", order=1, approval_level=self.head_level)
+        WorkflowRouteStage.objects.create(route=self.route, name="Finance review", order=2, approval_level=self.finance_level)
+
+    def pending(self, **kwargs):
+        requisition = self.make_requisition(**kwargs)
+        response = self.client.post(f"{BASE}{requisition.pk}/submit/", format="json")
+        self.assertEqual(response.status_code, 200, response.data)
+        requisition.refresh_from_db()
+        return requisition
+
+    def approve_as(self, requisition, user=None):
+        self.client.force_authenticate(user or self.head)
+        return self.client.post(f"{BASE}{requisition.pk}/approve/", format="json")
+
+    def test_submission_and_approval_follow_route_order_and_notify_next_approver(self):
+        requisition = self.pending()
+        self.assertEqual(requisition.current_level_id, self.head_level.pk)
+        response = self.approve_as(requisition)
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data["status"], "SUBMITTED")
+        self.assertEqual(response.data["current_level"], self.finance_level.pk)
+        self.assertEqual(response.data["pending_approvers"][0]["id"], self.finance.pk)
+        self.assertTrue(Notification.objects.filter(recipient=self.finance, event=NotificationEvent.APPROVAL_REQUEST).exists())
+        self.assertTrue(Notification.objects.filter(recipient=self.user, title="Approval stage updated").exists())
+        review = RequisitionReview.objects.get(requisition=requisition)
+        self.assertEqual(review.decision, RequisitionReview.Decision.APPROVED)
+        self.assertEqual(review.reviewer_id, self.head.pk)
+        audit = AuditLog.objects.get(action=AuditLog.Action.APPROVE, object_id=str(requisition.pk))
+        self.assertEqual(audit.actor_id, self.head.pk)
+        self.assertIsNotNone(audit.created_at)
+        self.assertEqual(audit.changes["current_level"], {"from": self.head_level.pk, "to": self.finance_level.pk})
+        self.assertNotIn("status", audit.changes)  # Still pending Finance.
+
+    def test_final_stage_marks_approved_and_audits_status(self):
+        requisition = self.pending()
+        self.assertEqual(self.approve_as(requisition).status_code, 200)
+        response = self.approve_as(requisition, self.finance)
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data["status"], "APPROVED")
+        self.assertIsNone(response.data["current_level"])
+        audit = AuditLog.objects.get(action=AuditLog.Action.APPROVE, actor=self.finance)
+        self.assertEqual(audit.changes["status"], {"from": "SUBMITTED", "to": "APPROVED"})
+        self.assertTrue(Notification.objects.filter(recipient=self.user, title="Requisition approved").exists())
+        self.assertEqual(self.approve_as(requisition, self.finance).status_code, 400)
+        self.assertEqual(RequisitionReview.objects.filter(requisition=requisition).count(), 2)
+
+    def test_total_at_limit_is_allowed_but_one_cent_over_is_denied(self):
+        for limit, expected in (("20.00", 200), ("19.99", 403)):
+            with self.subTest(limit=limit):
+                self.client.force_authenticate(self.user)
+                requisition = self.pending()
+                self.head_level.approval_limit = Decimal(limit)
+                self.head_level.save(update_fields=["approval_limit"])
+                response = self.approve_as(requisition)
+                self.assertEqual(response.status_code, expected, response.data)
+                if expected == 403:
+                    requisition.refresh_from_db()
+                    self.assertEqual(requisition.current_level_id, self.head_level.pk)
+                    self.assertFalse(RequisitionReview.objects.filter(requisition=requisition).exists())
+                    self.assertFalse(AuditLog.objects.filter(action=AuditLog.Action.APPROVE, object_id=str(requisition.pk)).exists())
+
+    def test_authority_covers_the_sum_of_all_items(self):
+        requisition = self.pending()
+        RequisitionItem.objects.create(requisition=requisition, catalogue_item=self.goods_item, quantity=1, estimated_unit_cost="0.01")
+        self.assertEqual(self.approve_as(requisition).status_code, 403)
+
+    def test_admin_cannot_bypass_limit_when_they_are_the_department_head(self):
+        self.head.is_staff = True
+        self.head.save(update_fields=["is_staff"])
+        self.head_level.approval_limit = Decimal("19.99")
+        self.head_level.save(update_fields=["approval_limit"])
+        self.assertEqual(self.approve_as(self.pending()).status_code, 403)
+
+    def test_other_head_and_role_member_cannot_approve_department_stage(self):
+        Department.objects.create(name="Other", code="OTHER", head=self.other_user)
+        self.other_user.groups.add(Group.objects.create(name="Head"))
+        self.assertEqual(self.approve_as(self.pending(), self.other_user).status_code, 403)
+
+    def test_inactive_level_or_missing_cost_cannot_be_approved(self):
+        requisition = self.pending()
+        requisition.items.update(estimated_unit_cost=None)
+        self.assertEqual(self.approve_as(requisition).status_code, 400)
+        requisition.items.update(estimated_unit_cost="10.00")
+        self.head_level.is_active = False
+        self.head_level.save(update_fields=["is_active"])
+        self.assertEqual(self.approve_as(requisition).status_code, 400)
+        self.assertFalse(RequisitionReview.objects.exists())
+
+    def test_invalid_future_stage_cannot_silently_finish_workflow(self):
+        requisition = self.pending()
+        self.finance_level.is_active = False
+        self.finance_level.save(update_fields=["is_active"])
+        self.assertEqual(self.approve_as(requisition).status_code, 400)
+        requisition.refresh_from_db()
+        self.assertEqual(requisition.status, "SUBMITTED")
+        self.assertFalse(RequisitionReview.objects.exists())
+
+    def test_limit_does_not_skip_later_required_stages(self):
+        self.head_level.approval_limit = Decimal("1000000.00")
+        self.head_level.save(update_fields=["approval_limit"])
+        response = self.approve_as(self.pending())
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data["status"], "SUBMITTED")
+        self.assertEqual(response.data["current_level"], self.finance_level.pk)
