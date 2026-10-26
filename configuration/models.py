@@ -1,6 +1,9 @@
+from datetime import date
+
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db import models
+from django.db.models import F, Q
 
 from approvals.models import ApprovalLevel, ProcurementMethod
 
@@ -83,6 +86,7 @@ class ProcurementRule(models.Model):
         max_digits=14, decimal_places=2, null=True, blank=True
     )
     requires_rfq = models.BooleanField(default=False)
+    minimum_quotes = models.PositiveSmallIntegerField(default=1)
     requires_board_approval = models.BooleanField(default=False)
     currency = models.CharField(max_length=8, default="UGX")
     is_active = models.BooleanField(default=True)
@@ -100,6 +104,83 @@ class ProcurementRule(models.Model):
 
     def __str__(self):
         return f"{self.name} ({self.get_procurement_method_display()})"
+
+
+class FinancialPeriod(models.Model):
+    """A financial year or a budget period within a year."""
+
+    class Kind(models.TextChoices):
+        FINANCIAL_YEAR = "financial_year", "Financial year"
+        BUDGET_PERIOD = "budget_period", "Budget period"
+
+    name = models.CharField(max_length=150)
+    code = models.CharField(max_length=50, unique=True)
+    kind = models.CharField(
+        max_length=20, choices=Kind.choices, default=Kind.FINANCIAL_YEAR
+    )
+    parent = models.ForeignKey(
+        "self",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="terms",
+    )
+    start_date = models.DateField()
+    end_date = models.DateField()
+    is_closed = models.BooleanField(default=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["start_date", "code"]
+
+    @property
+    def status(self):
+        today = date.today()
+        if self.is_closed or self.end_date < today:
+            return "closed"
+        if self.start_date > today:
+            return "upcoming"
+        return "active"
+
+    def clean(self):
+        if self.start_date >= self.end_date:
+            raise ValidationError({"start_date": "Start date must be before end date."})
+
+        if self.kind == self.Kind.BUDGET_PERIOD:
+            if not self.parent_id:
+                raise ValidationError({"parent": "Budget periods require a parent financial year."})
+            if self.parent.kind != self.Kind.FINANCIAL_YEAR:
+                raise ValidationError({"parent": "Parent must be a financial year."})
+            if self.start_date < self.parent.start_date or self.end_date > self.parent.end_date:
+                raise ValidationError({"__all__": "Budget period must fall within its parent financial year."})
+
+            for existing in FinancialPeriod.objects.filter(
+                kind=self.Kind.BUDGET_PERIOD,
+                parent_id=self.parent_id,
+            ).exclude(pk=self.pk):
+                if self.overlaps(existing):
+                    raise ValidationError({"__all__": "Budget periods under the same year cannot overlap."})
+        else:
+            if self.parent_id is not None:
+                raise ValidationError({"parent": "Financial years cannot have a parent."})
+
+            for existing in FinancialPeriod.objects.filter(
+                kind=self.Kind.FINANCIAL_YEAR,
+            ).exclude(pk=self.pk):
+                if self.overlaps(existing):
+                    raise ValidationError({"__all__": "Financial years cannot overlap."})
+
+        if self.kind == self.Kind.FINANCIAL_YEAR and self.pk:
+            for term in self.terms.exclude(pk=self.pk):
+                if term.start_date < self.start_date or term.end_date > self.end_date:
+                    raise ValidationError({"end_date": "Parent financial year dates cannot exclude existing terms."})
+
+    def overlaps(self, other):
+        return self.start_date < other.end_date and other.start_date < self.end_date
+
+    def __str__(self):
+        return self.name
 
 
 class WorkflowRoute(models.Model):
@@ -187,3 +268,124 @@ class EscalationRule(models.Model):
 
     def __str__(self):
         return self.name
+
+
+class FinancialYear(models.Model):
+    name = models.CharField(max_length=80, unique=True)
+    start_date = models.DateField()
+    end_date = models.DateField()
+    is_closed = models.BooleanField(default=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-start_date"]
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(end_date__gte=F("start_date")),
+                name="financial_year_valid_dates",
+            ),
+        ]
+
+    def __str__(self):
+        return self.name
+
+
+class BudgetAllocation(models.Model):
+    """Approved allocation for one existing cost centre and financial year."""
+
+    cost_center = models.ForeignKey(
+        "departments.CostCenter",
+        on_delete=models.PROTECT,
+        related_name="budget_allocations",
+    )
+    financial_year = models.ForeignKey(
+        FinancialYear, on_delete=models.PROTECT, related_name="allocations"
+    )
+    amount = models.DecimalField(max_digits=16, decimal_places=2)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["cost_center__name"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["cost_center", "financial_year"],
+                name="unique_cost_center_year_allocation",
+            ),
+            models.CheckConstraint(
+                condition=Q(amount__gte=0), name="budget_allocation_nonnegative"
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.cost_center.code} / {self.financial_year.name}"
+
+
+class BudgetLine(models.Model):
+    allocation = models.ForeignKey(
+        BudgetAllocation, on_delete=models.PROTECT, related_name="lines"
+    )
+    name = models.CharField(max_length=150)
+    code = models.CharField(max_length=50)
+    gl_code = models.CharField(max_length=50, blank=True)
+    amount = models.DecimalField(max_digits=16, decimal_places=2)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["allocation", "code"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["allocation", "code"], name="unique_allocation_budget_line_code"
+            ),
+            models.CheckConstraint(
+                condition=Q(amount__gte=0), name="budget_line_nonnegative"
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.code} / {self.name}"
+
+
+class ConfigurationChange(models.Model):
+    """Versioned proposal; existing business records change only on approval."""
+
+    class Status(models.TextChoices):
+        DRAFT = "Draft", "Draft"
+        PENDING = "Pending review", "Pending review"
+        APPROVED = "Approved", "Approved"
+        REJECTED = "Rejected", "Rejected"
+
+    tab = models.CharField(max_length=80)
+    record = models.JSONField()
+    before = models.JSONField(default=dict, blank=True)
+    reason = models.TextField()
+    effective = models.DateField()
+    status = models.CharField(
+        max_length=20, choices=Status.choices, default=Status.DRAFT
+    )
+    proposed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        on_delete=models.SET_NULL,
+        related_name="configuration_proposals",
+    )
+    reviewed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="configuration_reviews",
+    )
+    review_note = models.TextField(blank=True)
+    reviewed_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-created_at", "-pk"]
+        indexes = [models.Index(fields=["status", "tab"])]
+
+    def __str__(self):
+        return f"{self.tab}: {self.record.get('name', self.pk)}"

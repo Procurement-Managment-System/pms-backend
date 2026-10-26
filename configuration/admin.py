@@ -6,6 +6,10 @@ from .models import (
     SystemSetting,
     WorkflowRoute,
     WorkflowRouteStage,
+    FinancialYear,
+    BudgetAllocation,
+    BudgetLine,
+    ConfigurationChange,
 )
 
 
@@ -40,7 +44,13 @@ class WorkflowRouteStageInline(admin.TabularInline):
 
 @admin.register(WorkflowRoute)
 class WorkflowRouteAdmin(admin.ModelAdmin):
-    list_display = ("code", "name", "requisition_type", "is_emergency_path", "is_active")
+    list_display = (
+        "code",
+        "name",
+        "requisition_type",
+        "is_emergency_path",
+        "is_active",
+    )
     list_filter = ("requisition_type", "is_emergency_path", "is_active")
     search_fields = ("code", "name")
     inlines = [WorkflowRouteStageInline]
@@ -48,7 +58,14 @@ class WorkflowRouteAdmin(admin.ModelAdmin):
 
 @admin.register(WorkflowRouteStage)
 class WorkflowRouteStageAdmin(admin.ModelAdmin):
-    list_display = ("route", "order", "name", "approval_level", "is_parallel", "is_required")
+    list_display = (
+        "route",
+        "order",
+        "name",
+        "approval_level",
+        "is_parallel",
+        "is_required",
+    )
     list_filter = ("route", "is_parallel", "is_required")
     ordering = ("route", "order")
 
@@ -65,3 +82,48 @@ class EscalationRuleAdmin(admin.ModelAdmin):
     )
     list_filter = ("is_active", "route")
     search_fields = ("name", "escalate_to_role")
+
+
+@admin.register(FinancialYear)
+class FinancialYearAdmin(admin.ModelAdmin):
+    list_display = ("name", "start_date", "end_date", "is_closed")
+    search_fields = ("name",)
+
+
+@admin.register(BudgetAllocation)
+class BudgetAllocationAdmin(admin.ModelAdmin):
+    list_display = ("cost_center", "financial_year", "amount")
+    list_filter = ("financial_year",)
+    search_fields = ("cost_center__name", "cost_center__code")
+
+
+@admin.register(BudgetLine)
+class BudgetLineAdmin(admin.ModelAdmin):
+    list_display = ("code", "name", "allocation", "amount")
+    search_fields = ("code", "name", "gl_code")
+
+
+@admin.register(ConfigurationChange)
+class ConfigurationChangeAdmin(admin.ModelAdmin):
+    list_display = ("id", "tab", "status", "proposed_by", "reviewed_by", "effective")
+    list_filter = ("tab", "status")
+    readonly_fields = (
+        "tab",
+        "record",
+        "before",
+        "reason",
+        "effective",
+        "status",
+        "proposed_by",
+        "reviewed_by",
+        "review_note",
+        "reviewed_at",
+        "created_at",
+        "updated_at",
+    )
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False

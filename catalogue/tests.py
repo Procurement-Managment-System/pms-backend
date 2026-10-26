@@ -100,6 +100,17 @@ class CatalogueItemAPITests(APITestCase):
         self.assertEqual(response.data["count"], 1)
         self.assertEqual(response.data["results"][0]["name"], "Office Cleaning")
 
+    def test_filter_by_category(self):
+        self.client.force_authenticate(self.user)
+
+        response = self.client.get(self.list_url, {"category": "Stationery"})
+
+        self.assertEqual(response.data["count"], 2)
+        self.assertEqual(
+            [item["name"] for item in response.data["results"]],
+            ["A4 Printing Paper", "Toner Cartridge"],
+        )
+
     def test_type_filter_is_case_insensitive(self):
         self.client.force_authenticate(self.user)
 
@@ -146,6 +157,7 @@ class CatalogueItemAPITests(APITestCase):
             self.list_url,
             {
                 "name": "Printer Ink",
+                "code": "INK-001",
                 "type": "goods",
                 "category": "Stationery",
                 "description": "Black ink cartridge",
@@ -155,6 +167,7 @@ class CatalogueItemAPITests(APITestCase):
 
         self.assertEqual(response.status_code, status.HTTP_201_CREATED)
         self.assertEqual(response.data["name"], "Printer Ink")
+        self.assertEqual(response.data["code"], "INK-001")
         self.assertEqual(response.data["type_display"], "Goods")
         self.assertTrue(CatalogueItem.objects.filter(name="Printer Ink").exists())
 
@@ -198,3 +211,51 @@ class CatalogueItemAPITests(APITestCase):
         )
 
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+
+class FrontendProcurementTests(APITestCase):
+    def setUp(self):
+        from .models import CatalogueCategory
+        self.category = CatalogueCategory.objects.create(name="Stationery", code="STAT", type="goods")
+        self.item = CatalogueItem.objects.create(name="Paper", category="Stationery")
+        self.client.force_authenticate(User.objects.create_user(username="procurement-admin", is_staff=True))
+
+    def test_ui_catalogue_and_categories_return_expected_contract(self):
+        response = self.client.get("/api/frontend/catalogue/")
+        self.assertEqual(response.status_code, 200)
+        item = response.data["results"][0]
+        self.assertEqual(item["id"], str(self.item.pk))
+        self.assertEqual(item["type"], "Goods")
+        self.assertEqual(item["status"], "Approved")
+        response = self.client.get("/api/frontend/categories/")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["results"][0]["itemCount"], 1)
+        self.assertEqual(response.data["results"][0]["status"], "Active")
+
+    def test_category_create_rename_and_delete_preserves_item_association(self):
+        url = f"/api/frontend/categories/{self.category.pk}/"
+        response = self.client.patch(url, {"name": "Office supplies"}, format="json")
+        self.assertEqual(response.status_code, 200, response.data)
+        self.item.refresh_from_db()
+        self.assertEqual(self.item.category, "Office supplies")
+        self.assertEqual(self.client.delete(url).status_code, 400)
+        self.client.delete(f"/api/frontend/catalogue/{self.item.pk}/")
+        self.item.refresh_from_db()
+        self.assertFalse(self.item.is_active)
+        self.assertEqual(self.client.delete(url).status_code, 204)
+        response = self.client.post("/api/frontend/categories/", {
+            "name": "Cleaning", "code": "CLEAN", "type": "Services", "status": "Inactive",
+        }, format="json")
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertEqual(response.data["status"], "Inactive")
+
+    def test_catalogue_create_update_and_invalid_category(self):
+        payload = {"name": "Pens", "category": "Stationery", "code": "PEN", "type": "Goods", "status": "Submitted to Finance"}
+        response = self.client.post("/api/frontend/catalogue/", payload, format="json")
+        self.assertEqual(response.status_code, 201, response.data)
+        url = f"/api/frontend/catalogue/{response.data['id']}/"
+        response = self.client.patch(url, {"type": "Service", "code": "PEN-2"}, format="json")
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data["type"], "Service")
+        self.assertEqual(response.data["code"], "PEN-2")
+        response = self.client.patch(url, {"category": "Missing"}, format="json")
+        self.assertEqual(response.status_code, 400)
