@@ -2682,7 +2682,7 @@ paths:
       tags:
       - REQUISITIONS
       security:
-      - {}
+      - cookieAuth: []
       responses:
         '200':
           content:
@@ -2699,10 +2699,11 @@ paths:
           description: ''
     post:
       operationId: requisition_create
-      description: 'Saves a draft requisition for the authenticated user. Partial
-        data is allowed: only the title is required, and the department, the request
-        type and the items can be completed before it is submitted. Flagging it as
-        an emergency request requires a justification.'
+      description: 'Requires a signed-in, active Department Head. A selected department
+        must be their own active department, including for administrators. Saves a
+        draft. Partial data is allowed: only the title is required, and the department,
+        the request type and the items can be completed before it is submitted. Flagging
+        it as an emergency request requires a justification.'
       summary: Create a requisition
       tags:
       - REQUISITIONS
@@ -2719,7 +2720,7 @@ paths:
               $ref: '#/components/schemas/Requisition'
         required: true
       security:
-      - {}
+      - cookieAuth: []
       responses:
         '201':
           content:
@@ -2728,6 +2729,13 @@ paths:
                 $ref: '#/components/schemas/Requisition'
           description: ''
         '400':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+        '403':
           content:
             application/json:
               schema:
@@ -2757,7 +2765,7 @@ paths:
       tags:
       - REQUISITIONS
       security:
-      - {}
+      - cookieAuth: []
       responses:
         '200':
           content:
@@ -2795,7 +2803,7 @@ paths:
             schema:
               $ref: '#/components/schemas/PatchedRequisition'
       security:
-      - {}
+      - cookieAuth: []
       responses:
         '200':
           content:
@@ -2829,7 +2837,7 @@ paths:
       tags:
       - REQUISITIONS
       security:
-      - {}
+      - cookieAuth: []
       responses:
         '204':
           description: No response body
@@ -2861,7 +2869,7 @@ paths:
       tags:
       - REQUISITIONS
       security:
-      - {}
+      - cookieAuth: []
       responses:
         '200':
           content:
@@ -2879,8 +2887,9 @@ paths:
     post:
       operationId: requisition_approve
       description: Records an approval from the current approver (or an administrator).
-        While approval levels remain, the requisition moves to the next one and its
-        approvers are notified; once the last level signs off the status becomes APPROVED.
+        Requesters cannot approve their own requests, including administrators. While
+        approval levels remain, the requisition moves to the next one and its approvers
+        are notified; once the last level signs off the status becomes APPROVED.
       summary: Approve a requisition
       parameters:
       - in: path
@@ -2891,7 +2900,7 @@ paths:
       tags:
       - REQUISITIONS
       security:
-      - {}
+      - cookieAuth: []
       responses:
         '200':
           content:
@@ -2947,7 +2956,7 @@ paths:
               $ref: '#/components/schemas/SpecificationDelegation'
         required: true
       security:
-      - {}
+      - cookieAuth: []
       responses:
         '201':
           content:
@@ -3013,7 +3022,7 @@ paths:
       tags:
       - DELIVERIES
       security:
-      - {}
+      - cookieAuth: []
       responses:
         '200':
           content:
@@ -3068,6 +3077,7 @@ paths:
             schema:
               $ref: '#/components/schemas/DeliveryRecord'
       security:
+      - cookieAuth: []
       - {}
       responses:
         '201':
@@ -3123,7 +3133,7 @@ paths:
               $ref: '#/components/schemas/DeliveryProblem'
         required: true
       security:
-      - {}
+      - cookieAuth: []
       responses:
         '200':
           content:
@@ -3167,7 +3177,7 @@ paths:
       tags:
       - REQUISITIONS
       security:
-      - {}
+      - cookieAuth: []
       responses:
         '200':
           content:
@@ -3222,7 +3232,7 @@ paths:
               $ref: '#/components/schemas/RequisitionReject'
         required: true
       security:
-      - {}
+      - cookieAuth: []
       responses:
         '200':
           content:
@@ -3280,7 +3290,7 @@ paths:
               $ref: '#/components/schemas/RequisitionReturnForRevision'
         required: true
       security:
-      - {}
+      - cookieAuth: []
       responses:
         '200':
           content:
@@ -3336,7 +3346,7 @@ paths:
               $ref: '#/components/schemas/TechnicalSpecification'
         required: true
       security:
-      - {}
+      - cookieAuth: []
       responses:
         '200':
           content:
@@ -3367,9 +3377,9 @@ paths:
     post:
       operationId: requisition_submit
       description: 'Submits a draft requisition. The draft must be complete: a department,
-        a request type and at least one matching item are required, and an emergency
-        requisition needs its justification. Emergency requisitions are routed to
-        the expedited approval path; approvers are notified immediately.'
+        a request type and at least one matching item with an estimated cost are required,
+        and an emergency requisition needs its justification. Emergency requisitions
+        are routed to the expedited approval path; approvers are notified immediately.'
       summary: Submit a requisition
       parameters:
       - in: path
@@ -3380,7 +3390,7 @@ paths:
       tags:
       - REQUISITIONS
       security:
-      - {}
+      - cookieAuth: []
       responses:
         '200':
           content:
@@ -3417,7 +3427,7 @@ paths:
       tags:
       - REQUISITIONS
       security:
-      - {}
+      - cookieAuth: []
       responses:
         '200':
           content:
@@ -3471,7 +3481,7 @@ paths:
       tags:
       - REQUISITIONS
       security:
-      - {}
+      - cookieAuth: []
       responses:
         '200':
           content:
@@ -3488,9 +3498,11 @@ paths:
           description: ''
     post:
       operationId: my_requisition_create_draft
-      description: 'Saves a draft requisition for the authenticated user. Partial
-        data is allowed: only the title is required to save a draft, and the department,
-        the request type and the items can be completed before it is submitted.'
+      description: 'Requires a signed-in, active Department Head. A selected department
+        must be their own active department, including for administrators. Saves a
+        draft. Partial data is allowed: only the title is required to save a draft,
+        and the department, the request type, the items and their estimated costs
+        can be completed before it is submitted.'
       summary: Save a requisition draft
       tags:
       - REQUISITIONS
@@ -3507,7 +3519,7 @@ paths:
               $ref: '#/components/schemas/Requisition'
         required: true
       security:
-      - {}
+      - cookieAuth: []
       responses:
         '201':
           content:
@@ -3516,6 +3528,13 @@ paths:
                 $ref: '#/components/schemas/Requisition'
           description: ''
         '400':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+        '403':
           content:
             application/json:
               schema:
@@ -3540,7 +3559,7 @@ paths:
       tags:
       - REQUISITIONS
       security:
-      - {}
+      - cookieAuth: []
       responses:
         '200':
           content:
@@ -3579,7 +3598,7 @@ paths:
             schema:
               $ref: '#/components/schemas/PatchedRequisition'
       security:
-      - {}
+      - cookieAuth: []
       responses:
         '200':
           content:
@@ -3604,9 +3623,9 @@ paths:
     post:
       operationId: my_requisition_submit
       description: 'Submits a draft requisition for approval. The draft must be complete:
-        a department, a request type and at least one item are required, and an emergency
-        request needs its justification. Submitted requisitions are locked and the
-        requester is notified.'
+        a department, a request type and at least one item with an estimated cost
+        are required, and an emergency request needs its justification. Submitted
+        requisitions are locked and the requester is notified.'
       summary: Submit a requisition draft
       parameters:
       - in: path
@@ -3617,7 +3636,7 @@ paths:
       tags:
       - REQUISITIONS
       security:
-      - {}
+      - cookieAuth: []
       responses:
         '200':
           content:
@@ -3663,7 +3682,7 @@ paths:
       tags:
       - REQUISITIONS
       security:
-      - {}
+      - cookieAuth: []
       responses:
         '200':
           content:
