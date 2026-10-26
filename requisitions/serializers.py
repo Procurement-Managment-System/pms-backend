@@ -6,7 +6,7 @@ from rest_framework import serializers
 from drf_spectacular.utils import extend_schema_field
 
 from audit.models import AuditLog
-from .services import get_approvers
+from .services import get_approvers, within_approval_limit
 from .models import Requisition, RequisitionItem, SpecificationDelegation, RequisitionReview, RequisitionAttachment
 
 User = get_user_model()
@@ -510,12 +510,29 @@ class RequisitionReviewDetailSerializer(RequisitionSerializer):
     items = RequisitionReviewItemSerializer(many=True, read_only=True)
     estimated_total = serializers.SerializerMethodField()
     attachments = RequisitionAttachmentSerializer(many=True, read_only=True)
+    can_approve = serializers.SerializerMethodField()
+    approval_completes_workflow = serializers.SerializerMethodField()
 
     class Meta(RequisitionSerializer.Meta):
         fields = RequisitionSerializer.Meta.fields + [
             "estimated_total",
             "attachments",
+            "can_approve",
+            "approval_completes_workflow",
         ]
+
+    @extend_schema_field(OpenApiTypes.BOOL)
+    def get_can_approve(self, obj):
+        """Whether the viewer may approve now (set by the view, DH-005)."""
+        return bool(self.context.get("can_approve", False))
+
+    @extend_schema_field(OpenApiTypes.BOOL)
+    def get_approval_completes_workflow(self, obj):
+        """True when approving at the current level finishes the workflow,
+        because the total is within the limit an admin configured (DH-005)."""
+        if obj.status != Requisition.Status.SUBMITTED:
+            return False
+        return within_approval_limit(obj.current_level, obj)
 
     @extend_schema_field(OpenApiTypes.DECIMAL)
     def get_estimated_total(self, obj):
