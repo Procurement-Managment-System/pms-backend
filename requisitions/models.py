@@ -12,6 +12,8 @@ class Requisition(models.Model):
         DRAFT = "DRAFT", "Draft"
         SUBMITTED = "SUBMITTED", "Submitted"
         RETURNED_FOR_REVISION = "RETURNED_FOR_REVISION", "Returned for Revision"
+        # DH-007: a rejected request does not proceed; it is closed for good.
+        REJECTED = "REJECTED", "Rejected"
         APPROVED = "APPROVED", "Approved"
         RECEIVED = "RECEIVED", "Received"
         DELIVERED = "DELIVERED", "Delivered"
@@ -64,6 +66,9 @@ class Requisition(models.Model):
     technical_specifications = models.TextField(blank=True)
     return_reason = models.TextField(blank=True)
     returned_at = models.DateTimeField(null=True, blank=True)
+    # Set when an approver rejects the request (DH-007).
+    rejection_reason = models.TextField(blank=True)
+    rejected_at = models.DateTimeField(null=True, blank=True)
     submitted_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
