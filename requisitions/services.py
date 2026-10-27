@@ -14,6 +14,7 @@ Two mechanisms run side by side when a requisition is submitted:
 from decimal import Decimal
 
 from django.contrib.auth import get_user_model
+from django.db.models import Q
 from django.utils import timezone
 
 from approvals.models import ApprovalLevel, ApprovalRule
@@ -21,7 +22,7 @@ from configuration.models import WorkflowRoute
 from notifications.models import NotificationEvent
 from notifications.services import notify_staff, notify_user, notify_users
 
-from .models import Requisition, SpecificationDelegation
+from .models import Requisition, RequisitionReview, SpecificationDelegation
 
 User = get_user_model()
 
@@ -240,6 +241,86 @@ def next_level(current):
         .order_by("order")
         .first()
     )
+
+
+# States of a stage in the approval workflow (DH-009).
+STAGE_COMPLETED = "completed"
+STAGE_CURRENT = "current"
+STAGE_REJECTED = "rejected"
+STAGE_UPCOMING = "upcoming"
+STAGE_NOT_REQUIRED = "not_required"  # the workflow finished before this stage
+STAGE_NOT_REACHED = "not_reached"  # the request was rejected before this stage
+
+_APPROVED_STATUSES = (
+    Requisition.Status.APPROVED,
+    Requisition.Status.RECEIVED,
+    Requisition.Status.DELIVERED,
+    Requisition.Status.VERIFIED,
+    Requisition.Status.DISPUTED,
+)
+
+
+def approval_stages(requisition):
+    """Every stage of the approval workflow with where the request stands (DH-009).
+
+    Only the decisions of the current round count: a request that was returned
+    for revision and submitted again starts over from the first stage, though
+    its earlier decisions stay in the history. A stage is completed, the
+    current one, rejected, upcoming, not required (an approval limit finished
+    the workflow before it) or not reached (the request was rejected first).
+    """
+    if requisition.submitted_at is not None:
+        reviews = [
+            review
+            for review in requisition.reviews.select_related("reviewer")
+            if review.created_at >= requisition.submitted_at
+        ]
+    else:
+        reviews = []
+    decided = {review.level_id: review for review in reviews if review.level_id}
+
+    levels = ApprovalLevel.objects.filter(
+        Q(is_active=True) | Q(pk__in=list(decided))
+    ).order_by("order", "name")
+
+    stages = []
+    for level in levels:
+        review = decided.get(level.pk)
+        if review and review.decision == RequisitionReview.Decision.APPROVED:
+            state = STAGE_COMPLETED
+        elif review and review.decision == RequisitionReview.Decision.REJECTED:
+            state = STAGE_REJECTED
+        elif (
+            requisition.status == Requisition.Status.SUBMITTED
+            and requisition.current_level_id == level.pk
+        ):
+            state = STAGE_CURRENT
+        elif requisition.status in _APPROVED_STATUSES:
+            state = STAGE_NOT_REQUIRED
+        elif requisition.status == Requisition.Status.REJECTED:
+            state = STAGE_NOT_REACHED
+        else:
+            state = STAGE_UPCOMING
+
+        reviewer = review.reviewer if review else None
+        stages.append(
+            {
+                "id": level.pk,
+                "name": level.name,
+                "order": level.order,
+                "role": level.role,
+                "state": state,
+                "approver": (
+                    reviewer.get_full_name().strip() or reviewer.get_username()
+                    if reviewer
+                    else None
+                ),
+                "approver_id": reviewer.pk if reviewer else None,
+                "acted_at": review.created_at if review else None,
+                "comment": review.comment if review else "",
+            }
+        )
+    return stages
 
 
 def requisition_total(requisition):
