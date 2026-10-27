@@ -45,6 +45,7 @@ from .serializers import (
     TechnicalSpecificationSerializer,
 )
 from .services import (
+    approval_stages,
     approve_requisition,
     get_approvers,
     is_department_head,
@@ -403,8 +404,11 @@ class RequisitionApprovalHistoryView(RequisitionAccessMixin, APIView):
         tags=["REQUISITIONS"],
         summary="Get requisition approval history",
         description=(
-            "Returns approval actions from the audit log. Department Heads may "
-            "view their own requisitions; administrators may view all requisitions."
+            "Returns every stage of the approval workflow with where the "
+            "request stands (completed, current, rejected, upcoming, not "
+            "required or not reached) and the approval actions taken, from "
+            "the audit log. Department Heads may view their own "
+            "requisitions; administrators may view all requisitions."
         ),
         operation_id="requisition_approval_history",
         request=None,
@@ -493,6 +497,7 @@ class RequisitionApprovalHistoryView(RequisitionAccessMixin, APIView):
                     requisition.current_level.name if requisition.current_level else None
                 ),
                 "pending_approvers": tracking["pending_approvers"],
+                "stages": approval_stages(requisition),
                 "history": history,
             },
             status=status.HTTP_200_OK,
