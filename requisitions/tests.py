@@ -1114,6 +1114,122 @@ class ApprovalDecisionTests(RequisitionTestBase):
         response = self.client.post(f"{BASE}{requisition.pk}/receive/", format="json")
         self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
 
+    # ---------------------------------------- approval tracking (DH-009)
+    def history(self, requisition, as_user=None):
+        self.client.force_authenticate(as_user or self.user)
+        response = self.client.get(f"{BASE}{requisition.pk}/approval-history/")
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
+        return response
+
+    def states(self, response):
+        return [(stage["name"], stage["state"]) for stage in response.data["stages"]]
+
+    def test_stages_show_the_whole_workflow_while_a_request_is_waiting(self):
+        requisition = self.submit()
+        response = self.history(requisition)
+        self.assertEqual(
+            self.states(response),
+            [("Department Head", "current"), ("Finance", "upcoming")],
+        )
+        first = response.data["stages"][0]
+        self.assertEqual(first["order"], 1)
+        self.assertEqual(first["role"], "Approver")
+        self.assertIsNone(first["approver"])
+        self.assertIsNone(first["acted_at"])
+        self.assertEqual(response.data["current_stage"], "Department Head")
+
+    def test_stages_move_on_after_an_approval(self):
+        requisition = self.submit()
+        self.approve(requisition, self.head)
+        response = self.history(requisition)
+        self.assertEqual(
+            self.states(response),
+            [("Department Head", "completed"), ("Finance", "current")],
+        )
+        first = response.data["stages"][0]
+        self.assertEqual(first["approver_id"], self.head.pk)
+        self.assertIsNotNone(first["acted_at"])
+        self.assertEqual(response.data["current_stage"], "Finance")
+
+    def test_every_stage_is_completed_after_the_final_approval(self):
+        requisition = self.submit()
+        self.approve(requisition, self.head)
+        self.approve(requisition, self.admin)
+        response = self.history(requisition)
+        self.assertEqual(
+            self.states(response),
+            [("Department Head", "completed"), ("Finance", "completed")],
+        )
+        self.assertIsNone(response.data["current_stage"])
+
+    def test_a_stage_the_workflow_finished_before_is_not_required(self):
+        self.set_limit(self.level_one, "100.00")
+        requisition = self.submit()
+        self.approve(requisition, self.head)
+        response = self.history(requisition)
+        self.assertEqual(
+            self.states(response),
+            [("Department Head", "completed"), ("Finance", "not_required")],
+        )
+
+    def test_a_rejection_is_shown_on_its_stage_with_the_reason(self):
+        requisition = self.submit()
+        self.reject(requisition, self.head, reason="No funding code.")
+        response = self.history(requisition)
+        self.assertEqual(
+            self.states(response),
+            [("Department Head", "rejected"), ("Finance", "not_reached")],
+        )
+        first = response.data["stages"][0]
+        self.assertEqual(first["comment"], "No funding code.")
+        self.assertEqual(first["approver_id"], self.head.pk)
+
+    def test_a_resubmitted_request_starts_the_stages_over(self):
+        requisition = self.submit()
+        self.approve(requisition, self.head)
+
+        self.client.force_authenticate(self.head)
+        returned = self.client.post(
+            f"{BASE}{requisition.pk}/return/",
+            {"reason": "Correct the quantities."},
+            format="json",
+        )
+        self.assertEqual(returned.status_code, status.HTTP_200_OK, returned.data)
+
+        self.client.force_authenticate(self.user)
+        resubmit = self.client.post(f"{BASE}{requisition.pk}/submit/", format="json")
+        self.assertEqual(resubmit.status_code, status.HTTP_200_OK, resubmit.data)
+
+        response = self.history(requisition)
+        self.assertEqual(
+            self.states(response),
+            [("Department Head", "current"), ("Finance", "upcoming")],
+        )
+        # The earlier decision stays in the history of the request.
+        self.assertEqual(len(response.data["history"]), 2)
+
+    def test_a_request_that_was_never_submitted_has_only_upcoming_stages(self):
+        draft = self.make_requisition()
+        response = self.history(draft)
+        self.assertEqual(
+            self.states(response),
+            [("Department Head", "upcoming"), ("Finance", "upcoming")],
+        )
+
+    def test_inactive_stages_are_left_out(self):
+        self.level_two.is_active = False
+        self.level_two.save()
+        requisition = self.submit()
+        response = self.history(requisition)
+        self.assertEqual(self.states(response), [("Department Head", "current")])
+
+    def test_approval_history_keeps_its_entries_next_to_the_stages(self):
+        requisition = self.submit()
+        self.approve(requisition, self.head)
+        response = self.history(requisition)
+        self.assertEqual(len(response.data["history"]), 1)
+        self.assertEqual(response.data["history"][0]["stage"], "Department Head")
+
     def test_non_approver_cannot_approve(self):
         requisition = self.submit()
         response = self.approve(requisition, self.other_user)
