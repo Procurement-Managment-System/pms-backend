@@ -77,7 +77,8 @@ class RequisitionAccessMixin:
 
     A requisition that was returned for revision (DH-006) goes back to its
     requester to be corrected, so it is private to them again until it is
-    resubmitted -- the same treatment a rejected request already gets.
+    resubmitted. A rejected request (DH-007) is final and stays visible like
+    any other request that was submitted.
     """
 
     permission_classes = [AllowAny]  # NOTE: Change to IsAuthenticated before wider deployment.
@@ -591,9 +592,10 @@ class RequisitionRejectView(RequisitionAccessMixin, APIView):
         tags=["REQUISITIONS"],
         summary="Reject a requisition",
         description=(
-            "Returns a submitted requisition to draft with the approver's "
-            "reason. The requisition leaves the approval pool and the "
-            "requester is notified."
+            "Rejects a submitted requisition that does not meet the "
+            "procurement conditions (DH-007). A reason is required. The "
+            "requisition is marked REJECTED, leaves the approval pool, is "
+            "locked, and the requester is notified with the reason."
         ),
         operation_id="requisition_reject",
         request=RequisitionRejectSerializer,
@@ -641,10 +643,10 @@ class RequisitionRejectView(RequisitionAccessMixin, APIView):
             request=request,
             instance=requisition,
             details=(
-                f"Requisition rejected at '{level_before.name}' and returned "
-                f"to draft. Reason: {reason}"
+                f"Requisition rejected at '{level_before.name}'. "
+                f"Reason: {reason}"
                 if level_before
-                else f"Requisition rejected and returned to draft. Reason: {reason}"
+                else f"Requisition rejected. Reason: {reason}"
             ),
             changes=diff(before, snapshot(requisition)),
         )
