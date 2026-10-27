@@ -1217,18 +1217,22 @@ class ApprovalDecisionTests(RequisitionTestBase):
         self.assertEqual(allowed.status_code, status.HTTP_200_OK)
 
     # -------------------------------------------------------------- reject
-    def test_rejection_returns_the_requisition_to_draft(self):
+    def test_rejection_marks_the_requisition_rejected(self):
         requisition = self.submit()
         response = self.reject(requisition, self.head, reason="Quotes missing.")
         self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
+        self.assertEqual(response.data["status"], "REJECTED")
+        self.assertEqual(response.data["status_display"], "Rejected")
+        self.assertEqual(response.data["rejection_reason"], "Quotes missing.")
 
         requisition.refresh_from_db()
-        self.assertEqual(requisition.status, Requisition.Status.DRAFT)
+        self.assertEqual(requisition.status, Requisition.Status.REJECTED)
         self.assertIsNone(requisition.current_level)
-        self.assertIsNone(requisition.submitted_at)
-        notification = Notification.objects.filter(recipient=self.user).latest(
-            "created_at"
-        )
+        self.assertEqual(requisition.rejection_reason, "Quotes missing.")
+        self.assertIsNotNone(requisition.rejected_at)
+        notification = Notification.objects.filter(
+            recipient=self.user, title="Requisition rejected"
+        ).latest("created_at")
         self.assertIn("Quotes missing.", notification.message)
         self.assertTrue(
             AuditLog.objects.filter(
@@ -1243,17 +1247,30 @@ class ApprovalDecisionTests(RequisitionTestBase):
         response = self.reject(requisition, self.head)
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertIn("reason", response.data)
+        requisition.refresh_from_db()
+        self.assertEqual(requisition.status, Requisition.Status.SUBMITTED)
 
-    def test_rejected_requisition_leaves_the_approval_pool(self):
+    def test_rejection_rejects_a_blank_reason(self):
+        requisition = self.submit()
+        response = self.reject(requisition, self.head, reason="   ")
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("reason", response.data)
+        requisition.refresh_from_db()
+        self.assertEqual(requisition.status, Requisition.Status.SUBMITTED)
+
+    def test_rejected_requisition_cannot_be_approved_or_rejected_again(self):
         requisition = self.submit()
         self.reject(requisition, self.head, reason="No funding code.")
 
-        self.client.force_authenticate(self.other_user)
-        listing = self.client.get(BASE)
-        self.assertEqual(listing.status_code, status.HTTP_200_OK)
-        self.assertEqual(listing.data["count"], 0)
+        approve = self.approve(requisition, self.head)
+        self.assertEqual(approve.status_code, status.HTTP_400_BAD_REQUEST)
+        again = self.reject(requisition, self.head, reason="Once more.")
+        self.assertEqual(again.status_code, status.HTTP_400_BAD_REQUEST)
 
-    def test_rejected_requisition_can_be_edited_and_resubmitted(self):
+        requisition.refresh_from_db()
+        self.assertEqual(requisition.status, Requisition.Status.REJECTED)
+
+    def test_rejected_requisition_is_final(self):
         requisition = self.submit()
         self.reject(requisition, self.head, reason="Add more detail.")
 
@@ -1261,14 +1278,17 @@ class ApprovalDecisionTests(RequisitionTestBase):
         patch = self.client.patch(
             f"{BASE}{requisition.pk}/", {"title": "Revised title"}, format="json"
         )
-        self.assertEqual(patch.status_code, status.HTTP_200_OK, patch.data)
+        self.assertEqual(patch.status_code, status.HTTP_400_BAD_REQUEST)
         resubmit = self.client.post(
             f"{BASE}{requisition.pk}/submit/", format="json"
         )
-        self.assertEqual(resubmit.status_code, status.HTTP_200_OK, resubmit.data)
+        self.assertEqual(resubmit.status_code, status.HTTP_400_BAD_REQUEST)
+        delete = self.client.delete(f"{BASE}{requisition.pk}/")
+        self.assertEqual(delete.status_code, status.HTTP_400_BAD_REQUEST)
 
         requisition.refresh_from_db()
-        self.assertEqual(requisition.status, Requisition.Status.SUBMITTED)
+        self.assertEqual(requisition.status, Requisition.Status.REJECTED)
+        self.assertEqual(requisition.title, "Test request")
 
     def test_non_approver_cannot_reject(self):
         requisition = self.submit()
@@ -1720,22 +1740,26 @@ class StatusTrackingTests(RequisitionTestBase):
         self.assertEqual(self.reject(requisition).status_code, 200)
 
         response = self.track(requisition)
-        self.assertEqual(response.data["status"], "DRAFT")
-        self.assertTrue(response.data["needs_changes"])
+        self.assertEqual(response.data["status"], "REJECTED")
+        self.assertFalse(response.data["needs_changes"])
         latest = response.data["latest_review"]
         self.assertEqual(latest["decision"], "rejected")
         self.assertEqual(latest["comment"], "Quotes missing.")
         self.assertEqual(latest["level_name"], "Department Head")
         self.assertEqual(latest["reviewer"], self.head.id)
 
-    def test_resubmitting_keeps_the_review_history(self):
+    def test_a_rejected_request_keeps_its_review_history(self):
         requisition = self.submit()
         self.reject(requisition)
-        self.submit(requisition)
+
+        self.client.force_authenticate(self.user)
+        resubmit = self.client.post(
+            f"{BASE}{requisition.pk}/submit/", format="json"
+        )
+        self.assertEqual(resubmit.status_code, 400)
 
         response = self.track(requisition)
-        self.assertEqual(response.data["status"], "SUBMITTED")
-        self.assertFalse(response.data["needs_changes"])
+        self.assertEqual(response.data["status"], "REJECTED")
         self.assertEqual(len(response.data["reviews"]), 1)
 
     def test_approval_appears_in_the_timeline(self):
@@ -1811,6 +1835,12 @@ class RequestReviewTests(RequisitionTestBase):
 
     def test_returned_requests_are_not_listed_for_review(self):
         self.submitted(status=Requisition.Status.RETURNED_FOR_REVISION)
+        self.as_head()
+        response = self.client.get(REVIEW_BASE)
+        self.assertEqual(response.data["count"], 0)
+
+    def test_rejected_requests_are_not_listed_for_review(self):
+        self.submitted(status=Requisition.Status.REJECTED)
         self.as_head()
         response = self.client.get(REVIEW_BASE)
         self.assertEqual(response.data["count"], 0)
