@@ -444,11 +444,35 @@ class ApprovalHistoryEntrySerializer(serializers.Serializer):
     timestamp = serializers.DateTimeField()
 
 
+class ApprovalStageSerializer(serializers.Serializer):
+    """One stage of the approval workflow and where the request stands (DH-009)."""
+
+    id = serializers.IntegerField()
+    name = serializers.CharField()
+    order = serializers.IntegerField()
+    role = serializers.CharField(allow_blank=True)
+    state = serializers.ChoiceField(
+        choices=[
+            "completed",
+            "current",
+            "rejected",
+            "upcoming",
+            "not_required",
+            "not_reached",
+        ]
+    )
+    approver = serializers.CharField(allow_null=True)
+    approver_id = serializers.IntegerField(allow_null=True)
+    acted_at = serializers.DateTimeField(allow_null=True)
+    comment = serializers.CharField(allow_blank=True)
+
+
 class ApprovalHistorySerializer(serializers.Serializer):
     requisition = serializers.IntegerField()
     title = serializers.CharField()
     current_stage = serializers.CharField(allow_null=True)
     pending_approvers = PendingApproverSerializer(many=True)
+    stages = ApprovalStageSerializer(many=True)
     history = ApprovalHistoryEntrySerializer(many=True)
 
 
