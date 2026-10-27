@@ -119,6 +119,8 @@ class RequisitionSerializer(serializers.ModelSerializer):
             "technical_specifications",
             "return_reason",
             "returned_at",
+            "rejection_reason",
+            "rejected_at",
             "submitted_at",
             "created_at",
             "updated_at",
@@ -136,6 +138,9 @@ class RequisitionSerializer(serializers.ModelSerializer):
             # revision (DH-006); the requester reads it, never writes it.
             "return_reason",
             "returned_at",
+            # Set when the request is rejected (DH-007); read only as well.
+            "rejection_reason",
+            "rejected_at",
             "submitted_at",
             "created_at",
             "updated_at",
