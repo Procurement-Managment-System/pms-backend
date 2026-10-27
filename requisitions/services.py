@@ -321,20 +321,31 @@ def approve_requisition(requisition):
 
 
 def reject_requisition(requisition, reason):
-    """Send a requisition back to draft with the approver's reason."""
-    requisition.status = Requisition.Status.DRAFT
+    """Reject a requisition for good (DH-007).
+
+    A rejected request does not proceed: it leaves the approval pool, is locked
+    and keeps the approver's reason. The requester is told why and, if the need
+    still stands, raises a new request.
+    """
+    requisition.status = Requisition.Status.REJECTED
     requisition.current_level = None
-    requisition.submitted_at = None
+    requisition.rejection_reason = reason
+    requisition.rejected_at = timezone.now()
     requisition.save(
-        update_fields=["status", "current_level", "submitted_at", "updated_at"]
+        update_fields=[
+            "status",
+            "current_level",
+            "rejection_reason",
+            "rejected_at",
+            "updated_at",
+        ]
     )
     notify_user(
         requisition.requester,
         event=NotificationEvent.GENERAL,
-        title="Requisition returned for changes",
+        title="Requisition rejected",
         message=(
-            f"Your requisition '{requisition.title}' was returned for changes: "
-            f"{reason}"
+            f"Your requisition '{requisition.title}' was rejected: {reason}"
         ),
         related=requisition,
     )
