@@ -22,11 +22,15 @@ from audit.services import (
     record_audit,
     snapshot,
 )
+from configuration.models import FinancialYear
 from core.permissions import IsSystemAdmin
+from departments.models import Department
 
+from .budget import available_financial_years, default_financial_year, department_budget
 from .models import Requisition, RequisitionReview, SpecificationDelegation
 from .serializers import (
     ApprovalHistorySerializer,
+    DepartmentBudgetSerializer,
     RequisitionAttachmentSerializer,
     RequisitionAttachmentUploadSerializer,
     RequisitionErrorSerializer,
@@ -1271,4 +1275,92 @@ class RequisitionReviewDetailView(RequisitionAccessMixin, APIView):
                 context={"request": request, "can_approve": can_approve},
             ).data,
             status=status.HTTP_200_OK,
+        )
+
+
+# Department budget (DH-008): a Department Head views their department's budget
+
+class DepartmentBudgetView(APIView):
+    permission_classes = [AllowAny]  # NOTE: Change to IsAuthenticated before wider deployment.
+
+    @extend_schema(
+        tags=["BUDGETS"],
+        summary="View my department's budget",
+        description=(
+            "Returns the department's allocated budget for a financial year "
+            "(set by an administrator), what is pending, committed and spent "
+            "by its purchase requests, the available balance and the "
+            "utilization. A Department Head sees their own department; an "
+            "administrator names one with the department parameter. Without "
+            "the financial_year parameter the current year is used."
+        ),
+        operation_id="department_budget",
+        request=None,
+        parameters=[
+            OpenApiParameter(
+                "financial_year", int, description="Financial year id."
+            ),
+            OpenApiParameter(
+                "department",
+                int,
+                description="Department id (administrators only).",
+            ),
+        ],
+        responses={
+            200: DepartmentBudgetSerializer,
+            400: OpenApiTypes.OBJECT,
+            403: RequisitionErrorSerializer,
+            404: RequisitionErrorSerializer,
+        },
+    )
+    def get(self, request):
+        user = current_user(request)
+        if user is None:
+            return Response(
+                {"detail": "Only a Department Head can view a department budget."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        if user.is_staff or user.is_superuser:
+            department_id = request.query_params.get("department", "").strip()
+            if not department_id:
+                return Response(
+                    {"detail": "The department parameter is required."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            if not department_id.isdigit():
+                return Response(
+                    {"detail": "The department parameter must be a number."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            department = get_object_or_404(Department, pk=int(department_id))
+        else:
+            # A Department Head only ever sees their own department.
+            department = Department.objects.filter(head=user).first()
+            if department is None:
+                return Response(
+                    {"detail": "Only a Department Head can view a department budget."},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+
+        year_id = request.query_params.get("financial_year", "").strip()
+        if year_id:
+            if not year_id.isdigit():
+                return Response(
+                    {"detail": "The financial_year parameter must be a number."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            year = FinancialYear.objects.filter(pk=int(year_id)).first()
+            if year is None:
+                return Response(
+                    {"detail": "Financial year not found."},
+                    status=status.HTTP_404_NOT_FOUND,
+                )
+        else:
+            year = default_financial_year()
+
+        summary = department_budget(department, year)
+        summary["available_years"] = available_financial_years()
+        return Response(
+            DepartmentBudgetSerializer(summary).data, status=status.HTTP_200_OK
         )

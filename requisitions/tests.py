@@ -3,6 +3,7 @@
 review (DH-004)."""
 import shutil
 import tempfile
+from datetime import timedelta
 from decimal import Decimal
 
 from core.testing import requires_auth
@@ -20,7 +21,8 @@ from rest_framework.test import APITestCase
 from approvals.models import ApprovalLevel, ApprovalRule
 from audit.models import AuditLog
 from catalogue.models import CatalogueItem
-from departments.models import Department
+from configuration.models import BudgetAllocation, BudgetLine, FinancialYear
+from departments.models import CostCenter, Department
 from notifications.models import Notification, NotificationEvent
 
 from .models import (
@@ -36,6 +38,7 @@ User = get_user_model()
 BASE = "/api/requisitions/"
 MY_BASE = "/api/requisitions/my/"
 REVIEW_BASE = "/api/requisitions/review/"
+BUDGET_BASE = "/api/requisitions/budget/"
 
 # Uploaded test files are written here and removed when the tests finish.
 MEDIA_TMP = tempfile.mkdtemp()
@@ -2726,3 +2729,366 @@ class MyUrlTests(MyRequisitionTestBase):
             reverse("requisition-review-detail", args=[mine.id]),
             f"{REVIEW_BASE}{mine.id}/",
         )
+
+
+# --------------------------------------------------------------------------
+# Department budget (DH-008): a Department Head views their department's budget
+# --------------------------------------------------------------------------
+def money(value):
+    return Decimal(str(value))
+
+
+class DepartmentBudgetTests(RequisitionTestBase):
+    """The budgets are configured by an administrator as budget allocations;
+    the Department Head sees them with what their requests have used."""
+
+    def setUp(self):
+        super().setUp()
+        today = timezone.localdate()
+        self.year = FinancialYear.objects.create(
+            name="FY current",
+            start_date=today - timedelta(days=100),
+            end_date=today + timedelta(days=200),
+        )
+        self.past_year = FinancialYear.objects.create(
+            name="FY past",
+            start_date=today - timedelta(days=465),
+            end_date=today - timedelta(days=101),
+        )
+        self.labs = CostCenter.objects.create(
+            name="Labs", code="CC-LAB", department=self.department
+        )
+        self.library = CostCenter.objects.create(
+            name="Library", code="CC-LIB", department=self.department
+        )
+        self.labs_allocation = BudgetAllocation.objects.create(
+            cost_center=self.labs, financial_year=self.year, amount=Decimal("1000.00")
+        )
+        self.library_allocation = BudgetAllocation.objects.create(
+            cost_center=self.library,
+            financial_year=self.year,
+            amount=Decimal("500.00"),
+        )
+        BudgetLine.objects.create(
+            allocation=self.labs_allocation,
+            name="Equipment",
+            code="EQ",
+            gl_code="5100",
+            amount=Decimal("600.00"),
+        )
+        BudgetLine.objects.create(
+            allocation=self.labs_allocation,
+            name="Supplies",
+            code="SUP",
+            gl_code="5200",
+            amount=Decimal("400.00"),
+        )
+
+        self.admin = make_user("admin")
+        self.admin.is_staff = True
+        self.admin.save()
+        self.other_head = make_user("otherhead")
+        self.other_department = Department.objects.create(
+            name="Mathematics", code="MAT", head=self.other_head
+        )
+        self.client.force_authenticate(self.head)
+
+    def budget(self, **params):
+        return self.client.get(BUDGET_BASE, params)
+
+    def request_in(
+        self,
+        request_status,
+        quantity=1,
+        cost="100.00",
+        submitted_at=None,
+        department=None,
+    ):
+        requisition = Requisition.objects.create(
+            requester=self.user,
+            department=department or self.department,
+            title="Budget test",
+            request_type=Requisition.RequestType.GOODS,
+            status=request_status,
+            submitted_at=submitted_at or timezone.now(),
+        )
+        RequisitionItem.objects.create(
+            requisition=requisition,
+            catalogue_item=self.goods_item,
+            quantity=quantity,
+            estimated_unit_cost=None if cost is None else Decimal(cost),
+        )
+        return requisition
+
+    # ---------------------------------------------------------------- AC 1
+    def test_head_sees_the_allocated_budget_of_their_department(self):
+        response = self.budget()
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data["department"]["name"], "Science")
+        self.assertEqual(response.data["financial_year"]["name"], "FY current")
+        self.assertTrue(response.data["has_budget"])
+        self.assertEqual(money(response.data["allocated"]), Decimal("1500.00"))
+        self.assertEqual(money(response.data["committed"]), Decimal("0"))
+        self.assertEqual(money(response.data["spent"]), Decimal("0"))
+        self.assertEqual(money(response.data["available"]), Decimal("1500.00"))
+        self.assertEqual(money(response.data["utilization_percent"]), Decimal("0"))
+
+    def test_cost_centres_and_budget_lines_are_listed(self):
+        response = self.budget()
+        centers = {c["code"]: c for c in response.data["cost_centers"]}
+        self.assertEqual(set(centers), {"CC-LAB", "CC-LIB"})
+        self.assertEqual(money(centers["CC-LAB"]["allocated"]), Decimal("1000.00"))
+        lines = {line["code"]: line for line in centers["CC-LAB"]["lines"]}
+        self.assertEqual(set(lines), {"EQ", "SUP"})
+        self.assertEqual(lines["EQ"]["gl_code"], "5100")
+        self.assertEqual(money(lines["EQ"]["amount"]), Decimal("600.00"))
+        self.assertEqual(centers["CC-LIB"]["lines"], [])
+
+    def test_figures_follow_the_status_of_the_requests(self):
+        self.request_in(Requisition.Status.SUBMITTED, cost="100.00")
+        self.request_in(Requisition.Status.APPROVED, cost="200.00")
+        self.request_in(Requisition.Status.RECEIVED, cost="50.00")
+        self.request_in(Requisition.Status.DELIVERED, cost="50.00")
+        self.request_in(Requisition.Status.DISPUTED, cost="25.00")
+        self.request_in(Requisition.Status.VERIFIED, cost="400.00")
+
+        response = self.budget()
+        self.assertEqual(money(response.data["pending"]), Decimal("100.00"))
+        self.assertEqual(money(response.data["committed"]), Decimal("325.00"))
+        self.assertEqual(money(response.data["spent"]), Decimal("400.00"))
+        self.assertEqual(money(response.data["available"]), Decimal("775.00"))
+        self.assertEqual(
+            money(response.data["utilization_percent"]), Decimal("48.33")
+        )
+
+    def test_quantity_is_part_of_the_amount(self):
+        self.request_in(Requisition.Status.APPROVED, quantity=5, cost="10.00")
+        response = self.budget()
+        self.assertEqual(money(response.data["committed"]), Decimal("50.00"))
+
+    def test_requests_not_in_the_workflow_are_not_counted(self):
+        self.request_in(Requisition.Status.DRAFT)
+        self.request_in(Requisition.Status.RETURNED_FOR_REVISION)
+        self.request_in(Requisition.Status.REJECTED)
+        response = self.budget()
+        self.assertEqual(money(response.data["pending"]), Decimal("0"))
+        self.assertEqual(money(response.data["committed"]), Decimal("0"))
+        self.assertEqual(money(response.data["available"]), Decimal("1500.00"))
+
+    def test_items_without_a_cost_count_as_zero(self):
+        self.request_in(Requisition.Status.APPROVED, cost=None)
+        response = self.budget()
+        self.assertEqual(money(response.data["committed"]), Decimal("0"))
+
+    def test_other_departments_requests_are_not_counted(self):
+        self.request_in(
+            Requisition.Status.APPROVED, department=self.other_department
+        )
+        response = self.budget()
+        self.assertEqual(money(response.data["committed"]), Decimal("0"))
+
+    def test_other_departments_allocations_are_not_counted(self):
+        center = CostCenter.objects.create(
+            name="Maths lab", code="CC-MAT", department=self.other_department
+        )
+        BudgetAllocation.objects.create(
+            cost_center=center, financial_year=self.year, amount=Decimal("9999.00")
+        )
+        response = self.budget()
+        self.assertEqual(money(response.data["allocated"]), Decimal("1500.00"))
+
+    def test_requests_are_placed_in_the_year_they_were_submitted(self):
+        long_ago = timezone.now() - timedelta(days=400)
+        self.request_in(
+            Requisition.Status.APPROVED, cost="100.00", submitted_at=long_ago
+        )
+
+        current = self.budget()
+        self.assertEqual(money(current.data["committed"]), Decimal("0"))
+
+        past = self.budget(financial_year=self.past_year.pk)
+        self.assertEqual(money(past.data["committed"]), Decimal("100.00"))
+
+    # ------------------------------------------------- admin configured
+    def test_a_changed_allocation_changes_the_figures(self):
+        self.request_in(Requisition.Status.APPROVED, cost="100.00")
+        self.labs_allocation.amount = Decimal("2000.00")
+        self.labs_allocation.save()
+
+        response = self.budget()
+        self.assertEqual(money(response.data["allocated"]), Decimal("2500.00"))
+        self.assertEqual(money(response.data["available"]), Decimal("2400.00"))
+
+    def test_a_department_without_a_budget_reports_it(self):
+        self.client.force_authenticate(self.other_head)
+        response = self.budget()
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(response.data["has_budget"])
+        self.assertEqual(money(response.data["allocated"]), Decimal("0"))
+        self.assertEqual(money(response.data["available"]), Decimal("0"))
+        self.assertIsNone(response.data["utilization_percent"])
+        self.assertEqual(response.data["cost_centers"], [])
+
+    def test_the_current_year_is_used_by_default(self):
+        response = self.budget()
+        self.assertEqual(response.data["financial_year"]["id"], self.year.pk)
+
+    def test_the_most_recent_year_is_used_when_none_is_current(self):
+        today = timezone.localdate()
+        FinancialYear.objects.all().update(
+            end_date=today - timedelta(days=10), start_date=today - timedelta(days=300)
+        )
+        FinancialYear.objects.filter(pk=self.past_year.pk).update(
+            start_date=today - timedelta(days=700),
+            end_date=today - timedelta(days=301),
+        )
+        response = self.budget()
+        self.assertEqual(response.data["financial_year"]["id"], self.year.pk)
+
+    def test_no_financial_year_gives_an_empty_budget(self):
+        BudgetLine.objects.all().delete()
+        BudgetAllocation.objects.all().delete()
+        FinancialYear.objects.all().delete()
+        response = self.budget()
+        self.assertEqual(response.status_code, 200)
+        self.assertIsNone(response.data["financial_year"])
+        self.assertFalse(response.data["has_budget"])
+        self.assertEqual(response.data["available_years"], [])
+
+    def test_another_financial_year_can_be_selected(self):
+        BudgetAllocation.objects.create(
+            cost_center=self.labs,
+            financial_year=self.past_year,
+            amount=Decimal("300.00"),
+        )
+        response = self.budget(financial_year=self.past_year.pk)
+        self.assertEqual(response.data["financial_year"]["name"], "FY past")
+        self.assertEqual(money(response.data["allocated"]), Decimal("300.00"))
+
+    def test_the_available_years_are_listed(self):
+        response = self.budget()
+        self.assertEqual(
+            [y["id"] for y in response.data["available_years"]],
+            [self.year.pk, self.past_year.pk],
+        )
+
+    def test_unknown_financial_year_is_not_found(self):
+        response = self.budget(financial_year=99999)
+        self.assertEqual(response.status_code, 404)
+
+    def test_invalid_financial_year_is_rejected(self):
+        response = self.budget(financial_year="abc")
+        self.assertEqual(response.status_code, 400)
+
+    # -------------------------------------------------------- permissions
+    def test_a_user_who_is_not_a_head_cannot_view_a_budget(self):
+        self.client.force_authenticate(self.user)
+        response = self.budget()
+        self.assertEqual(response.status_code, 403)
+
+    def test_a_head_cannot_view_another_departments_budget(self):
+        response = self.budget(department=self.other_department.pk)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["department"]["name"], "Science")
+
+    def test_an_administrator_must_name_the_department(self):
+        self.client.force_authenticate(self.admin)
+        response = self.budget()
+        self.assertEqual(response.status_code, 400)
+
+    def test_an_administrator_can_view_any_department(self):
+        self.client.force_authenticate(self.admin)
+        response = self.budget(department=self.department.pk)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(money(response.data["allocated"]), Decimal("1500.00"))
+
+    def test_an_administrator_gets_not_found_for_an_unknown_department(self):
+        self.client.force_authenticate(self.admin)
+        response = self.budget(department=99999)
+        self.assertEqual(response.status_code, 404)
+
+    def test_an_administrator_cannot_use_an_invalid_department(self):
+        self.client.force_authenticate(self.admin)
+        response = self.budget(department="abc")
+        self.assertEqual(response.status_code, 400)
+
+    def test_viewing_a_budget_changes_nothing(self):
+        self.request_in(Requisition.Status.APPROVED)
+        self.budget()
+        self.assertFalse(Notification.objects.exists())
+        self.assertFalse(AuditLog.objects.exists())
+
+    # ---------------------------------------------------------------- AC 2
+    def submitted_request(self, request_status=Requisition.Status.SUBMITTED):
+        requisition = self.make_requisition()  # 2 x 10.00 = 20.00
+        requisition.status = request_status
+        requisition.submitted_at = timezone.now()
+        requisition.save()
+        return requisition
+
+    def review(self, requisition):
+        return self.client.get(f"{REVIEW_BASE}{requisition.id}/")
+
+    def test_review_shows_the_budget_and_the_effect_of_the_request(self):
+        requisition = self.submitted_request()
+        response = self.review(requisition)
+        self.assertEqual(response.status_code, 200, response.data)
+
+        budget = response.data["department_budget"]
+        self.assertTrue(budget["has_budget"])
+        self.assertEqual(money(budget["allocated"]), Decimal("1500.00"))
+        self.assertEqual(money(budget["available"]), Decimal("1500.00"))
+        self.assertEqual(money(budget["pending"]), Decimal("20.00"))
+        self.assertEqual(money(budget["request_total"]), Decimal("20.00"))
+        self.assertEqual(
+            money(budget["available_after_request"]), Decimal("1480.00")
+        )
+        self.assertFalse(budget["exceeds_available"])
+        self.assertEqual(budget["financial_year"]["name"], "FY current")
+
+    def test_review_flags_a_request_that_exceeds_the_available_budget(self):
+        BudgetAllocation.objects.filter(pk=self.labs_allocation.pk).update(
+            amount=Decimal("5.00")
+        )
+        BudgetAllocation.objects.filter(pk=self.library_allocation.pk).update(
+            amount=Decimal("5.00")
+        )
+        BudgetLine.objects.all().delete()
+        requisition = self.submitted_request()
+
+        budget = self.review(requisition).data["department_budget"]
+        self.assertEqual(money(budget["available"]), Decimal("10.00"))
+        self.assertEqual(
+            money(budget["available_after_request"]), Decimal("-10.00")
+        )
+        self.assertTrue(budget["exceeds_available"])
+
+    def test_review_does_not_count_an_approved_request_twice(self):
+        requisition = self.submitted_request(Requisition.Status.APPROVED)
+        budget = self.review(requisition).data["department_budget"]
+        self.assertEqual(money(budget["committed"]), Decimal("20.00"))
+        self.assertEqual(money(budget["available"]), Decimal("1480.00"))
+        self.assertEqual(
+            money(budget["available_after_request"]), Decimal("1480.00")
+        )
+
+    def test_review_without_a_budget_does_not_flag_an_overspend(self):
+        BudgetLine.objects.all().delete()
+        BudgetAllocation.objects.all().delete()
+        requisition = self.submitted_request()
+        budget = self.review(requisition).data["department_budget"]
+        self.assertFalse(budget["has_budget"])
+        self.assertFalse(budget["exceeds_available"])
+
+    def test_review_uses_the_year_the_request_was_submitted_in(self):
+        requisition = self.submitted_request()
+        requisition.submitted_at = timezone.now() - timedelta(days=400)
+        requisition.save()
+        BudgetAllocation.objects.create(
+            cost_center=self.labs,
+            financial_year=self.past_year,
+            amount=Decimal("300.00"),
+        )
+        budget = self.review(requisition).data["department_budget"]
+        self.assertEqual(budget["financial_year"]["name"], "FY past")
+        self.assertEqual(money(budget["allocated"]), Decimal("300.00"))

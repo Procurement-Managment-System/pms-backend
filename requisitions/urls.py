@@ -1,6 +1,7 @@
 from django.urls import path
 
 from .views import (
+    DepartmentBudgetView,
     MyRequisitionAttachmentDetailView,
     MyRequisitionAttachmentListCreateView,
     MyRequisitionDetailView,
@@ -25,11 +26,7 @@ from .views import (
 urlpatterns = [
     # My requisitions (DH-002 / DH-003): a Department Head's own requests,
     # drafts included. The owner-only scoping lives in the views.
-    path(
-        "my/", 
-        MyRequisitionListCreateView.as_view(), 
-        name="my-requisition-list"
-    ),
+    path("my/", MyRequisitionListCreateView.as_view(), name="my-requisition-list"),
     path(
         "my/<int:pk>/",
         MyRequisitionDetailView.as_view(),
@@ -62,6 +59,12 @@ urlpatterns = [
         "review/<int:pk>/",
         RequisitionReviewDetailView.as_view(),
         name="requisition-review-detail",
+    ),
+    # Department budget (DH-008): a Department Head views their budget.
+    path(
+        "budget/", 
+         DepartmentBudgetView.as_view(), 
+         name="department-budget"
     ),
     path(
         "", 
