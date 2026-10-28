@@ -12,11 +12,17 @@ class ApprovalLevelSerializer(serializers.ModelSerializer):
             "order",
             "role",
             "description",
+            "approval_limit",
             "is_active",
             "created_at",
             "updated_at",
         ]
         read_only_fields = ["created_at", "updated_at"]
+
+    def validate_approval_limit(self, value):
+        if value is not None and value < 0:
+            raise serializers.ValidationError("Approval limit cannot be negative.")
+        return value
 
 
 class ApprovalRuleSerializer(serializers.ModelSerializer):

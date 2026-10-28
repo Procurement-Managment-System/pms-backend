@@ -1,11 +1,14 @@
+from decimal import Decimal
+from drf_spectacular.types import OpenApiTypes
 from django.contrib.auth import get_user_model
 from django.db import transaction
 from rest_framework import serializers
 from drf_spectacular.utils import extend_schema_field
 
 from audit.models import AuditLog
-from .services import get_approvers
-from .models import Requisition, RequisitionItem, SpecificationDelegation, RequisitionReview
+from .budget import request_budget
+from .services import get_approvers, within_approval_limit
+from .models import Requisition, RequisitionItem, SpecificationDelegation, RequisitionReview, RequisitionAttachment
 
 User = get_user_model()
 
@@ -37,7 +40,14 @@ class RequisitionItemSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = RequisitionItem
-        fields = ["id", "catalogue_item", "catalogue_item_name", "quantity", "notes"]
+        fields = [
+            "id",
+            "catalogue_item",
+            "catalogue_item_name",
+            "quantity",
+            "estimated_unit_cost",
+            "notes",
+        ]
 
     def validate_catalogue_item(self, item):
         if not item.is_active:
@@ -47,6 +57,14 @@ class RequisitionItemSerializer(serializers.ModelSerializer):
     def validate_quantity(self, value):
         if value < 1:
             raise serializers.ValidationError("Quantity must be at least 1.")
+        return value
+
+    def validate_estimated_unit_cost(self, value):
+        # Optional on a draft; submitting requires it (DH-002).
+        if value is not None and value <= 0:
+            raise serializers.ValidationError(
+                "Estimated cost must be greater than zero."
+            )
         return value
 
 
@@ -102,6 +120,8 @@ class RequisitionSerializer(serializers.ModelSerializer):
             "technical_specifications",
             "return_reason",
             "returned_at",
+            "rejection_reason",
+            "rejected_at",
             "submitted_at",
             "created_at",
             "updated_at",
@@ -119,6 +139,9 @@ class RequisitionSerializer(serializers.ModelSerializer):
             # revision (DH-006); the requester reads it, never writes it.
             "return_reason",
             "returned_at",
+            # Set when the request is rejected (DH-007); read only as well.
+            "rejection_reason",
+            "rejected_at",
             "submitted_at",
             "created_at",
             "updated_at",
@@ -421,9 +444,217 @@ class ApprovalHistoryEntrySerializer(serializers.Serializer):
     timestamp = serializers.DateTimeField()
 
 
+class ApprovalStageSerializer(serializers.Serializer):
+    """One stage of the approval workflow and where the request stands (DH-009)."""
+
+    id = serializers.IntegerField()
+    name = serializers.CharField()
+    order = serializers.IntegerField()
+    role = serializers.CharField(allow_blank=True)
+    state = serializers.ChoiceField(
+        choices=[
+            "completed",
+            "current",
+            "rejected",
+            "upcoming",
+            "not_required",
+            "not_reached",
+        ]
+    )
+    approver = serializers.CharField(allow_null=True)
+    approver_id = serializers.IntegerField(allow_null=True)
+    acted_at = serializers.DateTimeField(allow_null=True)
+    comment = serializers.CharField(allow_blank=True)
+
+
 class ApprovalHistorySerializer(serializers.Serializer):
     requisition = serializers.IntegerField()
     title = serializers.CharField()
     current_stage = serializers.CharField(allow_null=True)
     pending_approvers = PendingApproverSerializer(many=True)
+    stages = ApprovalStageSerializer(many=True)
     history = ApprovalHistoryEntrySerializer(many=True)
+
+
+# Supporting documents (DH-002 upload, DH-004 review)
+
+MAX_ATTACHMENT_SIZE = 5 * 1024 * 1024  # 5 MB
+ALLOWED_ATTACHMENT_EXTENSIONS = (
+    ".pdf",
+    ".png",
+    ".jpg",
+    ".jpeg",
+    ".doc",
+    ".docx",
+    ".xls",
+    ".xlsx",
+)
+
+
+class RequisitionAttachmentSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = RequisitionAttachment
+        fields = ["id", "file", "original_name", "uploaded_by", "uploaded_at"]
+        read_only_fields = fields
+
+
+class RequisitionAttachmentUploadSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = RequisitionAttachment
+        fields = ["id", "file", "original_name", "uploaded_by", "uploaded_at"]
+        read_only_fields = ["id", "original_name", "uploaded_by", "uploaded_at"]
+
+    def validate_file(self, value):
+        if not value.name.lower().endswith(ALLOWED_ATTACHMENT_EXTENSIONS):
+            raise serializers.ValidationError("This file type is not allowed.")
+        if value.size > MAX_ATTACHMENT_SIZE:
+            raise serializers.ValidationError("Files can be at most 5 MB.")
+        return value
+
+
+# Department budget (DH-008)
+
+class BudgetFinancialYearSerializer(serializers.Serializer):
+    id = serializers.IntegerField()
+    name = serializers.CharField()
+    start_date = serializers.DateField()
+    end_date = serializers.DateField()
+    is_closed = serializers.BooleanField()
+
+
+class BudgetYearOptionSerializer(serializers.Serializer):
+    id = serializers.IntegerField()
+    name = serializers.CharField()
+
+
+class BudgetDepartmentSerializer(serializers.Serializer):
+    id = serializers.IntegerField()
+    name = serializers.CharField()
+
+
+class BudgetLineSerializer(serializers.Serializer):
+    id = serializers.IntegerField()
+    code = serializers.CharField()
+    name = serializers.CharField()
+    gl_code = serializers.CharField(allow_blank=True)
+    amount = serializers.DecimalField(max_digits=18, decimal_places=2)
+
+
+class BudgetCostCenterSerializer(serializers.Serializer):
+    id = serializers.IntegerField()
+    code = serializers.CharField()
+    name = serializers.CharField()
+    allocated = serializers.DecimalField(max_digits=18, decimal_places=2)
+    lines = BudgetLineSerializer(many=True)
+
+
+class DepartmentBudgetSerializer(serializers.Serializer):
+    """The budget of a department for one financial year (DH-008 AC 1)."""
+
+    department = BudgetDepartmentSerializer()
+    financial_year = BudgetFinancialYearSerializer(allow_null=True)
+    available_years = BudgetYearOptionSerializer(many=True)
+    has_budget = serializers.BooleanField()
+    allocated = serializers.DecimalField(max_digits=18, decimal_places=2)
+    pending = serializers.DecimalField(max_digits=18, decimal_places=2)
+    committed = serializers.DecimalField(max_digits=18, decimal_places=2)
+    spent = serializers.DecimalField(max_digits=18, decimal_places=2)
+    available = serializers.DecimalField(max_digits=18, decimal_places=2)
+    utilization_percent = serializers.DecimalField(
+        max_digits=9, decimal_places=2, allow_null=True
+    )
+    cost_centers = BudgetCostCenterSerializer(many=True)
+
+
+class RequestBudgetSerializer(serializers.Serializer):
+    """What one purchase request means for its department's budget (DH-008 AC 2)."""
+
+    financial_year = BudgetFinancialYearSerializer(allow_null=True)
+    has_budget = serializers.BooleanField()
+    allocated = serializers.DecimalField(max_digits=18, decimal_places=2)
+    pending = serializers.DecimalField(max_digits=18, decimal_places=2)
+    committed = serializers.DecimalField(max_digits=18, decimal_places=2)
+    spent = serializers.DecimalField(max_digits=18, decimal_places=2)
+    available = serializers.DecimalField(max_digits=18, decimal_places=2)
+    request_total = serializers.DecimalField(max_digits=18, decimal_places=2)
+    available_after_request = serializers.DecimalField(
+        max_digits=18, decimal_places=2
+    )
+    exceeds_available = serializers.BooleanField()
+
+
+# Request review (DH-004)
+
+class RequisitionReviewItemSerializer(RequisitionItemSerializer):
+    """An item with its estimated cost, as the Department Head reviews it (DH-004)."""
+
+    line_total = serializers.SerializerMethodField()
+
+    class Meta(RequisitionItemSerializer.Meta):
+        fields = RequisitionItemSerializer.Meta.fields + ["line_total"]
+        read_only_fields = ["estimated_unit_cost", "line_total"]
+
+    @extend_schema_field(OpenApiTypes.DECIMAL)
+    def get_line_total(self, obj):
+        if obj.estimated_unit_cost is None:
+            return None
+        return obj.estimated_unit_cost * obj.quantity
+
+
+class RequisitionReviewDetailSerializer(RequisitionSerializer):
+    """A purchase request as the Department Head reviews it (DH-004).
+
+    Everything in RequisitionSerializer, plus estimated costs and the
+    supporting documents. Read only.
+    """
+
+    items = RequisitionReviewItemSerializer(many=True, read_only=True)
+    estimated_total = serializers.SerializerMethodField()
+    attachments = RequisitionAttachmentSerializer(many=True, read_only=True)
+    can_approve = serializers.SerializerMethodField()
+    approval_completes_workflow = serializers.SerializerMethodField()
+    department_budget = serializers.SerializerMethodField()
+
+    class Meta(RequisitionSerializer.Meta):
+        fields = RequisitionSerializer.Meta.fields + [
+            "estimated_total",
+            "attachments",
+            "can_approve",
+            "approval_completes_workflow",
+            "department_budget",
+        ]
+
+    @extend_schema_field(RequestBudgetSerializer(allow_null=True))
+    def get_department_budget(self, obj):
+        """The department's budget and what this request does to it (DH-008)."""
+        data = request_budget(obj)
+        if data is None:
+            return None
+        return RequestBudgetSerializer(data).data
+
+    @extend_schema_field(OpenApiTypes.BOOL)
+    def get_can_approve(self, obj):
+        """Whether the viewer may approve now (set by the view, DH-005)."""
+        return bool(self.context.get("can_approve", False))
+
+    @extend_schema_field(OpenApiTypes.BOOL)
+    def get_approval_completes_workflow(self, obj):
+        """True when approving at the current level finishes the workflow,
+        because the total is within the limit an admin configured (DH-005)."""
+        if obj.status != Requisition.Status.SUBMITTED:
+            return False
+        return within_approval_limit(obj.current_level, obj)
+
+    @extend_schema_field(OpenApiTypes.DECIMAL)
+    def get_estimated_total(self, obj):
+        items = list(obj.items.all())
+        if not items:
+            return None
+        return sum(
+            (
+                item.estimated_unit_cost * item.quantity
+                for item in items
+                if item.estimated_unit_cost is not None
+            ),
+            Decimal("0"),
+        )

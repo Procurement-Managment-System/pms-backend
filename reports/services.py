@@ -1,18 +1,24 @@
 """Build bounded, JSON-safe snapshots from data already stored by the PMS."""
 
 from django.contrib.auth import get_user_model
+from rest_framework.exceptions import ValidationError
+
 from approvals.models import ApprovalLevel, ApprovalRule, Delegation
 from audit.models import AuditLog
 from configuration.models import (
     EscalationRule,
+    FinancialYear,
     ProcurementRule,
     SystemSetting,
     WorkflowRoute,
     WorkflowRouteStage,
 )
 from departments.models import Department
+from requisitions.budget import default_financial_year, department_budget
+from requisitions.models import Requisition, RequisitionItem
+from requisitions.services import requisition_total
 
-from .models import ReportType
+from .models import DEPARTMENT_REPORT_TYPES, ReportType
 
 MAX_REPORT_ROWS = 10_000
 
@@ -21,37 +27,74 @@ REPORT_CATALOG = [
         "report_type": ReportType.SYSTEM_ACTIVITY,
         "name": "System activity",
         "description": "Audit trail activity recorded across the system.",
+        "audience": "administrator",
         "filters": ["date_from", "date_to", "module", "action"],
     },
     {
         "report_type": ReportType.PROCUREMENT_RULES,
         "name": "Procurement rules",
         "description": "Procurement methods, value bands, currencies, and rule requirements.",
+        "audience": "administrator",
         "filters": ["date_from", "date_to"],
     },
     {
         "report_type": ReportType.APPROVAL_WORKFLOWS,
         "name": "Approval workflows",
         "description": "Approval levels, approval rules, and delegated approval authority.",
+        "audience": "administrator",
         "filters": ["date_from", "date_to"],
     },
     {
         "report_type": ReportType.DEPARTMENTS,
         "name": "Departments",
         "description": "Departments, their current heads, and active status.",
+        "audience": "administrator",
         "filters": ["date_from", "date_to"],
     },
     {
         "report_type": ReportType.USER_ACCOUNTS,
         "name": "User accounts",
         "description": "User account names, role flags, active status, and login dates.",
+        "audience": "administrator",
         "filters": ["date_from", "date_to"],
     },
     {
         "report_type": ReportType.SYSTEM_CONFIGURATION,
         "name": "System configuration",
         "description": "Non-secret settings, workflow routes, stages, and escalation rules.",
+        "audience": "administrator",
         "filters": ["date_from", "date_to"],
+    },
+    {
+        "report_type": ReportType.DEPARTMENT_REQUESTS,
+        "name": "Department requests",
+        "description": (
+            "The department's purchase requests with their status, estimated "
+            "total, current approval stage and any rejection or return reason."
+        ),
+        "audience": "department_head",
+        "filters": ["department", "date_from", "date_to", "status"],
+    },
+    {
+        "report_type": ReportType.DEPARTMENT_SPENDING,
+        "name": "Department spending",
+        "description": (
+            "The department's budget for a financial year: allocated, "
+            "pending, committed, spent and available, by cost centre and "
+            "budget line."
+        ),
+        "audience": "department_head",
+        "filters": ["department", "financial_year"],
+    },
+    {
+        "report_type": ReportType.DEPARTMENT_PROCUREMENT,
+        "name": "Department procurement activity",
+        "description": (
+            "The items the department has requested, line by line, with "
+            "quantities, estimated costs and the status of each request."
+        ),
+        "audience": "department_head",
+        "filters": ["department", "date_from", "date_to", "status"],
     },
 ]
 
@@ -169,6 +212,121 @@ def _build_system_configuration(filters):
     return columns, rows[: MAX_REPORT_ROWS + 1]
 
 
+# --------------------------------------------------------------------------
+# Department reports (DH-010)
+# --------------------------------------------------------------------------
+def _build_department_requests(filters, department):
+    """The department's purchase requests, one row each."""
+    records = (
+        Requisition.objects.filter(department=department)
+        .select_related("requester", "current_level")
+        .prefetch_related("items")
+    )
+    records = _date_filter(records, filters)
+    if filters.get("status"):
+        records = records.filter(status=filters["status"])
+
+    columns = ["id", "title", "requester", "request_type", "status", "is_emergency", "estimated_total", "item_count", "current_stage", "created_at", "submitted_at", "reason"]
+    rows = [
+        {
+            "id": row.pk,
+            "title": row.title,
+            "requester": row.requester.get_username(),
+            "request_type": row.get_request_type_display() if row.request_type else None,
+            "status": row.get_status_display(),
+            "is_emergency": row.is_emergency,
+            "estimated_total": str(requisition_total(row)),
+            "item_count": len(row.items.all()),
+            "current_stage": (
+                row.current_level.name
+                if row.status == Requisition.Status.SUBMITTED and row.current_level_id
+                else None
+            ),
+            "created_at": row.created_at.isoformat(),
+            "submitted_at": _plain(row.submitted_at),
+            "reason": row.rejection_reason or row.return_reason,
+        }
+        for row in records.order_by("-created_at", "-id")[: MAX_REPORT_ROWS + 1]
+    ]
+    return columns, rows
+
+
+def _build_department_spending(filters, department):
+    """The department's budget for a financial year, with what has been used."""
+    if filters.get("financial_year"):
+        year = FinancialYear.objects.filter(pk=filters["financial_year"]).first()
+        if year is None:
+            raise ValidationError({"financial_year": "Financial year not found."})
+    else:
+        year = default_financial_year()
+
+    budget = department_budget(department, year)
+    year_name = year.name if year else None
+    rows = []
+
+    def add(record_type, name, amount, code="", gl_code=""):
+        rows.append(
+            {
+                "financial_year": year_name,
+                "record_type": record_type,
+                "name": name,
+                "code": code,
+                "gl_code": gl_code,
+                "amount": str(amount) if amount is not None else None,
+            }
+        )
+
+    add("summary", "Allocated", budget["allocated"])
+    add("summary", "Pending", budget["pending"])
+    add("summary", "Committed", budget["committed"])
+    add("summary", "Spent", budget["spent"])
+    add("summary", "Available", budget["available"])
+    add("summary", "Utilization (%)", budget["utilization_percent"])
+    for center in budget["cost_centers"]:
+        add("cost_center", center["name"], center["allocated"], code=center["code"])
+        for line in center["lines"]:
+            add("budget_line", line["name"], line["amount"], code=line["code"], gl_code=line["gl_code"])
+
+    columns = ["financial_year", "record_type", "name", "code", "gl_code", "amount"]
+    return columns, rows
+
+
+def _build_department_procurement(filters, department):
+    """The items the department has requested, one row per item."""
+    items = (
+        RequisitionItem.objects.filter(requisition__department=department)
+        .exclude(requisition__status=Requisition.Status.DRAFT)
+        .select_related("requisition", "requisition__requester", "catalogue_item")
+    )
+    if filters.get("date_from"):
+        items = items.filter(requisition__submitted_at__date__gte=filters["date_from"])
+    if filters.get("date_to"):
+        items = items.filter(requisition__submitted_at__date__lte=filters["date_to"])
+    if filters.get("status"):
+        items = items.filter(requisition__status=filters["status"])
+
+    columns = ["request_id", "title", "requester", "status", "is_emergency", "item", "item_type", "quantity", "estimated_unit_cost", "line_total", "submitted_at"]
+    rows = []
+    for row in items.order_by("-requisition__submitted_at", "requisition_id", "id")[: MAX_REPORT_ROWS + 1]:
+        cost = row.estimated_unit_cost
+        rows.append(
+            {
+                "request_id": row.requisition_id,
+                "title": row.requisition.title,
+                "requester": row.requisition.requester.get_username(),
+                "status": row.requisition.get_status_display(),
+                "is_emergency": row.requisition.is_emergency,
+                "item": row.catalogue_item.name,
+                "item_type": row.catalogue_item.get_type_display(),
+                "quantity": row.quantity,
+                "estimated_unit_cost": str(cost) if cost is not None else None,
+                "line_total": str(cost * row.quantity) if cost is not None else None,
+                "submitted_at": _plain(row.requisition.submitted_at),
+            }
+        )
+    return columns, rows
+
+
 BUILDERS = {
     ReportType.SYSTEM_ACTIVITY: _build_system_activity,
     ReportType.PROCUREMENT_RULES: _build_procurement_rules,
@@ -176,12 +334,21 @@ BUILDERS = {
     ReportType.DEPARTMENTS: _build_departments,
     ReportType.USER_ACCOUNTS: _build_user_accounts,
     ReportType.SYSTEM_CONFIGURATION: _build_system_configuration,
+    ReportType.DEPARTMENT_REQUESTS: _build_department_requests,
+    ReportType.DEPARTMENT_SPENDING: _build_department_spending,
+    ReportType.DEPARTMENT_PROCUREMENT: _build_department_procurement,
 }
 
 
-def build_report(report_type, filters):
-    """Return columns, bounded rows, and a truncation flag for one report."""
+def build_report(report_type, filters, department=None):
+    """Return columns, bounded rows, and a truncation flag for one report.
 
-    columns, rows = BUILDERS[report_type](filters)
+    Department reports (DH-010) are built for the ``department`` given.
+    """
+
+    if report_type in DEPARTMENT_REPORT_TYPES:
+        columns, rows = BUILDERS[report_type](filters, department)
+    else:
+        columns, rows = BUILDERS[report_type](filters)
     is_truncated = len(rows) > MAX_REPORT_ROWS
     return columns, rows[:MAX_REPORT_ROWS], is_truncated
