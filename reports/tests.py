@@ -412,6 +412,23 @@ class DepartmentReportsAPITests(APITestCase):
         response = self.generate("department_procurement", status="APPROVED")
         self.assertEqual([r["title"] for r in self.rows(response)], ["Approved one"])
 
+    def test_the_procurement_report_lists_non_catalogue_items(self):
+        requisition = self.make_request(title="Markers", quantity=1, cost="1.00")
+        requisition.items.all().delete()
+        RequisitionItem.objects.create(
+            requisition=requisition,
+            custom_name="Whiteboard markers",
+            unit="box",
+            quantity=4,
+            estimated_unit_cost=Decimal("12.50"),
+        )
+        response = self.generate("department_procurement")
+        self.assertEqual(response.status_code, 201, response.data)
+        row = self.rows(response)[0]
+        self.assertEqual(row["item"], "Whiteboard markers")
+        self.assertEqual(row["item_type"], "Goods")
+        self.assertEqual(Decimal(row["line_total"]), Decimal("50.00"))
+
     # ------------------------------------------------------------ filters
     def test_department_filters_are_rejected_for_system_reports(self):
         self.client.force_authenticate(self.admin)
