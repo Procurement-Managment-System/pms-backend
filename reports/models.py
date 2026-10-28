@@ -9,6 +9,19 @@ class ReportType(models.TextChoices):
     DEPARTMENTS = "departments", "Departments"
     USER_ACCOUNTS = "user_accounts", "User accounts"
     SYSTEM_CONFIGURATION = "system_configuration", "System configuration"
+    # Department reports (DH-010): built for one department, so a Department
+    # Head can generate and download them for their own department.
+    DEPARTMENT_REQUESTS = "department_requests", "Department requests"
+    DEPARTMENT_SPENDING = "department_spending", "Department spending"
+    DEPARTMENT_PROCUREMENT = "department_procurement", "Department procurement activity"
+
+
+# The reports that belong to a department rather than to the administrators.
+DEPARTMENT_REPORT_TYPES = (
+    ReportType.DEPARTMENT_REQUESTS,
+    ReportType.DEPARTMENT_SPENDING,
+    ReportType.DEPARTMENT_PROCUREMENT,
+)
 
 
 class ReportRun(models.Model):

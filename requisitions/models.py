@@ -12,6 +12,8 @@ class Requisition(models.Model):
         DRAFT = "DRAFT", "Draft"
         SUBMITTED = "SUBMITTED", "Submitted"
         RETURNED_FOR_REVISION = "RETURNED_FOR_REVISION", "Returned for Revision"
+        # DH-007: a rejected request does not proceed; it is closed for good.
+        REJECTED = "REJECTED", "Rejected"
         APPROVED = "APPROVED", "Approved"
         RECEIVED = "RECEIVED", "Received"
         DELIVERED = "DELIVERED", "Delivered"
@@ -64,6 +66,9 @@ class Requisition(models.Model):
     technical_specifications = models.TextField(blank=True)
     return_reason = models.TextField(blank=True)
     returned_at = models.DateTimeField(null=True, blank=True)
+    # Set when an approver rejects the request (DH-007).
+    rejection_reason = models.TextField(blank=True)
+    rejected_at = models.DateTimeField(null=True, blank=True)
     submitted_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -97,6 +102,11 @@ class RequisitionItem(models.Model):
         related_name="requisition_items",
     )
     quantity = models.PositiveIntegerField(default=1)
+    # Optional on a draft; DH-002 makes it mandatory when the request is
+    # submitted (the catalogue carries no price, so the requester enters it).
+    estimated_unit_cost = models.DecimalField(
+        max_digits=14, decimal_places=2, null=True, blank=True
+    )
     notes = models.TextField(blank=True)
 
     def __str__(self):
@@ -189,3 +199,31 @@ class RequisitionReview(models.Model):
 
     def __str__(self):
         return f"{self.requisition_id}: {self.decision}"
+
+
+def requisition_attachment_path(instance, filename):
+    return f"requisitions/{instance.requisition_id}/{filename}"
+
+
+class RequisitionAttachment(models.Model):
+    """A supporting document on a requisition (DH-002, shown in DH-004)."""
+
+    requisition = models.ForeignKey(
+        Requisition, on_delete=models.CASCADE, related_name="attachments"
+    )
+    file = models.FileField(upload_to=requisition_attachment_path)
+    original_name = models.CharField(max_length=255)
+    uploaded_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="requisition_attachments",
+    )
+    uploaded_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["uploaded_at", "id"]
+
+    def __str__(self):
+        return f"{self.requisition_id}: {self.original_name}"
