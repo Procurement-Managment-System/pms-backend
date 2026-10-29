@@ -1,6 +1,7 @@
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db import models
+from django.db.models import Q
 
 
 class Requisition(models.Model):
@@ -91,6 +92,13 @@ class Requisition(models.Model):
 
 
 class RequisitionItem(models.Model):
+    """One line of a purchase request.
+
+    The line is either a catalogue item or a non-catalogue item. A
+    non-catalogue item has no catalogue entry: it carries its own name,
+    details and unit instead.
+    """
+
     requisition = models.ForeignKey(
         Requisition,
         on_delete=models.CASCADE,
@@ -98,9 +106,15 @@ class RequisitionItem(models.Model):
     )
     catalogue_item = models.ForeignKey(
         "catalogue.CatalogueItem",
+        null=True,
+        blank=True,
         on_delete=models.PROTECT,
         related_name="requisition_items",
     )
+    # Used instead of a catalogue item for a non-catalogue request.
+    custom_name = models.CharField(max_length=255, blank=True)
+    custom_details = models.TextField(blank=True)
+    unit = models.CharField(max_length=50, blank=True)
     quantity = models.PositiveIntegerField(default=1)
     # Optional on a draft; DH-002 makes it mandatory when the request is
     # submitted (the catalogue carries no price, so the requester enters it).
@@ -109,8 +123,23 @@ class RequisitionItem(models.Model):
     )
     notes = models.TextField(blank=True)
 
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(catalogue_item__isnull=False) | ~Q(custom_name=""),
+                name="requisition_item_has_catalogue_item_or_name",
+            ),
+        ]
+
+    @property
+    def display_name(self):
+        """The catalogue item's name, or the name typed for a custom item."""
+        if self.catalogue_item_id:
+            return self.catalogue_item.name
+        return self.custom_name
+
     def __str__(self):
-        return f"{self.catalogue_item.name} x {self.quantity}"
+        return f"{self.display_name} x {self.quantity}"
 
 
 class SpecificationDelegation(models.Model):

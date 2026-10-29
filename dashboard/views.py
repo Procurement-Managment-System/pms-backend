@@ -32,6 +32,20 @@ from .services import build_dashboard, build_department_dashboard
 User = get_user_model()
 
 
+def current_user(request):
+    # TEMPORARY: authentication is switched off, so a request with no login
+    # acts as the first active department head (this is a Department Head
+    # screen), or as the first active user when nobody heads a department.
+    # Remove this and go back to request.user when auth is connected.
+    if request.user.is_authenticated:
+        return request.user
+    users = User.objects.filter(is_active=True)
+    return (
+        users.filter(headed_department__isnull=False).order_by("id").first()
+        or users.order_by("id").first()
+    )
+
+
 def _workspace_users(campus_name):
     """Return users explicitly linked to this campus by ownership or department head."""
     return User.objects.filter(
@@ -354,15 +368,16 @@ class AdminUserRoleAssignmentView(APIView):
 
 class DepartmentDashboardView(APIView):
     authentication_classes = [SessionAuthentication]
-    permission_classes = [IsAuthenticated]
+    permission_classes = [AllowAny]  # NOTE: Change to IsAuthenticated before wider deployment.
 
     @extend_schema(
         tags=["DEPARTMENT DASHBOARD"],
         summary="Department Head dashboard (DH-001)",
         description=(
-            "Session authentication is required even in open-access mode. Heads default to "
-            "their assigned department; staff/superusers may select any department. "
-            "Admins without an assigned department must supply department. Pending means "
+            "Heads default to their assigned department; staff/superusers may select any "
+            "department. Admins without an assigned department must supply department. "
+            "While authentication is switched off, a request with no login acts as the "
+            "first active department head. Pending means "
             "SUBMITTED at the first active approval level, with an active department head, "
             "excluding that head's own requests. Lists are newest first and bounded by limit; "
             "counts cover all department requests. Recent Activity comes from audit records "
@@ -375,7 +390,7 @@ class DepartmentDashboardView(APIView):
         responses={
             200: DepartmentDashboardSerializer,
             400: OpenApiResponse(description="Invalid query parameters or department selection required."),
-            403: OpenApiResponse(description="Authentication required or department access denied."),
+            403: OpenApiResponse(description="Department access denied."),
             404: OpenApiResponse(description="Department not found."),
         },
     )
@@ -383,16 +398,26 @@ class DepartmentDashboardView(APIView):
         query = DepartmentDashboardQuerySerializer(data=request.query_params)
         query.is_valid(raise_exception=True)
         department_id = query.validated_data.get("department")
+
+        user = current_user(request)
+        if user is None:
+            raise PermissionDenied("Only department heads and administrators may view this dashboard.")
+        # TEMPORARY: with authentication off, the stand-in user is the viewer for
+        # the rest of the request, so the audit trail and the dashboard services
+        # record them rather than an anonymous visitor.
+        if not request.user.is_authenticated:
+            request.user = user
+
         departments = Department.objects.all()
-        admin = request.user.is_staff or request.user.is_superuser
+        admin = user.is_staff or user.is_superuser
         if not admin:
-            departments = departments.filter(head=request.user)
+            departments = departments.filter(head=user)
             if not departments.exists():
                 raise PermissionDenied("Only department heads and administrators may view this dashboard.")
             if department_id is not None and not departments.filter(pk=department_id).exists():
                 raise PermissionDenied("You may only view your own department.")
         if department_id is None:
-            department = departments.filter(head=request.user).first()
+            department = departments.filter(head=user).first()
             if department is None:
                 raise serializers.ValidationError({"department": "Select a department."})
         else:
