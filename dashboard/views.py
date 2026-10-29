@@ -354,7 +354,7 @@ class AdminUserRoleAssignmentView(APIView):
 
 class DepartmentDashboardView(APIView):
     authentication_classes = [SessionAuthentication]
-    permission_classes = [IsAuthenticated]
+    permission_classes = [AllowAny]  # NOTE: Change to IsAuthenticated before wider deployment.
 
     @extend_schema(
         tags=["DEPARTMENT DASHBOARD"],
