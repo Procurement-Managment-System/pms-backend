@@ -358,10 +358,47 @@ class DepartmentDashboardTests(APITestCase):
         data.update(kwargs)
         return Requisition.objects.create(**data)
 
-    def test_anonymous_and_non_head_denied_even_in_open_mode(self):
+    def test_non_head_is_denied_even_in_open_mode(self):
+        self.client.force_authenticate(self.requester)
+        self.assertEqual(self.client.get(DEPARTMENT_URL).status_code, 403)
+
+    @requires_auth
+    def test_anonymous_is_denied_once_authentication_is_back(self):
+        # Runs again when authentication is back: the stand-in user in
+        # dashboard.views.current_user must be removed by then.
         self.client.force_authenticate(None)
         self.assertEqual(self.client.get(DEPARTMENT_URL).status_code, 403)
-        self.client.force_authenticate(self.requester)
+
+    def test_signed_out_request_acts_as_the_first_department_head(self):
+        # TEMPORARY: authentication is switched off, so a request with no login
+        # shows the dashboard of the first active department head.
+        self.client.force_authenticate(None)
+        response = self.client.get(DEPARTMENT_URL)
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data["department"]["id"], self.department.pk)
+
+    def test_the_stand_in_is_recorded_as_the_viewer(self):
+        self.client.force_authenticate(None)
+        self.client.get(DEPARTMENT_URL)
+        self.assertTrue(
+            AuditLog.objects.filter(
+                actor=self.head,
+                module="dashboard",
+                action="view",
+                object_type="departments.Department",
+                object_id=str(self.department.pk),
+            ).exists()
+        )
+
+    def test_signed_out_request_is_denied_when_nobody_heads_a_department(self):
+        Department.objects.update(head=None)
+        self.client.force_authenticate(None)
+        # The first active user is not a head, so there is nothing to show.
+        self.assertEqual(self.client.get(DEPARTMENT_URL).status_code, 403)
+
+    def test_signed_out_request_is_denied_when_there_are_no_active_users(self):
+        get_user_model().objects.update(is_active=False)
+        self.client.force_authenticate(None)
         self.assertEqual(self.client.get(DEPARTMENT_URL).status_code, 403)
 
     def test_head_cannot_select_another_department(self):
