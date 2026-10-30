@@ -13,7 +13,7 @@ from drf_spectacular.utils import extend_schema_field
 
 from audit.models import AuditLog
 from .budget import request_budget
-from .services import can_approve_requisition, get_approvers, is_budget_holder_level, next_level, payment_summary, within_approval_limit
+from .services import can_approve_requisition, get_approvers, is_budget_holder_level, next_level, payment_summary, exception_authorization_valid, excluded_approver_ids, within_approval_limit
 from .models import Requisition, RequisitionItem, RequisitionPayment, SpecificationDelegation, RequisitionReview, RequisitionAttachment
 
 User = get_user_model()
@@ -27,7 +27,7 @@ def _pending_approvers(requisition):
         approvers = (
             User.objects.filter(is_active=True)
             .filter(Q(is_staff=True) | Q(is_superuser=True))
-            .exclude(pk=requisition.requester_id)
+            .exclude(pk__in=excluded_approver_ids(requisition.current_level, requisition))
             .order_by("id")
         )
     return [
@@ -134,6 +134,8 @@ class RequisitionSerializer(serializers.ModelSerializer):
     items can be completed before it is submitted. Submitting enforces them.
     """
 
+    workflow_route_is_exception = serializers.BooleanField(source="workflow_route.is_exception_path", read_only=True, default=False)
+    exception_authorization_valid = serializers.SerializerMethodField()
     payment_status_display = serializers.CharField(source="get_payment_status_display", read_only=True)
     payment_totals = serializers.SerializerMethodField()
     items = RequisitionItemSerializer(many=True, required=False)
@@ -182,6 +184,8 @@ class RequisitionSerializer(serializers.ModelSerializer):
             "payment_totals",
             "workflow_route",
             "workflow_route_name",
+            "workflow_route_is_exception", "exception_authorized_by", "exception_authorized_at",
+            "exception_reason", "exception_authorized_amount", "exception_authorization_valid",
             "items",
             "technical_specifications",
             "return_reason",
@@ -198,6 +202,7 @@ class RequisitionSerializer(serializers.ModelSerializer):
             "status",
             "current_level",
             "workflow_route",
+            "exception_authorized_by", "exception_authorized_at", "exception_reason", "exception_authorized_amount",
             "budget_reserved_amount",
             "payment_status",
             # Only the assigned delegate may change the specifications, via
@@ -223,6 +228,10 @@ class RequisitionSerializer(serializers.ModelSerializer):
     @extend_schema_field(ProcurementPaymentTotalsSerializer)
     def get_payment_totals(self, obj):
         return ProcurementPaymentTotalsSerializer(payment_summary(obj)).data
+
+    @extend_schema_field(OpenApiTypes.BOOL)
+    def get_exception_authorization_valid(self, obj):
+        return exception_authorization_valid(obj)
 
     def validate_title(self, value):
         title = value.strip()
@@ -831,3 +840,8 @@ class PaymentFilterSerializer(serializers.Serializer):
     requisition = serializers.IntegerField(min_value=1, required=False)
     page = serializers.IntegerField(min_value=1, required=False)
     page_size = serializers.IntegerField(min_value=1, max_value=100, required=False)
+
+
+class ExceptionRouteAuthorizationSerializer(serializers.Serializer):
+    workflow_route = serializers.IntegerField(min_value=1, max_value=9223372036854775807)
+    reason = serializers.CharField(allow_blank=False, trim_whitespace=True, max_length=2000)

@@ -253,12 +253,20 @@ class WorkflowRouteSerializer(serializers.ModelSerializer):
             "requisition_type_display",
             "description",
             "is_emergency_path",
+            "is_exception_path",
             "is_active",
             "stages",
             "created_at",
             "updated_at",
         ]
         read_only_fields = ["created_at", "updated_at"]
+
+    def validate(self, attrs):
+        emergency = attrs.get("is_emergency_path", getattr(self.instance, "is_emergency_path", False))
+        exception = attrs.get("is_exception_path", getattr(self.instance, "is_exception_path", False))
+        if emergency and exception:
+            raise serializers.ValidationError({"is_exception_path": "A route cannot be both emergency and exception-only."})
+        return attrs
 
 
 class EscalationRuleSerializer(serializers.ModelSerializer):

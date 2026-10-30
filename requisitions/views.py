@@ -31,6 +31,7 @@ from .budget import available_financial_years, default_financial_year, departmen
 from .models import Requisition, RequisitionPayment, RequisitionReview, SpecificationDelegation
 from .serializers import (
     ApprovalHistorySerializer,
+    ExceptionRouteAuthorizationSerializer,
     PaymentConfirmationSerializer,
     PaymentSerializer,
     PaymentPageSerializer,
@@ -51,6 +52,9 @@ from .serializers import (
 )
 from .services import (
     approval_stages,
+    approval_request_total,
+    authorize_exception_route,
+    exception_authorization_valid,
     confirm_completed_payment,
     can_approve_requisition,
     BUDGET_HOLDER_ROLE_PATTERN,
@@ -476,6 +480,7 @@ class RequisitionApprovalHistoryView(RequisitionAccessMixin, APIView):
                     action=AuditLog.Action.OTHER,
                     details__icontains="Requisition rejected",
                 )
+                | Q(action=AuditLog.Action.OTHER, details__startswith="Exception route authorized.")
             )
             .select_related("actor")
             .order_by("created_at", "pk")
@@ -494,12 +499,11 @@ class RequisitionApprovalHistoryView(RequisitionAccessMixin, APIView):
             stage_id = audit.changes.get("current_level", {}).get("from")
             actor = audit.actor
             action = audit.action
-            if action == AuditLog.Action.OTHER:
-                action = (
-                    AuditLog.Action.APPROVE
-                    if "approved" in audit.details.lower()
-                    else AuditLog.Action.REJECT
-                )
+            if action == AuditLog.Action.OTHER and not audit.details.startswith("Exception route authorized."):
+                if "requisition approved" in audit.details.lower():
+                    action = AuditLog.Action.APPROVE
+                elif "requisition rejected" in audit.details.lower():
+                    action = AuditLog.Action.REJECT
             history.append(
                 {
                     "id": audit.pk,
@@ -601,6 +605,8 @@ class RequisitionApproveView(RequisitionAccessMixin, APIView):
         if requisition.current_level is None or not requisition.current_level.is_active:
             raise ValidationError({"detail": "An active pending approval level is required."})
 
+        if not exception_authorization_valid(requisition):
+            raise ValidationError({"workflow_route": "Exception authorization is missing or no longer matches this request and route. Return and resubmit for a fresh authorization."})
         user = current_user(request)
         if not can_approve_requisition(user, requisition):
             return Response(
@@ -608,13 +614,7 @@ class RequisitionApproveView(RequisitionAccessMixin, APIView):
                 status=status.HTTP_403_FORBIDDEN,
             )
 
-        items = list(requisition.items.all())
-        if not items or any(
-            item.quantity <= 0 or item.estimated_unit_cost is None or item.estimated_unit_cost <= 0
-            for item in items
-        ):
-            raise ValidationError({"items": "Every item needs a positive quantity and estimated cost before approval."})
-        total = sum(item.quantity * item.estimated_unit_cost for item in items)
+        total = approval_request_total(requisition)
         limit = requisition.current_level.approval_limit
         if limit is not None and total > limit:
             raise PermissionDenied("The request total exceeds the current level's approval limit.")
@@ -1560,3 +1560,36 @@ class PaymentEvidenceView(FinancePaymentAccessMixin, APIView):
         response["Cache-Control"] = "private, no-store"
         response["X-Content-Type-Options"] = "nosniff"
         return response
+
+
+class RequisitionAuthorizeExceptionView(RequisitionAccessMixin, APIView):
+    permission_classes = [CanAccessFinance]
+
+    @extend_schema(
+        tags=["REQUISITIONS"], operation_id="requisition_authorize_exception",
+        summary="Authorize independent Budget Holder exception routing",
+        description=(
+            "Active Finance/admin users authorize a designated exception route with a reason. "
+            "The authorizer cannot be the requester or an assigned first-stage Budget Holder. "
+            "Only submitted requests without decisions in this submission can be rerouted. "
+            "The active sequential route must match the purchase type and begin with an assigned "
+            "Budget Holder. Authorization is bound to the request contents and route configuration. "
+            "It does not approve procurement, increase budget or bypass approval limits. "
+            "Use the existing review/approve/reject/return APIs for decisions. Identical retries "
+            "return the existing authorization without duplicate notifications or audit records. "
+            "Resubmission clears authorization; its audit history is retained."
+        ),
+        request=ExceptionRouteAuthorizationSerializer,
+        responses={200: RequisitionSerializer, 400: RequisitionErrorSerializer,
+                   403: RequisitionErrorSerializer, 404: RequisitionErrorSerializer},
+    )
+    @transaction.atomic
+    def post(self, request, pk):
+        requisition = self.get_locked_object(pk)
+        form = ExceptionRouteAuthorizationSerializer(data=request.data)
+        form.is_valid(raise_exception=True)
+        requisition, _ = authorize_exception_route(
+            requisition, route_id=form.validated_data["workflow_route"],
+            reason=form.validated_data["reason"], request=request,
+        )
+        return Response(RequisitionSerializer(requisition, context={"request": request}).data)
