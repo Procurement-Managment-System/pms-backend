@@ -104,8 +104,6 @@ def notify_config_change(instance, verb):
 
 
 def audited_create(serializer, request, module, notify=False, **save_kwargs):
-    from .models import AuditLog
-
     instance = serializer.save(**save_kwargs)
     record_audit(
         action=AuditLog.Action.CREATE,
@@ -120,8 +118,6 @@ def audited_create(serializer, request, module, notify=False, **save_kwargs):
 
 
 def audited_update(serializer, request, module, notify=False, **save_kwargs):
-    from .models import AuditLog
-
     before = snapshot(serializer.instance)
     instance = serializer.save(**save_kwargs)
     after = snapshot(instance)
@@ -139,8 +135,6 @@ def audited_update(serializer, request, module, notify=False, **save_kwargs):
 
 
 def audited_delete(instance, request, module, notify=False):
-    from .models import AuditLog
-
     record_audit(
         action=AuditLog.Action.DELETE,
         module=module,
