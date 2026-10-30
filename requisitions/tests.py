@@ -3706,3 +3706,69 @@ class NonCatalogueItemTests(RequisitionTestBase):
         )
         self.assertEqual(str(item), "Whiteboard markers x 4")
         self.assertEqual(item.display_name, "Whiteboard markers")
+
+
+class BudgetReservationAccountingTests(RequisitionTestBase):
+    def setUp(self):
+        super().setUp()
+        today = timezone.localdate()
+        self.year = FinancialYear.objects.create(
+            name="Reservation year", start_date=today.replace(month=1, day=1),
+            end_date=today.replace(month=12, day=31),
+        )
+        self.center = CostCenter.objects.create(
+            name="Science budget", code="SCI-BUDGET", department=self.department,
+        )
+        BudgetAllocation.objects.create(
+            cost_center=self.center, financial_year=self.year, amount="100.00",
+        )
+
+    def reserved_request(self):
+        requisition = self.make_requisition()
+        requisition.status = Requisition.Status.SUBMITTED
+        requisition.submitted_at = timezone.now()
+        requisition.budget_reserved_amount = Decimal("20.00")
+        requisition.save()
+        return requisition
+
+    def test_reservation_is_committed_in_both_dashboards_while_later_stages_are_pending(self):
+        from .budget import department_budget, finance_budget_dashboard, request_budget
+
+        requisition = self.reserved_request()
+        department = department_budget(self.department, self.year)
+        finance = finance_budget_dashboard(year=self.year, department=self.department)
+        self.assertEqual(department["pending"], Decimal("0.00"))
+        self.assertEqual(department["committed"], Decimal("20.00"))
+        self.assertEqual(department["available"], Decimal("80.00"))
+        self.assertEqual(finance["summary"]["committed"], Decimal("20.00"))
+        self.assertEqual(finance["monthly_spend"][timezone.localdate().month - 1]["committed"], Decimal("20.00"))
+        self.assertEqual(request_budget(requisition)["available_after_request"], Decimal("80.00"))
+
+    def test_final_approval_and_verification_do_not_double_count_the_reservation(self):
+        from .budget import department_budget
+
+        requisition = self.reserved_request()
+        for request_status in (Requisition.Status.APPROVED, Requisition.Status.VERIFIED):
+            requisition.status = request_status
+            requisition.save()
+            summary = department_budget(self.department, self.year)
+            self.assertEqual(summary["available"], Decimal("80.00"))
+            self.assertEqual(summary["committed"] + summary["spent"], Decimal("20.00"))
+
+    def test_rejected_and_returned_requests_do_not_use_budget(self):
+        from .budget import department_budget
+
+        requisition = self.reserved_request()
+        for request_status in (Requisition.Status.REJECTED, Requisition.Status.RETURNED_FOR_REVISION):
+            requisition.status = request_status
+            requisition.save()
+            self.assertEqual(department_budget(self.department, self.year)["available"], Decimal("100.00"))
+
+    def test_database_rejects_nonpositive_reservations(self):
+        from django.db import IntegrityError, transaction
+
+        requisition = self.make_requisition()
+        for amount in ("0.00", "-0.01"):
+            with self.subTest(amount=amount):
+                with self.assertRaises(IntegrityError), transaction.atomic():
+                    Requisition.objects.filter(pk=requisition.pk).update(budget_reserved_amount=amount)
