@@ -4553,3 +4553,237 @@ class PaymentConcurrencyTests(APITransactionTestCase):
         other.save()
         self.assertEqual(self.race([{}, {'procurement_reference': f'REQ-{other.pk}'}]), [201, 409])
         self.assertEqual(RequisitionPayment.objects.count(), 1)
+
+
+class BudgetHolderReturnTests(BudgetHolderApprovalSetup, APITestCase):
+    """Exercise the shared return endpoint with real Budget Holder assignments."""
+
+    def return_request(self, requisition, **payload):
+        return self.decide(requisition, action='return', **payload)
+
+    def return_audits(self, requisition):
+        return AuditLog.objects.filter(
+            module='requisitions', object_type='requisitions.Requisition',
+            object_id=str(requisition.pk), action=AuditLog.Action.RETURN,
+        )
+
+    def test_return_records_reason_actor_stage_and_notifies_requester_once(self):
+        requisition = self.pending()
+        response = self.return_request(requisition, reason='  Correct quantities and attach a quotation.  ')
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data['status'], 'RETURNED_FOR_REVISION')
+        self.assertEqual(response.data['return_reason'], 'Correct quantities and attach a quotation.')
+        self.assertIsNotNone(response.data['returned_at'])
+        self.assertIsNone(response.data['current_level'])
+        self.assertIsNone(response.data['submitted_at'])
+        self.assertIsNone(response.data['budget_reserved_amount'])
+        self.assertFalse(response.data['can_review'])
+        audit = self.return_audits(requisition).get()
+        self.assertEqual(audit.actor_id, self.holder.pk)
+        self.assertEqual(audit.changes['current_level'], {'from': self.budget_level.pk, 'to': None})
+        self.assertEqual(audit.changes['status'], {'from': 'SUBMITTED', 'to': 'RETURNED_FOR_REVISION'})
+        self.assertIn('Correct quantities and attach a quotation.', audit.details)
+        notification = Notification.objects.get(recipient=self.user, title='Requisition returned for revision')
+        self.assertIn('Correct quantities and attach a quotation.', notification.message)
+        self.assertFalse(Notification.objects.filter(recipient=self.finance_user, event=NotificationEvent.APPROVAL_REQUEST).exists())
+
+    def test_invalid_reasons_have_no_workflow_or_side_effects(self):
+        requisition = self.pending()
+        notifications = Notification.objects.count()
+        audits = AuditLog.objects.count()
+        for payload in ({}, {'reason': ''}, {'reason': ' \n\t '}, {'reason': None}, {'reason': []}):
+            with self.subTest(payload=payload):
+                self.assertEqual(self.return_request(requisition, **payload).status_code, 400)
+        requisition.refresh_from_db()
+        self.assertEqual(requisition.status, 'SUBMITTED')
+        self.assertEqual(requisition.current_level_id, self.budget_level.pk)
+        self.assertEqual(Notification.objects.count(), notifications)
+        self.assertEqual(AuditLog.objects.count(), audits)
+
+    def test_incomplete_item_costs_can_be_returned(self):
+        requisition = self.pending()
+        requisition.items.update(estimated_unit_cost=None)
+        response = self.return_request(requisition, reason='Provide a cost for each item.')
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertIsNone(response.data['payment_totals']['approved_amount'])
+
+    def test_missing_items_can_be_returned(self):
+        requisition = self.pending()
+        requisition.items.all().delete()
+        self.assertEqual(self.return_request(requisition, reason='Add the missing items.').status_code, 200)
+
+    def test_return_does_not_require_available_or_open_budget(self):
+        requisition = self.pending()
+        self.allocation.amount = Decimal('0.00')
+        self.allocation.save()
+        self.year.is_closed = True
+        self.year.save()
+        self.assertEqual(self.return_request(requisition, reason='Correct the funding allocation.').status_code, 200)
+
+    def test_return_releases_existing_reservation(self):
+        from .budget import department_budget
+        requisition = self.pending()
+        requisition.budget_reserved_amount = Decimal('20.00')
+        requisition.save()
+        self.assertEqual(department_budget(self.department, self.year)['available'], Decimal('80.00'))
+        self.assertEqual(self.return_request(requisition, reason='Revise the reserved amount.').status_code, 200)
+        self.assertEqual(department_budget(self.department, self.year)['available'], Decimal('100.00'))
+        self.assertEqual(self.return_audits(requisition).get().changes['budget_reserved_amount'], {'from': '20.00', 'to': None})
+
+    @override_settings(PMS_OPEN_ACCESS=True)
+    def test_role_without_department_assignment_cannot_return(self):
+        requisition = self.pending()
+        self.other_user.groups.add(self.holder.groups.get())
+        response = self.decide(requisition, self.other_user, action='return', reason='Change costs.')
+        self.assertEqual(response.status_code, 403)
+        self.assertFalse(self.return_audits(requisition).exists())
+
+    def test_cost_centre_owner_without_budget_holder_role_cannot_return(self):
+        requisition = self.pending()
+        self.holder.groups.clear()
+        self.assertEqual(self.return_request(requisition, reason='Change costs.').status_code, 403)
+
+    def test_inactive_assignment_or_stage_cannot_return(self):
+        requisition = self.pending()
+        for obj in (self.center, self.department, self.budget_level, self.holder):
+            with self.subTest(model=type(obj).__name__):
+                obj.is_active = False
+                obj.save()
+                self.assertEqual(self.return_request(requisition, reason='Change costs.').status_code, 403)
+                obj.is_active = True
+                obj.save()
+        self.assertFalse(self.return_audits(requisition).exists())
+
+    def test_budget_holder_cannot_return_own_request(self):
+        requisition = self.pending(user=self.holder)
+        self.assertEqual(self.return_request(requisition, reason='Change my costs.').status_code, 403)
+
+    def test_budget_holder_cannot_return_after_their_stage(self):
+        requisition = self.pending()
+        self.assertEqual(self.decide(requisition).status_code, 200)
+        self.assertEqual(self.return_request(requisition, reason='Changed my mind.').status_code, 403)
+        requisition.refresh_from_db()
+        self.assertEqual(requisition.current_level_id, self.finance_level.pk)
+        self.assertEqual(requisition.budget_reserved_amount, Decimal('20.00'))
+
+    def test_anonymous_caller_cannot_return(self):
+        requisition = self.pending()
+        self.client.force_authenticate(None)
+        response = self.client.post(f'{BASE}{requisition.pk}/return/', {'reason': 'Change costs.'}, format='json')
+        self.assertIn(response.status_code, (401, 403))
+
+    def test_failed_notification_or_audit_rolls_back_the_entire_return(self):
+        for target in ('requisitions.services.notify_user', 'requisitions.views.record_audit'):
+            with self.subTest(target=target):
+                requisition = self.pending()
+                requisition.budget_reserved_amount = Decimal('20.00')
+                requisition.save()
+                notifications = Notification.objects.count()
+                audits = AuditLog.objects.count()
+                with patch(target, side_effect=RuntimeError('Persistence unavailable')):
+                    with self.assertRaises(RuntimeError):
+                        self.return_request(requisition, reason='Correct the cost.')
+                requisition.refresh_from_db()
+                self.assertEqual(requisition.status, 'SUBMITTED')
+                self.assertEqual(requisition.current_level_id, self.budget_level.pk)
+                self.assertEqual(requisition.budget_reserved_amount, Decimal('20.00'))
+                self.assertEqual(requisition.return_reason, '')
+                self.assertIsNone(requisition.returned_at)
+                self.assertEqual(Notification.objects.count(), notifications)
+                self.assertEqual(AuditLog.objects.count(), audits)
+
+    def test_requester_corrects_and_resubmits_with_return_history_preserved(self):
+        requisition = self.pending()
+        self.assertEqual(self.return_request(requisition, reason='Correct the requested quantity.').status_code, 200)
+        # Returned requests are private to the requester until resubmission.
+        self.assertEqual(self.return_request(requisition, reason='Duplicate click.').status_code, 404)
+        self.assertEqual(self.client.get(f'{BASE}{requisition.pk}/').status_code, 404)
+        self.client.force_authenticate(self.user)
+        updated = self.client.patch(f'{BASE}{requisition.pk}/', {'items': [
+            {'catalogue_item': self.goods_item.pk, 'quantity': 3, 'estimated_unit_cost': '10.00'},
+        ]}, format='json')
+        self.assertEqual(updated.status_code, 200, updated.data)
+        self.assertEqual(self.client.post(f'{BASE}{requisition.pk}/submit/', format='json').status_code, 200)
+        requisition.refresh_from_db()
+        self.assertEqual(requisition.current_level_id, self.budget_level.pk)
+        self.assertEqual(requisition.return_reason, '')
+        self.assertIsNone(requisition.returned_at)
+        history = self.client.get(f'{BASE}{requisition.pk}/approval-history/')
+        self.assertEqual(history.status_code, 200, history.data)
+        returns = [row for row in history.data['history'] if row['action'] == AuditLog.Action.RETURN]
+        self.assertEqual(len(returns), 1)
+        self.assertEqual(returns[0]['approver_id'], self.holder.pk)
+        self.assertEqual(returns[0]['stage_id'], self.budget_level.pk)
+        self.assertIn('Correct the requested quantity.', returns[0]['details'])
+        # Correction does not skip the budget check or use an earlier reservation.
+        self.allocation.amount = Decimal('29.99')
+        self.allocation.save()
+        self.assertEqual(self.decide(requisition).status_code, 400)
+        self.assertEqual(self.return_audits(requisition).count(), 1)
+
+    def test_completed_or_rejected_requests_cannot_be_returned(self):
+        requisition = self.pending()
+        notifications = Notification.objects.count()
+        audits = AuditLog.objects.count()
+        for request_status in ('APPROVED', 'REJECTED', 'RECEIVED', 'DELIVERED', 'VERIFIED', 'DISPUTED'):
+            with self.subTest(status=request_status):
+                requisition.status = request_status
+                requisition.save()
+                self.assertEqual(self.return_request(requisition, reason='Too late.').status_code, 400)
+                requisition.refresh_from_db()
+                self.assertEqual(requisition.status, request_status)
+        self.assertEqual(Notification.objects.count(), notifications)
+        self.assertEqual(AuditLog.objects.count(), audits)
+
+
+@unittest.skipUnless(connection.vendor == 'postgresql', 'Requires PostgreSQL decision row locks')
+class ConcurrentBudgetReturnTests(BudgetHolderApprovalSetup, APITransactionTestCase):
+    def decisions_together(self, requisition, actions):
+        barrier = Barrier(len(actions))
+
+        def decide(action):
+            close_old_connections()
+            try:
+                client = APIClient()
+                client.force_authenticate(User.objects.get(pk=self.holder.pk))
+                barrier.wait(timeout=30)
+                return client.post(
+                    f'{BASE}{requisition.pk}/{action}/',
+                    {'reason': 'Correct the quoted cost.'} if action == 'return' else {},
+                    format='json',
+                ).status_code
+            finally:
+                close_old_connections()
+
+        with ThreadPoolExecutor(max_workers=len(actions)) as executor:
+            return list(executor.map(decide, actions))
+
+    def test_simultaneous_returns_create_one_audit_and_one_notification(self):
+        requisition = self.pending()
+        self.assertEqual(sorted(self.decisions_together(requisition, ['return', 'return'])), [200, 404])
+        requisition.refresh_from_db()
+        self.assertEqual(requisition.status, 'RETURNED_FOR_REVISION')
+        self.assertIsNone(requisition.current_level)
+        self.assertIsNone(requisition.budget_reserved_amount)
+        self.assertEqual(AuditLog.objects.filter(action=AuditLog.Action.RETURN).count(), 1)
+        self.assertEqual(Notification.objects.filter(title='Requisition returned for revision').count(), 1)
+
+    def test_simultaneous_return_and_approval_cannot_both_succeed(self):
+        requisition = self.pending()
+        returned, approved = self.decisions_together(requisition, ['return', 'approve'])
+        requisition.refresh_from_db()
+        if returned == 200:
+            self.assertEqual(approved, 404)
+            self.assertEqual(requisition.status, 'RETURNED_FOR_REVISION')
+            self.assertIsNone(requisition.current_level)
+            self.assertIsNone(requisition.budget_reserved_amount)
+            self.assertFalse(RequisitionReview.objects.filter(requisition=requisition).exists())
+        else:
+            self.assertEqual(approved, 200)
+            self.assertEqual(returned, 403)
+            self.assertEqual(requisition.status, 'SUBMITTED')
+            self.assertEqual(requisition.current_level_id, self.finance_level.pk)
+            self.assertEqual(requisition.budget_reserved_amount, Decimal('20.00'))
+            self.assertEqual(RequisitionReview.objects.filter(requisition=requisition).count(), 1)
+        self.assertEqual(AuditLog.objects.filter(action__in=[AuditLog.Action.RETURN, AuditLog.Action.APPROVE]).count(), 1)
+        self.assertEqual(Notification.objects.filter(title='Requisition returned for revision').count(), int(returned == 200))
