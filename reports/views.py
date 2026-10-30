@@ -7,7 +7,6 @@ downloads the department reports (DH-010) for their own department.
 import csv
 import json
 
-from django.contrib.auth import get_user_model
 from django.db import transaction
 from django.db.models import Q
 from django.http import HttpResponse
@@ -24,6 +23,7 @@ from rest_framework.views import APIView
 
 from audit.models import AuditLog
 from audit.services import record_audit
+from core.temp_auth import current_user
 from departments.models import Department
 
 from .models import DEPARTMENT_REPORT_TYPES, ReportRun, ReportType
@@ -35,14 +35,6 @@ from .serializers import (
     ReportTypeSerializer,
 )
 from .services import REPORT_CATALOG, build_report
-
-
-def current_user(request):
-    # TEMPORARY: authentication is switched off, so fall back to the first
-    # active user. Remove this and go back to request.user when auth is connected.
-    if request.user.is_authenticated:
-        return request.user
-    return get_user_model().objects.filter(is_active=True).order_by("id").first()
 
 
 def _is_admin(user):
