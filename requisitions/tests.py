@@ -4787,3 +4787,390 @@ class ConcurrentBudgetReturnTests(BudgetHolderApprovalSetup, APITransactionTestC
             self.assertEqual(RequisitionReview.objects.filter(requisition=requisition).count(), 1)
         self.assertEqual(AuditLog.objects.filter(action__in=[AuditLog.Action.RETURN, AuditLog.Action.APPROVE]).count(), 1)
         self.assertEqual(Notification.objects.filter(title='Requisition returned for revision').count(), int(returned == 200))
+
+
+class ExceptionApprovalSetup(BudgetHolderApprovalSetup):
+    def setUp(self):
+        super().setUp()
+        self.exception_route = WorkflowRoute.objects.create(
+            name='Controlled exception', code='EXCEPTION', requisition_type='goods', is_exception_path=True,
+        )
+        WorkflowRouteStage.objects.create(route=self.exception_route, name='Exception budget review', order=1, approval_level=self.budget_level)
+        WorkflowRouteStage.objects.create(route=self.exception_route, name='Exception finance review', order=2, approval_level=self.finance_level)
+
+    def authorize(self, requisition, user=None, **overrides):
+        self.client.force_authenticate(user or self.finance_user)
+        data = {'workflow_route': self.exception_route.pk, 'reason': 'Approved alternative sourcing route.'}
+        data.update(overrides)
+        return self.client.post(f'{BASE}{requisition.pk}/authorize-exception/', data, format='json')
+
+    def exception_audits(self, requisition):
+        return AuditLog.objects.filter(
+            module='requisitions', object_id=str(requisition.pk),
+            action=AuditLog.Action.OTHER, details__startswith='Exception route authorized.',
+        )
+
+
+class ExceptionApprovalTests(ExceptionApprovalSetup, APITestCase):
+    def test_independent_authorization_routes_to_assigned_holder_without_approving(self):
+        requisition = self.pending()
+        count = Notification.objects.filter(recipient=self.holder, event=NotificationEvent.APPROVAL_REQUEST).count()
+        response = self.authorize(requisition, reason='  Approved alternative sourcing route.  ')
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data['status'], 'SUBMITTED')
+        self.assertEqual(response.data['workflow_route'], self.exception_route.pk)
+        self.assertTrue(response.data['workflow_route_is_exception'])
+        self.assertTrue(response.data['exception_authorization_valid'])
+        self.assertEqual(response.data['exception_reason'], 'Approved alternative sourcing route.')
+        self.assertEqual(response.data['exception_authorized_by'], self.finance_user.pk)
+        self.assertEqual(response.data['exception_authorized_amount'], '20.00')
+        self.assertIsNone(response.data['budget_reserved_amount'])
+        self.assertFalse(RequisitionReview.objects.exists())
+        self.assertEqual(Notification.objects.filter(recipient=self.holder, event=NotificationEvent.APPROVAL_REQUEST).count(), count + 1)
+        self.assertTrue(Notification.objects.filter(recipient=self.user, title='Exception route authorized').exists())
+        audit = self.exception_audits(requisition).get()
+        self.assertEqual(audit.actor_id, self.finance_user.pk)
+        self.assertEqual(audit.changes['workflow_route'], {'from': self.route.pk, 'to': self.exception_route.pk})
+
+    def test_existing_review_and_approval_apis_enforce_all_exception_stages(self):
+        requisition = self.pending()
+        self.assertEqual(self.authorize(requisition).status_code, 200)
+        self.client.force_authenticate(self.holder)
+        listing = self.client.get(REVIEW_BASE)
+        self.assertEqual(listing.data['count'], 1)
+        self.assertTrue(listing.data['results'][0]['workflow_route_is_exception'])
+        detail = self.client.get(f'{REVIEW_BASE}{requisition.pk}/')
+        self.assertEqual(detail.status_code, 200, detail.data)
+        self.assertTrue(detail.data['can_review'])
+        self.assertTrue(detail.data['can_approve'])
+        self.assertEqual(detail.data['exception_authorized_by'], self.finance_user.pk)
+        ApprovalRule.objects.create(name='Large legacy band', level=self.budget_level, max_amount='10000')
+        self.assertEqual(self.decide(requisition).status_code, 200)
+        requisition.refresh_from_db()
+        self.assertEqual(requisition.status, 'SUBMITTED')
+        self.assertEqual(requisition.current_level_id, self.finance_level.pk)
+        self.assertEqual(requisition.budget_reserved_amount, Decimal('20.00'))
+        self.assertTrue(Notification.objects.filter(recipient=self.finance_user, event=NotificationEvent.APPROVAL_REQUEST).exists())
+        self.assertEqual(self.decide(requisition, self.finance_user).status_code, 200)
+        requisition.refresh_from_db()
+        self.assertEqual(requisition.status, 'APPROVED')
+        self.assertEqual(RequisitionReview.objects.count(), 2)
+
+    def test_authorization_does_not_override_budget_or_stage_amount_limit(self):
+        requisition = self.pending()
+        self.assertEqual(self.authorize(requisition).status_code, 200)
+        self.allocation.amount = Decimal('19.99')
+        self.allocation.save()
+        self.assertEqual(self.decide(requisition).status_code, 400)
+        self.allocation.amount = Decimal('100.00')
+        self.allocation.save()
+        self.budget_level.approval_limit = Decimal('19.99')
+        self.budget_level.save()
+        # Changing authority configuration invalidates the old grant.
+        self.assertEqual(self.authorize(requisition).status_code, 200)
+        self.assertEqual(self.decide(requisition).status_code, 403)
+        self.assertFalse(RequisitionReview.objects.exists())
+
+    def test_exception_authorization_is_read_only_in_request_payloads(self):
+        from .serializers import RequisitionSerializer
+        requisition = self.make_requisition()
+        fields = {'workflow_route': self.exception_route.pk, 'exception_reason': 'Forged',
+                  'exception_authorized_by': self.user.pk, 'exception_authorized_amount': '100000',
+                  'exception_authorized_at': str(timezone.now()), 'exception_fingerprint': 'x' * 64}
+        serializer = RequisitionSerializer(requisition, data=fields, partial=True)
+        self.assertTrue(serializer.is_valid(), serializer.errors)
+        for field in fields:
+            self.assertNotIn(field, serializer.validated_data)
+
+    def test_an_exception_route_without_authorization_cannot_be_approved(self):
+        requisition = self.pending()
+        requisition.workflow_route = self.exception_route
+        requisition.save()
+        response = self.decide(requisition)
+        self.assertEqual(response.status_code, 400, response.data)
+        self.assertFalse(RequisitionReview.objects.exists())
+
+    def test_changed_request_contents_invalidate_authorization(self):
+        requisition = self.pending()
+        self.authorize(requisition)
+        requisition.items.update(quantity=3)
+        self.assertEqual(self.decide(requisition).status_code, 400)
+        self.client.force_authenticate(self.holder)
+        self.assertFalse(self.client.get(f'{REVIEW_BASE}{requisition.pk}/').data['can_approve'])
+        # Independent reauthorization is required before the altered request proceeds.
+        self.assertEqual(self.authorize(requisition).status_code, 200)
+        self.assertEqual(self.decide(requisition).status_code, 200)
+        requisition.refresh_from_db()
+        self.assertEqual(requisition.budget_reserved_amount, Decimal('30.00'))
+
+    def test_changed_route_configuration_invalidates_authorization(self):
+        requisition = self.pending()
+        self.authorize(requisition)
+        stage = self.exception_route.stages.get(order=2)
+        stage.is_required = False
+        stage.save()
+        self.assertEqual(self.decide(requisition).status_code, 400)
+
+    def test_changed_route_type_or_removed_exception_flag_cannot_bypass_authorization(self):
+        for changes in ({'requisition_type': 'services'}, {'is_exception_path': False}, {'is_active': False}):
+            with self.subTest(changes=changes):
+                requisition = self.pending()
+                self.assertEqual(self.authorize(requisition).status_code, 200)
+                WorkflowRoute.objects.filter(pk=self.exception_route.pk).update(**changes)
+                self.assertEqual(self.decide(requisition).status_code, 400)
+                WorkflowRoute.objects.filter(pk=self.exception_route.pk).update(requisition_type='goods', is_exception_path=True, is_active=True)
+
+    def test_identical_retry_does_not_repeat_routing_notifications_or_audits(self):
+        requisition = self.pending()
+        self.authorize(requisition)
+        notifications = Notification.objects.count()
+        audits = AuditLog.objects.count()
+        first_time = Requisition.objects.get(pk=requisition.pk).exception_authorized_at
+        self.assertEqual(self.authorize(requisition).status_code, 200)
+        self.assertEqual(Notification.objects.count(), notifications)
+        self.assertEqual(AuditLog.objects.count(), audits)
+        self.assertEqual(self.decide(requisition).status_code, 200)
+        self.assertEqual(self.authorize(requisition).status_code, 200)
+        requisition.refresh_from_db()
+        self.assertEqual(requisition.current_level_id, self.finance_level.pk)
+        self.assertEqual(requisition.exception_authorized_at, first_time)
+        self.assertEqual(self.exception_audits(requisition).count(), 1)
+
+    def test_route_cannot_be_changed_after_an_approval_in_this_submission(self):
+        requisition = self.pending()
+        self.assertEqual(self.decide(requisition).status_code, 200)
+        self.assertEqual(self.authorize(requisition).status_code, 400)
+        requisition.refresh_from_db()
+        self.assertEqual(requisition.workflow_route_id, self.route.pk)
+        self.assertEqual(requisition.current_level_id, self.finance_level.pk)
+
+    @override_settings(PMS_OPEN_ACCESS=True)
+    def test_authorization_requires_active_finance_access(self):
+        requisition = self.pending()
+        for user in (self.user, self.holder, self.other_user):
+            with self.subTest(user=user.pk):
+                self.assertEqual(self.authorize(requisition, user).status_code, 403)
+        self.finance_user.is_active = False
+        self.finance_user.save()
+        self.assertEqual(self.authorize(requisition).status_code, 403)
+        self.client.force_authenticate(None)
+        self.assertIn(self.client.post(f'{BASE}{requisition.pk}/authorize-exception/', {}, format='json').status_code, (401, 403))
+
+    def test_requester_and_assigned_holder_cannot_self_authorize_even_as_staff(self):
+        requisition = self.pending()
+        for user in (self.user, self.holder):
+            user.is_staff = True
+            user.save()
+            with self.subTest(user=user.pk):
+                self.assertEqual(self.authorize(requisition, user).status_code, 403)
+        self.assertFalse(self.exception_audits(requisition).exists())
+
+    def test_invalid_reason_or_route_has_no_side_effects(self):
+        requisition = self.pending()
+        notifications = Notification.objects.count()
+        audits = AuditLog.objects.count()
+        for fields in ({'reason': ''}, {'reason': ' '}, {'reason': None},
+                       {'workflow_route': 0}, {'workflow_route': self.route.pk}):
+            with self.subTest(fields=fields):
+                self.assertEqual(self.authorize(requisition, **fields).status_code, 400)
+        self.assertEqual(self.authorize(requisition, workflow_route=999999).status_code, 404)
+        requisition.refresh_from_db()
+        self.assertEqual(requisition.workflow_route_id, self.route.pk)
+        self.assertIsNone(requisition.exception_authorized_by_id)
+        self.assertEqual(Notification.objects.count(), notifications)
+        self.assertEqual(AuditLog.objects.count(), audits)
+
+    def test_unassigned_or_inactive_holder_blocks_exception_routing(self):
+        requisition = self.pending()
+        for obj in (self.center, self.department, self.holder):
+            obj.is_active = False
+            obj.save()
+            with self.subTest(model=type(obj).__name__):
+                self.assertEqual(self.authorize(requisition).status_code, 400)
+            obj.is_active = True
+            obj.save()
+
+    def test_route_must_be_active_matching_sequential_and_start_with_budget_holder(self):
+        requisition = self.pending()
+        for changes in ({'is_active': False}, {'requisition_type': 'services'}):
+            WorkflowRoute.objects.filter(pk=self.exception_route.pk).update(**changes)
+            with self.subTest(changes=changes):
+                self.assertEqual(self.authorize(requisition).status_code, 400)
+            WorkflowRoute.objects.filter(pk=self.exception_route.pk).update(is_active=True, requisition_type='goods')
+        stage = self.exception_route.stages.get(order=1)
+        stage.is_parallel = True
+        stage.save()
+        self.assertEqual(self.authorize(requisition).status_code, 400)
+        stage.is_parallel = False
+        stage.approval_level = ApprovalLevel.objects.create(name='Other reviewer', role='Procurement', order=30)
+        stage.save()
+        self.assertEqual(self.authorize(requisition).status_code, 400)
+        self.exception_route.stages.all().delete()
+        self.assertEqual(self.authorize(requisition).status_code, 400)
+
+    def test_authorization_failure_rolls_back_route_metadata_audit_and_notifications(self):
+        for target in ('requisitions.services.record_audit', 'requisitions.services.notify_user', 'requisitions.services.alert_approvers'):
+            with self.subTest(target=target):
+                requisition = self.pending()
+                notifications = Notification.objects.count()
+                audits = AuditLog.objects.count()
+                with patch(target, side_effect=RuntimeError('Persistence failure')):
+                    with self.assertRaises(RuntimeError):
+                        self.authorize(requisition)
+                requisition.refresh_from_db()
+                self.assertEqual(requisition.workflow_route_id, self.route.pk)
+                self.assertIsNone(requisition.exception_authorized_by_id)
+                self.assertEqual(Notification.objects.count(), notifications)
+                self.assertEqual(AuditLog.objects.count(), audits)
+
+    def test_return_and_resubmit_clear_authorization_but_preserve_its_audit_history(self):
+        requisition = self.pending()
+        self.authorize(requisition, reason='Requisition approved for alternative route review.')
+        self.assertEqual(self.decide(requisition, action='return', reason='Correct the quantity.').status_code, 200)
+        self.client.force_authenticate(self.user)
+        self.assertEqual(self.client.post(f'{BASE}{requisition.pk}/submit/', format='json').status_code, 200)
+        requisition.refresh_from_db()
+        self.assertEqual(requisition.workflow_route_id, self.route.pk)
+        self.assertIsNone(requisition.exception_authorized_by_id)
+        self.assertIsNone(requisition.exception_authorized_at)
+        self.assertIsNone(requisition.exception_authorized_amount)
+        self.assertEqual(requisition.exception_reason, '')
+        self.assertEqual(requisition.exception_fingerprint, '')
+        history = self.client.get(f'{BASE}{requisition.pk}/approval-history/').data['history']
+        authorizations = [entry for entry in history if entry['details'].startswith('Exception route authorized.')]
+        self.assertEqual(len(authorizations), 1)
+        self.assertEqual(authorizations[0]['action'], AuditLog.Action.OTHER)
+        self.assertEqual(authorizations[0]['approver_id'], self.finance_user.pk)
+
+    def test_rejection_uses_existing_workflow_and_notifies_requester(self):
+        requisition = self.pending()
+        self.authorize(requisition)
+        self.assertEqual(self.decide(requisition, action='reject', reason='Exception not justified.').status_code, 200)
+        requisition.refresh_from_db()
+        self.assertEqual(requisition.status, 'REJECTED')
+        self.assertIsNone(requisition.budget_reserved_amount)
+        self.assertTrue(Notification.objects.filter(recipient=self.user, title='Requisition rejected').exists())
+
+    def test_ordinary_and_emergency_submission_never_auto_select_exception_routes(self):
+        self.route.is_active = False
+        self.route.save()
+        ordinary = self.pending()
+        self.assertIsNone(ordinary.workflow_route_id)
+        emergency_route = WorkflowRoute.objects.create(name='Emergency', code='EMERGENCY', is_emergency_path=True)
+        WorkflowRouteStage.objects.create(route=emergency_route, name='Emergency budget', order=1, approval_level=self.budget_level)
+        emergency = self.make_requisition()
+        emergency.is_emergency = True
+        emergency.emergency_justification = 'Critical equipment failure.'
+        emergency.save()
+        self.client.force_authenticate(self.user)
+        self.assertEqual(self.client.post(f'{BASE}{emergency.pk}/submit/', format='json').status_code, 200)
+        emergency.refresh_from_db()
+        self.assertEqual(emergency.workflow_route_id, emergency_route.pk)
+
+    def test_database_requires_complete_authorization_metadata(self):
+        from django.db import IntegrityError, transaction
+        requisition = self.pending()
+        for fields in ({'exception_authorized_by': self.finance_user}, {'exception_reason': 'Incomplete'},
+                       {'exception_authorized_by': self.finance_user, 'exception_authorized_at': timezone.now(),
+                        'exception_reason': 'Incomplete amount', 'exception_fingerprint': 'a' * 64}):
+            with self.subTest(fields=fields), self.assertRaises(IntegrityError), transaction.atomic():
+                Requisition.objects.filter(pk=requisition.pk).update(**fields)
+
+    def test_route_flags_are_validated_by_api_and_database(self):
+        from configuration.serializers import WorkflowRouteSerializer
+        from django.db import IntegrityError, transaction
+        form = WorkflowRouteSerializer(self.exception_route, data={'is_emergency_path': True}, partial=True)
+        self.assertFalse(form.is_valid())
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            WorkflowRoute.objects.filter(pk=self.exception_route.pk).update(is_emergency_path=True)
+
+    def test_authorizer_cannot_later_approve_their_own_budget_stage_after_role_changes(self):
+        requisition = self.pending()
+        self.assertEqual(self.authorize(requisition).status_code, 200)
+        self.finance_user.groups.add(self.holder.groups.get())
+        CostCenter.objects.create(name='Later assignment', code='LATER-EXC', department=self.department, owner=self.finance_user)
+        self.assertEqual(self.decide(requisition, self.finance_user).status_code, 403)
+        self.client.force_authenticate(self.finance_user)
+        detail = self.client.get(f'{REVIEW_BASE}{requisition.pk}/').data
+        self.assertFalse(detail['can_review'])
+        self.assertNotIn(self.finance_user.pk, [approver['id'] for approver in detail['pending_approvers']])
+        self.assertFalse(RequisitionReview.objects.exists())
+        requisition.title = 'Changed request requiring fresh authorization'
+        requisition.save()
+        self.assertEqual(self.authorize(requisition).status_code, 403)
+
+    def test_unrepresentable_request_total_is_rejected_before_database_write(self):
+        requisition = self.pending()
+        requisition.items.update(quantity=100000, estimated_unit_cost=Decimal('999999999999.99'))
+        self.assertEqual(self.authorize(requisition).status_code, 400)
+        self.assertFalse(self.exception_audits(requisition).exists())
+
+    def test_route_simulation_does_not_treat_exception_as_an_ordinary_route(self):
+        from configuration.models import ProcurementRule
+        from configuration.services import simulate_route
+        ProcurementRule.objects.create(name='Direct sourcing', code='DIRECT-EXC-TEST', procurement_method='direct', min_amount=0)
+        self.route.is_active = False
+        self.route.save()
+        result = simulate_route({'amount': Decimal('20'), 'available': Decimal('100'),
+                                 'eligible': True, 'emergency': False, 'requisition_type': 'goods'})
+        self.assertTrue(result['blocked'])
+        self.assertIn('No matching active approval route', result['reason'])
+
+    def test_configuration_workspace_preserves_exception_route_classification(self):
+        from configuration.services import workspace_data, prepare_workspace_change
+        from configuration.serializers import WorkflowRouteSerializer
+        records = workspace_data(user=self.finance_user)['records']['Approval matrix']
+        row = next(record for record in records if record['id'] == f'route:{self.exception_route.pk}')
+        self.assertTrue(row['details']['is_exception_path'])
+        baseline = prepare_workspace_change('Approval matrix', row)
+        self.assertTrue(baseline['is_exception_path'])
+        self.assertTrue(WorkflowRouteSerializer(self.exception_route).data['is_exception_path'])
+
+
+@unittest.skipUnless(connection.vendor == 'postgresql', 'Requires PostgreSQL exception authorization row locks')
+class ConcurrentExceptionApprovalTests(ExceptionApprovalSetup, APITransactionTestCase):
+    def decisions_together(self, requisition, actions):
+        barrier = Barrier(len(actions))
+
+        def decide(action):
+            close_old_connections()
+            try:
+                client = APIClient()
+                actor = self.finance_user if action == 'authorize-exception' else self.holder
+                client.force_authenticate(User.objects.get(pk=actor.pk))
+                payload = {'workflow_route': self.exception_route.pk, 'reason': 'Independent exception authorization.'} if action == 'authorize-exception' else {}
+                barrier.wait(timeout=30)
+                return client.post(f'{BASE}{requisition.pk}/{action}/', payload, format='json').status_code
+            finally:
+                close_old_connections()
+
+        with ThreadPoolExecutor(max_workers=len(actions)) as executor:
+            return list(executor.map(decide, actions))
+
+    def test_simultaneous_identical_authorizations_do_not_repeat_side_effects(self):
+        requisition = self.pending()
+        notifications = Notification.objects.count()
+        self.assertEqual(self.decisions_together(requisition, ['authorize-exception', 'authorize-exception']), [200, 200])
+        self.assertEqual(self.exception_audits(requisition).count(), 1)
+        self.assertEqual(Notification.objects.count(), notifications + 2)
+        requisition.refresh_from_db()
+        self.assertEqual(requisition.workflow_route_id, self.exception_route.pk)
+        self.assertEqual(requisition.current_level_id, self.budget_level.pk)
+        self.assertFalse(RequisitionReview.objects.exists())
+
+    def test_rerouting_cannot_overwrite_a_concurrent_approval(self):
+        requisition = self.pending()
+        authorized, approved = self.decisions_together(requisition, ['authorize-exception', 'approve'])
+        self.assertEqual(approved, 200)
+        requisition.refresh_from_db()
+        self.assertEqual(requisition.status, 'SUBMITTED')
+        self.assertEqual(requisition.current_level_id, self.finance_level.pk)
+        self.assertEqual(requisition.budget_reserved_amount, Decimal('20.00'))
+        self.assertEqual(RequisitionReview.objects.count(), 1)
+        if authorized == 200:
+            self.assertEqual(requisition.workflow_route_id, self.exception_route.pk)
+            self.assertEqual(self.exception_audits(requisition).count(), 1)
+        else:
+            self.assertEqual(authorized, 400)
+            self.assertEqual(requisition.workflow_route_id, self.route.pk)
+            self.assertFalse(self.exception_audits(requisition).exists())
