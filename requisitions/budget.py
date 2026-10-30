@@ -8,7 +8,8 @@ have used of that budget.
 
 How a request counts against its department's budget:
 
-* pending   -- submitted and waiting for approval (shown, not deducted)
+* pending   -- submitted before budget approval (shown, not deducted)
+* reserved  -- budget-approved requests awaiting later approvals (committed)
 * committed -- approved, received, delivered or disputed (money promised)
 * spent     -- verified (delivery confirmed, so the money is used)
 
@@ -25,7 +26,7 @@ each cost centre is shown alongside them.
 from datetime import date
 from decimal import Decimal
 
-from django.db.models import DecimalField, ExpressionWrapper, F, Sum
+from django.db.models import Case, CharField, DecimalField, ExpressionWrapper, F, Sum, Value, When
 from django.db.models.functions import TruncMonth
 from django.utils import timezone
 
@@ -96,6 +97,16 @@ def budget_activity(departments, year=None):
             requisition__submitted_at__date__lte=year.end_date,
         )
     return rows.order_by().annotate(
+        # Later approvals must not make the same reserved funds available again.
+        budget_status=Case(
+            When(
+                requisition__status=Requisition.Status.SUBMITTED,
+                requisition__budget_reserved_amount__isnull=False,
+                then=Value(Requisition.Status.APPROVED),
+            ),
+            default=F("requisition__status"),
+            output_field=CharField(),
+        ),
         budget_line_total=ExpressionWrapper(
             F("estimated_unit_cost") * F("quantity"),
             output_field=DecimalField(max_digits=18, decimal_places=2),
@@ -105,10 +116,10 @@ def budget_activity(departments, year=None):
 
 def status_totals(department, year):
     """Estimated totals of the department's requests in ``year``, by status."""
-    rows = budget_activity([department.pk], year).values("requisition__status").annotate(
+    rows = budget_activity([department.pk], year).values("budget_status").annotate(
         total=Sum("budget_line_total")
     )
-    return {row["requisition__status"]: row["total"] or ZERO for row in rows}
+    return {row["budget_status"]: row["total"] or ZERO for row in rows}
 
 
 def department_budget(department, year):
@@ -186,7 +197,10 @@ def request_budget(requisition):
     )
     summary = department_budget(department, financial_year_on(day))
     total = requisition_total(requisition)
-    already_counted = requisition.status in COMMITTED_STATUSES + SPENT_STATUSES
+    already_counted = (
+        requisition.status in COMMITTED_STATUSES + SPENT_STATUSES
+        or (requisition.status == Requisition.Status.SUBMITTED and requisition.budget_reserved_amount is not None)
+    )
     after = summary["available"] if already_counted else summary["available"] - total
 
     return {
@@ -232,11 +246,11 @@ def finance_budget_dashboard(*, year=None, campus=None, department=None):
     activity = budget_activity(departments, year)
     totals = {}
     department_totals = activity.values(
-        "requisition__department_id", "requisition__status"
+        "requisition__department_id", "budget_status"
     ).annotate(total=Sum("budget_line_total"))
     for row in department_totals:
         statuses = totals.setdefault(row["requisition__department_id"], {})
-        statuses[row["requisition__status"]] = row["total"]
+        statuses[row["budget_status"]] = row["total"]
     department_budgets = []
     for item in departments:
         statuses = totals.get(item.pk, {})
@@ -251,15 +265,15 @@ def finance_budget_dashboard(*, year=None, campus=None, department=None):
     monthly = {}
     monthly_totals = (
         activity.annotate(month=TruncMonth("requisition__submitted_at"))
-        .values("month", "requisition__status")
+        .values("month", "budget_status")
         .annotate(total=Sum("budget_line_total"))
     )
     for row in monthly_totals:
         key = row["month"].date().replace(day=1)
         figures = monthly.setdefault(key, {"committed": ZERO, "spent": ZERO})
-        if row["requisition__status"] in COMMITTED_STATUSES:
+        if row["budget_status"] in COMMITTED_STATUSES:
             figures["committed"] += row["total"]
-        elif row["requisition__status"] in SPENT_STATUSES:
+        elif row["budget_status"] in SPENT_STATUSES:
             figures["spent"] += row["total"]
     # Include empty months in a selected financial year, including non-calendar years.
     if year is not None:
@@ -283,6 +297,6 @@ def finance_budget_dashboard(*, year=None, campus=None, department=None):
         "monthly_spend": [{"month": month.strftime("%b %Y"), **monthly[month]} for month in sorted(monthly)],
         "calculation_basis": (
             "Requisition estimated costs; verified requests count as spent. "
-            "Months use submission dates. Pending requests are not deducted."
+            "Months use submission dates. Requests awaiting budget approval are not deducted."
         ),
     }

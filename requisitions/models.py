@@ -70,12 +70,23 @@ class Requisition(models.Model):
     # Set when an approver rejects the request (DH-007).
     rejection_reason = models.TextField(blank=True)
     rejected_at = models.DateTimeField(null=True, blank=True)
+    # Reserved at Budget Holder approval, including while later stages are pending.
+    # Cleared when rejected or returned; decisions remain in reviews and audit logs.
+    budget_reserved_amount = models.DecimalField(
+        max_digits=18, decimal_places=2, null=True, blank=True, editable=False,
+    )
     submitted_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
         ordering = ["-created_at"]
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(budget_reserved_amount__isnull=True) | Q(budget_reserved_amount__gt=0),
+                name="requisition_budget_reservation_positive",
+            ),
+        ]
 
     def clean(self):
         if self.is_emergency and not self.emergency_justification.strip():
