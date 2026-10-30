@@ -8,7 +8,7 @@ from drf_spectacular.utils import extend_schema_field
 
 from audit.models import AuditLog
 from .budget import request_budget
-from .services import get_approvers, within_approval_limit
+from .services import can_approve_requisition, get_approvers, is_budget_holder_level, next_level, within_approval_limit
 from .models import Requisition, RequisitionItem, SpecificationDelegation, RequisitionReview, RequisitionAttachment
 
 User = get_user_model()
@@ -140,6 +140,7 @@ class RequisitionSerializer(serializers.ModelSerializer):
         source="current_level.name", read_only=True, default=None
     )
     pending_approvers = serializers.SerializerMethodField()
+    can_review = serializers.SerializerMethodField()
     workflow_route_name = serializers.CharField(
         source="workflow_route.name", read_only=True, default=None
     )
@@ -161,6 +162,8 @@ class RequisitionSerializer(serializers.ModelSerializer):
             "current_level",
             "current_level_name",
             "pending_approvers",
+            "can_review",
+            "budget_reserved_amount",
             "workflow_route",
             "workflow_route_name",
             "items",
@@ -179,6 +182,7 @@ class RequisitionSerializer(serializers.ModelSerializer):
             "status",
             "current_level",
             "workflow_route",
+            "budget_reserved_amount",
             # Only the assigned delegate may change the specifications, via
             # the dedicated technical specification endpoint (REQ-06).
             "technical_specifications",
@@ -208,6 +212,11 @@ class RequisitionSerializer(serializers.ModelSerializer):
     @extend_schema_field(PendingApproverSerializer(many=True))
     def get_pending_approvers(self, obj):
         return _pending_approvers(obj)
+
+    @extend_schema_field(OpenApiTypes.BOOL)
+    def get_can_review(self, obj):
+        request = self.context.get("request")
+        return can_approve_requisition(getattr(request, "user", None), obj)
 
     def validate(self, attrs):
         # Emergency requests must explain why.
@@ -696,6 +705,11 @@ class RequisitionReviewDetailSerializer(RequisitionSerializer):
         because the total is within the limit an admin configured (DH-005)."""
         if obj.status != Requisition.Status.SUBMITTED:
             return False
+        if obj.current_level is None:
+            return False
+        if obj.workflow_route_id or is_budget_holder_level(obj.current_level):
+            return next_level(obj.current_level, obj) is None
+        # Keep the established early-approval flag for the legacy workflow.
         return within_approval_limit(obj.current_level, obj)
 
     @extend_schema_field(OpenApiTypes.DECIMAL)

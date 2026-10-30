@@ -196,9 +196,9 @@ def can_approve_requisition(user, requisition):
 def get_approvers(level, requisition):
     """Users who should be asked to approve this requisition at this level.
 
-    The first active level goes to the requester's department head. Later
-    levels go to active members of the level's configured Django Group role.
-    A head can never approve their own request (self-approval is blocked).
+    Budget Holder stages use active role holders assigned through the
+    department's cost centres. Other first stages retain department-head
+    routing; later stages use their configured role. Requesters are excluded.
     """
     if level is None or not level.is_active:
         return []

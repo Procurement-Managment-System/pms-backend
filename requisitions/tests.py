@@ -4079,3 +4079,131 @@ class ConcurrentBudgetApprovalTests(BudgetHolderApprovalSetup, APITransactionTes
         self.assertEqual(RequisitionReview.objects.count(), 1)
         self.assertEqual(AuditLog.objects.filter(action=AuditLog.Action.APPROVE).count(), 1)
         self.assertEqual(department_budget(self.department, self.year)["available"], Decimal("80.00"))
+
+
+class BudgetHolderReviewApiTests(BudgetHolderApprovalSetup, APITestCase):
+    def test_review_queue_is_scoped_and_exposes_current_stage_permissions(self):
+        mine = self.pending()
+        self.pending(user=self.holder)
+        other_department = Department.objects.create(name="Unassigned budget", code="UNASSIGNED")
+        outside = self.pending()
+        outside.department = other_department
+        outside.save()
+        future = self.pending()
+        future.current_level = self.finance_level
+        future.save()
+        self.client.force_authenticate(self.holder)
+        response = self.client.get(REVIEW_BASE)
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual([item["id"] for item in response.data["results"]], [mine.pk])
+        self.assertTrue(response.data["results"][0]["can_review"])
+        self.assertIsNone(response.data["results"][0]["budget_reserved_amount"])
+
+    def test_approved_and_rejected_decisions_remain_visible_without_being_actionable(self):
+        requisition = self.pending()
+        rejected = self.pending()
+        self.assertEqual(self.decide(requisition).status_code, 200)
+        self.assertEqual(self.decide(rejected, action="reject", reason="Not funded.").status_code, 200)
+        self.client.force_authenticate(self.holder)
+        response = self.client.get(REVIEW_BASE)
+        rows = {row["id"]: row for row in response.data["results"]}
+        self.assertEqual(set(rows), {requisition.pk, rejected.pk})
+        self.assertFalse(rows[requisition.pk]["can_review"])
+        self.assertFalse(rows[rejected.pk]["can_review"])
+        self.assertEqual(rows[requisition.pk]["budget_reserved_amount"], "20.00")
+        self.assertEqual(self.decide(requisition, self.finance_user).status_code, 200)
+        self.client.force_authenticate(self.holder)
+        rows = {row["id"]: row for row in self.client.get(REVIEW_BASE).data["results"]}
+        self.assertEqual(rows[requisition.pk]["status"], Requisition.Status.APPROVED)
+
+    def test_review_detail_includes_budget_impact_and_preserves_configured_next_stage(self):
+        requisition = self.pending()
+        ApprovalRule.objects.create(name="Budget authority", level=self.budget_level, max_amount="1000.00")
+        self.client.force_authenticate(self.holder)
+        response = self.client.get(f"{REVIEW_BASE}{requisition.pk}/")
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertTrue(response.data["can_review"])
+        self.assertTrue(response.data["can_approve"])
+        self.assertFalse(response.data["approval_completes_workflow"])
+        self.assertEqual(response.data["department_budget"]["available"], "100.00")
+        self.assertEqual(response.data["department_budget"]["available_after_request"], "80.00")
+
+    def test_insufficient_or_closed_budget_disables_detail_approval(self):
+        requisition = self.pending()
+        self.client.force_authenticate(self.holder)
+        self.allocation.amount = Decimal("19.99")
+        self.allocation.save()
+        self.assertFalse(self.client.get(f"{REVIEW_BASE}{requisition.pk}/").data["can_approve"])
+        self.allocation.amount = Decimal("100.00")
+        self.allocation.save()
+        self.year.is_closed = True
+        self.year.save()
+        self.assertFalse(self.client.get(f"{REVIEW_BASE}{requisition.pk}/").data["can_approve"])
+
+    def test_unassigned_budget_holder_cannot_open_another_departments_review(self):
+        requisition = self.pending()
+        self.other_user.groups.add(self.holder.groups.get())
+        self.client.force_authenticate(self.other_user)
+        self.assertEqual(self.client.get(f"{REVIEW_BASE}{requisition.pk}/").status_code, 403)
+        self.assertEqual(self.client.get(REVIEW_BASE).data["results"], [])
+
+    def test_existing_budget_endpoint_defaults_to_the_holders_only_assigned_department(self):
+        self.client.force_authenticate(self.holder)
+        response = self.client.get(BUDGET_BASE)
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data["department"]["id"], self.department.pk)
+        self.assertEqual(response.data["available"], "100.00")
+        requisition = self.pending()
+        self.assertEqual(self.decide(requisition).status_code, 200)
+        response = self.client.get(BUDGET_BASE)
+        self.assertEqual(response.data["committed"], "20.00")
+        self.assertEqual(response.data["pending"], "0.00")
+        self.assertEqual(response.data["available"], "80.00")
+
+    def test_multiple_budget_scopes_require_a_department_and_reject_unassigned_departments(self):
+        other = Department.objects.create(name="Second budget", code="SECOND")
+        outside = Department.objects.create(name="Outside budget", code="OUTSIDE")
+        CostCenter.objects.create(name="Second budget centre", code="SECOND-CC", department=other, owner=self.holder)
+        self.client.force_authenticate(self.holder)
+        self.assertEqual(self.client.get(BUDGET_BASE).status_code, 400)
+        response = self.client.get(BUDGET_BASE, {"department": other.pk})
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data["department"]["id"], other.pk)
+        self.assertEqual(self.client.get(BUDGET_BASE, {"department": outside.pk}).status_code, 403)
+        self.assertEqual(self.client.get(BUDGET_BASE, {"department": "bad"}).status_code, 400)
+
+    def test_returned_requests_are_private_until_resubmitted(self):
+        requisition = self.pending()
+        self.assertEqual(self.decide(requisition, action="return", reason="Revise costs.").status_code, 200)
+        self.client.force_authenticate(self.holder)
+        self.assertEqual(self.client.get(REVIEW_BASE).data["results"], [])
+        self.assertEqual(self.client.get(f"{REVIEW_BASE}{requisition.pk}/").status_code, 404)
+
+    @override_settings(PMS_OPEN_ACCESS=True)
+    def test_anonymous_cannot_read_or_decide_even_in_open_access_mode(self):
+        requisition = self.pending()
+        self.client.force_authenticate(None)
+        for url in (REVIEW_BASE, BUDGET_BASE, f"{REVIEW_BASE}{requisition.pk}/"):
+            with self.subTest(url=url):
+                self.assertEqual(self.client.get(url).status_code, 403)
+        self.assertEqual(self.client.post(f"{BASE}{requisition.pk}/approve/").status_code, 403)
+
+    def test_client_cannot_set_or_change_a_reservation(self):
+        requisition = self.make_requisition(user=self.head)
+        self.client.force_authenticate(self.head)
+        response = self.client.patch(f"{BASE}{requisition.pk}/", {"budget_reserved_amount": "99.00"}, format="json")
+        self.assertEqual(response.status_code, 200, response.data)
+        requisition.refresh_from_db()
+        self.assertIsNone(requisition.budget_reserved_amount)
+
+
+    def test_current_stage_permissions_are_consistent_on_existing_list_and_detail_endpoints(self):
+        requisition = self.pending()
+        self.client.force_authenticate(self.holder)
+        self.assertTrue(self.client.get(f"{BASE}{requisition.pk}/").data["can_review"])
+        rows = {row["id"]: row for row in self.client.get(BASE).data["results"]}
+        self.assertTrue(rows[requisition.pk]["can_review"])
+        response = self.decide(requisition)
+        self.assertFalse(response.data["can_review"])
+        self.client.force_authenticate(self.finance_user)
+        self.assertTrue(self.client.get(f"{BASE}{requisition.pk}/").data["can_review"])

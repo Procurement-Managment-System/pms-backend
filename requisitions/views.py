@@ -26,7 +26,7 @@ from configuration.models import FinancialYear
 from core.permissions import IsSystemAdmin
 from departments.models import Department
 
-from .budget import available_financial_years, default_financial_year, department_budget
+from .budget import available_financial_years, default_financial_year, department_budget, request_budget
 from .models import Requisition, RequisitionReview, SpecificationDelegation
 from .serializers import (
     ApprovalHistorySerializer,
@@ -47,6 +47,9 @@ from .serializers import (
 from .services import (
     approval_stages,
     can_approve_requisition,
+    BUDGET_HOLDER_ROLE_PATTERN,
+    budget_holder_departments,
+    is_budget_holder,
     is_budget_holder_level,
     approve_requisition,
     get_approvers,
@@ -197,7 +200,7 @@ def _list_requisitions(view, request):
     paginator.page_size_query_param = "page_size"
     page = paginator.paginate_queryset(requisitions, request, view=view)
     return paginator.get_paginated_response(
-        RequisitionSerializer(page, many=True).data
+        RequisitionSerializer(page, many=True, context={"request": request}).data
     )
 
 
@@ -228,7 +231,7 @@ def _create_requisition(view, request):
 def _retrieve_requisition(view, request, pk):
     requisition = view.get_object(pk)
     return Response(
-        RequisitionSerializer(requisition).data, status=status.HTTP_200_OK
+        RequisitionSerializer(requisition, context={"request": request}).data, status=status.HTTP_200_OK
     )
 
 
@@ -298,7 +301,7 @@ def _submit_requisition(view, request, pk):
     )
 
     return Response(
-        RequisitionSerializer(requisition).data, status=status.HTTP_200_OK
+        RequisitionSerializer(requisition, context={"request": request}).data, status=status.HTTP_200_OK
     )
 
 
@@ -564,7 +567,11 @@ class RequisitionApproveView(RequisitionAccessMixin, APIView):
             "limit imposes no amount cap. Missing costs, inactive levels and invalid "
             "routes block approval. The requester and next approver are notified. "
             "The final stage sets APPROVED. Decisions, notifications and audits "
-            "are recorded atomically; repeated confirmations cannot repeat a stage."
+            "are recorded atomically; repeated confirmations cannot repeat a stage. "
+            "At a Budget Holder stage the submission-year budget must exist, be "
+            "open and cover the total. Approval reserves those funds before "
+            "advancing; rejected or returned requests release the reservation. "
+            "Competing approvals against the same department balance are serialized."
         ),
         operation_id="requisition_approve",
         request=None,
@@ -639,7 +646,7 @@ class RequisitionApproveView(RequisitionAccessMixin, APIView):
         )
 
         return Response(
-            RequisitionSerializer(requisition).data, status=status.HTTP_200_OK
+            RequisitionSerializer(requisition, context={"request": request}).data, status=status.HTTP_200_OK
         )
 
 
@@ -651,7 +658,8 @@ class RequisitionRejectView(RequisitionAccessMixin, APIView):
             "Rejects a submitted requisition that does not meet the "
             "procurement conditions (DH-007). A reason is required. The "
             "requisition is marked REJECTED, leaves the approval pool, is "
-            "locked, and the requester is notified with the reason."
+            "locked, and the requester is notified with the reason. Any budget reservation "
+            "is released in the same transaction as the decision and audit record."
         ),
         operation_id="requisition_reject",
         request=RequisitionRejectSerializer,
@@ -709,7 +717,7 @@ class RequisitionRejectView(RequisitionAccessMixin, APIView):
         )
 
         return Response(
-            RequisitionSerializer(requisition).data, status=status.HTTP_200_OK
+            RequisitionSerializer(requisition, context={"request": request}).data, status=status.HTTP_200_OK
         )
 
 
@@ -723,7 +731,8 @@ class RequisitionReturnView(RequisitionAccessMixin, APIView):
             "the Department Head of the requisition's own department may do "
             "this, and a reason is required. The requisition leaves the "
             "approval pool and the requester is notified with the reason; "
-            "they can then edit it and submit it again."
+            "they can then edit it and submit it again. The assigned Budget Holder "
+            "may also return it at their current stage. Any budget reservation is released."
         ),
         operation_id="requisition_return",
         request=RequisitionReturnForRevisionSerializer,
@@ -785,7 +794,7 @@ class RequisitionReturnView(RequisitionAccessMixin, APIView):
         )
 
         return Response(
-            RequisitionSerializer(requisition).data, status=status.HTTP_200_OK
+            RequisitionSerializer(requisition, context={"request": request}).data, status=status.HTTP_200_OK
         )
 
 
@@ -831,7 +840,7 @@ class RequisitionReceiveView(RequisitionAccessMixin, APIView):
         )
 
         return Response(
-            RequisitionSerializer(requisition).data, status=status.HTTP_200_OK
+            RequisitionSerializer(requisition, context={"request": request}).data, status=status.HTTP_200_OK
         )
 
 
@@ -1027,7 +1036,7 @@ class TechnicalSpecificationView(RequisitionAccessMixin, APIView):
 
         requisition.refresh_from_db()
         return Response(
-            RequisitionSerializer(requisition).data, status=status.HTTP_200_OK
+            RequisitionSerializer(requisition, context={"request": request}).data, status=status.HTTP_200_OK
         )
 
 
@@ -1243,12 +1252,22 @@ class MyRequisitionAttachmentDetailView(MyRequisitionAccessMixin, APIView):
 # Request review (DH-004): a Department Head reviews their department's requests
 
 def _can_review(user, requisition):
-    """The Department Head of the request's department, or an administrator."""
+    """Department Heads, scoped Budget Holders and administrators may review."""
     if user is None or requisition.department_id is None:
         return False
     if user.is_staff or user.is_superuser:
         return True
-    return is_department_head(user, requisition)
+    if is_department_head(user, requisition):
+        return True
+    return bool(
+        is_budget_holder(user)
+        and budget_holder_departments(user).filter(pk=requisition.department_id).exists()
+        and (
+            is_budget_holder_level(requisition.current_level)
+            or requisition.budget_reserved_amount is not None
+            or requisition.reviews.filter(level__role__iregex=BUDGET_HOLDER_ROLE_PATTERN).exists()
+        )
+    )
 
 
 class RequisitionReviewListView(RequisitionAccessMixin, APIView):
@@ -1256,8 +1275,10 @@ class RequisitionReviewListView(RequisitionAccessMixin, APIView):
         tags=["REQUISITIONS"],
         summary="List purchase requests available for review",
         description=(
-            "Returns the submitted purchase requests of the departments the "
-            "authenticated Department Head leads, most recent first."
+            "Department Heads see submitted requests in their departments. Budget Holders "
+            "see current budget-stage requests and previous budget decisions in "
+            "departments where they own an active cost centre. Own requests are "
+            "excluded. can_review identifies requests at the viewer's current stage."
         ),
         operation_id="requisition_review_list",
         request=None,
@@ -1272,16 +1293,23 @@ class RequisitionReviewListView(RequisitionAccessMixin, APIView):
     )
     def get(self, request):
         user = current_user(request)
-        requisitions = self.get_queryset().filter(
-            status=Requisition.Status.SUBMITTED, department__isnull=False
-        )
-        if user is None:
-            requisitions = requisitions.none()
-        elif not (user.is_staff or user.is_superuser):
-            # The head of the department, never their own request.
-            requisitions = requisitions.filter(department__head=user).exclude(
-                requester=user
-            )
+        requisitions = self.get_queryset().filter(department__isnull=False)
+        if is_budget_holder(user) and not (user.is_staff or user.is_superuser):
+            # Include their department's budget decisions for the existing history tabs.
+            requisitions = requisitions.filter(
+                department__in=budget_holder_departments(user),
+            ).filter(
+                Q(status=Requisition.Status.SUBMITTED, current_level__role__iregex=BUDGET_HOLDER_ROLE_PATTERN)
+                | Q(budget_reserved_amount__isnull=False)
+                | Q(reviews__level__role__iregex=BUDGET_HOLDER_ROLE_PATTERN)
+            ).exclude(requester=user).distinct()
+        else:
+            requisitions = requisitions.filter(status=Requisition.Status.SUBMITTED)
+            if user is None:
+                requisitions = requisitions.none()
+            elif not (user.is_staff or user.is_superuser):
+                # Keep the established Department Head review workspace.
+                requisitions = requisitions.filter(department__head=user).exclude(requester=user)
         search = request.query_params.get("search", "").strip()
         if search:
             requisitions = requisitions.filter(title__icontains=search)
@@ -1290,7 +1318,7 @@ class RequisitionReviewListView(RequisitionAccessMixin, APIView):
         paginator.page_size_query_param = "page_size"
         page = paginator.paginate_queryset(requisitions, request, view=self)
         return paginator.get_paginated_response(
-            RequisitionSerializer(page, many=True).data
+            RequisitionSerializer(page, many=True, context={"request": request}).data
         )
 
 
@@ -1300,8 +1328,8 @@ class RequisitionReviewDetailView(RequisitionAccessMixin, APIView):
         summary="View the details of a purchase request for review",
         description=(
             "Returns the request information, items with estimated costs, "
-            "supporting documents and current status. Only the Department "
-            "Head of the request's department can open it."
+            "supporting documents, budget impact and current status. Department Heads "
+            "and assigned Budget Holders may review their scoped requests."
         ),
         operation_id="requisition_review_retrieve",
         request=None,
@@ -1317,17 +1345,21 @@ class RequisitionReviewDetailView(RequisitionAccessMixin, APIView):
             return Response(
                 {
                     "detail": (
-                        "Only the Department Head of this request's "
-                        "department can review it."
+                        "Only the Department Head or an assigned Budget Holder "
+                        "can review this request."
                     )
                 },
                 status=status.HTTP_403_FORBIDDEN,
             )
         user = current_user(request)
-        can_approve = (
-            requisition.status == Requisition.Status.SUBMITTED
-            and _can_decide(user, requisition)
-        )
+        can_approve = can_approve_requisition(user, requisition)
+        if can_approve and is_budget_holder_level(requisition.current_level):
+            budget = request_budget(requisition)
+            can_approve = bool(
+                budget and budget["has_budget"] and budget["financial_year"]
+                and not budget["financial_year"]["is_closed"]
+                and not budget["exceeds_available"]
+            )
         return Response(
             RequisitionReviewDetailSerializer(
                 requisition,
@@ -1350,8 +1382,10 @@ class DepartmentBudgetView(APIView):
             "Returns the department's allocated budget for a financial year "
             "(set by an administrator), what is pending, committed and spent "
             "by its purchase requests, the available balance and the "
-            "utilization. A Department Head sees their own department; an "
-            "administrator names one with the department parameter. Without "
+            "utilization. A Department Head sees their own department; Budget Holders "
+            "see departments with an active cost centre assigned to them. Holders "
+            "with multiple departments and administrators must select department. "
+            "Budget-approved requests at later stages already count as committed. Without "
             "the financial_year parameter the current year is used."
         ),
         operation_id="department_budget",
@@ -1363,7 +1397,7 @@ class DepartmentBudgetView(APIView):
             OpenApiParameter(
                 "department",
                 int,
-                description="Department id (administrators only).",
+                description="Department id (administrators or assigned Budget Holders).",
             ),
         ],
         responses={
@@ -1394,6 +1428,22 @@ class DepartmentBudgetView(APIView):
                     status=status.HTTP_400_BAD_REQUEST,
                 )
             department = get_object_or_404(Department, pk=int(department_id))
+        elif is_budget_holder(user):
+            departments = budget_holder_departments(user)
+            department_id = request.query_params.get("department", "").strip()
+            if department_id:
+                if not department_id.isdigit():
+                    raise ValidationError({"department": "The department parameter must be a number."})
+                department = departments.filter(pk=int(department_id)).first()
+                if department is None:
+                    raise PermissionDenied("You may only view budgets assigned to you through an active cost centre.")
+            else:
+                choices = list(departments[:2])
+                if not choices:
+                    raise PermissionDenied("No active department budget is assigned to you.")
+                if len(choices) > 1:
+                    raise ValidationError({"department": "Select a department when you hold more than one budget."})
+                department = choices[0]
         else:
             # A Department Head only ever sees their own department.
             department = Department.objects.filter(head=user).first()
