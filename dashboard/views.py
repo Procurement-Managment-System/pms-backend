@@ -19,8 +19,12 @@ from rest_framework.permissions import AllowAny
 from audit.models import AuditLog
 from audit.services import record_audit
 from departments.models import Campus, Department
-from .permissions import IsSystemAdmin, CanViewWorkspace
+from configuration.models import FinancialYear
+from requisitions.budget import finance_budget_dashboard
+from .permissions import IsSystemAdmin, CanViewWorkspace, CanViewFinanceBudget
 from .serializers import (
+    FinanceBudgetFilterSerializer,
+    FinanceBudgetDashboardSerializer,
     DepartmentDashboardQuerySerializer,
     DepartmentDashboardSerializer,
     DashboardFilterSerializer,
@@ -405,3 +409,44 @@ class DepartmentDashboardView(APIView):
             request=request,
         )
         return Response(DepartmentDashboardSerializer(payload).data)
+
+
+class FinanceBudgetDashboardView(APIView):
+    authentication_classes = [SessionAuthentication]
+    permission_classes = [CanViewFinanceBudget]
+
+    @extend_schema(
+        tags=["FINANCE"],
+        summary="View budgets, commitments, spending and remaining balances",
+        description=(
+            "Finance and administrators only, including in open-access mode. "
+            "Omitted filters include all years, campuses and departments. "
+            "Uses the department budget rules: remaining = allocated - committed - spent. "
+            "Spent is the estimated value of verified requisitions, not actual payments; "
+            "financial years and chart months follow submission dates."
+        ),
+        parameters=[FinanceBudgetFilterSerializer],
+        responses={
+            200: FinanceBudgetDashboardSerializer,
+            400: OpenApiResponse(description="Invalid filters"),
+            403: OpenApiResponse(description="Finance access required"),
+            404: OpenApiResponse(description="Filter record not found"),
+        },
+    )
+    def get(self, request):
+        query = FinanceBudgetFilterSerializer(data=request.query_params)
+        query.is_valid(raise_exception=True)
+        filters = {}
+        for parameter, model, target in (
+            ("financial_year", FinancialYear, "year"),
+            ("campus", Campus, "campus"),
+            ("department", Department, "department"),
+        ):
+            if parameter in query.validated_data:
+                filters[target] = get_object_or_404(model, pk=query.validated_data[parameter])
+        if "campus" in filters and "department" in filters:
+            if filters["department"].campus.casefold() != filters["campus"].name.casefold():
+                raise serializers.ValidationError({
+                    "department": "This department does not belong to the selected campus."
+                })
+        return Response(FinanceBudgetDashboardSerializer(finance_budget_dashboard(**filters)).data)
