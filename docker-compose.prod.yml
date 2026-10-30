@@ -1,0 +1,22 @@
+# Production compose for pms-backend on the Droplet.
+# Your existing docker-compose.yml stays for local development.
+# Run on the server with:
+#   docker compose -f docker-compose.prod.yml up -d --build
+name: pms-backend
+
+services:
+  backend:
+    build: .
+    env_file:
+      - .env            # lives only on the server, in /srv/backend/.env
+    restart: unless-stopped
+    expose:
+      - "8000"          # reachable by Caddy on the shared network, not by the internet
+    networks:
+      pms_net:
+        aliases:
+          - pms-backend
+
+networks:
+  pms_net:
+    external: true

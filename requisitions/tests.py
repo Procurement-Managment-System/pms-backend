@@ -3513,3 +3513,196 @@ class DepartmentBudgetTests(RequisitionTestBase):
         budget = self.review(requisition).data["department_budget"]
         self.assertEqual(budget["financial_year"]["name"], "FY past")
         self.assertEqual(money(budget["allocated"]), Decimal("300.00"))
+
+
+# --------------------------------------------------------------------------
+# Non-catalogue items: a line that has no catalogue entry
+# --------------------------------------------------------------------------
+class NonCatalogueItemTests(RequisitionTestBase):
+    def setUp(self):
+        super().setUp()
+        self.department.head = self.user
+        self.department.save(update_fields=["head"])
+
+    def custom_item(self, **overrides):
+        item = {
+            "custom_name": "Whiteboard markers",
+            "custom_details": "Assorted colours, chisel tip",
+            "unit": "box",
+            "quantity": 4,
+            "estimated_unit_cost": "12.50",
+        }
+        item.update(overrides)
+        return item
+
+    def catalogue_line(self, **overrides):
+        item = {
+            "catalogue_item": self.goods_item.id,
+            "quantity": 2,
+            "estimated_unit_cost": "10.00",
+        }
+        item.update(overrides)
+        return item
+
+    def create(self, items, **overrides):
+        return self.client.post(BASE, self.payload(items=items, **overrides), format="json")
+
+    def test_a_draft_can_hold_a_non_catalogue_item(self):
+        response = self.create([self.custom_item()])
+        self.assertEqual(response.status_code, 201, response.data)
+        item = response.data["items"][0]
+        self.assertIsNone(item["catalogue_item"])
+        self.assertIsNone(item["catalogue_item_name"])
+        self.assertEqual(item["item_name"], "Whiteboard markers")
+        self.assertEqual(item["custom_name"], "Whiteboard markers")
+        self.assertEqual(item["custom_details"], "Assorted colours, chisel tip")
+        self.assertEqual(item["unit"], "box")
+        self.assertEqual(item["quantity"], 4)
+        self.assertEqual(Decimal(str(item["estimated_unit_cost"])), Decimal("12.50"))
+
+    def test_a_catalogue_item_reports_its_name_as_the_item_name(self):
+        response = self.create([self.catalogue_line()])
+        item = response.data["items"][0]
+        self.assertEqual(item["item_name"], "Office chair")
+        self.assertEqual(item["catalogue_item_name"], "Office chair")
+
+    def test_the_unit_can_be_set_on_a_catalogue_item_too(self):
+        response = self.create([self.catalogue_line(unit="piece")])
+        self.assertEqual(response.data["items"][0]["unit"], "piece")
+
+    def test_a_line_needs_a_catalogue_item_or_a_name(self):
+        response = self.create([{"quantity": 1}])
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("items", response.data)
+        self.assertFalse(Requisition.objects.exists())
+
+    def test_a_blank_name_is_not_a_name(self):
+        response = self.create([self.custom_item(custom_name="   ")])
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("items", response.data)
+
+    def test_optional_text_fields_can_be_null(self):
+        response = self.create(
+            [self.custom_item(custom_details=None, unit=None, notes=None)]
+        )
+        self.assertEqual(response.status_code, 201, response.data)
+        stored = RequisitionItem.objects.get(requisition_id=response.data["id"])
+        self.assertEqual(stored.custom_details, "")
+        self.assertEqual(stored.unit, "")
+        self.assertEqual(stored.notes, "")
+
+    def test_a_catalogue_line_may_send_empty_custom_fields(self):
+        response = self.create(
+            [self.catalogue_line(custom_name="", custom_details=None, unit=None)]
+        )
+        self.assertEqual(response.status_code, 201, response.data)
+
+    def test_a_catalogue_and_a_non_catalogue_item_can_share_a_request(self):
+        response = self.create([self.catalogue_line(), self.custom_item()])
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertEqual(len(response.data["items"]), 2)
+
+    def test_the_type_check_only_applies_to_catalogue_items(self):
+        wrong = self.create(
+            [{"catalogue_item": self.services_item.id, "quantity": 1}]
+        )
+        self.assertEqual(wrong.status_code, 400)
+        # A non-catalogue item takes the type of the request it is in.
+        goods = self.create([self.custom_item()])
+        self.assertEqual(goods.status_code, 201, goods.data)
+        services = self.create([self.custom_item()], request_type="services")
+        self.assertEqual(services.status_code, 201, services.data)
+
+    def test_the_request_type_can_change_with_only_non_catalogue_items(self):
+        created = self.create([self.custom_item()])
+        response = self.client.patch(
+            f"{BASE}{created.data['id']}/", {"request_type": "services"}, format="json"
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+
+    def test_changing_the_type_still_checks_the_catalogue_items(self):
+        created = self.create([self.catalogue_line(), self.custom_item()])
+        response = self.client.patch(
+            f"{BASE}{created.data['id']}/", {"request_type": "services"}, format="json"
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("items", response.data)
+
+    def test_the_items_can_be_replaced_with_a_non_catalogue_item(self):
+        mine = self.make_requisition()
+        response = self.client.patch(
+            f"{BASE}{mine.id}/", {"items": [self.custom_item()]}, format="json"
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        item = mine.items.get()
+        self.assertIsNone(item.catalogue_item)
+        self.assertEqual(item.custom_name, "Whiteboard markers")
+
+    def test_a_request_of_non_catalogue_items_can_be_submitted(self):
+        created = self.create([self.custom_item()])
+        response = self.client.post(f"{BASE}{created.data['id']}/submit/")
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data["status"], "SUBMITTED")
+
+    def test_submit_names_a_non_catalogue_item_that_has_no_cost(self):
+        created = self.create([self.custom_item(estimated_unit_cost=None)])
+        response = self.client.post(f"{BASE}{created.data['id']}/submit/")
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("Whiteboard markers", " ".join(response.data["items"]))
+
+    def test_submit_with_a_mix_of_items_checks_only_the_catalogue_ones(self):
+        created = self.create([self.catalogue_line(), self.custom_item()])
+        response = self.client.post(f"{BASE}{created.data['id']}/submit/")
+        self.assertEqual(response.status_code, 200, response.data)
+
+    def test_a_non_catalogue_item_is_part_of_the_estimated_total(self):
+        from .services import requisition_total
+
+        created = self.create([self.catalogue_line(), self.custom_item()])
+        requisition = Requisition.objects.get(pk=created.data["id"])
+        # 2 x 10.00 + 4 x 12.50
+        self.assertEqual(requisition_total(requisition), Decimal("70.00"))
+
+    def test_the_review_shows_a_non_catalogue_item(self):
+        self.department.head = self.head
+        self.department.save(update_fields=["head"])
+        requisition = self.make_requisition(with_items=False)
+        RequisitionItem.objects.create(
+            requisition=requisition,
+            custom_name="Whiteboard markers",
+            custom_details="Assorted colours",
+            unit="box",
+            quantity=4,
+            estimated_unit_cost=Decimal("12.50"),
+        )
+        requisition.status = Requisition.Status.SUBMITTED
+        requisition.submitted_at = timezone.now()
+        requisition.save()
+
+        self.client.force_authenticate(self.head)
+        response = self.client.get(f"{REVIEW_BASE}{requisition.id}/")
+        self.assertEqual(response.status_code, 200, response.data)
+        item = response.data["items"][0]
+        self.assertEqual(item["item_name"], "Whiteboard markers")
+        self.assertEqual(item["unit"], "box")
+        self.assertIsNone(item["catalogue_item"])
+        self.assertEqual(Decimal(str(item["line_total"])), Decimal("50.00"))
+        self.assertEqual(
+            Decimal(str(response.data["estimated_total"])), Decimal("50.00")
+        )
+
+    def test_an_item_without_a_catalogue_item_or_a_name_is_refused_by_the_database(self):
+        from django.db import IntegrityError, transaction
+
+        requisition = self.make_requisition(with_items=False)
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                RequisitionItem.objects.create(requisition=requisition, quantity=1)
+
+    def test_the_item_prints_with_its_name(self):
+        requisition = self.make_requisition(with_items=False)
+        item = RequisitionItem.objects.create(
+            requisition=requisition, custom_name="Whiteboard markers", quantity=4
+        )
+        self.assertEqual(str(item), "Whiteboard markers x 4")
+        self.assertEqual(item.display_name, "Whiteboard markers")

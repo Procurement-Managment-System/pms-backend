@@ -41,7 +41,19 @@ class PendingApproverSerializer(serializers.Serializer):
 
 class RequisitionItemSerializer(serializers.ModelSerializer):
     catalogue_item_name = serializers.CharField(
-        source="catalogue_item.name", read_only=True
+        source="catalogue_item.name", read_only=True, default=None
+    )
+    item_name = serializers.SerializerMethodField()
+    # A non-catalogue item has no catalogue item: it carries its own name,
+    # details and unit instead.
+    custom_name = serializers.CharField(
+        max_length=255, required=False, allow_blank=True, allow_null=True
+    )
+    custom_details = serializers.CharField(
+        required=False, allow_blank=True, allow_null=True
+    )
+    unit = serializers.CharField(
+        max_length=50, required=False, allow_blank=True, allow_null=True
     )
 
     class Meta:
@@ -50,13 +62,22 @@ class RequisitionItemSerializer(serializers.ModelSerializer):
             "id",
             "catalogue_item",
             "catalogue_item_name",
+            "item_name",
+            "custom_name",
+            "custom_details",
+            "unit",
             "quantity",
             "estimated_unit_cost",
             "notes",
         ]
+        extra_kwargs = {"notes": {"allow_null": True}}
+
+    @extend_schema_field(OpenApiTypes.STR)
+    def get_item_name(self, obj):
+        return obj.display_name
 
     def validate_catalogue_item(self, item):
-        if not item.is_active:
+        if item is not None and not item.is_active:
             raise serializers.ValidationError("This catalogue item is not active.")
         return item
 
@@ -72,6 +93,26 @@ class RequisitionItemSerializer(serializers.ModelSerializer):
                 "Estimated cost must be greater than zero."
             )
         return value
+
+    def validate(self, attrs):
+        # The optional text fields may arrive as null; store them as empty text.
+        for field in ("custom_name", "custom_details", "unit", "notes"):
+            if field in attrs and attrs[field] is None:
+                attrs[field] = ""
+        for field in ("custom_name", "unit"):
+            if field in attrs:
+                attrs[field] = attrs[field].strip()
+
+        # Every line is a catalogue item or a non-catalogue item with a name.
+        if attrs.get("catalogue_item") is None and not attrs.get("custom_name"):
+            raise serializers.ValidationError(
+                {
+                    "custom_name": (
+                        "Choose a catalogue item or enter a name for the item."
+                    )
+                }
+            )
+        return attrs
 
 
 class RequisitionSerializer(serializers.ModelSerializer):
@@ -205,11 +246,17 @@ class RequisitionSerializer(serializers.ModelSerializer):
         else:
             items = []
         for item in items:
-            if request_type and item["catalogue_item"].type != request_type:
+            catalogue_item = item.get("catalogue_item")
+            # A non-catalogue item has no catalogue type to check.
+            if (
+                catalogue_item is not None
+                and request_type
+                and catalogue_item.type != request_type
+            ):
                 raise serializers.ValidationError(
                     {
                         "items": (
-                            f"'{item['catalogue_item'].name}' is not a "
+                            f"'{catalogue_item.name}' is not a "
                             f"{request_type} item."
                         )
                     }

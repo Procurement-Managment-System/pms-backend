@@ -316,8 +316,12 @@ def _build_department_procurement(filters, department):
                 "requester": row.requisition.requester.get_username(),
                 "status": row.requisition.get_status_display(),
                 "is_emergency": row.requisition.is_emergency,
-                "item": row.catalogue_item.name,
-                "item_type": row.catalogue_item.get_type_display(),
+                "item": row.display_name,
+                "item_type": (
+                    row.catalogue_item.get_type_display()
+                    if row.catalogue_item_id
+                    else row.requisition.get_request_type_display()
+                ),
                 "quantity": row.quantity,
                 "estimated_unit_cost": str(cost) if cost is not None else None,
                 "line_total": str(cost * row.quantity) if cost is not None else None,
