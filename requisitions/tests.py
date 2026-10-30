@@ -5,6 +5,7 @@ import shutil
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
 from decimal import Decimal
 from threading import Barrier
 from unittest.mock import patch
@@ -22,10 +23,11 @@ from django.utils import timezone
 from rest_framework import status
 from rest_framework.test import APIClient, APITestCase, APITransactionTestCase
 
-from approvals.models import ApprovalLevel
+from approvals.models import ApprovalLevel, ApprovalRule
 from audit.models import AuditLog
 from catalogue.models import CatalogueItem
-from departments.models import Department
+from configuration.models import BudgetAllocation, BudgetLine, FinancialYear
+from departments.models import CostCenter, Department
 from notifications.models import Notification, NotificationEvent
 
 from configuration.models import WorkflowRoute, WorkflowRouteStage
@@ -43,6 +45,7 @@ User = get_user_model()
 BASE = "/api/requisitions/"
 MY_BASE = "/api/requisitions/my/"
 REVIEW_BASE = "/api/requisitions/review/"
+BUDGET_BASE = "/api/requisitions/budget/"
 
 # Uploaded test files are written here and removed when the tests finish.
 MEDIA_TMP = tempfile.mkdtemp()
@@ -996,6 +999,264 @@ class ApprovalDecisionTests(RequisitionTestBase):
         requisition.refresh_from_db()
         self.assertEqual(requisition.current_level, self.level_one)
 
+    # ------------------------------------------- approval authority (DH-005)
+    def set_limit(self, level, max_amount, min_amount="0", **extra):
+        """Configure an approval rule (the admin approval matrix) for a level."""
+        return ApprovalRule.objects.create(
+            name=f"{level.name} band",
+            level=level,
+            min_amount=Decimal(min_amount),
+            max_amount=None if max_amount is None else Decimal(max_amount),
+            **extra,
+        )
+
+    def test_approval_within_the_levels_limit_finishes_the_workflow(self):
+        # The requisition totals 20.00 (2 x 10.00).
+        self.set_limit(self.level_one, "100.00")
+        requisition = self.submit()
+
+        response = self.approve(requisition, self.head)
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
+
+        requisition.refresh_from_db()
+        self.assertEqual(requisition.status, Requisition.Status.APPROVED)
+        self.assertIsNone(requisition.current_level)
+        self.assertTrue(
+            Notification.objects.filter(
+                recipient=self.user, title="Requisition approved"
+            ).exists()
+        )
+
+    def test_approval_exactly_at_the_limit_finishes_the_workflow(self):
+        self.set_limit(self.level_one, "20.00")
+        requisition = self.submit()
+
+        self.approve(requisition, self.head)
+
+        requisition.refresh_from_db()
+        self.assertEqual(requisition.status, Requisition.Status.APPROVED)
+
+    def test_approval_over_the_limit_moves_to_the_next_level(self):
+        self.set_limit(self.level_one, "19.99")
+        requisition = self.submit()
+
+        response = self.approve(requisition, self.head)
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
+
+        requisition.refresh_from_db()
+        self.assertEqual(requisition.status, Requisition.Status.SUBMITTED)
+        self.assertEqual(requisition.current_level, self.level_two)
+
+    def test_a_level_without_a_rule_never_finishes_early(self):
+        requisition = self.submit()
+
+        self.approve(requisition, self.head)
+
+        requisition.refresh_from_db()
+        self.assertEqual(requisition.status, Requisition.Status.SUBMITTED)
+        self.assertEqual(requisition.current_level, self.level_two)
+
+    def test_a_rule_with_no_upper_limit_covers_every_amount_above_its_minimum(self):
+        self.set_limit(self.level_one, None, min_amount="10.00")
+        requisition = self.submit()
+
+        self.approve(requisition, self.head)
+
+        requisition.refresh_from_db()
+        self.assertEqual(requisition.status, Requisition.Status.APPROVED)
+
+    def test_a_rule_whose_band_starts_above_the_total_does_not_apply(self):
+        self.set_limit(self.level_one, "100.00", min_amount="50.00")
+        requisition = self.submit()
+
+        self.approve(requisition, self.head)
+
+        requisition.refresh_from_db()
+        self.assertEqual(requisition.current_level, self.level_two)
+
+    def test_an_inactive_rule_is_ignored(self):
+        self.set_limit(self.level_one, "100.00", is_active=False)
+        requisition = self.submit()
+
+        self.approve(requisition, self.head)
+
+        requisition.refresh_from_db()
+        self.assertEqual(requisition.current_level, self.level_two)
+
+    def test_a_rule_of_another_level_is_ignored(self):
+        self.set_limit(self.level_two, "100.00")
+        requisition = self.submit()
+
+        self.approve(requisition, self.head)
+
+        requisition.refresh_from_db()
+        self.assertEqual(requisition.status, Requisition.Status.SUBMITTED)
+        self.assertEqual(requisition.current_level, self.level_two)
+
+    def test_a_rule_for_a_procurement_method_is_ignored(self):
+        self.set_limit(self.level_one, "100.00", procurement_method="rfq")
+        requisition = self.submit()
+
+        self.approve(requisition, self.head)
+
+        requisition.refresh_from_db()
+        self.assertEqual(requisition.current_level, self.level_two)
+
+    def test_changing_the_limit_changes_the_outcome(self):
+        rule = self.set_limit(self.level_one, "100.00")
+        first = self.submit()
+        self.approve(first, self.head)
+        first.refresh_from_db()
+        self.assertEqual(first.status, Requisition.Status.APPROVED)
+
+        rule.max_amount = Decimal("5.00")
+        rule.save()
+        second = self.submit(self.make_requisition())
+        self.approve(second, self.head)
+        second.refresh_from_db()
+        self.assertEqual(second.current_level, self.level_two)
+
+    def test_approval_within_the_limit_is_recorded_in_the_history(self):
+        self.set_limit(self.level_one, "100.00")
+        requisition = self.submit()
+        self.approve(requisition, self.head)
+
+        review = RequisitionReview.objects.get(requisition=requisition)
+        self.assertEqual(review.decision, RequisitionReview.Decision.APPROVED)
+        self.assertEqual(review.level, self.level_one)
+        self.assertEqual(review.reviewer, self.head)
+
+        self.client.force_authenticate(self.user)
+        history = self.client.get(f"{BASE}{requisition.pk}/approval-history/")
+        self.assertEqual(history.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(history.data["history"]), 1)
+        self.assertEqual(history.data["history"][0]["stage"], self.level_one.name)
+
+    def test_request_approved_within_the_limit_can_be_received(self):
+        self.set_limit(self.level_one, "100.00")
+        requisition = self.submit()
+        self.approve(requisition, self.head)
+
+        self.client.force_authenticate(self.admin)
+        response = self.client.post(f"{BASE}{requisition.pk}/receive/", format="json")
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
+
+    # ---------------------------------------- approval tracking (DH-009)
+    def history(self, requisition, as_user=None):
+        self.client.force_authenticate(as_user or self.user)
+        response = self.client.get(f"{BASE}{requisition.pk}/approval-history/")
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
+        return response
+
+    def states(self, response):
+        return [(stage["name"], stage["state"]) for stage in response.data["stages"]]
+
+    def test_stages_show_the_whole_workflow_while_a_request_is_waiting(self):
+        requisition = self.submit()
+        response = self.history(requisition)
+        self.assertEqual(
+            self.states(response),
+            [("Department Head", "current"), ("Finance", "upcoming")],
+        )
+        first = response.data["stages"][0]
+        self.assertEqual(first["order"], 1)
+        self.assertEqual(first["role"], "Approver")
+        self.assertIsNone(first["approver"])
+        self.assertIsNone(first["acted_at"])
+        self.assertEqual(response.data["current_stage"], "Department Head")
+
+    def test_stages_move_on_after_an_approval(self):
+        requisition = self.submit()
+        self.approve(requisition, self.head)
+        response = self.history(requisition)
+        self.assertEqual(
+            self.states(response),
+            [("Department Head", "completed"), ("Finance", "current")],
+        )
+        first = response.data["stages"][0]
+        self.assertEqual(first["approver_id"], self.head.pk)
+        self.assertIsNotNone(first["acted_at"])
+        self.assertEqual(response.data["current_stage"], "Finance")
+
+    def test_every_stage_is_completed_after_the_final_approval(self):
+        requisition = self.submit()
+        self.approve(requisition, self.head)
+        self.approve(requisition, self.admin)
+        response = self.history(requisition)
+        self.assertEqual(
+            self.states(response),
+            [("Department Head", "completed"), ("Finance", "completed")],
+        )
+        self.assertIsNone(response.data["current_stage"])
+
+    def test_a_stage_the_workflow_finished_before_is_not_required(self):
+        self.set_limit(self.level_one, "100.00")
+        requisition = self.submit()
+        self.approve(requisition, self.head)
+        response = self.history(requisition)
+        self.assertEqual(
+            self.states(response),
+            [("Department Head", "completed"), ("Finance", "not_required")],
+        )
+
+    def test_a_rejection_is_shown_on_its_stage_with_the_reason(self):
+        requisition = self.submit()
+        self.reject(requisition, self.head, reason="No funding code.")
+        response = self.history(requisition)
+        self.assertEqual(
+            self.states(response),
+            [("Department Head", "rejected"), ("Finance", "not_reached")],
+        )
+        first = response.data["stages"][0]
+        self.assertEqual(first["comment"], "No funding code.")
+        self.assertEqual(first["approver_id"], self.head.pk)
+
+    def test_a_resubmitted_request_starts_the_stages_over(self):
+        requisition = self.submit()
+        self.approve(requisition, self.head)
+
+        self.client.force_authenticate(self.head)
+        returned = self.client.post(
+            f"{BASE}{requisition.pk}/return/",
+            {"reason": "Correct the quantities."},
+            format="json",
+        )
+        self.assertEqual(returned.status_code, status.HTTP_200_OK, returned.data)
+
+        self.client.force_authenticate(self.user)
+        resubmit = self.client.post(f"{BASE}{requisition.pk}/submit/", format="json")
+        self.assertEqual(resubmit.status_code, status.HTTP_200_OK, resubmit.data)
+
+        response = self.history(requisition)
+        self.assertEqual(
+            self.states(response),
+            [("Department Head", "current"), ("Finance", "upcoming")],
+        )
+        # The earlier decision stays in the history of the request.
+        self.assertEqual(len(response.data["history"]), 2)
+
+    def test_a_request_that_was_never_submitted_has_only_upcoming_stages(self):
+        draft = self.make_requisition()
+        response = self.history(draft)
+        self.assertEqual(
+            self.states(response),
+            [("Department Head", "upcoming"), ("Finance", "upcoming")],
+        )
+
+    def test_inactive_stages_are_left_out(self):
+        self.level_two.is_active = False
+        self.level_two.save()
+        requisition = self.submit()
+        response = self.history(requisition)
+        self.assertEqual(self.states(response), [("Department Head", "current")])
+
+    def test_approval_history_keeps_its_entries_next_to_the_stages(self):
+        requisition = self.submit()
+        self.approve(requisition, self.head)
+        response = self.history(requisition)
+        self.assertEqual(len(response.data["history"]), 1)
+        self.assertEqual(response.data["history"][0]["stage"], "Department Head")
+
     def test_non_approver_cannot_approve(self):
         requisition = self.submit()
         response = self.approve(requisition, self.other_user)
@@ -1102,18 +1363,22 @@ class ApprovalDecisionTests(RequisitionTestBase):
         self.assertEqual(allowed.status_code, status.HTTP_200_OK)
 
     # -------------------------------------------------------------- reject
-    def test_rejection_returns_the_requisition_to_draft(self):
+    def test_rejection_marks_the_requisition_rejected(self):
         requisition = self.submit()
         response = self.reject(requisition, self.head, reason="Quotes missing.")
         self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
+        self.assertEqual(response.data["status"], "REJECTED")
+        self.assertEqual(response.data["status_display"], "Rejected")
+        self.assertEqual(response.data["rejection_reason"], "Quotes missing.")
 
         requisition.refresh_from_db()
-        self.assertEqual(requisition.status, Requisition.Status.DRAFT)
+        self.assertEqual(requisition.status, Requisition.Status.REJECTED)
         self.assertIsNone(requisition.current_level)
-        self.assertIsNone(requisition.submitted_at)
-        notification = Notification.objects.filter(recipient=self.user).latest(
-            "created_at"
-        )
+        self.assertEqual(requisition.rejection_reason, "Quotes missing.")
+        self.assertIsNotNone(requisition.rejected_at)
+        notification = Notification.objects.filter(
+            recipient=self.user, title="Requisition rejected"
+        ).latest("created_at")
         self.assertIn("Quotes missing.", notification.message)
         self.assertTrue(
             AuditLog.objects.filter(
@@ -1128,17 +1393,30 @@ class ApprovalDecisionTests(RequisitionTestBase):
         response = self.reject(requisition, self.head)
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertIn("reason", response.data)
+        requisition.refresh_from_db()
+        self.assertEqual(requisition.status, Requisition.Status.SUBMITTED)
 
-    def test_rejected_requisition_leaves_the_approval_pool(self):
+    def test_rejection_rejects_a_blank_reason(self):
+        requisition = self.submit()
+        response = self.reject(requisition, self.head, reason="   ")
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("reason", response.data)
+        requisition.refresh_from_db()
+        self.assertEqual(requisition.status, Requisition.Status.SUBMITTED)
+
+    def test_rejected_requisition_cannot_be_approved_or_rejected_again(self):
         requisition = self.submit()
         self.reject(requisition, self.head, reason="No funding code.")
 
-        self.client.force_authenticate(self.other_user)
-        listing = self.client.get(BASE)
-        self.assertEqual(listing.status_code, status.HTTP_200_OK)
-        self.assertEqual(listing.data["count"], 0)
+        approve = self.approve(requisition, self.head)
+        self.assertEqual(approve.status_code, status.HTTP_400_BAD_REQUEST)
+        again = self.reject(requisition, self.head, reason="Once more.")
+        self.assertEqual(again.status_code, status.HTTP_400_BAD_REQUEST)
 
-    def test_rejected_requisition_can_be_edited_and_resubmitted(self):
+        requisition.refresh_from_db()
+        self.assertEqual(requisition.status, Requisition.Status.REJECTED)
+
+    def test_rejected_requisition_is_final(self):
         requisition = self.submit()
         self.reject(requisition, self.head, reason="Add more detail.")
 
@@ -1146,14 +1424,17 @@ class ApprovalDecisionTests(RequisitionTestBase):
         patch = self.client.patch(
             f"{BASE}{requisition.pk}/", {"title": "Revised title"}, format="json"
         )
-        self.assertEqual(patch.status_code, status.HTTP_200_OK, patch.data)
+        self.assertEqual(patch.status_code, status.HTTP_400_BAD_REQUEST)
         resubmit = self.client.post(
             f"{BASE}{requisition.pk}/submit/", format="json"
         )
-        self.assertEqual(resubmit.status_code, status.HTTP_200_OK, resubmit.data)
+        self.assertEqual(resubmit.status_code, status.HTTP_400_BAD_REQUEST)
+        delete = self.client.delete(f"{BASE}{requisition.pk}/")
+        self.assertEqual(delete.status_code, status.HTTP_400_BAD_REQUEST)
 
         requisition.refresh_from_db()
-        self.assertEqual(requisition.status, Requisition.Status.SUBMITTED)
+        self.assertEqual(requisition.status, Requisition.Status.REJECTED)
+        self.assertEqual(requisition.title, "Test request")
 
     def test_non_approver_cannot_reject(self):
         requisition = self.submit()
@@ -1605,22 +1886,26 @@ class StatusTrackingTests(RequisitionTestBase):
         self.assertEqual(self.reject(requisition).status_code, 200)
 
         response = self.track(requisition)
-        self.assertEqual(response.data["status"], "DRAFT")
-        self.assertTrue(response.data["needs_changes"])
+        self.assertEqual(response.data["status"], "REJECTED")
+        self.assertFalse(response.data["needs_changes"])
         latest = response.data["latest_review"]
         self.assertEqual(latest["decision"], "rejected")
         self.assertEqual(latest["comment"], "Quotes missing.")
         self.assertEqual(latest["level_name"], "Department Head")
         self.assertEqual(latest["reviewer"], self.head.id)
 
-    def test_resubmitting_keeps_the_review_history(self):
+    def test_a_rejected_request_keeps_its_review_history(self):
         requisition = self.submit()
         self.reject(requisition)
-        self.submit(requisition)
+
+        self.client.force_authenticate(self.user)
+        resubmit = self.client.post(
+            f"{BASE}{requisition.pk}/submit/", format="json"
+        )
+        self.assertEqual(resubmit.status_code, 400)
 
         response = self.track(requisition)
-        self.assertEqual(response.data["status"], "SUBMITTED")
-        self.assertFalse(response.data["needs_changes"])
+        self.assertEqual(response.data["status"], "REJECTED")
         self.assertEqual(len(response.data["reviews"]), 1)
 
     def test_approval_appears_in_the_timeline(self):
@@ -1696,6 +1981,12 @@ class RequestReviewTests(RequisitionTestBase):
 
     def test_returned_requests_are_not_listed_for_review(self):
         self.submitted(status=Requisition.Status.RETURNED_FOR_REVISION)
+        self.as_head()
+        response = self.client.get(REVIEW_BASE)
+        self.assertEqual(response.data["count"], 0)
+
+    def test_rejected_requests_are_not_listed_for_review(self):
+        self.submitted(status=Requisition.Status.REJECTED)
         self.as_head()
         response = self.client.get(REVIEW_BASE)
         self.assertEqual(response.data["count"], 0)
@@ -1807,6 +2098,44 @@ class RequestReviewTests(RequisitionTestBase):
         self.as_head()
         response = self.client.get(f"{REVIEW_BASE}{requisition.id}/")
         self.assertEqual(response.data["attachments"], [])
+
+    def test_detail_tells_the_head_they_can_approve(self):
+        level = ApprovalLevel.objects.create(name="Department Head", order=1, role="Approver")
+        requisition = self.submitted(current_level=level)
+        self.as_head()
+        response = self.client.get(f"{REVIEW_BASE}{requisition.id}/")
+        self.assertTrue(response.data["can_approve"])
+
+    def test_detail_says_no_when_the_request_is_not_at_my_level(self):
+        requisition = self.submitted()
+        self.as_head()
+        response = self.client.get(f"{REVIEW_BASE}{requisition.id}/")
+        self.assertFalse(response.data["can_approve"])
+
+    def test_detail_says_no_when_the_request_is_not_submitted(self):
+        level = ApprovalLevel.objects.create(name="Department Head", order=1, role="Approver")
+        requisition = self.submitted(current_level=level, status=Requisition.Status.APPROVED)
+        self.as_head()
+        response = self.client.get(f"{REVIEW_BASE}{requisition.id}/")
+        self.assertFalse(response.data["can_approve"])
+
+    def test_detail_shows_when_approval_completes_the_workflow(self):
+        level = ApprovalLevel.objects.create(name="Department Head", order=1, role="Approver")
+        requisition = self.submitted(current_level=level)
+        self.as_head()
+
+        without_rule = self.client.get(f"{REVIEW_BASE}{requisition.id}/")
+        self.assertFalse(without_rule.data["approval_completes_workflow"])
+
+        ApprovalRule.objects.create(
+            name="Head band", level=level, min_amount=0, max_amount=Decimal("100.00")
+        )
+        with_rule = self.client.get(f"{REVIEW_BASE}{requisition.id}/")
+        self.assertTrue(with_rule.data["approval_completes_workflow"])
+
+        ApprovalRule.objects.all().update(max_amount=Decimal("5.00"))
+        over = self.client.get(f"{REVIEW_BASE}{requisition.id}/")
+        self.assertFalse(over.data["approval_completes_workflow"])
 
     def test_admin_can_open_the_review(self):
         requisition = self.submitted()
@@ -2424,6 +2753,8 @@ class MyAttachmentTests(MyRequisitionTestBase):
         response = self.client.delete(f"{BASE}{mine.id}/")
         self.assertEqual(response.status_code, 204)
         self.assertEqual(RequisitionAttachment.objects.count(), 0)
+
+
 class MyAdminOverrideTests(MyRequisitionTestBase):
     def setUp(self):
         super().setUp()
@@ -2748,6 +3079,9 @@ class ConfiguredApprovalTests(RequisitionTestBase):
         self.assertFalse(RequisitionReview.objects.exists())
 
     def test_limit_does_not_skip_later_required_stages(self):
+        ApprovalRule.objects.create(
+            name="Head authority", level=self.head_level, max_amount=Decimal("1000000.00"),
+        )
         self.head_level.approval_limit = Decimal("1000000.00")
         self.head_level.save(update_fields=["approval_limit"])
         response = self.approve_as(self.pending())
@@ -2816,3 +3150,366 @@ class ConcurrentApprovalTests(APITransactionTestCase):
         self.assertEqual(RequisitionReview.objects.filter(requisition=requisition).count(), 1)
         self.assertEqual(AuditLog.objects.filter(action=AuditLog.Action.APPROVE, object_id=str(requisition.pk)).count(), 1)
         self.assertEqual(Notification.objects.filter(recipient=requester, title="Approval stage updated").count(), 1)
+
+
+# --------------------------------------------------------------------------
+# Department budget (DH-008): a Department Head views their department's budget
+# --------------------------------------------------------------------------
+def money(value):
+    return Decimal(str(value))
+
+
+class DepartmentBudgetTests(RequisitionTestBase):
+    """The budgets are configured by an administrator as budget allocations;
+    the Department Head sees them with what their requests have used."""
+
+    def setUp(self):
+        super().setUp()
+        today = timezone.localdate()
+        self.year = FinancialYear.objects.create(
+            name="FY current",
+            start_date=today - timedelta(days=100),
+            end_date=today + timedelta(days=200),
+        )
+        self.past_year = FinancialYear.objects.create(
+            name="FY past",
+            start_date=today - timedelta(days=465),
+            end_date=today - timedelta(days=101),
+        )
+        self.labs = CostCenter.objects.create(
+            name="Labs", code="CC-LAB", department=self.department
+        )
+        self.library = CostCenter.objects.create(
+            name="Library", code="CC-LIB", department=self.department
+        )
+        self.labs_allocation = BudgetAllocation.objects.create(
+            cost_center=self.labs, financial_year=self.year, amount=Decimal("1000.00")
+        )
+        self.library_allocation = BudgetAllocation.objects.create(
+            cost_center=self.library,
+            financial_year=self.year,
+            amount=Decimal("500.00"),
+        )
+        BudgetLine.objects.create(
+            allocation=self.labs_allocation,
+            name="Equipment",
+            code="EQ",
+            gl_code="5100",
+            amount=Decimal("600.00"),
+        )
+        BudgetLine.objects.create(
+            allocation=self.labs_allocation,
+            name="Supplies",
+            code="SUP",
+            gl_code="5200",
+            amount=Decimal("400.00"),
+        )
+
+        self.admin = make_user("admin")
+        self.admin.is_staff = True
+        self.admin.save()
+        self.other_head = make_user("otherhead")
+        self.other_department = Department.objects.create(
+            name="Mathematics", code="MAT", head=self.other_head
+        )
+        self.client.force_authenticate(self.head)
+
+    def budget(self, **params):
+        return self.client.get(BUDGET_BASE, params)
+
+    def request_in(
+        self,
+        request_status,
+        quantity=1,
+        cost="100.00",
+        submitted_at=None,
+        department=None,
+    ):
+        requisition = Requisition.objects.create(
+            requester=self.user,
+            department=department or self.department,
+            title="Budget test",
+            request_type=Requisition.RequestType.GOODS,
+            status=request_status,
+            submitted_at=submitted_at or timezone.now(),
+        )
+        RequisitionItem.objects.create(
+            requisition=requisition,
+            catalogue_item=self.goods_item,
+            quantity=quantity,
+            estimated_unit_cost=None if cost is None else Decimal(cost),
+        )
+        return requisition
+
+    # ---------------------------------------------------------------- AC 1
+    def test_head_sees_the_allocated_budget_of_their_department(self):
+        response = self.budget()
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data["department"]["name"], "Science")
+        self.assertEqual(response.data["financial_year"]["name"], "FY current")
+        self.assertTrue(response.data["has_budget"])
+        self.assertEqual(money(response.data["allocated"]), Decimal("1500.00"))
+        self.assertEqual(money(response.data["committed"]), Decimal("0"))
+        self.assertEqual(money(response.data["spent"]), Decimal("0"))
+        self.assertEqual(money(response.data["available"]), Decimal("1500.00"))
+        self.assertEqual(money(response.data["utilization_percent"]), Decimal("0"))
+
+    def test_cost_centres_and_budget_lines_are_listed(self):
+        response = self.budget()
+        centers = {c["code"]: c for c in response.data["cost_centers"]}
+        self.assertEqual(set(centers), {"CC-LAB", "CC-LIB"})
+        self.assertEqual(money(centers["CC-LAB"]["allocated"]), Decimal("1000.00"))
+        lines = {line["code"]: line for line in centers["CC-LAB"]["lines"]}
+        self.assertEqual(set(lines), {"EQ", "SUP"})
+        self.assertEqual(lines["EQ"]["gl_code"], "5100")
+        self.assertEqual(money(lines["EQ"]["amount"]), Decimal("600.00"))
+        self.assertEqual(centers["CC-LIB"]["lines"], [])
+
+    def test_figures_follow_the_status_of_the_requests(self):
+        self.request_in(Requisition.Status.SUBMITTED, cost="100.00")
+        self.request_in(Requisition.Status.APPROVED, cost="200.00")
+        self.request_in(Requisition.Status.RECEIVED, cost="50.00")
+        self.request_in(Requisition.Status.DELIVERED, cost="50.00")
+        self.request_in(Requisition.Status.DISPUTED, cost="25.00")
+        self.request_in(Requisition.Status.VERIFIED, cost="400.00")
+
+        response = self.budget()
+        self.assertEqual(money(response.data["pending"]), Decimal("100.00"))
+        self.assertEqual(money(response.data["committed"]), Decimal("325.00"))
+        self.assertEqual(money(response.data["spent"]), Decimal("400.00"))
+        self.assertEqual(money(response.data["available"]), Decimal("775.00"))
+        self.assertEqual(
+            money(response.data["utilization_percent"]), Decimal("48.33")
+        )
+
+    def test_quantity_is_part_of_the_amount(self):
+        self.request_in(Requisition.Status.APPROVED, quantity=5, cost="10.00")
+        response = self.budget()
+        self.assertEqual(money(response.data["committed"]), Decimal("50.00"))
+
+    def test_requests_not_in_the_workflow_are_not_counted(self):
+        self.request_in(Requisition.Status.DRAFT)
+        self.request_in(Requisition.Status.RETURNED_FOR_REVISION)
+        self.request_in(Requisition.Status.REJECTED)
+        response = self.budget()
+        self.assertEqual(money(response.data["pending"]), Decimal("0"))
+        self.assertEqual(money(response.data["committed"]), Decimal("0"))
+        self.assertEqual(money(response.data["available"]), Decimal("1500.00"))
+
+    def test_items_without_a_cost_count_as_zero(self):
+        self.request_in(Requisition.Status.APPROVED, cost=None)
+        response = self.budget()
+        self.assertEqual(money(response.data["committed"]), Decimal("0"))
+
+    def test_other_departments_requests_are_not_counted(self):
+        self.request_in(
+            Requisition.Status.APPROVED, department=self.other_department
+        )
+        response = self.budget()
+        self.assertEqual(money(response.data["committed"]), Decimal("0"))
+
+    def test_other_departments_allocations_are_not_counted(self):
+        center = CostCenter.objects.create(
+            name="Maths lab", code="CC-MAT", department=self.other_department
+        )
+        BudgetAllocation.objects.create(
+            cost_center=center, financial_year=self.year, amount=Decimal("9999.00")
+        )
+        response = self.budget()
+        self.assertEqual(money(response.data["allocated"]), Decimal("1500.00"))
+
+    def test_requests_are_placed_in_the_year_they_were_submitted(self):
+        long_ago = timezone.now() - timedelta(days=400)
+        self.request_in(
+            Requisition.Status.APPROVED, cost="100.00", submitted_at=long_ago
+        )
+
+        current = self.budget()
+        self.assertEqual(money(current.data["committed"]), Decimal("0"))
+
+        past = self.budget(financial_year=self.past_year.pk)
+        self.assertEqual(money(past.data["committed"]), Decimal("100.00"))
+
+    # ------------------------------------------------- admin configured
+    def test_a_changed_allocation_changes_the_figures(self):
+        self.request_in(Requisition.Status.APPROVED, cost="100.00")
+        self.labs_allocation.amount = Decimal("2000.00")
+        self.labs_allocation.save()
+
+        response = self.budget()
+        self.assertEqual(money(response.data["allocated"]), Decimal("2500.00"))
+        self.assertEqual(money(response.data["available"]), Decimal("2400.00"))
+
+    def test_a_department_without_a_budget_reports_it(self):
+        self.client.force_authenticate(self.other_head)
+        response = self.budget()
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(response.data["has_budget"])
+        self.assertEqual(money(response.data["allocated"]), Decimal("0"))
+        self.assertEqual(money(response.data["available"]), Decimal("0"))
+        self.assertIsNone(response.data["utilization_percent"])
+        self.assertEqual(response.data["cost_centers"], [])
+
+    def test_the_current_year_is_used_by_default(self):
+        response = self.budget()
+        self.assertEqual(response.data["financial_year"]["id"], self.year.pk)
+
+    def test_the_most_recent_year_is_used_when_none_is_current(self):
+        today = timezone.localdate()
+        FinancialYear.objects.all().update(
+            end_date=today - timedelta(days=10), start_date=today - timedelta(days=300)
+        )
+        FinancialYear.objects.filter(pk=self.past_year.pk).update(
+            start_date=today - timedelta(days=700),
+            end_date=today - timedelta(days=301),
+        )
+        response = self.budget()
+        self.assertEqual(response.data["financial_year"]["id"], self.year.pk)
+
+    def test_no_financial_year_gives_an_empty_budget(self):
+        BudgetLine.objects.all().delete()
+        BudgetAllocation.objects.all().delete()
+        FinancialYear.objects.all().delete()
+        response = self.budget()
+        self.assertEqual(response.status_code, 200)
+        self.assertIsNone(response.data["financial_year"])
+        self.assertFalse(response.data["has_budget"])
+        self.assertEqual(response.data["available_years"], [])
+
+    def test_another_financial_year_can_be_selected(self):
+        BudgetAllocation.objects.create(
+            cost_center=self.labs,
+            financial_year=self.past_year,
+            amount=Decimal("300.00"),
+        )
+        response = self.budget(financial_year=self.past_year.pk)
+        self.assertEqual(response.data["financial_year"]["name"], "FY past")
+        self.assertEqual(money(response.data["allocated"]), Decimal("300.00"))
+
+    def test_the_available_years_are_listed(self):
+        response = self.budget()
+        self.assertEqual(
+            [y["id"] for y in response.data["available_years"]],
+            [self.year.pk, self.past_year.pk],
+        )
+
+    def test_unknown_financial_year_is_not_found(self):
+        response = self.budget(financial_year=99999)
+        self.assertEqual(response.status_code, 404)
+
+    def test_invalid_financial_year_is_rejected(self):
+        response = self.budget(financial_year="abc")
+        self.assertEqual(response.status_code, 400)
+
+    # -------------------------------------------------------- permissions
+    def test_a_user_who_is_not_a_head_cannot_view_a_budget(self):
+        self.client.force_authenticate(self.user)
+        response = self.budget()
+        self.assertEqual(response.status_code, 403)
+
+    def test_a_head_cannot_view_another_departments_budget(self):
+        response = self.budget(department=self.other_department.pk)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["department"]["name"], "Science")
+
+    def test_an_administrator_must_name_the_department(self):
+        self.client.force_authenticate(self.admin)
+        response = self.budget()
+        self.assertEqual(response.status_code, 400)
+
+    def test_an_administrator_can_view_any_department(self):
+        self.client.force_authenticate(self.admin)
+        response = self.budget(department=self.department.pk)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(money(response.data["allocated"]), Decimal("1500.00"))
+
+    def test_an_administrator_gets_not_found_for_an_unknown_department(self):
+        self.client.force_authenticate(self.admin)
+        response = self.budget(department=99999)
+        self.assertEqual(response.status_code, 404)
+
+    def test_an_administrator_cannot_use_an_invalid_department(self):
+        self.client.force_authenticate(self.admin)
+        response = self.budget(department="abc")
+        self.assertEqual(response.status_code, 400)
+
+    def test_viewing_a_budget_changes_nothing(self):
+        self.request_in(Requisition.Status.APPROVED)
+        self.budget()
+        self.assertFalse(Notification.objects.exists())
+        self.assertFalse(AuditLog.objects.exists())
+
+    # ---------------------------------------------------------------- AC 2
+    def submitted_request(self, request_status=Requisition.Status.SUBMITTED):
+        requisition = self.make_requisition()  # 2 x 10.00 = 20.00
+        requisition.status = request_status
+        requisition.submitted_at = timezone.now()
+        requisition.save()
+        return requisition
+
+    def review(self, requisition):
+        return self.client.get(f"{REVIEW_BASE}{requisition.id}/")
+
+    def test_review_shows_the_budget_and_the_effect_of_the_request(self):
+        requisition = self.submitted_request()
+        response = self.review(requisition)
+        self.assertEqual(response.status_code, 200, response.data)
+
+        budget = response.data["department_budget"]
+        self.assertTrue(budget["has_budget"])
+        self.assertEqual(money(budget["allocated"]), Decimal("1500.00"))
+        self.assertEqual(money(budget["available"]), Decimal("1500.00"))
+        self.assertEqual(money(budget["pending"]), Decimal("20.00"))
+        self.assertEqual(money(budget["request_total"]), Decimal("20.00"))
+        self.assertEqual(
+            money(budget["available_after_request"]), Decimal("1480.00")
+        )
+        self.assertFalse(budget["exceeds_available"])
+        self.assertEqual(budget["financial_year"]["name"], "FY current")
+
+    def test_review_flags_a_request_that_exceeds_the_available_budget(self):
+        BudgetAllocation.objects.filter(pk=self.labs_allocation.pk).update(
+            amount=Decimal("5.00")
+        )
+        BudgetAllocation.objects.filter(pk=self.library_allocation.pk).update(
+            amount=Decimal("5.00")
+        )
+        BudgetLine.objects.all().delete()
+        requisition = self.submitted_request()
+
+        budget = self.review(requisition).data["department_budget"]
+        self.assertEqual(money(budget["available"]), Decimal("10.00"))
+        self.assertEqual(
+            money(budget["available_after_request"]), Decimal("-10.00")
+        )
+        self.assertTrue(budget["exceeds_available"])
+
+    def test_review_does_not_count_an_approved_request_twice(self):
+        requisition = self.submitted_request(Requisition.Status.APPROVED)
+        budget = self.review(requisition).data["department_budget"]
+        self.assertEqual(money(budget["committed"]), Decimal("20.00"))
+        self.assertEqual(money(budget["available"]), Decimal("1480.00"))
+        self.assertEqual(
+            money(budget["available_after_request"]), Decimal("1480.00")
+        )
+
+    def test_review_without_a_budget_does_not_flag_an_overspend(self):
+        BudgetLine.objects.all().delete()
+        BudgetAllocation.objects.all().delete()
+        requisition = self.submitted_request()
+        budget = self.review(requisition).data["department_budget"]
+        self.assertFalse(budget["has_budget"])
+        self.assertFalse(budget["exceeds_available"])
+
+    def test_review_uses_the_year_the_request_was_submitted_in(self):
+        requisition = self.submitted_request()
+        requisition.submitted_at = timezone.now() - timedelta(days=400)
+        requisition.save()
+        BudgetAllocation.objects.create(
+            cost_center=self.labs,
+            financial_year=self.past_year,
+            amount=Decimal("300.00"),
+        )
+        budget = self.review(requisition).data["department_budget"]
+        self.assertEqual(budget["financial_year"]["name"], "FY past")
+        self.assertEqual(money(budget["allocated"]), Decimal("300.00"))

@@ -5,17 +5,20 @@ Requests without a configured route retain the legacy global level chain.
 Emergency requests use the expedited route and its configured role holders.
 """
 
+from decimal import Decimal
+
 from django.contrib.auth import get_user_model
 from django.db import transaction
 from rest_framework.exceptions import ValidationError
+from django.db.models import Q
 from django.utils import timezone
 
-from approvals.models import ApprovalLevel
+from approvals.models import ApprovalLevel, ApprovalRule
 from configuration.models import WorkflowRoute
 from notifications.models import NotificationEvent
 from notifications.services import notify_staff, notify_user, notify_users
 
-from .models import Requisition, SpecificationDelegation
+from .models import Requisition, RequisitionReview, SpecificationDelegation
 
 User = get_user_model()
 
@@ -270,15 +273,135 @@ def next_level(current, requisition=None):
     )
 
 
+# States of a stage in the approval workflow (DH-009).
+STAGE_COMPLETED = "completed"
+STAGE_CURRENT = "current"
+STAGE_REJECTED = "rejected"
+STAGE_UPCOMING = "upcoming"
+STAGE_NOT_REQUIRED = "not_required"  # the workflow finished before this stage
+STAGE_NOT_REACHED = "not_reached"  # the request was rejected before this stage
+
+_APPROVED_STATUSES = (
+    Requisition.Status.APPROVED,
+    Requisition.Status.RECEIVED,
+    Requisition.Status.DELIVERED,
+    Requisition.Status.VERIFIED,
+    Requisition.Status.DISPUTED,
+)
+
+
+def approval_stages(requisition):
+    """Every stage of the approval workflow with where the request stands (DH-009).
+
+    Only the decisions of the current round count: a request that was returned
+    for revision and submitted again starts over from the first stage, though
+    its earlier decisions stay in the history. A stage is completed, the
+    current one, rejected, upcoming, not required (an approval limit finished
+    the workflow before it) or not reached (the request was rejected first).
+    """
+    if requisition.submitted_at is not None:
+        reviews = [
+            review
+            for review in requisition.reviews.select_related("reviewer")
+            if review.created_at >= requisition.submitted_at
+        ]
+    else:
+        reviews = []
+    decided = {review.level_id: review for review in reviews if review.level_id}
+
+    levels = ApprovalLevel.objects.filter(
+        Q(is_active=True) | Q(pk__in=list(decided))
+    ).order_by("order", "name")
+
+    stages = []
+    for level in levels:
+        review = decided.get(level.pk)
+        if review and review.decision == RequisitionReview.Decision.APPROVED:
+            state = STAGE_COMPLETED
+        elif review and review.decision == RequisitionReview.Decision.REJECTED:
+            state = STAGE_REJECTED
+        elif (
+            requisition.status == Requisition.Status.SUBMITTED
+            and requisition.current_level_id == level.pk
+        ):
+            state = STAGE_CURRENT
+        elif requisition.status in _APPROVED_STATUSES:
+            state = STAGE_NOT_REQUIRED
+        elif requisition.status == Requisition.Status.REJECTED:
+            state = STAGE_NOT_REACHED
+        else:
+            state = STAGE_UPCOMING
+
+        reviewer = review.reviewer if review else None
+        stages.append(
+            {
+                "id": level.pk,
+                "name": level.name,
+                "order": level.order,
+                "role": level.role,
+                "state": state,
+                "approver": (
+                    reviewer.get_full_name().strip() or reviewer.get_username()
+                    if reviewer
+                    else None
+                ),
+                "approver_id": reviewer.pk if reviewer else None,
+                "acted_at": review.created_at if review else None,
+                "comment": review.comment if review else "",
+            }
+        )
+    return stages
+
+
+def requisition_total(requisition):
+    """The estimated total of a requisition (items without a cost count as 0)."""
+    total = Decimal("0")
+    for item in requisition.items.all():
+        if item.estimated_unit_cost is not None:
+            total += item.estimated_unit_cost * item.quantity
+    return total
+
+
+def within_approval_limit(level, requisition):
+    """Whether ``level`` can give the final approval to ``requisition`` (DH-005).
+
+    The limits are not hard coded: administrators configure them as approval
+    rules (the approval matrix). An active rule for ``level`` with no
+    procurement method covers a value band: the level can finish the workflow
+    on its own when the request's estimated total falls inside that band
+    (``min_amount`` up to ``max_amount``, or with no upper bound when
+    ``max_amount`` is empty). A level with no matching rule never finishes
+    early, so the chain continues exactly as before.
+    """
+    if level is None:
+        return False
+    total = requisition_total(requisition)
+    rules = ApprovalRule.objects.filter(
+        level=level,
+        is_active=True,
+        procurement_method="",
+        min_amount__lte=total,
+    )
+    return any(
+        rule.max_amount is None or total <= rule.max_amount for rule in rules
+    )
+
+
 def approve_requisition(requisition):
     """Record an approval decision.
 
     The requisition advances to the next approval level when one exists, and
-    is marked approved once the last level has signed off. Returns the level
-    the requisition now waits on (None when it is fully approved).
+    is marked approved once the last level has signed off. A request within
+    the approving level's authority (DH-005) is marked approved right there.
+    Returns the level the requisition now waits on (None when it is fully
+    approved).
     """
     previous_level = requisition.current_level
-    level = next_level(previous_level, requisition)
+    # Configured routes require every stage; matrix bands apply to legacy chains.
+    if not requisition.workflow_route_id and within_approval_limit(previous_level, requisition):
+        level = None
+    else:
+        level = next_level(previous_level, requisition)
     requisition.current_level = level
 
     if level is None:
@@ -310,20 +433,31 @@ def approve_requisition(requisition):
 
 
 def reject_requisition(requisition, reason):
-    """Send a requisition back to draft with the approver's reason."""
-    requisition.status = Requisition.Status.DRAFT
+    """Reject a requisition for good (DH-007).
+
+    A rejected request does not proceed: it leaves the approval pool, is locked
+    and keeps the approver's reason. The requester is told why and, if the need
+    still stands, raises a new request.
+    """
+    requisition.status = Requisition.Status.REJECTED
     requisition.current_level = None
-    requisition.submitted_at = None
+    requisition.rejection_reason = reason
+    requisition.rejected_at = timezone.now()
     requisition.save(
-        update_fields=["status", "current_level", "submitted_at", "updated_at"]
+        update_fields=[
+            "status",
+            "current_level",
+            "rejection_reason",
+            "rejected_at",
+            "updated_at",
+        ]
     )
     notify_user(
         requisition.requester,
         event=NotificationEvent.GENERAL,
-        title="Requisition returned for changes",
+        title="Requisition rejected",
         message=(
-            f"Your requisition '{requisition.title}' was returned for changes: "
-            f"{reason}"
+            f"Your requisition '{requisition.title}' was rejected: {reason}"
         ),
         related=requisition,
     )

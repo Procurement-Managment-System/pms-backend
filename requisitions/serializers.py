@@ -7,7 +7,8 @@ from rest_framework import serializers
 from drf_spectacular.utils import extend_schema_field
 
 from audit.models import AuditLog
-from .services import get_approvers
+from .budget import request_budget
+from .services import get_approvers, within_approval_limit
 from .models import Requisition, RequisitionItem, SpecificationDelegation, RequisitionReview, RequisitionAttachment
 
 User = get_user_model()
@@ -125,6 +126,8 @@ class RequisitionSerializer(serializers.ModelSerializer):
             "technical_specifications",
             "return_reason",
             "returned_at",
+            "rejection_reason",
+            "rejected_at",
             "submitted_at",
             "created_at",
             "updated_at",
@@ -142,6 +145,9 @@ class RequisitionSerializer(serializers.ModelSerializer):
             # revision (DH-006); the requester reads it, never writes it.
             "return_reason",
             "returned_at",
+            # Set when the request is rejected (DH-007); read only as well.
+            "rejection_reason",
+            "rejected_at",
             "submitted_at",
             "created_at",
             "updated_at",
@@ -444,11 +450,35 @@ class ApprovalHistoryEntrySerializer(serializers.Serializer):
     timestamp = serializers.DateTimeField()
 
 
+class ApprovalStageSerializer(serializers.Serializer):
+    """One stage of the approval workflow and where the request stands (DH-009)."""
+
+    id = serializers.IntegerField()
+    name = serializers.CharField()
+    order = serializers.IntegerField()
+    role = serializers.CharField(allow_blank=True)
+    state = serializers.ChoiceField(
+        choices=[
+            "completed",
+            "current",
+            "rejected",
+            "upcoming",
+            "not_required",
+            "not_reached",
+        ]
+    )
+    approver = serializers.CharField(allow_null=True)
+    approver_id = serializers.IntegerField(allow_null=True)
+    acted_at = serializers.DateTimeField(allow_null=True)
+    comment = serializers.CharField(allow_blank=True)
+
+
 class ApprovalHistorySerializer(serializers.Serializer):
     requisition = serializers.IntegerField()
     title = serializers.CharField()
     current_stage = serializers.CharField(allow_null=True)
     pending_approvers = PendingApproverSerializer(many=True)
+    stages = ApprovalStageSerializer(many=True)
     history = ApprovalHistoryEntrySerializer(many=True)
 
 
@@ -488,6 +518,77 @@ class RequisitionAttachmentUploadSerializer(serializers.ModelSerializer):
         return value
 
 
+# Department budget (DH-008)
+
+class BudgetFinancialYearSerializer(serializers.Serializer):
+    id = serializers.IntegerField()
+    name = serializers.CharField()
+    start_date = serializers.DateField()
+    end_date = serializers.DateField()
+    is_closed = serializers.BooleanField()
+
+
+class BudgetYearOptionSerializer(serializers.Serializer):
+    id = serializers.IntegerField()
+    name = serializers.CharField()
+
+
+class BudgetDepartmentSerializer(serializers.Serializer):
+    id = serializers.IntegerField()
+    name = serializers.CharField()
+
+
+class BudgetLineSerializer(serializers.Serializer):
+    id = serializers.IntegerField()
+    code = serializers.CharField()
+    name = serializers.CharField()
+    gl_code = serializers.CharField(allow_blank=True)
+    amount = serializers.DecimalField(max_digits=18, decimal_places=2)
+
+
+class BudgetCostCenterSerializer(serializers.Serializer):
+    id = serializers.IntegerField()
+    code = serializers.CharField()
+    name = serializers.CharField()
+    allocated = serializers.DecimalField(max_digits=18, decimal_places=2)
+    lines = BudgetLineSerializer(many=True)
+
+
+class DepartmentBudgetSerializer(serializers.Serializer):
+    """The budget of a department for one financial year (DH-008 AC 1)."""
+
+    department = BudgetDepartmentSerializer()
+    financial_year = BudgetFinancialYearSerializer(allow_null=True)
+    available_years = BudgetYearOptionSerializer(many=True)
+    has_budget = serializers.BooleanField()
+    allocated = serializers.DecimalField(max_digits=18, decimal_places=2)
+    pending = serializers.DecimalField(max_digits=18, decimal_places=2)
+    committed = serializers.DecimalField(max_digits=18, decimal_places=2)
+    spent = serializers.DecimalField(max_digits=18, decimal_places=2)
+    available = serializers.DecimalField(max_digits=18, decimal_places=2)
+    utilization_percent = serializers.DecimalField(
+        max_digits=9, decimal_places=2, allow_null=True
+    )
+    cost_centers = BudgetCostCenterSerializer(many=True)
+
+
+class RequestBudgetSerializer(serializers.Serializer):
+    """What one purchase request means for its department's budget (DH-008 AC 2)."""
+
+    financial_year = BudgetFinancialYearSerializer(allow_null=True)
+    has_budget = serializers.BooleanField()
+    allocated = serializers.DecimalField(max_digits=18, decimal_places=2)
+    pending = serializers.DecimalField(max_digits=18, decimal_places=2)
+    committed = serializers.DecimalField(max_digits=18, decimal_places=2)
+    spent = serializers.DecimalField(max_digits=18, decimal_places=2)
+    available = serializers.DecimalField(max_digits=18, decimal_places=2)
+    request_total = serializers.DecimalField(max_digits=18, decimal_places=2)
+    available_after_request = serializers.DecimalField(
+        max_digits=18, decimal_places=2
+    )
+    exceeds_available = serializers.BooleanField()
+
+
 # Request review (DH-004)
 
 class RequisitionReviewItemSerializer(RequisitionItemSerializer):
@@ -516,12 +617,39 @@ class RequisitionReviewDetailSerializer(RequisitionSerializer):
     items = RequisitionReviewItemSerializer(many=True, read_only=True)
     estimated_total = serializers.SerializerMethodField()
     attachments = RequisitionAttachmentSerializer(many=True, read_only=True)
+    can_approve = serializers.SerializerMethodField()
+    approval_completes_workflow = serializers.SerializerMethodField()
+    department_budget = serializers.SerializerMethodField()
 
     class Meta(RequisitionSerializer.Meta):
         fields = RequisitionSerializer.Meta.fields + [
             "estimated_total",
             "attachments",
+            "can_approve",
+            "approval_completes_workflow",
+            "department_budget",
         ]
+
+    @extend_schema_field(RequestBudgetSerializer(allow_null=True))
+    def get_department_budget(self, obj):
+        """The department's budget and what this request does to it (DH-008)."""
+        data = request_budget(obj)
+        if data is None:
+            return None
+        return RequestBudgetSerializer(data).data
+
+    @extend_schema_field(OpenApiTypes.BOOL)
+    def get_can_approve(self, obj):
+        """Whether the viewer may approve now (set by the view, DH-005)."""
+        return bool(self.context.get("can_approve", False))
+
+    @extend_schema_field(OpenApiTypes.BOOL)
+    def get_approval_completes_workflow(self, obj):
+        """True when approving at the current level finishes the workflow,
+        because the total is within the limit an admin configured (DH-005)."""
+        if obj.status != Requisition.Status.SUBMITTED:
+            return False
+        return within_approval_limit(obj.current_level, obj)
 
     @extend_schema_field(OpenApiTypes.DECIMAL)
     def get_estimated_total(self, obj):

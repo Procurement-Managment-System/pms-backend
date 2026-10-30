@@ -1,6 +1,8 @@
 from rest_framework import serializers
 
-from .models import ReportRun, ReportType
+from requisitions.models import Requisition
+
+from .models import DEPARTMENT_REPORT_TYPES, ReportRun, ReportType
 
 
 class ReportGenerateSerializer(serializers.Serializer):
@@ -9,20 +11,41 @@ class ReportGenerateSerializer(serializers.Serializer):
     date_to = serializers.DateField(required=False, allow_null=True)
     module = serializers.CharField(required=False, allow_blank=False, max_length=100)
     action = serializers.CharField(required=False, allow_blank=False, max_length=32)
+    # Department reports (DH-010). A Department Head always gets their own
+    # department; an administrator names one with ``department``.
+    department = serializers.IntegerField(required=False, min_value=1)
+    financial_year = serializers.IntegerField(required=False, min_value=1)
+    status = serializers.ChoiceField(choices=Requisition.Status.choices, required=False)
 
     def validate(self, attrs):
         date_from = attrs.get("date_from")
         date_to = attrs.get("date_to")
+        report_type = attrs.get("report_type")
         if date_from and date_to and date_from > date_to:
             raise serializers.ValidationError(
                 {"date_to": "The end date must be on or after the start date."}
             )
-        if attrs.get("report_type") != ReportType.SYSTEM_ACTIVITY:
+        if report_type != ReportType.SYSTEM_ACTIVITY:
             for field in ("module", "action"):
                 if field in attrs:
                     raise serializers.ValidationError(
                         {field: "This filter is only available for system activity reports."}
                     )
+        if report_type not in DEPARTMENT_REPORT_TYPES:
+            for field in ("department", "financial_year", "status"):
+                if field in attrs:
+                    raise serializers.ValidationError(
+                        {field: "This filter is only available for department reports."}
+                    )
+        else:
+            if "financial_year" in attrs and report_type != ReportType.DEPARTMENT_SPENDING:
+                raise serializers.ValidationError(
+                    {"financial_year": "This filter is only available for the department spending report."}
+                )
+            if "status" in attrs and report_type == ReportType.DEPARTMENT_SPENDING:
+                raise serializers.ValidationError(
+                    {"status": "This filter is not available for the department spending report."}
+                )
         return attrs
 
 
@@ -84,6 +107,8 @@ class ReportTypeSerializer(serializers.Serializer):
     report_type = serializers.CharField()
     name = serializers.CharField()
     description = serializers.CharField()
+    # Who the report is for: "administrator" or "department_head".
+    audience = serializers.CharField()
     filters = serializers.ListField(child=serializers.CharField())
     export_formats = serializers.ListField(child=serializers.CharField())
 

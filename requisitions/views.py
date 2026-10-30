@@ -13,7 +13,6 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from approvals.models import ApprovalLevel
-from departments.models import Department
 from audit.models import AuditLog
 from audit.services import (
     audited_create,
@@ -23,11 +22,15 @@ from audit.services import (
     record_audit,
     snapshot,
 )
+from configuration.models import FinancialYear
 from core.permissions import IsSystemAdmin
+from departments.models import Department
 
+from .budget import available_financial_years, default_financial_year, department_budget
 from .models import Requisition, RequisitionReview, SpecificationDelegation
 from .serializers import (
     ApprovalHistorySerializer,
+    DepartmentBudgetSerializer,
     RequisitionAttachmentSerializer,
     RequisitionAttachmentUploadSerializer,
     RequisitionErrorSerializer,
@@ -42,6 +45,7 @@ from .serializers import (
     TechnicalSpecificationSerializer,
 )
 from .services import (
+    approval_stages,
     approve_requisition,
     get_approvers,
     is_department_head,
@@ -76,7 +80,8 @@ class RequisitionAccessMixin:
 
     A requisition that was returned for revision (DH-006) goes back to its
     requester to be corrected, so it is private to them again until it is
-    resubmitted -- the same treatment a rejected request already gets.
+    resubmitted. A rejected request (DH-007) is final and stays visible like
+    any other request that was submitted.
     """
 
     authentication_classes = [SessionAuthentication]
@@ -408,8 +413,11 @@ class RequisitionApprovalHistoryView(RequisitionAccessMixin, APIView):
         tags=["REQUISITIONS"],
         summary="Get requisition approval history",
         description=(
-            "Returns approval actions from the audit log. Department Heads may "
-            "view their own requisitions; administrators may view all requisitions."
+            "Returns every stage of the approval workflow with where the "
+            "request stands (completed, current, rejected, upcoming, not "
+            "required or not reached) and the approval actions taken, from "
+            "the audit log. Department Heads may view their own "
+            "requisitions; administrators may view all requisitions."
         ),
         operation_id="requisition_approval_history",
         request=None,
@@ -498,6 +506,7 @@ class RequisitionApprovalHistoryView(RequisitionAccessMixin, APIView):
                     requisition.current_level.name if requisition.current_level else None
                 ),
                 "pending_approvers": tracking["pending_approvers"],
+                "stages": approval_stages(requisition),
                 "history": history,
             },
             status=status.HTTP_200_OK,
@@ -632,9 +641,10 @@ class RequisitionRejectView(RequisitionAccessMixin, APIView):
         tags=["REQUISITIONS"],
         summary="Reject a requisition",
         description=(
-            "Returns a submitted requisition to draft with the approver's "
-            "reason. The requisition leaves the approval pool and the "
-            "requester is notified."
+            "Rejects a submitted requisition that does not meet the "
+            "procurement conditions (DH-007). A reason is required. The "
+            "requisition is marked REJECTED, leaves the approval pool, is "
+            "locked, and the requester is notified with the reason."
         ),
         operation_id="requisition_reject",
         request=RequisitionRejectSerializer,
@@ -682,10 +692,10 @@ class RequisitionRejectView(RequisitionAccessMixin, APIView):
             request=request,
             instance=requisition,
             details=(
-                f"Requisition rejected at '{level_before.name}' and returned "
-                f"to draft. Reason: {reason}"
+                f"Requisition rejected at '{level_before.name}'. "
+                f"Reason: {reason}"
                 if level_before
-                else f"Requisition rejected and returned to draft. Reason: {reason}"
+                else f"Requisition rejected. Reason: {reason}"
             ),
             changes=diff(before, snapshot(requisition)),
         )
@@ -1300,9 +1310,104 @@ class RequisitionReviewDetailView(RequisitionAccessMixin, APIView):
                 },
                 status=status.HTTP_403_FORBIDDEN,
             )
+        user = current_user(request)
+        can_approve = (
+            requisition.status == Requisition.Status.SUBMITTED
+            and _can_decide(user, requisition)
+        )
         return Response(
             RequisitionReviewDetailSerializer(
-                requisition, context={"request": request}
+                requisition,
+                context={"request": request, "can_approve": can_approve},
             ).data,
             status=status.HTTP_200_OK,
+        )
+
+
+# Department budget (DH-008): a Department Head views their department's budget
+
+class DepartmentBudgetView(APIView):
+    authentication_classes = [SessionAuthentication]
+    permission_classes = [IsAuthenticated]
+
+    @extend_schema(
+        tags=["BUDGETS"],
+        summary="View my department's budget",
+        description=(
+            "Returns the department's allocated budget for a financial year "
+            "(set by an administrator), what is pending, committed and spent "
+            "by its purchase requests, the available balance and the "
+            "utilization. A Department Head sees their own department; an "
+            "administrator names one with the department parameter. Without "
+            "the financial_year parameter the current year is used."
+        ),
+        operation_id="department_budget",
+        request=None,
+        parameters=[
+            OpenApiParameter(
+                "financial_year", int, description="Financial year id."
+            ),
+            OpenApiParameter(
+                "department",
+                int,
+                description="Department id (administrators only).",
+            ),
+        ],
+        responses={
+            200: DepartmentBudgetSerializer,
+            400: OpenApiTypes.OBJECT,
+            403: RequisitionErrorSerializer,
+            404: RequisitionErrorSerializer,
+        },
+    )
+    def get(self, request):
+        user = current_user(request)
+        if user is None:
+            return Response(
+                {"detail": "Only a Department Head can view a department budget."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        if user.is_staff or user.is_superuser:
+            department_id = request.query_params.get("department", "").strip()
+            if not department_id:
+                return Response(
+                    {"detail": "The department parameter is required."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            if not department_id.isdigit():
+                return Response(
+                    {"detail": "The department parameter must be a number."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            department = get_object_or_404(Department, pk=int(department_id))
+        else:
+            # A Department Head only ever sees their own department.
+            department = Department.objects.filter(head=user).first()
+            if department is None:
+                return Response(
+                    {"detail": "Only a Department Head can view a department budget."},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+
+        year_id = request.query_params.get("financial_year", "").strip()
+        if year_id:
+            if not year_id.isdigit():
+                return Response(
+                    {"detail": "The financial_year parameter must be a number."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            year = FinancialYear.objects.filter(pk=int(year_id)).first()
+            if year is None:
+                return Response(
+                    {"detail": "Financial year not found."},
+                    status=status.HTTP_404_NOT_FOUND,
+                )
+        else:
+            year = default_financial_year()
+
+        summary = department_budget(department, year)
+        summary["available_years"] = available_financial_years()
+        return Response(
+            DepartmentBudgetSerializer(summary).data, status=status.HTTP_200_OK
         )
