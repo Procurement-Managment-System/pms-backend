@@ -1,4 +1,5 @@
 from django.urls import path
+from requisitions.views import PaymentConfirmView, PaymentListView, PaymentDetailView, PaymentEvidenceView
 
 from .views import (
     FinanceBudgetDashboardView,
@@ -20,5 +21,9 @@ department_urlpatterns = [
 
 
 finance_urlpatterns = [
+    path("payments/confirm/", PaymentConfirmView.as_view(), name="finance-payment-confirm"),
+    path("payments/", PaymentListView.as_view(), name="finance-payment-list"),
+    path("payments/<int:pk>/", PaymentDetailView.as_view(), name="finance-payment-detail"),
+    path("payments/<int:pk>/evidence/", PaymentEvidenceView.as_view(), name="finance-payment-evidence"),
     path("budget-dashboard/", FinanceBudgetDashboardView.as_view(), name="finance-budget-dashboard"),
 ]

@@ -8,18 +8,21 @@ Emergency requests use the expedited route and its configured role holders.
 from decimal import Decimal
 
 from django.contrib.auth import get_user_model
-from django.db import transaction
-from rest_framework.exceptions import ValidationError
+from django.db import IntegrityError, transaction
+from rest_framework.exceptions import APIException, NotFound, PermissionDenied, ValidationError
 from django.db.models import Q
 from django.utils import timezone
 
 from approvals.models import ApprovalLevel, ApprovalRule
 from configuration.models import WorkflowRoute
 from departments.models import CostCenter, Department
+from core.permissions import CanAccessFinance
+from audit.models import AuditLog
+from audit.services import diff, record_audit, snapshot
 from notifications.models import NotificationEvent
 from notifications.services import notify_staff, notify_user, notify_users
 
-from .models import Requisition, RequisitionReview, SpecificationDelegation
+from .models import Requisition, RequisitionPayment, RequisitionReview, SpecificationDelegation
 
 User = get_user_model()
 
@@ -735,3 +738,133 @@ def notify_requester_specifications_returned(delegation):
         ),
         related=delegation.requisition,
     )
+
+
+class PaymentConflict(APIException):
+    status_code = 409
+    default_detail = "This transaction reference already belongs to a different payment confirmation."
+    default_code = "payment_conflict"
+
+
+def payment_summary(requisition):
+    """Financial totals without altering approval or delivery workflow state."""
+    items = list(requisition.items.all())
+    complete = bool(items) and all(
+        item.quantity > 0 and item.estimated_unit_cost is not None and item.estimated_unit_cost > 0
+        for item in items
+    )
+    approved = requisition.budget_reserved_amount
+    if approved is None and complete:
+        approved = requisition_total(requisition)
+    paid = sum((payment.amount for payment in requisition.payments.all()), Decimal("0.00"))
+    return {
+        "approved_amount": approved,
+        "paid_amount": paid,
+        "outstanding_amount": approved - paid if approved is not None else None,
+    }
+
+
+def _existing_payment_confirmation(payment, requisition_id, data):
+    """An identical retry returns its original record; conflicting reuse fails."""
+    fields = (
+        "amount", "currency", "payment_date", "payment_method", "supplier_name", "notes", "evidence_sha256",
+    )
+    if payment.requisition_id != requisition_id or any(getattr(payment, field) != data[field] for field in fields):
+        raise PaymentConflict()
+    return payment, False
+
+
+def confirm_completed_payment(data, *, request):
+    """Record a completed transaction, not a request to send money.
+
+    Requisition locking serializes partial payments and prevents overpayment.
+    The unique transaction constraint handles duplicates across requisitions.
+    Files are private and removed if any database/audit/notification step fails.
+    """
+    if not CanAccessFinance().has_permission(request, None):
+        raise PermissionDenied("Finance access is required.")
+    requisition_id = int(data["procurement_reference"][4:])
+    evidence_name = None
+    storage = RequisitionPayment._meta.get_field("evidence").storage
+    try:
+        with transaction.atomic():
+            try:
+                requisition = Requisition.objects.select_for_update().get(pk=requisition_id)
+            except Requisition.DoesNotExist:
+                raise NotFound("The referenced requisition does not exist.")
+            if requisition.requester_id == request.user.pk:
+                raise PermissionDenied("You cannot confirm payment of your own procurement request.")
+            existing = RequisitionPayment.objects.filter(
+                transaction_reference__iexact=data["transaction_reference"],
+            ).select_related("requisition").first()
+            if existing is not None:
+                return _existing_payment_confirmation(existing, requisition_id, data)
+            if requisition.status not in _APPROVED_STATUSES:
+                raise ValidationError({"procurement_reference": "Payment can only be confirmed after all procurement approval stages are complete."})
+            items = list(requisition.items.all())
+            if not items or any(
+                item.quantity <= 0 or item.estimated_unit_cost is None or item.estimated_unit_cost <= 0
+                for item in items
+            ):
+                raise ValidationError({"amount": "The approved procurement record needs complete positive item costs."})
+            totals = payment_summary(requisition)
+            if data["amount"] > totals["outstanding_amount"]:
+                raise ValidationError({"amount": "The payment exceeds the remaining approved procurement amount."})
+            before = snapshot(requisition)
+            fields = (
+                "supplier_name", "amount", "currency", "payment_date", "payment_method",
+                "transaction_reference", "notes", "evidence_sha256",
+            )
+            payment = RequisitionPayment(
+                requisition=requisition, confirmed_by=request.user,
+                evidence_original_name=data["evidence"].name,
+                **{field: data[field] for field in fields},
+            )
+            # Claim the transaction reference before writing any file. The planned
+            # UUID path satisfies the nonempty evidence constraint within this transaction.
+            payment.evidence.name = payment.evidence.field.generate_filename(payment, data["evidence"].name)
+            payment.save(force_insert=True)
+            evidence_name = payment.evidence.name
+            evidence_name = storage.save(evidence_name, data["evidence"])
+            if evidence_name != payment.evidence.name:
+                payment.evidence.name = evidence_name
+                payment.save(update_fields=["evidence"])
+            paid = totals["paid_amount"] + payment.amount
+            requisition.payment_status = (
+                Requisition.PaymentStatus.PAID if paid == totals["approved_amount"]
+                else Requisition.PaymentStatus.PARTIALLY_PAID
+            )
+            requisition.save(update_fields=["payment_status", "updated_at"])
+            record_audit(
+                action=AuditLog.Action.CREATE, module="finance", request=request,
+                instance=payment, details=f"Completed payment confirmed for {payment.procurement_reference}.",
+                changes={
+                    "amount": str(payment.amount), "currency": payment.currency,
+                    "transaction_reference": payment.transaction_reference,
+                    "evidence_sha256": payment.evidence_sha256,
+                },
+            )
+            record_audit(
+                action=AuditLog.Action.UPDATE, module="requisitions", request=request,
+                instance=requisition, details="Procurement financial status updated after payment confirmation.",
+                changes=diff(before, snapshot(requisition)),
+            )
+            notify_user(
+                requisition.requester, event=NotificationEvent.GENERAL,
+                title="Payment confirmed",
+                message=(f"Payment of {payment.amount} {payment.currency} was confirmed for "
+                         f"'{requisition.title}'. Financial status: {requisition.get_payment_status_display()}."),
+                related=requisition,
+            )
+            return payment, True
+    except Exception as error:
+        if evidence_name is not None:
+            storage.delete(evidence_name)
+        if isinstance(error, IntegrityError):
+            # Another requisition may have claimed the bank reference concurrently.
+            existing = RequisitionPayment.objects.filter(
+                transaction_reference__iexact=data["transaction_reference"],
+            ).select_related("requisition").first()
+            if existing is not None:
+                return _existing_payment_confirmation(existing, requisition_id, data)
+        raise
