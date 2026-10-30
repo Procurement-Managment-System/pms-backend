@@ -4207,3 +4207,75 @@ class BudgetHolderReviewApiTests(BudgetHolderApprovalSetup, APITestCase):
         self.assertFalse(response.data["can_review"])
         self.client.force_authenticate(self.finance_user)
         self.assertTrue(self.client.get(f"{BASE}{requisition.pk}/").data["can_review"])
+
+
+class BudgetReservationBackfillTests(BudgetHolderApprovalSetup, APITestCase):
+    def backfill(self):
+        from importlib import import_module
+        from django.db.migrations.executor import MigrationExecutor
+
+        migration = import_module("requisitions.migrations.0016_backfill_pending_budget_reservations")
+        historical_apps = MigrationExecutor(connection).loader.project_state(
+            [("requisitions", "0015_requisition_budget_reservation")]
+        ).apps
+        migration.backfill_pending_reservations(historical_apps, connection.schema_editor())
+
+    def previous_approval(self, requisition, level=None):
+        RequisitionReview.objects.create(
+            requisition=requisition, reviewer=self.holder,
+            level=level or self.budget_level, decision=RequisitionReview.Decision.APPROVED,
+        )
+        requisition.current_level = self.finance_level
+        requisition.save()
+
+    def test_existing_budget_approval_reserves_funds_without_repeating_the_decision(self):
+        from .budget import department_budget
+
+        requisition = self.pending()
+        self.previous_approval(requisition)
+        notifications = Notification.objects.count()
+        audits = AuditLog.objects.count()
+        self.backfill()
+        self.backfill()
+        requisition.refresh_from_db()
+        self.assertEqual(requisition.budget_reserved_amount, Decimal("20.00"))
+        self.assertEqual(requisition.status, Requisition.Status.SUBMITTED)
+        self.assertEqual(requisition.current_level_id, self.finance_level.pk)
+        self.assertEqual(RequisitionReview.objects.count(), 1)
+        self.assertEqual(Notification.objects.count(), notifications)
+        self.assertEqual(AuditLog.objects.count(), audits)
+        self.assertEqual(department_budget(self.department, self.year)["available"], Decimal("80.00"))
+
+    def test_unapproved_previous_round_and_incomplete_requests_are_not_backfilled(self):
+        from datetime import timedelta
+
+        unapproved = self.pending()
+        previous_round = self.pending()
+        self.previous_approval(previous_round)
+        previous_round.submitted_at = timezone.now() + timedelta(seconds=1)
+        previous_round.save()
+        other_stage = self.pending()
+        self.previous_approval(other_stage, self.finance_level)
+        incomplete = self.pending()
+        self.previous_approval(incomplete)
+        incomplete.items.update(estimated_unit_cost=None)
+        self.backfill()
+        for requisition in (unapproved, previous_round, other_stage, incomplete):
+            requisition.refresh_from_db()
+            self.assertIsNone(requisition.budget_reserved_amount)
+
+    def test_existing_reservations_and_final_decisions_are_not_rewritten(self):
+        reserved = self.pending()
+        self.previous_approval(reserved)
+        reserved.budget_reserved_amount = Decimal("20.00")
+        reserved.save()
+        approved = self.pending()
+        self.previous_approval(approved)
+        approved.status = Requisition.Status.APPROVED
+        approved.save()
+        self.backfill()
+        reserved.refresh_from_db()
+        approved.refresh_from_db()
+        self.assertEqual(reserved.budget_reserved_amount, Decimal("20.00"))
+        self.assertIsNone(approved.budget_reserved_amount)
+        self.assertEqual(approved.status, Requisition.Status.APPROVED)
