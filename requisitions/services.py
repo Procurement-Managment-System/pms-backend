@@ -15,6 +15,7 @@ from django.utils import timezone
 
 from approvals.models import ApprovalLevel, ApprovalRule
 from configuration.models import WorkflowRoute
+from departments.models import CostCenter, Department
 from notifications.models import NotificationEvent
 from notifications.services import notify_staff, notify_user, notify_users
 
@@ -156,6 +157,42 @@ def _approval_stages(requisition):
     return stages
 
 
+BUDGET_HOLDER_ROLE_PATTERN = r"^budget[ _-]holder$"
+
+
+def is_budget_holder_level(level):
+    return bool(level and level.role.lower().replace("_", " ").replace("-", " ").strip() == "budget holder")
+
+
+def is_budget_holder(user):
+    return bool(
+        user and user.is_authenticated and user.is_active
+        and user.groups.filter(name__iregex=BUDGET_HOLDER_ROLE_PATTERN).exists()
+    )
+
+
+def budget_holder_departments(user):
+    """Requests carry department budgets; existing cost-centre owners hold them."""
+    if not is_budget_holder(user):
+        return Department.objects.none()
+    return Department.objects.filter(
+        is_active=True, cost_centers__is_active=True, cost_centers__owner=user,
+    ).distinct()
+
+
+def can_approve_requisition(user, requisition):
+    """The same current-stage permission for API decisions and status displays."""
+    if (
+        user is None or not user.is_active or not user.is_authenticated
+        or user.pk == requisition.requester_id
+        or requisition.status != Requisition.Status.SUBMITTED
+        or requisition.current_level is None or not requisition.current_level.is_active
+    ):
+        return False
+    approvers = get_approvers(requisition.current_level, requisition)
+    return user in approvers if approvers else bool(user.is_staff or user.is_superuser)
+
+
 def get_approvers(level, requisition):
     """Users who should be asked to approve this requisition at this level.
 
@@ -166,6 +203,19 @@ def get_approvers(level, requisition):
     if level is None or not level.is_active:
         return []
     first_level = get_first_level(requisition)
+    if is_budget_holder_level(level) and (
+        requisition.workflow_route_id
+        or CostCenter.objects.filter(
+            department_id=requisition.department_id, is_active=True, owner__isnull=False,
+        ).exists()
+    ):
+        # Unconfigured legacy departments retain the established head fallback.
+        return list(User.objects.filter(
+            is_active=True, groups__name=level.role,
+            owned_cost_centers__department_id=requisition.department_id,
+            owned_cost_centers__is_active=True,
+            owned_cost_centers__department__is_active=True,
+        ).exclude(pk=requisition.requester_id).distinct())
     if first_level is None:
         return []
     if level.pk != first_level.pk or (
@@ -398,10 +448,19 @@ def approve_requisition(requisition):
     """
     previous_level = requisition.current_level
     # Configured routes require every stage; matrix bands apply to legacy chains.
-    if not requisition.workflow_route_id and within_approval_limit(previous_level, requisition):
+    if (
+        not requisition.workflow_route_id
+        and not is_budget_holder_level(previous_level)
+        and within_approval_limit(previous_level, requisition)
+    ):
         level = None
     else:
         level = next_level(previous_level, requisition)
+    if is_budget_holder_level(previous_level):
+        # Imported here because the shared budget calculations use requisition_total.
+        from .budget import reserve_budget
+
+        reserve_budget(requisition)
     requisition.current_level = level
 
     if level is None:
@@ -441,6 +500,7 @@ def reject_requisition(requisition, reason):
     """
     requisition.status = Requisition.Status.REJECTED
     requisition.current_level = None
+    requisition.budget_reserved_amount = None
     requisition.rejection_reason = reason
     requisition.rejected_at = timezone.now()
     requisition.save(
@@ -449,6 +509,7 @@ def reject_requisition(requisition, reason):
             "current_level",
             "rejection_reason",
             "rejected_at",
+            "budget_reserved_amount",
             "updated_at",
         ]
     )
@@ -473,7 +534,7 @@ def is_department_head(user, requisition):
     for revision (DH-006). A head cannot return their own request, and an
     inactive head no longer holds the role.
     """
-    if user is None:
+    if user is None or requisition.department_id is None:
         return False
     head = requisition.department.head
     if head is None or not head.is_active:
@@ -490,6 +551,7 @@ def return_requisition(requisition, reason):
     """
     requisition.status = Requisition.Status.RETURNED_FOR_REVISION
     requisition.current_level = None
+    requisition.budget_reserved_amount = None
     requisition.submitted_at = None
     requisition.return_reason = reason
     requisition.returned_at = timezone.now()
@@ -500,6 +562,7 @@ def return_requisition(requisition, reason):
             "submitted_at",
             "return_reason",
             "returned_at",
+            "budget_reserved_amount",
             "updated_at",
         ]
     )

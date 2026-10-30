@@ -29,6 +29,7 @@ from decimal import Decimal
 from django.db.models import Case, CharField, DecimalField, ExpressionWrapper, F, Sum, Value, When
 from django.db.models.functions import TruncMonth
 from django.utils import timezone
+from rest_framework.exceptions import ValidationError
 
 from configuration.models import BudgetAllocation, FinancialYear
 from departments.models import Campus, Department
@@ -177,6 +178,43 @@ def department_budget(department, year):
             for allocation in allocations
         ],
     }
+
+
+def reserve_budget(requisition):
+    """Reserve a department budget inside the locked approval transaction.
+
+    Locking the department serializes approvals of different requests against
+    the same balance. Allocation rows and the financial year are also locked
+    so their values cannot change while the reservation is recorded.
+    """
+    if requisition.department_id is None or requisition.submitted_at is None:
+        raise ValidationError({"department_budget": "A submitted request needs a department and submission date."})
+    department = Department.objects.select_for_update().get(pk=requisition.department_id)
+    if not department.is_active:
+        raise ValidationError({"department_budget": "The request's department is inactive."})
+    year = financial_year_on(timezone.localdate(requisition.submitted_at))
+    if year is None:
+        raise ValidationError({"department_budget": "No financial year covers the request's submission date."})
+    year = FinancialYear.objects.select_for_update().get(pk=year.pk)
+    if year.is_closed:
+        raise ValidationError({"department_budget": "The request's financial year is closed."})
+    list(BudgetAllocation.objects.select_for_update().filter(
+        cost_center__department=department, financial_year=year,
+    ).order_by("pk").values_list("pk", flat=True))
+    total = requisition_total(requisition)
+    if total <= ZERO:
+        raise ValidationError({"items": "A positive request total is required for budget approval."})
+    if requisition.budget_reserved_amount is not None:
+        if requisition.budget_reserved_amount != total:
+            raise ValidationError({"department_budget": "The request total no longer matches its budget reservation."})
+        return
+    summary = department_budget(department, year)
+    if not summary["has_budget"]:
+        raise ValidationError({"department_budget": "No budget is allocated to this department for the request's financial year."})
+    if total > summary["available"]:
+        raise ValidationError({"department_budget": "The request total exceeds the available department budget."})
+    requisition.budget_reserved_amount = total
+    requisition.save(update_fields=["budget_reserved_amount", "updated_at"])
 
 
 def request_budget(requisition):
