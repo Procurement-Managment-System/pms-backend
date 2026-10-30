@@ -283,6 +283,7 @@ def workspace_data(financial_year_id=None, user=None):
             details={
                 "requisition_type": route.requisition_type,
                 "is_emergency_path": route.is_emergency_path,
+                "is_exception_path": route.is_exception_path,
                 "stages": [
                     {
                         "name": stage.name,
@@ -636,6 +637,7 @@ def _payload(tab, record, target):
             "description": record["value"],
             "requisition_type": details.get("requisition_type", "any"),
             "is_emergency_path": details.get("is_emergency_path", False),
+            "is_exception_path": details.get("is_exception_path", False),
         }
     if prefix == "delegation":
         return {
@@ -1018,7 +1020,7 @@ def simulate_route(data):
     rule = rules[0]
     routes = (
         WorkflowRoute.objects.filter(
-            is_active=True, is_emergency_path=data["emergency"]
+            is_active=True, is_emergency_path=data["emergency"], is_exception_path=False
         )
         .filter(requisition_type__in=[data["requisition_type"], "any"])
         .prefetch_related("stages__approval_level")

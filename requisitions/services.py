@@ -5,9 +5,12 @@ Requests without a configured route retain the legacy global level chain.
 Emergency requests use the expedited route and its configured role holders.
 """
 
+import hashlib
+import json
 from decimal import Decimal
 
 from django.contrib.auth import get_user_model
+from django.core.exceptions import ValidationError as ModelValidationError
 from django.db import IntegrityError, transaction
 from rest_framework.exceptions import APIException, NotFound, PermissionDenied, ValidationError
 from django.db.models import Q
@@ -183,6 +186,14 @@ def budget_holder_departments(user):
     ).distinct()
 
 
+def excluded_approver_ids(level, requisition):
+    """Requesters cannot decide; exception authorizers cannot sign the budget stage."""
+    excluded = [requisition.requester_id]
+    if is_budget_holder_level(level) and requisition.exception_authorized_by_id:
+        excluded.append(requisition.exception_authorized_by_id)
+    return excluded
+
+
 def can_approve_requisition(user, requisition):
     """The same current-stage permission for API decisions and status displays."""
     if (
@@ -191,6 +202,10 @@ def can_approve_requisition(user, requisition):
         or requisition.status != Requisition.Status.SUBMITTED
         or requisition.current_level is None or not requisition.current_level.is_active
     ):
+        return False
+    if not exception_authorization_valid(requisition):
+        return False
+    if user.pk in excluded_approver_ids(requisition.current_level, requisition):
         return False
     approvers = get_approvers(requisition.current_level, requisition)
     return user in approvers if approvers else bool(user.is_staff or user.is_superuser)
@@ -218,7 +233,7 @@ def get_approvers(level, requisition):
             owned_cost_centers__department_id=requisition.department_id,
             owned_cost_centers__is_active=True,
             owned_cost_centers__department__is_active=True,
-        ).exclude(pk=requisition.requester_id).distinct())
+        ).exclude(pk__in=excluded_approver_ids(level, requisition)).distinct())
     if first_level is None:
         return []
     if level.pk != first_level.pk or (
@@ -226,7 +241,7 @@ def get_approvers(level, requisition):
     ):
         return list(User.objects.filter(
             is_active=True, groups__name=level.role,
-        ).exclude(pk=requisition.requester_id).distinct())
+        ).exclude(pk__in=excluded_approver_ids(level, requisition)).distinct())
     head = requisition.department.head if requisition.department_id else None
     if requisition.department_id and not requisition.department.is_active:
         return []
@@ -278,12 +293,19 @@ def route_requisition(requisition):
     # corrected the request and resubmitted it, the round starts clean (DH-006).
     requisition.return_reason = ""
     requisition.returned_at = None
+    requisition.exception_authorized_by = None
+    requisition.exception_authorized_at = None
+    requisition.exception_reason = ""
+    requisition.exception_authorized_amount = None
+    requisition.exception_fingerprint = ""
     requisition.save(
         update_fields=[
             "status",
             "current_level",
             "return_reason",
             "returned_at",
+            "exception_authorized_by", "exception_authorized_at", "exception_reason",
+            "exception_authorized_amount", "exception_fingerprint",
             "updated_at",
         ]
     )
@@ -438,6 +460,137 @@ def within_approval_limit(level, requisition):
     return any(
         rule.max_amount is None or total <= rule.max_amount for rule in rules
     )
+
+
+# Independent exception routing; procurement keeps the existing decision gates.
+
+def approval_request_total(requisition):
+    """Use the same complete, positive cost requirement for approval and exceptions."""
+    items = list(requisition.items.all())
+    if not items or any(
+        item.quantity <= 0 or item.estimated_unit_cost is None or item.estimated_unit_cost <= 0
+        for item in items
+    ):
+        raise ValidationError({'items': 'Every item needs a positive quantity and estimated cost before approval.'})
+    return sum((item.quantity * item.estimated_unit_cost for item in items), Decimal('0.00'))
+
+
+def exception_request_fingerprint(requisition):
+    """Bind independent authorization to the submitted contents and configured route."""
+    route = requisition.workflow_route
+    stages = _approval_stages(requisition)
+    request_values = snapshot(requisition)
+    payload = {
+        'request': {key: request_values[key] for key in (
+            'requester', 'department', 'title', 'request_type', 'is_emergency',
+            'emergency_justification', 'technical_specifications', 'submitted_at', 'workflow_route',
+        )},
+        'items': [snapshot(item) for item in sorted(requisition.items.all(), key=lambda item: item.pk)],
+        'route': {
+            'type': route.requisition_type, 'active': route.is_active,
+            'emergency': route.is_emergency_path, 'exception': route.is_exception_path,
+        },
+        'stages': [{
+            'order': stage.order, 'level': stage.approval_level_id,
+            'parallel': stage.is_parallel, 'required': stage.is_required,
+            'role': stage.approval_level.role,
+            'limit': str(stage.approval_level.approval_limit),
+        } for stage in stages],
+    }
+    return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
+
+
+def exception_authorization_valid(requisition):
+    """Ordinary requests need no exception; exceptional ones must match their grant."""
+    route = requisition.workflow_route
+    has_authorization = requisition.exception_authorized_by_id is not None
+    if not has_authorization and not (route and route.is_exception_path):
+        return True
+    if not (
+        route and route.is_exception_path and not route.is_emergency_path
+        and has_authorization and requisition.exception_authorized_at
+        and requisition.exception_reason.strip() and requisition.submitted_at
+        and requisition.exception_authorized_at >= requisition.submitted_at
+        and requisition.exception_authorized_by_id != requisition.requester_id
+        and route.requisition_type in ('any', requisition.request_type)
+    ):
+        return False
+    try:
+        return (
+            requisition.exception_authorized_amount == approval_request_total(requisition)
+            and requisition.exception_fingerprint == exception_request_fingerprint(requisition)
+        )
+    except ValidationError:
+        return False
+
+
+@transaction.atomic
+def authorize_exception_route(requisition, *, route_id, reason, request):
+    """Authorize routing independently; procurement still uses every normal decision gate.
+
+    The caller holds the requisition row lock. Finance/admin authorization is
+    distinct from Budget Holder approval and cannot raise the available budget.
+    """
+    if not CanAccessFinance().has_permission(request, None):
+        raise PermissionDenied('Finance access is required to authorize an exception route.')
+    if requisition.requester_id == request.user.pk:
+        raise PermissionDenied('You cannot authorize an exception for your own request.')
+    if (
+        requisition.workflow_route_id == route_id and requisition.exception_reason == reason
+        and requisition.exception_authorized_by_id and exception_authorization_valid(requisition)
+    ):
+        return requisition, False
+    if requisition.status != Requisition.Status.SUBMITTED or requisition.submitted_at is None:
+        raise ValidationError({'detail': 'Only a submitted request can be routed through an exception.'})
+    if requisition.budget_reserved_amount is not None or requisition.reviews.filter(created_at__gte=requisition.submitted_at).exists():
+        raise ValidationError({'detail': 'Return and resubmit the request before changing a route that already has decisions.'})
+    route = WorkflowRoute.objects.select_for_update().filter(pk=route_id).first()
+    if route is None:
+        raise NotFound('Exception route not found.')
+    if not route.is_exception_path or route.is_emergency_path:
+        raise ValidationError({'workflow_route': 'Select a designated exception route.'})
+    if route.requisition_type not in ('any', requisition.request_type):
+        raise ValidationError({'workflow_route': 'The exception route does not match this purchase type.'})
+    before = snapshot(requisition)
+    requisition.workflow_route = route
+    stages = _approval_stages(requisition)
+    first_level = stages[0].approval_level
+    if not is_budget_holder_level(first_level):
+        raise ValidationError({'workflow_route': 'The exception route must start with Budget Holder review.'})
+    approvers = get_approvers(first_level, requisition)
+    if not approvers:
+        raise ValidationError({'workflow_route': 'Assign an active Budget Holder to this department before authorizing an exception.'})
+    if budget_holder_departments(request.user).filter(pk=requisition.department_id).exists():
+        raise PermissionDenied('Exception authorization and Budget Holder approval require independent users.')
+    total = approval_request_total(requisition)
+    try:
+        Requisition._meta.get_field("exception_authorized_amount").run_validators(total)
+    except ModelValidationError as error:
+        raise ValidationError({"items": error.messages})
+    fingerprint = exception_request_fingerprint(requisition)
+    requisition.current_level = first_level
+    requisition.exception_authorized_by = request.user
+    requisition.exception_authorized_at = timezone.now()
+    requisition.exception_reason = reason
+    requisition.exception_authorized_amount = total
+    requisition.exception_fingerprint = fingerprint
+    requisition.save(update_fields=[
+        'workflow_route', 'current_level', 'exception_authorized_by', 'exception_authorized_at',
+        'exception_reason', 'exception_authorized_amount', 'exception_fingerprint', 'updated_at',
+    ])
+    record_audit(
+        action=AuditLog.Action.OTHER, module='requisitions', request=request, instance=requisition,
+        details=f'Exception route authorized. Reason: {reason}',
+        changes=diff(before, snapshot(requisition)),
+    )
+    alert_approvers(first_level, requisition)
+    notify_user(
+        requisition.requester, event=NotificationEvent.GENERAL,
+        title='Exception route authorized',
+        message=f"Your requisition '{requisition.title}' was routed to Budget Holder exception review. Reason: {reason}",
+        related=requisition,
+    )
+    return requisition, True
 
 
 def approve_requisition(requisition):
@@ -604,15 +757,15 @@ def resolve_workflow_route(requisition):
 
     routes = WorkflowRoute.objects.filter(is_active=True)
     if requisition.is_emergency:
-        return routes.filter(is_emergency_path=True).order_by("id").first()
+        return routes.filter(is_emergency_path=True, is_exception_path=False).order_by("id").first()
 
     request_type = (requisition.request_type or "").lower()
     route = routes.filter(
-        is_emergency_path=False, requisition_type=request_type
+        is_emergency_path=False, is_exception_path=False, requisition_type=request_type
     ).first()
     if route is None:
         route = routes.filter(
-            is_emergency_path=False, requisition_type="any"
+            is_emergency_path=False, is_exception_path=False, requisition_type="any"
         ).first()
     return route
 

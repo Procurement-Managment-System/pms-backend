@@ -198,12 +198,19 @@ class WorkflowRoute(models.Model):
     )
     description = models.TextField(blank=True)
     is_emergency_path = models.BooleanField(default=False)
+    is_exception_path = models.BooleanField(default=False)
     is_active = models.BooleanField(default=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
         ordering = ["name"]
+        constraints = [
+            models.CheckConstraint(
+                condition=~Q(is_emergency_path=True, is_exception_path=True),
+                name="workflow_route_distinct_exception_path",
+            ),
+        ]
 
     def __str__(self):
         return self.name

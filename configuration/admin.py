@@ -49,9 +49,10 @@ class WorkflowRouteAdmin(admin.ModelAdmin):
         "name",
         "requisition_type",
         "is_emergency_path",
+        "is_exception_path",
         "is_active",
     )
-    list_filter = ("requisition_type", "is_emergency_path", "is_active")
+    list_filter = ("requisition_type", "is_emergency_path", "is_exception_path", "is_active")
     search_fields = ("code", "name")
     inlines = [WorkflowRouteStageInline]
 

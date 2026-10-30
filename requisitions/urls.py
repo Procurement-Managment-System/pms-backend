@@ -8,6 +8,7 @@ from .views import (
     MyRequisitionListCreateView,
     MyRequisitionSubmitView,
     RequisitionApproveView,
+    RequisitionAuthorizeExceptionView,
     RequisitionApprovalHistoryView,
     RequisitionDetailView,
     RequisitionListCreateView,
@@ -24,6 +25,7 @@ from .views import (
 )
 
 urlpatterns = [
+    path("<int:pk>/authorize-exception/", RequisitionAuthorizeExceptionView.as_view(), name="requisition-authorize-exception"),
     # My requisitions (DH-002 / DH-003): a Department Head's own requests,
     # drafts included. The owner-only scoping lives in the views.
     path("my/", MyRequisitionListCreateView.as_view(), name="my-requisition-list"),

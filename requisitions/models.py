@@ -90,6 +90,18 @@ class Requisition(models.Model):
         max_length=16, choices=PaymentStatus.choices, default=PaymentStatus.UNPAID,
         editable=False,
     )
+    # Authorization belongs to this submission and its exact contents/route.
+    # Prior authorizations remain in the existing audit history on resubmission.
+    exception_authorized_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, blank=True, editable=False,
+        on_delete=models.PROTECT, related_name="procurement_exceptions_authorized",
+    )
+    exception_authorized_at = models.DateTimeField(null=True, blank=True, editable=False)
+    exception_reason = models.TextField(blank=True, editable=False)
+    exception_authorized_amount = models.DecimalField(
+        max_digits=18, decimal_places=2, null=True, blank=True, editable=False,
+    )
+    exception_fingerprint = models.CharField(max_length=64, blank=True, editable=False)
     submitted_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -104,6 +116,16 @@ class Requisition(models.Model):
             models.CheckConstraint(
                 condition=Q(payment_status__in=["UNPAID", "PARTIALLY_PAID", "PAID"]),
                 name="requisition_payment_status_valid",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    Q(exception_authorized_by__isnull=True, exception_authorized_at__isnull=True,
+                      exception_authorized_amount__isnull=True, exception_reason="", exception_fingerprint="")
+                    | (Q(exception_authorized_by__isnull=False, exception_authorized_at__isnull=False,
+                         exception_authorized_amount__isnull=False, exception_authorized_amount__gt=0)
+                       & ~Q(exception_reason="") & ~Q(exception_fingerprint=""))
+                ),
+                name="requisition_complete_exception_authorization",
             ),
         ]
 
