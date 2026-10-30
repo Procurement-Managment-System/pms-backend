@@ -36,6 +36,7 @@ from .models import (
     Requisition,
     RequisitionAttachment,
     RequisitionItem,
+    RequisitionPayment,
     RequisitionReview,
     SpecificationDelegation,
 )
@@ -4279,3 +4280,58 @@ class BudgetReservationBackfillTests(BudgetHolderApprovalSetup, APITestCase):
         self.assertEqual(reserved.budget_reserved_amount, Decimal("20.00"))
         self.assertIsNone(approved.budget_reserved_amount)
         self.assertEqual(approved.status, Requisition.Status.APPROVED)
+
+
+class PaymentRecordModelTests(RequisitionTestBase):
+    def record(self, requisition=None, **overrides):
+        values = {
+            "requisition": requisition or self.make_requisition(),
+            "supplier_name": "Test supplier", "amount": "20.00", "currency": "UGX",
+            "payment_date": timezone.localdate(), "payment_method": "bank_transfer",
+            "transaction_reference": "BANK-001", "evidence": "payments/test.pdf",
+            "evidence_original_name": "receipt.pdf", "evidence_sha256": "a" * 64,
+            "confirmed_by": self.head,
+        }
+        values.update(overrides)
+        return RequisitionPayment.objects.create(**values)
+
+    def test_payments_link_to_procurement_without_changing_workflow_state(self):
+        requisition = self.make_requisition()
+        record = self.record(requisition)
+        self.assertEqual(record.procurement_reference, f"REQ-{requisition.pk:04d}")
+        self.assertEqual(record.status, "CONFIRMED")
+        requisition.refresh_from_db()
+        self.assertEqual(requisition.payment_status, "UNPAID")
+        self.assertEqual(requisition.status, "DRAFT")
+
+    def test_database_rejects_invalid_payment_values(self):
+        from django.db import IntegrityError, transaction
+
+        for values in ({"amount": "0"}, {"amount": "-0.01"}, {"currency": "USD"},
+                       {"status": "PENDING"}, {"transaction_reference": ""},
+                       {"evidence": ""}, {"payment_method": "unknown"}):
+            with self.subTest(values=values), self.assertRaises(IntegrityError), transaction.atomic():
+                self.record(**values)
+
+    def test_transaction_references_are_unique_across_case_and_requests(self):
+        from django.db import IntegrityError, transaction
+
+        self.record()
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            self.record(transaction_reference="bank-001")
+
+    def test_payment_records_protect_the_procurement_link_and_confirmer(self):
+        from django.db.models.deletion import ProtectedError
+
+        record = self.record()
+        with self.assertRaises(ProtectedError):
+            record.requisition.delete()
+        with self.assertRaises(ProtectedError):
+            self.head.delete()
+
+    def test_payment_financial_status_has_a_database_constraint(self):
+        from django.db import IntegrityError, transaction
+
+        requisition = self.make_requisition()
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            Requisition.objects.filter(pk=requisition.pk).update(payment_status="OTHER")
