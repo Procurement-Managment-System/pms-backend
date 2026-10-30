@@ -312,3 +312,45 @@ class DepartmentDashboardSerializer(serializers.Serializer):
     pending_approvals = DepartmentRequestSerializer(many=True)
     budget = DepartmentBudgetSerializer()
     recent_activity = DepartmentActivitySerializer(many=True)
+
+
+class FinanceBudgetFilterSerializer(serializers.Serializer):
+    financial_year = serializers.IntegerField(min_value=1, required=False)
+    campus = serializers.IntegerField(min_value=1, required=False)
+    department = serializers.IntegerField(min_value=1, required=False)
+
+
+class FinanceBudgetOptionSerializer(serializers.Serializer):
+    id = serializers.IntegerField()
+    name = serializers.CharField()
+    is_current = serializers.BooleanField(required=False)
+    campus_id = serializers.IntegerField(required=False, allow_null=True)
+
+
+class FinanceBudgetTotalsSerializer(serializers.Serializer):
+    allocated = serializers.DecimalField(max_digits=24, decimal_places=2)
+    committed = serializers.DecimalField(max_digits=24, decimal_places=2)
+    spent = serializers.DecimalField(max_digits=24, decimal_places=2)
+    remaining = serializers.DecimalField(max_digits=24, decimal_places=2)
+
+
+class FinanceDepartmentBudgetSerializer(FinanceBudgetTotalsSerializer):
+    id = serializers.IntegerField()
+    name = serializers.CharField()
+    campus = serializers.CharField(allow_blank=True)
+
+
+class FinanceMonthlySpendSerializer(serializers.Serializer):
+    month = serializers.CharField()
+    committed = serializers.DecimalField(max_digits=24, decimal_places=2)
+    spent = serializers.DecimalField(max_digits=24, decimal_places=2)
+
+
+class FinanceBudgetDashboardSerializer(serializers.Serializer):
+    financial_years = FinanceBudgetOptionSerializer(many=True)
+    campuses = FinanceBudgetOptionSerializer(many=True)
+    departments = FinanceBudgetOptionSerializer(many=True)
+    summary = FinanceBudgetTotalsSerializer()
+    department_budgets = FinanceDepartmentBudgetSerializer(many=True)
+    monthly_spend = FinanceMonthlySpendSerializer(many=True)
+    calculation_basis = serializers.CharField()

@@ -1,4 +1,4 @@
-"""Department budget figures for a Department Head (DH-008).
+"""Budget figures shared by department and Finance dashboards.
 
 The budgets themselves are not stored here: an administrator configures them
 as budget allocations (one per cost centre and financial year, in the
@@ -26,9 +26,11 @@ from datetime import date
 from decimal import Decimal
 
 from django.db.models import DecimalField, ExpressionWrapper, F, Sum
+from django.db.models.functions import TruncMonth
 from django.utils import timezone
 
 from configuration.models import BudgetAllocation, FinancialYear
+from departments.models import Campus, Department
 
 from .models import Requisition, RequisitionItem
 from .services import requisition_total
@@ -80,25 +82,31 @@ def _year_data(year):
     }
 
 
-def status_totals(department, year):
-    """Estimated totals of the department's requests in ``year``, by status."""
-    line_total = ExpressionWrapper(
-        F("estimated_unit_cost") * F("quantity"),
-        output_field=DecimalField(max_digits=18, decimal_places=2),
+def budget_activity(departments, year=None):
+    """Costed request lines, scoped once for both budget dashboards."""
+    rows = RequisitionItem.objects.filter(
+        requisition__department__in=departments,
+        requisition__status__in=PENDING_STATUSES + COMMITTED_STATUSES + SPENT_STATUSES,
+        requisition__submitted_at__isnull=False,
+        estimated_unit_cost__isnull=False,
     )
-    rows = (
-        RequisitionItem.objects.filter(
-            requisition__department=department,
-            requisition__status__in=PENDING_STATUSES
-            + COMMITTED_STATUSES
-            + SPENT_STATUSES,
+    if year is not None:
+        rows = rows.filter(
             requisition__submitted_at__date__gte=year.start_date,
             requisition__submitted_at__date__lte=year.end_date,
-            estimated_unit_cost__isnull=False,
         )
-        .order_by()
-        .values("requisition__status")
-        .annotate(total=Sum(line_total))
+    return rows.order_by().annotate(
+        budget_line_total=ExpressionWrapper(
+            F("estimated_unit_cost") * F("quantity"),
+            output_field=DecimalField(max_digits=18, decimal_places=2),
+        )
+    )
+
+
+def status_totals(department, year):
+    """Estimated totals of the department's requests in ``year``, by status."""
+    rows = budget_activity([department.pk], year).values("requisition__status").annotate(
+        total=Sum("budget_line_total")
     )
     return {row["requisition__status"]: row["total"] or ZERO for row in rows}
 
@@ -192,4 +200,89 @@ def request_budget(requisition):
         "request_total": total,
         "available_after_request": after,
         "exceeds_available": summary["has_budget"] and after < 0,
+    }
+
+def finance_budget_dashboard(*, year=None, campus=None, department=None):
+    """Finance totals use the same status rules as department budgets.
+
+    Empty year means all years. Months follow submission dates, matching the
+    existing financial-year attribution; spent means verified estimated value,
+    not a payment ledger. Pending requests do not reduce the remaining balance.
+    """
+    departments = Department.objects.all()
+    campuses = list(Campus.objects.order_by("name"))
+    campus_ids = {item.name.casefold(): item.pk for item in campuses}
+    options = [
+        {"id": item.pk, "name": item.name, "campus_id": campus_ids.get(item.campus.casefold())}
+        for item in departments
+    ]
+    if campus is not None:
+        departments = departments.filter(campus__iexact=campus.name)
+    if department is not None:
+        departments = departments.filter(pk=department.pk)
+    allocations = BudgetAllocation.objects.filter(cost_center__department__in=departments)
+    if year is not None:
+        allocations = allocations.filter(financial_year=year)
+    allocated = {
+        row["cost_center__department_id"]: row["total"]
+        for row in allocations.order_by()
+        .values("cost_center__department_id")
+        .annotate(total=Sum("amount"))
+    }
+    activity = budget_activity(departments, year)
+    totals = {}
+    department_totals = activity.values(
+        "requisition__department_id", "requisition__status"
+    ).annotate(total=Sum("budget_line_total"))
+    for row in department_totals:
+        statuses = totals.setdefault(row["requisition__department_id"], {})
+        statuses[row["requisition__status"]] = row["total"]
+    department_budgets = []
+    for item in departments:
+        statuses = totals.get(item.pk, {})
+        committed = sum((statuses.get(status, ZERO) for status in COMMITTED_STATUSES), ZERO)
+        spent = sum((statuses.get(status, ZERO) for status in SPENT_STATUSES), ZERO)
+        allocation = allocated.get(item.pk, ZERO)
+        department_budgets.append({
+            "id": item.pk, "name": item.name, "campus": item.campus,
+            "allocated": allocation, "committed": committed, "spent": spent,
+            "remaining": allocation - committed - spent,
+        })
+    monthly = {}
+    monthly_totals = (
+        activity.annotate(month=TruncMonth("requisition__submitted_at"))
+        .values("month", "requisition__status")
+        .annotate(total=Sum("budget_line_total"))
+    )
+    for row in monthly_totals:
+        key = row["month"].date().replace(day=1)
+        figures = monthly.setdefault(key, {"committed": ZERO, "spent": ZERO})
+        if row["requisition__status"] in COMMITTED_STATUSES:
+            figures["committed"] += row["total"]
+        elif row["requisition__status"] in SPENT_STATUSES:
+            figures["spent"] += row["total"]
+    # Include empty months in a selected financial year, including non-calendar years.
+    if year is not None:
+        month = year.start_date.replace(day=1)
+        while month <= year.end_date:
+            monthly.setdefault(month, {"committed": ZERO, "spent": ZERO})
+            month = date(month.year + (month.month == 12), month.month % 12 + 1, 1)
+    today = timezone.localdate()
+    return {
+        "financial_years": [
+            {"id": item.pk, "name": item.name, "is_current": item.start_date <= today <= item.end_date}
+            for item in FinancialYear.objects.order_by("-start_date")
+        ],
+        "campuses": [{"id": item.pk, "name": item.name} for item in campuses],
+        "departments": options,
+        "summary": {
+            key: sum((item[key] for item in department_budgets), ZERO)
+            for key in ("allocated", "committed", "spent", "remaining")
+        },
+        "department_budgets": department_budgets,
+        "monthly_spend": [{"month": month.strftime("%b %Y"), **monthly[month]} for month in sorted(monthly)],
+        "calculation_basis": (
+            "Requisition estimated costs; verified requests count as spent. "
+            "Months use submission dates. Pending requests are not deducted."
+        ),
     }

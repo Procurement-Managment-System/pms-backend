@@ -456,3 +456,146 @@ class DepartmentDashboardTests(APITestCase):
             self.assertEqual(self.client.get(DEPARTMENT_URL, params).status_code, 400)
         self.client.get(DEPARTMENT_URL, {"department": self.other_department.pk})
         self.assertFalse(AuditLog.objects.filter(module="dashboard").exists())
+
+
+@override_settings(PMS_OPEN_ACCESS=True)
+class FinanceBudgetDashboardTests(APITestCase):
+    url = "/api/finance/budget-dashboard/"
+
+    def setUp(self):
+        from datetime import date
+        from configuration.models import BudgetAllocation, FinancialYear
+
+        self.finance = User.objects.create_user(username="budget-finance", password="test-pass")
+        self.finance.groups.add(Group.objects.create(name="Finance"))
+        self.client.force_authenticate(self.finance)
+        self.year = FinancialYear.objects.create(name="FY 2025/26", start_date=date(2025, 7, 1), end_date=date(2026, 6, 30))
+        self.other_year = FinancialYear.objects.create(name="FY 2024/25", start_date=date(2024, 7, 1), end_date=date(2025, 6, 30))
+        self.campus = Campus.objects.create(name="Main", code="MAIN")
+        self.other_campus = Campus.objects.create(name="West", code="WEST")
+        self.department = Department.objects.create(name="Science", code="SCI", campus="Main")
+        self.other_department = Department.objects.create(name="Arts", code="ART", campus="West")
+        self.center = CostCenter.objects.create(name="Science equipment", code="SCI-CC", department=self.department)
+        second = CostCenter.objects.create(name="Science materials", code="SCI-M", department=self.department)
+        other = CostCenter.objects.create(name="Arts materials", code="ART-CC", department=self.other_department)
+        BudgetAllocation.objects.create(cost_center=self.center, financial_year=self.year, amount="1000.00")
+        BudgetAllocation.objects.create(cost_center=second, financial_year=self.year, amount="500.00")
+        BudgetAllocation.objects.create(cost_center=other, financial_year=self.year, amount="700.00")
+        BudgetAllocation.objects.create(cost_center=self.center, financial_year=self.other_year, amount="300.00")
+
+    def request_line(self, request_status, cost="10.00", quantity=2, department=None, submitted="2025-07-01"):
+        from datetime import datetime
+        from django.utils import timezone
+        from catalogue.models import CatalogueItem
+        from requisitions.models import RequisitionItem
+
+        requisition = Requisition.objects.create(
+            requester=self.finance, department=department or self.department,
+            title="Budget request", status=request_status,
+            submitted_at=timezone.make_aware(datetime.fromisoformat(submitted)) if submitted else None,
+        )
+        item = CatalogueItem.objects.create(name="Budget item", type="goods")
+        RequisitionItem.objects.create(requisition=requisition, catalogue_item=item, quantity=quantity, estimated_unit_cost=cost)
+        return requisition
+
+    def get_data(self, **filters):
+        response = self.client.get(self.url, filters)
+        self.assertEqual(response.status_code, 200, response.data)
+        return response.data
+
+    def test_totals_share_department_budget_rules_without_double_counting(self):
+        from decimal import Decimal
+        from requisitions.budget import department_budget
+
+        for request_status in ("SUBMITTED", "APPROVED", "RECEIVED", "DELIVERED", "DISPUTED", "VERIFIED", "DRAFT", "REJECTED", "RETURNED_FOR_REVISION"):
+            self.request_line(request_status)
+        data = self.get_data(financial_year=self.year.pk, department=self.department.pk)
+        self.assertEqual(data["summary"], {"allocated": "1500.00", "committed": "80.00", "spent": "20.00", "remaining": "1400.00"})
+        existing = department_budget(self.department, self.year)
+        for name in ("allocated", "committed", "spent"):
+            self.assertEqual(Decimal(data["summary"][name]), existing[name])
+        self.assertEqual(Decimal(data["summary"]["remaining"]), existing["available"])
+        self.assertIn("estimated", data["calculation_basis"])
+
+    def test_filters_scope_allocations_requests_and_months_together(self):
+        self.request_line("APPROVED", cost="12.55", quantity=3)
+        self.request_line("VERIFIED", cost="15.00", department=self.other_department)
+        self.request_line("VERIFIED", cost="5.00", submitted="2025-06-30")
+        data = self.get_data(financial_year=self.year.pk, campus=self.campus.pk)
+        self.assertEqual(data["summary"]["committed"], "37.65")
+        self.assertEqual(data["summary"]["spent"], "0.00")
+        self.assertEqual([row["id"] for row in data["department_budgets"]], [self.department.pk])
+        self.assertEqual(len(data["monthly_spend"]), 12)
+        self.assertEqual(data["monthly_spend"][0], {"month": "Jul 2025", "committed": "37.65", "spent": "0.00"})
+        self.assertEqual(data["monthly_spend"][-1]["month"], "Jun 2026")
+        self.assertEqual(next(row for row in data["departments"] if row["id"] == self.department.pk)["campus_id"], self.campus.pk)
+
+    def test_empty_filters_include_all_years_and_keep_months_distinct(self):
+        self.request_line("VERIFIED", submitted="2024-07-01")
+        self.request_line("VERIFIED", submitted="2025-07-01")
+        data = self.get_data()
+        self.assertEqual(data["summary"]["allocated"], "2500.00")
+        self.assertEqual(data["summary"]["spent"], "40.00")
+        self.assertEqual([row["month"] for row in data["monthly_spend"]], ["Jul 2024", "Jul 2025"])
+
+    def test_financial_year_boundaries_and_missing_submission_date(self):
+        for submitted in ("2025-06-30", "2025-07-01", "2026-06-30T23:59:59", "2026-07-01", None):
+            self.request_line("VERIFIED", submitted=submitted)
+        self.assertEqual(self.get_data(financial_year=self.year.pk)["summary"]["spent"], "40.00")
+
+    def test_null_costs_and_pending_requests_do_not_reduce_remaining(self):
+        self.request_line("SUBMITTED", cost="1000.00")
+        self.request_line("VERIFIED", cost=None)
+        data = self.get_data(financial_year=self.year.pk)
+        self.assertEqual(data["summary"]["remaining"], "2200.00")
+
+    def test_overspending_is_reported_as_a_negative_balance(self):
+        self.request_line("APPROVED", cost="900.00")
+        data = self.get_data(financial_year=self.year.pk, department=self.department.pk)
+        self.assertEqual(data["summary"]["remaining"], "-300.00")
+
+    def test_department_without_allocation_still_reports_its_commitments(self):
+        department = Department.objects.create(name="Unallocated", code="NONE")
+        self.request_line("APPROVED", department=department)
+        data = self.get_data(financial_year=self.year.pk, department=department.pk)
+        self.assertEqual(data["summary"], {"allocated": "0.00", "committed": "20.00", "spent": "0.00", "remaining": "-20.00"})
+
+    def test_invalid_and_unknown_filters_are_rejected(self):
+        for key in ("financial_year", "campus", "department"):
+            for value in ("bad", "0", "-1"):
+                with self.subTest(key=key, value=value):
+                    self.assertEqual(self.client.get(self.url, {key: value}).status_code, 400)
+            self.assertEqual(self.client.get(self.url, {key: 999999}).status_code, 404)
+            self.assertEqual(self.client.get(self.url, {key: ""}).status_code, 200)
+        self.assertEqual(self.client.get(self.url, {"campus": self.campus.pk, "department": self.other_department.pk}).status_code, 400)
+
+    def test_role_and_authentication_checks_apply_in_open_access_mode(self):
+        self.client.force_authenticate(None)
+        self.assertEqual(self.client.get(self.url).status_code, 403)
+        user = User.objects.create_user(username="budget-requester")
+        self.client.force_authenticate(user)
+        self.assertEqual(self.client.get(self.url).status_code, 403)
+        user.is_staff = True
+        user.save()
+        self.assertEqual(self.client.get(self.url).status_code, 200)
+        self.finance.is_active = False
+        self.finance.save()
+        self.client.force_authenticate(self.finance)
+        self.assertEqual(self.client.get(self.url).status_code, 403)
+
+    def test_browser_session_authentication_works(self):
+        self.client.force_authenticate(None)
+        self.assertTrue(self.client.login(username="budget-finance", password="test-pass"))
+        self.assertEqual(self.client.get(self.url).status_code, 200)
+
+    def test_empty_database_returns_zero_totals(self):
+        from configuration.models import BudgetAllocation, FinancialYear
+        from requisitions.models import RequisitionItem
+
+        RequisitionItem.objects.all().delete()
+        BudgetAllocation.objects.all().delete()
+        FinancialYear.objects.all().delete()
+        data = self.get_data()
+        self.assertEqual(data["summary"], {"allocated": "0.00", "committed": "0.00", "spent": "0.00", "remaining": "0.00"})
+        self.assertEqual(data["monthly_spend"], [])
+        self.assertEqual(data["financial_years"], [])
