@@ -1,7 +1,12 @@
+from pathlib import Path
+from uuid import uuid4
+
 from django.conf import settings
 from django.core.exceptions import ValidationError
+from django.core.files.storage import FileSystemStorage
 from django.db import models
 from django.db.models import Q
+from django.db.models.functions import Lower
 
 
 class Requisition(models.Model):
@@ -20,6 +25,11 @@ class Requisition(models.Model):
         DELIVERED = "DELIVERED", "Delivered"
         VERIFIED = "VERIFIED", "Verified"
         DISPUTED = "DISPUTED", "Disputed"
+
+    class PaymentStatus(models.TextChoices):
+        UNPAID = "UNPAID", "Unpaid"
+        PARTIALLY_PAID = "PARTIALLY_PAID", "Partially paid"
+        PAID = "PAID", "Paid"
 
     requester = models.ForeignKey(
         settings.AUTH_USER_MODEL,
@@ -75,6 +85,11 @@ class Requisition(models.Model):
     budget_reserved_amount = models.DecimalField(
         max_digits=18, decimal_places=2, null=True, blank=True, editable=False,
     )
+    # Financial state is independent of approval and delivery workflow state.
+    payment_status = models.CharField(
+        max_length=16, choices=PaymentStatus.choices, default=PaymentStatus.UNPAID,
+        editable=False,
+    )
     submitted_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -85,6 +100,10 @@ class Requisition(models.Model):
             models.CheckConstraint(
                 condition=Q(budget_reserved_amount__isnull=True) | Q(budget_reserved_amount__gt=0),
                 name="requisition_budget_reservation_positive",
+            ),
+            models.CheckConstraint(
+                condition=Q(payment_status__in=["UNPAID", "PARTIALLY_PAID", "PAID"]),
+                name="requisition_payment_status_valid",
             ),
         ]
 
@@ -267,3 +286,70 @@ class RequisitionAttachment(models.Model):
 
     def __str__(self):
         return f"{self.requisition_id}: {self.original_name}"
+
+def payment_evidence_storage():
+    """Receipts are served through the authenticated Finance endpoint only."""
+    return FileSystemStorage(location=settings.PRIVATE_MEDIA_ROOT)
+
+
+def payment_evidence_path(instance, filename):
+    return f"payments/{instance.requisition_id}/{uuid4().hex}{Path(filename).suffix.lower()}"
+
+
+class RequisitionPayment(models.Model):
+    """A completed external payment, recorded by Finance rather than executed here."""
+
+    class Method(models.TextChoices):
+        BANK_TRANSFER = "bank_transfer", "Bank transfer"
+        MOBILE_MONEY = "mobile_money", "Mobile money"
+        CHEQUE = "cheque", "Cheque"
+        CASH = "cash", "Cash"
+        OTHER = "other", "Other"
+
+    class Status(models.TextChoices):
+        CONFIRMED = "CONFIRMED", "Confirmed"
+
+    requisition = models.ForeignKey(
+        Requisition, on_delete=models.PROTECT, related_name="payments",
+    )
+    supplier_name = models.CharField(max_length=255)
+    amount = models.DecimalField(max_digits=18, decimal_places=2)
+    currency = models.CharField(max_length=3, default="UGX", editable=False)
+    payment_date = models.DateField()
+    payment_method = models.CharField(max_length=20, choices=Method.choices)
+    transaction_reference = models.CharField(max_length=150)
+    evidence = models.FileField(
+        upload_to=payment_evidence_path, storage=payment_evidence_storage, max_length=255,
+    )
+    evidence_original_name = models.CharField(max_length=255, editable=False)
+    evidence_sha256 = models.CharField(max_length=64, editable=False)
+    notes = models.TextField(blank=True)
+    status = models.CharField(
+        max_length=16, choices=Status.choices, default=Status.CONFIRMED, editable=False,
+    )
+    confirmed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="payments_confirmed",
+    )
+    confirmed_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-confirmed_at", "-pk"]
+        constraints = [
+            models.UniqueConstraint(Lower("transaction_reference"), name="payment_transaction_reference_ci_unique"),
+            models.CheckConstraint(condition=Q(amount__gt=0), name="payment_amount_positive"),
+            models.CheckConstraint(condition=Q(currency="UGX"), name="payment_currency_ugx"),
+            models.CheckConstraint(condition=Q(status="CONFIRMED"), name="payment_status_confirmed"),
+            models.CheckConstraint(condition=~Q(transaction_reference=""), name="payment_reference_not_empty"),
+            models.CheckConstraint(condition=~Q(evidence=""), name="payment_evidence_not_empty"),
+            models.CheckConstraint(
+                condition=Q(payment_method__in=["bank_transfer", "mobile_money", "cheque", "cash", "other"]),
+                name="payment_method_valid",
+            ),
+        ]
+
+    @property
+    def procurement_reference(self):
+        return f"REQ-{self.requisition_id:04d}"
+
+    def __str__(self):
+        return f"{self.procurement_reference} / {self.transaction_reference}"
