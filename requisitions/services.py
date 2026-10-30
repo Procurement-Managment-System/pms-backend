@@ -78,7 +78,7 @@ def submittable_errors(requisition):
         mismatched = [
             item.catalogue_item.name
             for item in requisition.items.select_related("catalogue_item")
-            if item.catalogue_item.type != request_type
+            if item.catalogue_item_id and item.catalogue_item.type != request_type
         ]
         if mismatched:
             errors["items"] = [
@@ -89,7 +89,7 @@ def submittable_errors(requisition):
     # DH-002: every item needs an estimated cost before the request is
     # submitted (a draft can be saved without them).
     missing_cost = [
-        item.catalogue_item.name
+        item.display_name
         for item in requisition.items.select_related("catalogue_item")
         if not item.estimated_unit_cost
     ]
