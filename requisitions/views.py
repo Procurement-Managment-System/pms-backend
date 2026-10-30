@@ -46,6 +46,8 @@ from .serializers import (
 )
 from .services import (
     approval_stages,
+    can_approve_requisition,
+    is_budget_holder_level,
     approve_requisition,
     get_approvers,
     is_department_head,
@@ -109,6 +111,13 @@ class RequisitionAccessMixin:
     def get_object(self, pk):
         return get_object_or_404(self.get_queryset(), pk=pk)
 
+    def get_locked_object(self, pk):
+        """Decision endpoints call this inside their transaction."""
+        return get_object_or_404(
+            self.get_queryset().select_related(None).prefetch_related(None).select_for_update(),
+            pk=pk,
+        )
+
 
 class MyRequisitionAccessMixin(RequisitionAccessMixin):
     """Scope the workspace to its owner (DH-003).
@@ -134,6 +143,8 @@ def _can_decide(user, requisition):
     """
     if user is None or not user.is_active or user.pk == requisition.requester_id:
         return False
+    if is_budget_holder_level(requisition.current_level):
+        return can_approve_requisition(user, requisition)
     if user.is_staff or user.is_superuser:
         return True
     level = requisition.current_level
@@ -566,10 +577,7 @@ class RequisitionApproveView(RequisitionAccessMixin, APIView):
     )
     @transaction.atomic
     def post(self, request, pk):
-        requisition = get_object_or_404(
-            self.get_queryset().select_related(None).prefetch_related(None).select_for_update(),
-            pk=pk,
-        )
+        requisition = self.get_locked_object(pk)
 
         if requisition.status != Requisition.Status.SUBMITTED:
             return Response(
@@ -581,8 +589,7 @@ class RequisitionApproveView(RequisitionAccessMixin, APIView):
             raise ValidationError({"detail": "An active pending approval level is required."})
 
         user = current_user(request)
-        approvers = get_approvers(requisition.current_level, requisition)
-        if not _can_decide(user, requisition) or (approvers and user not in approvers):
+        if not can_approve_requisition(user, requisition):
             return Response(
                 {"detail": "You are not an approver for this requisition."},
                 status=status.HTTP_403_FORBIDDEN,
@@ -655,8 +662,9 @@ class RequisitionRejectView(RequisitionAccessMixin, APIView):
             404: RequisitionErrorSerializer,
         },
     )
+    @transaction.atomic
     def post(self, request, pk):
-        requisition = self.get_object(pk)
+        requisition = self.get_locked_object(pk)
 
         if requisition.status != Requisition.Status.SUBMITTED:
             return Response(
@@ -726,8 +734,9 @@ class RequisitionReturnView(RequisitionAccessMixin, APIView):
             404: RequisitionErrorSerializer,
         },
     )
+    @transaction.atomic
     def post(self, request, pk):
-        requisition = self.get_object(pk)
+        requisition = self.get_locked_object(pk)
 
         if requisition.status != Requisition.Status.SUBMITTED:
             return Response(
@@ -740,12 +749,16 @@ class RequisitionReturnView(RequisitionAccessMixin, APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        if not is_department_head(current_user(request), requisition):
+        user = current_user(request)
+        if not (
+            is_department_head(user, requisition)
+            or (is_budget_holder_level(requisition.current_level) and can_approve_requisition(user, requisition))
+        ):
             return Response(
                 {
                     "detail": (
-                        "Only the Department Head of this requisition's "
-                        "department can return it for revision."
+                        "Only the Department Head or the assigned current Budget Holder "
+                        "can return this requisition for revision."
                     )
                 },
                 status=status.HTTP_403_FORBIDDEN,
@@ -765,7 +778,7 @@ class RequisitionReturnView(RequisitionAccessMixin, APIView):
             request=request,
             instance=requisition,
             details=(
-                "Requisition returned for revision by the Department Head. "
+                "Requisition returned for revision by the assigned reviewer. "
                 f"Reason: {reason}"
             ),
             changes=diff(before, snapshot(requisition)),
