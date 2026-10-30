@@ -546,7 +546,7 @@ def is_department_head(user, requisition):
 
 
 def return_requisition(requisition, reason):
-    """Send a submitted requisition back to the requester for revision (DH-006).
+    """Shared return transition for Department Heads and assigned Budget Holders.
 
     The requisition leaves the approval pool and waits for the requester to
     correct it. The reason is kept on the request so the requester can see

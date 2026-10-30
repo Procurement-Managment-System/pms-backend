@@ -732,13 +732,14 @@ class RequisitionReturnView(RequisitionAccessMixin, APIView):
         tags=["REQUISITIONS"],
         summary="Return a requisition for revision",
         description=(
-            "Sends a submitted requisition back to the requester so they can "
-            "correct the information, quantities or costs it carries. Only "
-            "the Department Head of the requisition's own department may do "
-            "this, and a reason is required. The requisition leaves the "
-            "approval pool and the requester is notified with the reason; "
-            "they can then edit it and submit it again. The assigned Budget Holder "
-            "may also return it at their current stage. Any budget reservation is released."
+            "Returns a submitted requisition to its requester with a required, "
+            "nonblank reason. The department's Head or its assigned active Budget "
+            "Holder at the current budget stage may return it, but never their "
+            "own request. Approval budget checks do not prevent a return. The "
+            "request leaves the approval pool, its reservation is released and "
+            "the requester is notified. Status, notification and audit commit "
+            "together. The requester can correct and resubmit it through "
+            "the normal workflow; the audit retains the reason after resubmission."
         ),
         operation_id="requisition_return",
         request=RequisitionReturnForRevisionSerializer,
