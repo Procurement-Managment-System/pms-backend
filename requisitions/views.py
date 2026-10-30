@@ -1524,7 +1524,7 @@ class PaymentConfirmView(FinancePaymentAccessMixin, APIView):
 
 class PaymentListView(FinancePaymentAccessMixin, APIView):
     @extend_schema(
-        tags=["FINANCE"], summary="List confirmed procurement payments",
+        tags=["FINANCE"], operation_id="finance_payments_list", summary="List confirmed procurement payments",
         parameters=[PaymentFilterSerializer], responses={200: PaymentPageSerializer},
     )
     def get(self, request):
@@ -1541,7 +1541,7 @@ class PaymentListView(FinancePaymentAccessMixin, APIView):
 
 
 class PaymentDetailView(FinancePaymentAccessMixin, APIView):
-    @extend_schema(tags=["FINANCE"], summary="Retrieve a confirmed payment", responses={200: PaymentSerializer})
+    @extend_schema(tags=["FINANCE"], operation_id="finance_payments_retrieve", summary="Retrieve a confirmed payment", responses={200: PaymentSerializer})
     def get(self, request, pk):
         payment = get_object_or_404(self.get_queryset(), pk=pk)
         return Response(PaymentSerializer(payment, context={"request": request}).data)
