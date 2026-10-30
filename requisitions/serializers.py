@@ -1,15 +1,20 @@
+import hashlib
+import re
+from pathlib import Path
 from decimal import Decimal
 from drf_spectacular.types import OpenApiTypes
 from django.contrib.auth import get_user_model
 from django.db import transaction
 from django.db.models import Q
+from django.urls import reverse
+from django.utils import timezone
 from rest_framework import serializers
 from drf_spectacular.utils import extend_schema_field
 
 from audit.models import AuditLog
 from .budget import request_budget
-from .services import can_approve_requisition, get_approvers, is_budget_holder_level, next_level, within_approval_limit
-from .models import Requisition, RequisitionItem, SpecificationDelegation, RequisitionReview, RequisitionAttachment
+from .services import can_approve_requisition, get_approvers, is_budget_holder_level, next_level, payment_summary, within_approval_limit
+from .models import Requisition, RequisitionItem, RequisitionPayment, SpecificationDelegation, RequisitionReview, RequisitionAttachment
 
 User = get_user_model()
 
@@ -115,6 +120,12 @@ class RequisitionItemSerializer(serializers.ModelSerializer):
         return attrs
 
 
+class ProcurementPaymentTotalsSerializer(serializers.Serializer):
+    approved_amount = serializers.DecimalField(max_digits=18, decimal_places=2, allow_null=True)
+    paid_amount = serializers.DecimalField(max_digits=18, decimal_places=2)
+    outstanding_amount = serializers.DecimalField(max_digits=18, decimal_places=2, allow_null=True)
+
+
 class RequisitionSerializer(serializers.ModelSerializer):
     """Serializer for a requisition in any state.
 
@@ -123,6 +134,8 @@ class RequisitionSerializer(serializers.ModelSerializer):
     items can be completed before it is submitted. Submitting enforces them.
     """
 
+    payment_status_display = serializers.CharField(source="get_payment_status_display", read_only=True)
+    payment_totals = serializers.SerializerMethodField()
     items = RequisitionItemSerializer(many=True, required=False)
     requester = serializers.PrimaryKeyRelatedField(read_only=True)
     # default=None: a draft saved without a department returns null here
@@ -164,6 +177,9 @@ class RequisitionSerializer(serializers.ModelSerializer):
             "pending_approvers",
             "can_review",
             "budget_reserved_amount",
+            "payment_status",
+            "payment_status_display",
+            "payment_totals",
             "workflow_route",
             "workflow_route_name",
             "items",
@@ -183,6 +199,7 @@ class RequisitionSerializer(serializers.ModelSerializer):
             "current_level",
             "workflow_route",
             "budget_reserved_amount",
+            "payment_status",
             # Only the assigned delegate may change the specifications, via
             # the dedicated technical specification endpoint (REQ-06).
             "technical_specifications",
@@ -202,6 +219,10 @@ class RequisitionSerializer(serializers.ModelSerializer):
         extra_kwargs = {
             "request_type": {"required": False, "allow_blank": True},
         }
+
+    @extend_schema_field(ProcurementPaymentTotalsSerializer)
+    def get_payment_totals(self, obj):
+        return ProcurementPaymentTotalsSerializer(payment_summary(obj)).data
 
     def validate_title(self, value):
         title = value.strip()
@@ -725,3 +746,88 @@ class RequisitionReviewDetailSerializer(RequisitionSerializer):
             ),
             Decimal("0"),
         )
+
+
+class PaymentConfirmationSerializer(serializers.Serializer):
+    procurement_reference = serializers.CharField(max_length=40)
+    supplier_name = serializers.CharField(max_length=255)
+    amount = serializers.DecimalField(max_digits=18, decimal_places=2, min_value=Decimal("0.01"))
+    currency = serializers.ChoiceField(choices=["UGX"], default="UGX")
+    payment_date = serializers.DateField()
+    payment_method = serializers.ChoiceField(choices=RequisitionPayment.Method.choices)
+    transaction_reference = serializers.CharField(max_length=150)
+    evidence = serializers.FileField(max_length=255, allow_empty_file=False)
+    notes = serializers.CharField(required=False, allow_blank=True, default="", max_length=10000)
+
+    def validate_procurement_reference(self, value):
+        if value.upper().startswith("PO-"):
+            raise serializers.ValidationError("Purchase-order records are not available; use a linked REQ reference.")
+        match = re.fullmatch(r"REQ-([0-9]+)", value, re.IGNORECASE)
+        if not match or not 0 < int(match[1]) <= 9223372036854775807:
+            raise serializers.ValidationError("Use an existing requisition reference, such as REQ-1042.")
+        return f"REQ-{int(match[1]):04d}"
+
+    def validate_payment_date(self, value):
+        if value > timezone.localdate():
+            raise serializers.ValidationError("A completed payment cannot have a future payment date.")
+        return value
+
+    def validate_evidence(self, value):
+        if value.size > 10 * 1024 * 1024:
+            raise serializers.ValidationError("Payment evidence must be 10 MB or smaller.")
+        formats = {
+            ".pdf": ("application/pdf", b"%PDF-"),
+            ".jpg": ("image/jpeg", b"\xff\xd8\xff"),
+            ".jpeg": ("image/jpeg", b"\xff\xd8\xff"),
+            ".png": ("image/png", b"\x89PNG\r\n\x1a\n"),
+        }
+        expected = formats.get(Path(value.name).suffix.lower())
+        header = value.read(8)
+        value.seek(0)
+        if expected is None or value.content_type != expected[0] or not header.startswith(expected[1]):
+            raise serializers.ValidationError("Upload a PDF, JPG or PNG file with matching content and file type.")
+        return value
+
+    def validate(self, attrs):
+        # Compare evidence content on retries without storing duplicate uploads.
+        digest = hashlib.sha256()
+        evidence = attrs["evidence"]
+        for chunk in evidence.chunks():
+            digest.update(chunk)
+        evidence.seek(0)
+        attrs["evidence_sha256"] = digest.hexdigest()
+        return attrs
+
+
+class PaymentSerializer(serializers.ModelSerializer):
+    procurement_reference = serializers.CharField(read_only=True)
+    payment_status = serializers.CharField(source="requisition.payment_status", read_only=True)
+    evidence_url = serializers.SerializerMethodField()
+
+    class Meta:
+        model = RequisitionPayment
+        fields = [
+            "id", "requisition", "procurement_reference", "supplier_name", "amount", "currency",
+            "payment_date", "payment_method", "transaction_reference", "notes", "status",
+            "payment_status", "confirmed_by", "confirmed_at", "evidence_original_name", "evidence_url",
+        ]
+        read_only_fields = fields
+
+    @extend_schema_field(OpenApiTypes.URI)
+    def get_evidence_url(self, obj):
+        path = reverse("finance-payment-evidence", kwargs={"pk": obj.pk})
+        request = self.context.get("request")
+        return request.build_absolute_uri(path) if request else path
+
+
+class PaymentPageSerializer(serializers.Serializer):
+    count = serializers.IntegerField()
+    next = serializers.URLField(allow_null=True)
+    previous = serializers.URLField(allow_null=True)
+    results = PaymentSerializer(many=True)
+
+
+class PaymentFilterSerializer(serializers.Serializer):
+    requisition = serializers.IntegerField(min_value=1, required=False)
+    page = serializers.IntegerField(min_value=1, required=False)
+    page_size = serializers.IntegerField(min_value=1, max_value=100, required=False)

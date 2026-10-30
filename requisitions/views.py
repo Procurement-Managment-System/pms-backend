@@ -1,11 +1,12 @@
 from django.db import transaction
 from django.db.models import Q
 from django.shortcuts import get_object_or_404
+from django.http import FileResponse
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework import status
 from rest_framework.authentication import SessionAuthentication
-from rest_framework.exceptions import PermissionDenied, ValidationError
+from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.parsers import FormParser, MultiPartParser
 from rest_framework.permissions import IsAuthenticated
@@ -23,13 +24,17 @@ from audit.services import (
     snapshot,
 )
 from configuration.models import FinancialYear
-from core.permissions import IsSystemAdmin
+from core.permissions import CanAccessFinance, IsSystemAdmin
 from departments.models import Department
 
 from .budget import available_financial_years, default_financial_year, department_budget, request_budget
-from .models import Requisition, RequisitionReview, SpecificationDelegation
+from .models import Requisition, RequisitionPayment, RequisitionReview, SpecificationDelegation
 from .serializers import (
     ApprovalHistorySerializer,
+    PaymentConfirmationSerializer,
+    PaymentSerializer,
+    PaymentPageSerializer,
+    PaymentFilterSerializer,
     DepartmentBudgetSerializer,
     RequisitionAttachmentSerializer,
     RequisitionAttachmentUploadSerializer,
@@ -46,6 +51,7 @@ from .serializers import (
 )
 from .services import (
     approval_stages,
+    confirm_completed_payment,
     can_approve_requisition,
     BUDGET_HOLDER_ROLE_PATTERN,
     budget_holder_departments,
@@ -95,7 +101,7 @@ class RequisitionAccessMixin:
     def get_queryset(self):
         queryset = Requisition.objects.select_related(
             "requester", "department", "current_level", "workflow_route"
-        ).prefetch_related("items__catalogue_item")
+        ).prefetch_related("items__catalogue_item", "payments")
         user = current_user(self.request)
         if user is None:
             return queryset.none()
@@ -1474,3 +1480,82 @@ class DepartmentBudgetView(APIView):
         return Response(
             DepartmentBudgetSerializer(summary).data, status=status.HTTP_200_OK
         )
+
+
+class FinancePaymentAccessMixin:
+    authentication_classes = [SessionAuthentication]
+    permission_classes = [CanAccessFinance]
+
+    def get_queryset(self):
+        return RequisitionPayment.objects.select_related("requisition", "confirmed_by")
+
+
+class PaymentConfirmView(FinancePaymentAccessMixin, APIView):
+    parser_classes = [MultiPartParser, FormParser]
+
+    @extend_schema(
+        tags=["FINANCE"], summary="Confirm a completed procurement payment",
+        description=(
+            "Records an external payment against an approved REQ reference, with private PDF/JPG/PNG "
+            "evidence up to 10 MB. UGX only. The total may not exceed the approved reservation or "
+            "request value. Finance cannot confirm their own request. Partial payments set "
+            "PARTIALLY_PAID; full settlement sets PAID without changing delivery/approval status. "
+            "Transaction references are unique ignoring case. Identical retries return the existing "
+            "record (200); conflicting reuse returns 409. Records, status, notifications and audits "
+            "commit together; failed confirmations remove newly stored evidence. PO references "
+            "require a purchase-order backend, which is not currently available."
+        ),
+        request={"multipart/form-data": PaymentConfirmationSerializer},
+        responses={
+            201: PaymentSerializer, 200: PaymentSerializer,
+            400: OpenApiTypes.OBJECT, 403: RequisitionErrorSerializer,
+            404: RequisitionErrorSerializer, 409: RequisitionErrorSerializer,
+        },
+    )
+    def post(self, request):
+        form = PaymentConfirmationSerializer(data=request.data)
+        form.is_valid(raise_exception=True)
+        payment, created = confirm_completed_payment(form.validated_data, request=request)
+        return Response(
+            PaymentSerializer(payment, context={"request": request}).data,
+            status=status.HTTP_201_CREATED if created else status.HTTP_200_OK,
+        )
+
+
+class PaymentListView(FinancePaymentAccessMixin, APIView):
+    @extend_schema(
+        tags=["FINANCE"], summary="List confirmed procurement payments",
+        parameters=[PaymentFilterSerializer], responses={200: PaymentPageSerializer},
+    )
+    def get(self, request):
+        form = PaymentFilterSerializer(data=request.query_params)
+        form.is_valid(raise_exception=True)
+        payments = self.get_queryset()
+        if "requisition" in form.validated_data:
+            payments = payments.filter(requisition_id=form.validated_data["requisition"])
+        paginator = PageNumberPagination()
+        paginator.page_size_query_param = "page_size"
+        paginator.max_page_size = 100
+        page = paginator.paginate_queryset(payments, request, view=self)
+        return paginator.get_paginated_response(PaymentSerializer(page, many=True, context={"request": request}).data)
+
+
+class PaymentDetailView(FinancePaymentAccessMixin, APIView):
+    @extend_schema(tags=["FINANCE"], summary="Retrieve a confirmed payment", responses={200: PaymentSerializer})
+    def get(self, request, pk):
+        payment = get_object_or_404(self.get_queryset(), pk=pk)
+        return Response(PaymentSerializer(payment, context={"request": request}).data)
+
+
+class PaymentEvidenceView(FinancePaymentAccessMixin, APIView):
+    @extend_schema(tags=["FINANCE"], summary="Download private payment evidence", responses={(200, "application/octet-stream"): OpenApiTypes.BINARY})
+    def get(self, request, pk):
+        payment = get_object_or_404(self.get_queryset(), pk=pk)
+        try:
+            evidence = payment.evidence.open("rb")
+        except FileNotFoundError:
+            raise NotFound("The stored payment evidence could not be found.")
+        response = FileResponse(evidence, as_attachment=True, filename=payment.evidence_original_name)
+        response["Cache-Control"] = "private, no-store"
+        response["X-Content-Type-Options"] = "nosniff"
+        return response

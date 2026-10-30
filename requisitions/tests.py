@@ -4335,3 +4335,221 @@ class PaymentRecordModelTests(RequisitionTestBase):
         requisition = self.make_requisition()
         with self.assertRaises(IntegrityError), transaction.atomic():
             Requisition.objects.filter(pk=requisition.pk).update(payment_status="OTHER")
+
+
+class PaymentConfirmationTests(RequisitionTestBase):
+    url = '/api/finance/payments/confirm/'
+
+    def setUp(self):
+        RequisitionTestBase.setUp(self)
+        from django.core.files.storage import FileSystemStorage
+        self.receipts = tempfile.TemporaryDirectory()
+        self.addCleanup(self.receipts.cleanup)
+        storage_patch = patch.object(RequisitionPayment._meta.get_field('evidence'), 'storage', FileSystemStorage(location=self.receipts.name))
+        storage_patch.start()
+        self.addCleanup(storage_patch.stop)
+        self.finance = make_user('payment-finance')
+        self.finance.groups.add(Group.objects.get_or_create(name='Finance')[0])
+        self.client.force_authenticate(self.finance)
+        self.req = self.make_requisition()
+        self.req.status = Requisition.Status.APPROVED
+        self.req.budget_reserved_amount = Decimal('20.00')
+        self.req.save()
+
+    def payment_data(self, **overrides):
+        data = dict(procurement_reference=f'REQ-{self.req.pk:04d}', supplier_name='Supplier',
+                    amount='20.00', currency='UGX', payment_date=str(timezone.localdate()),
+                    payment_method='bank_transfer', transaction_reference='BANK-001',
+                    evidence=pdf('receipt.pdf'), notes='Completed transfer')
+        data.update(overrides)
+        return data
+
+    def confirm(self, **overrides):
+        return self.client.post(self.url, self.payment_data(**overrides), format='multipart')
+
+    def test_full_payment_updates_financial_status_and_preserves_workflow(self):
+        response = self.confirm()
+        self.assertEqual(response.status_code, 201, response.data)
+        self.req.refresh_from_db()
+        self.assertEqual(self.req.payment_status, 'PAID')
+        self.assertEqual(self.req.status, 'APPROVED')
+        self.assertEqual(self.req.budget_reserved_amount, Decimal('20'))
+        payment = RequisitionPayment.objects.get()
+        self.assertEqual(payment.confirmed_by, self.finance)
+        self.assertTrue(payment.evidence.storage.exists(payment.evidence.name))
+        self.assertEqual(AuditLog.objects.count(), 2)
+        self.assertEqual(Notification.objects.count(), 1)
+        self.assertNotIn('evidence', response.data)
+        self.assertNotIn('evidence_sha256', response.data)
+
+    def test_partial_payments_then_settlement(self):
+        self.assertEqual(self.confirm(amount='7.00').status_code, 201)
+        self.req.refresh_from_db()
+        self.assertEqual(self.req.payment_status, 'PARTIALLY_PAID')
+        self.assertEqual(self.confirm(amount='14.00', transaction_reference='BANK-002').status_code, 400)
+        self.assertEqual(self.confirm(amount='13.00', transaction_reference='BANK-002').status_code, 201)
+        self.req.refresh_from_db()
+        self.assertEqual(self.req.payment_status, 'PAID')
+        self.assertEqual(RequisitionPayment.objects.count(), 2)
+
+    def test_identical_retry_returns_original_without_side_effects(self):
+        first = self.confirm()
+        retry = self.confirm(transaction_reference='bank-001')
+        self.assertEqual(retry.status_code, 200, retry.data)
+        self.assertEqual(retry.data['id'], first.data['id'])
+        self.assertEqual(RequisitionPayment.objects.count(), 1)
+        self.assertEqual(AuditLog.objects.count(), 2)
+        self.assertEqual(Notification.objects.count(), 1)
+
+    def test_conflicting_reference_is_rejected(self):
+        self.confirm(amount='10.00')
+        for fields in ({'amount': '9.00'}, {'supplier_name': 'Another'},
+                       {'notes': 'Changed'}, {'evidence': pdf(content=b'%PDF-different')}):
+            with self.subTest(fields=fields):
+                self.assertEqual(self.confirm(**fields).status_code, 409)
+        self.assertEqual(RequisitionPayment.objects.count(), 1)
+
+    def test_approval_is_required(self):
+        for state in ('DRAFT', 'SUBMITTED', 'REJECTED', 'RETURNED_FOR_REVISION'):
+            self.req.status = state
+            self.req.save()
+            with self.subTest(state=state):
+                self.assertEqual(self.confirm().status_code, 400)
+        self.assertFalse(RequisitionPayment.objects.exists())
+
+    def test_invalid_payment_fields(self):
+        invalid = [dict(amount='0'), dict(amount='-1'), dict(amount='20.01'),
+                   dict(currency='USD'), dict(payment_method='invalid'),
+                   dict(transaction_reference=' '), dict(procurement_reference='PO-001'),
+                   dict(procurement_reference='REQ-0'), dict(procurement_reference='REQ-99999999999999999999'),
+                   dict(payment_date=str(timezone.localdate() + timedelta(days=1)))]
+        for fields in invalid:
+            with self.subTest(fields=fields):
+                self.assertEqual(self.confirm(**fields).status_code, 400)
+        self.assertFalse(RequisitionPayment.objects.exists())
+
+    def test_unknown_requisition(self):
+        self.assertEqual(self.confirm(procurement_reference='REQ-999999').status_code, 404)
+
+    def test_incomplete_costs_cannot_be_paid(self):
+        self.req.items.update(estimated_unit_cost=None)
+        self.assertEqual(self.confirm().status_code, 400)
+
+    def test_invalid_evidence(self):
+        for upload in (pdf(content=b'not a pdf'), pdf('receipt.exe'), pdf(content=b''),
+                       SimpleUploadedFile('receipt.pdf', b'%PDF-test', content_type='image/png'),
+                       pdf(content=b'%PDF-' + b'x' * (10 * 1024 * 1024))):
+            with self.subTest(name=upload.name):
+                self.assertEqual(self.confirm(evidence=upload).status_code, 400)
+        self.assertFalse(RequisitionPayment.objects.exists())
+
+    @override_settings(PMS_OPEN_ACCESS=True)
+    def test_finance_permissions_are_required_even_in_open_access(self):
+        for user in (None, self.user):
+            self.client.force_authenticate(user)
+            self.assertIn(self.confirm().status_code, (401, 403))
+            self.assertIn(self.client.get('/api/finance/payments/').status_code, (401, 403))
+        self.finance.is_active = False
+        self.finance.save()
+        self.client.force_authenticate(self.finance)
+        self.assertEqual(self.confirm().status_code, 403)
+
+    def test_own_request_cannot_be_confirmed_even_by_staff(self):
+        self.finance.is_staff = True
+        self.finance.save()
+        self.req.requester = self.finance
+        self.req.save()
+        self.assertEqual(self.confirm().status_code, 403)
+
+    def test_audit_failure_rolls_back_payment_status_and_receipt(self):
+        from pathlib import Path
+        with patch('requisitions.services.record_audit', side_effect=RuntimeError('audit unavailable')):
+            with self.assertRaises(RuntimeError):
+                self.confirm()
+        self.req.refresh_from_db()
+        self.assertEqual(self.req.payment_status, 'UNPAID')
+        self.assertFalse(RequisitionPayment.objects.exists())
+        self.assertFalse(list(Path(self.receipts.name).rglob('*.pdf')))
+        self.assertFalse(Notification.objects.exists())
+
+    def test_notification_failure_rolls_back_audits_and_payment(self):
+        with patch('requisitions.services.notify_user', side_effect=RuntimeError('notification unavailable')):
+            with self.assertRaises(RuntimeError):
+                self.confirm()
+        self.assertFalse(RequisitionPayment.objects.exists())
+        self.assertFalse(AuditLog.objects.exists())
+
+    def test_finance_can_read_private_evidence_and_immutable_records(self):
+        result = self.confirm()
+        pk = result.data['id']
+        detail = f'/api/finance/payments/{pk}/'
+        listing = self.client.get(f'/api/finance/payments/?requisition={self.req.pk}')
+        self.assertEqual(listing.status_code, 200, listing.data)
+        self.assertEqual(listing.data['count'], 1)
+        self.assertEqual(self.client.get(detail).status_code, 200)
+        self.assertEqual(self.client.patch(detail, {}).status_code, 405)
+        self.assertEqual(self.client.delete(detail).status_code, 405)
+        evidence = self.client.get(f'{detail}evidence/')
+        self.assertEqual(evidence.status_code, 200)
+        self.assertEqual(evidence['Cache-Control'], 'private, no-store')
+        self.assertEqual(b''.join(evidence.streaming_content), b'%PDF-1.4 test document')
+        self.client.force_authenticate(self.user)
+        self.assertEqual(self.client.get(detail).status_code, 403)
+        self.assertEqual(self.client.get(f'{detail}evidence/').status_code, 403)
+
+    def test_invalid_list_filters(self):
+        for query in ('page=0', 'page_size=101', 'requisition=bad'):
+            self.assertEqual(self.client.get('/api/finance/payments/?' + query).status_code, 400)
+
+    def test_requisition_exposes_read_only_financial_summary(self):
+        from .serializers import RequisitionSerializer
+        self.confirm(amount='8.00')
+        self.req.refresh_from_db()
+        data = RequisitionSerializer(self.req).data
+        self.assertEqual(data['payment_status'], 'PARTIALLY_PAID')
+        self.assertEqual(data['payment_totals'], {'approved_amount': '20.00', 'paid_amount': '8.00', 'outstanding_amount': '12.00'})
+        serializer = RequisitionSerializer(self.req, data={'payment_status': 'PAID'}, partial=True)
+        self.assertTrue(serializer.is_valid(), serializer.errors)
+        self.assertNotIn('payment_status', serializer.validated_data)
+
+
+@unittest.skipUnless(connection.vendor == 'postgresql', 'Requires PostgreSQL row locks')
+class PaymentConcurrencyTests(APITransactionTestCase):
+    make_requisition = RequisitionTestBase.make_requisition
+    payment_data = PaymentConfirmationTests.payment_data
+    url = PaymentConfirmationTests.url
+
+    setUp = PaymentConfirmationTests.setUp
+
+    def race(self, overrides):
+        barrier = Barrier(2)
+        def worker(fields):
+            close_old_connections()
+            try:
+                client = APIClient()
+                client.force_authenticate(User.objects.get(pk=self.finance.pk))
+                data = self.payment_data(**fields)
+                barrier.wait(timeout=15)
+                return client.post(self.url, data, format='multipart').status_code
+            finally:
+                close_old_connections()
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            return sorted(pool.map(worker, overrides))
+
+    def test_competing_partial_payments_cannot_overpay(self):
+        self.assertEqual(self.race([{'amount': '15.00', 'transaction_reference': 'A'}, {'amount': '15.00', 'transaction_reference': 'B'}]), [201, 400])
+        self.assertEqual(RequisitionPayment.objects.count(), 1)
+        self.req.refresh_from_db()
+        self.assertEqual(self.req.payment_status, 'PARTIALLY_PAID')
+
+    def test_simultaneous_retry_records_one_payment(self):
+        self.assertEqual(self.race([{}, {}]), [200, 201])
+        self.assertEqual(RequisitionPayment.objects.count(), 1)
+        self.assertEqual(AuditLog.objects.count(), 2)
+
+    def test_same_transaction_cannot_pay_different_requests(self):
+        other = self.make_requisition()
+        other.status = Requisition.Status.APPROVED
+        other.save()
+        self.assertEqual(self.race([{}, {'procurement_reference': f'REQ-{other.pk}'}]), [201, 409])
+        self.assertEqual(RequisitionPayment.objects.count(), 1)
