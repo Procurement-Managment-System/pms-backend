@@ -14,7 +14,7 @@ from drf_spectacular.utils import extend_schema_field
 from audit.models import AuditLog
 from .budget import request_budget
 from .services import can_approve_requisition, get_approvers, is_budget_holder_level, next_level, payment_summary, exception_authorization_valid, excluded_approver_ids, within_approval_limit
-from .models import Requisition, RequisitionItem, RequisitionPayment, SpecificationDelegation, RequisitionReview, RequisitionAttachment
+from .models import FinanceBudgetValidation, Requisition, RequisitionItem, RequisitionPayment, SpecificationDelegation, RequisitionReview, RequisitionAttachment
 
 User = get_user_model()
 
@@ -675,6 +675,39 @@ class RequestBudgetSerializer(serializers.Serializer):
     exceeds_available = serializers.BooleanField()
 
 
+class FinanceBudgetValidationSerializer(serializers.ModelSerializer):
+    financial_year_name = serializers.SerializerMethodField()
+    validator_name = serializers.SerializerMethodField()
+
+    class Meta:
+        model = FinanceBudgetValidation
+        fields = [
+            "id",
+            "requisition",
+            "submission_at",
+            "financial_year",
+            "financial_year_name",
+            "requested_amount",
+            "available_amount",
+            "is_sufficient",
+            "message",
+            "validated_by",
+            "validator_name",
+            "validated_at",
+        ]
+        read_only_fields = fields
+
+    @extend_schema_field(serializers.CharField(allow_null=True))
+    def get_financial_year_name(self, obj):
+        return obj.financial_year.name if obj.financial_year_id else None
+
+    @extend_schema_field(serializers.CharField(allow_null=True))
+    def get_validator_name(self, obj):
+        if obj.validated_by is None:
+            return None
+        return obj.validated_by.get_full_name().strip() or obj.validated_by.get_username()
+
+
 # Request review (DH-004)
 
 class RequisitionReviewItemSerializer(RequisitionItemSerializer):
@@ -704,16 +737,20 @@ class RequisitionReviewDetailSerializer(RequisitionSerializer):
     estimated_total = serializers.SerializerMethodField()
     attachments = RequisitionAttachmentSerializer(many=True, read_only=True)
     can_approve = serializers.SerializerMethodField()
+    can_validate_budget = serializers.SerializerMethodField()
     approval_completes_workflow = serializers.SerializerMethodField()
     department_budget = serializers.SerializerMethodField()
+    finance_budget_validation = serializers.SerializerMethodField()
 
     class Meta(RequisitionSerializer.Meta):
         fields = RequisitionSerializer.Meta.fields + [
             "estimated_total",
             "attachments",
             "can_approve",
+            "can_validate_budget",
             "approval_completes_workflow",
             "department_budget",
+            "finance_budget_validation",
         ]
 
     @extend_schema_field(RequestBudgetSerializer(allow_null=True))
@@ -728,6 +765,22 @@ class RequisitionReviewDetailSerializer(RequisitionSerializer):
     def get_can_approve(self, obj):
         """Whether the viewer may approve now (set by the view, DH-005)."""
         return bool(self.context.get("can_approve", False))
+
+    @extend_schema_field(OpenApiTypes.BOOL)
+    def get_can_validate_budget(self, obj):
+        """Whether Finance may run the separate budget-validation action."""
+        return bool(self.context.get("can_validate_budget", False))
+
+    @extend_schema_field(FinanceBudgetValidationSerializer(allow_null=True))
+    def get_finance_budget_validation(self, obj):
+        if obj.submitted_at is None:
+            return None
+        validation = obj.finance_budget_validations.filter(
+            submission_at=obj.submitted_at
+        ).first()
+        if validation is None:
+            return None
+        return FinanceBudgetValidationSerializer(validation).data
 
     @extend_schema_field(OpenApiTypes.BOOL)
     def get_approval_completes_workflow(self, obj):

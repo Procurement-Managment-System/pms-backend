@@ -164,10 +164,42 @@ def _approval_stages(requisition):
 
 
 BUDGET_HOLDER_ROLE_PATTERN = r"^budget[ _-]holder$"
+FINANCE_ROLE_PATTERN = r"^(finance|finance officer|cfo|chief financial officer)$"
 
 
 def is_budget_holder_level(level):
     return bool(level and level.role.lower().replace("_", " ").replace("-", " ").strip() == "budget holder")
+
+
+def is_finance_level(level):
+    return bool(
+        level
+        and level.role.strip().lower()
+        in {"finance", "finance officer", "cfo", "chief financial officer"}
+    )
+
+
+def is_finance_user(user):
+    return bool(
+        user
+        and user.is_authenticated
+        and user.is_active
+        and user.groups.filter(name__iregex=FINANCE_ROLE_PATTERN).exists()
+    )
+
+
+def finance_budget_validated(requisition):
+    """Whether Finance approved the budget check for this submission round."""
+    if requisition.submitted_at is None:
+        return False
+    validation = requisition.finance_budget_validations.filter(
+        submission_at=requisition.submitted_at
+    ).first()
+    return bool(
+        validation
+        and validation.is_sufficient
+        and requisition.budget_reserved_amount == validation.requested_amount
+    )
 
 
 def is_budget_holder(user):
@@ -613,7 +645,8 @@ def approve_requisition(requisition):
     else:
         level = next_level(previous_level, requisition)
     if is_budget_holder_level(previous_level):
-        # Imported here because the shared budget calculations use requisition_total.
+        # Keep the existing reservation at the Budget Holder stage. Finance
+        # still performs its separate validation before its approval decision.
         from .budget import reserve_budget
 
         reserve_budget(requisition)

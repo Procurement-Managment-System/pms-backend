@@ -2937,6 +2937,56 @@ paths:
               schema:
                 $ref: '#/components/schemas/RequisitionError'
           description: ''
+  /api/requisitions/{id}/finance-budget-validation/:
+    post:
+      operationId: requisition_finance_budget_validation
+      description: A Finance approver validates available department budget at a Finance
+        approval stage. Successful validation reserves the request amount. Insufficient
+        validation is recorded without advancing the request, and Finance may retry
+        after the allocation is corrected. A successful validation is required before
+        the Finance approval action can proceed.
+      summary: Validate funds for a requisition
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - FINANCE
+      security:
+      - cookieAuth: []
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FinanceBudgetValidation'
+          description: ''
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FinanceBudgetValidation'
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RequisitionError'
+          description: ''
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RequisitionError'
+          description: ''
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RequisitionError'
+          description: ''
   /api/requisitions/{id}/delegate/:
     post:
       operationId: requisition_delegate
@@ -8097,6 +8147,62 @@ components:
       description: |-
         * `goods` - Goods
         * `services` - Services
+    FinanceBudgetValidation:
+      type: object
+      properties:
+        id:
+          type: integer
+          readOnly: true
+        requisition:
+          type: integer
+          readOnly: true
+        submission_at:
+          type: string
+          format: date-time
+          nullable: true
+          readOnly: true
+        financial_year:
+          type: integer
+          nullable: true
+          readOnly: true
+        financial_year_name:
+          type: string
+          nullable: true
+          readOnly: true
+        requested_amount:
+          type: string
+          format: decimal
+          readOnly: true
+        available_amount:
+          type: string
+          format: decimal
+          nullable: true
+          readOnly: true
+        is_sufficient:
+          type: boolean
+          readOnly: true
+        message:
+          type: string
+          readOnly: true
+        validated_by:
+          type: integer
+          nullable: true
+          readOnly: true
+        validator_name:
+          type: string
+          nullable: true
+          readOnly: true
+        validated_at:
+          type: string
+          format: date-time
+          readOnly: true
+      required:
+      - id
+      - requisition
+      - requested_amount
+      - is_sufficient
+      - message
+      - validated_at
     Requisition:
       type: object
       description: |-
