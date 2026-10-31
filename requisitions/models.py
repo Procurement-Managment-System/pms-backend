@@ -80,7 +80,7 @@ class Requisition(models.Model):
     # Set when an approver rejects the request (DH-007).
     rejection_reason = models.TextField(blank=True)
     rejected_at = models.DateTimeField(null=True, blank=True)
-    # Reserved at Budget Holder approval, including while later stages are pending.
+    # Reserved by Finance validation, including while later stages are pending.
     # Cleared when rejected or returned; decisions remain in reviews and audit logs.
     budget_reserved_amount = models.DecimalField(
         max_digits=18, decimal_places=2, null=True, blank=True, editable=False,
@@ -325,13 +325,6 @@ class FinanceBudgetValidation(models.Model):
             models.CheckConstraint(
                 condition=models.Q(requested_amount__gt=0),
                 name="finance_budget_requested_amount_positive",
-            ),
-            models.CheckConstraint(
-                condition=(
-                    models.Q(available_amount__isnull=True)
-                    | models.Q(available_amount__gte=0)
-                ),
-                name="finance_budget_available_amount_nonnegative",
             ),
         ]
 
