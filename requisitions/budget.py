@@ -8,8 +8,8 @@ have used of that budget.
 
 How a request counts against its department's budget:
 
-* pending   -- submitted before budget approval (shown, not deducted)
-* reserved  -- budget-approved requests awaiting later approvals (committed)
+* pending   -- submitted before Finance validation (shown, not deducted)
+* reserved  -- Finance-validated requests awaiting later approvals (committed)
 * committed -- approved, received, delivered or disputed (money promised)
 * spent     -- verified (delivery confirmed, so the money is used)
 
@@ -34,8 +34,8 @@ from rest_framework.exceptions import ValidationError
 from configuration.models import BudgetAllocation, FinancialYear
 from departments.models import Campus, Department
 
-from .models import Requisition, RequisitionItem
-from .services import requisition_total
+from .models import FinanceBudgetValidation, Requisition, RequisitionItem
+from .services import approval_request_total, requisition_total
 
 ZERO = Decimal("0.00")
 
@@ -181,7 +181,7 @@ def department_budget(department, year):
 
 
 def reserve_budget(requisition):
-    """Reserve a department budget inside the locked approval transaction.
+    """Reserve a department budget inside the locked Finance transaction.
 
     Locking the department serializes approvals of different requests against
     the same balance. Allocation rows and the financial year are also locked
@@ -201,20 +201,82 @@ def reserve_budget(requisition):
     list(BudgetAllocation.objects.select_for_update().filter(
         cost_center__department=department, financial_year=year,
     ).order_by("pk").values_list("pk", flat=True))
-    total = requisition_total(requisition)
-    if total <= ZERO:
-        raise ValidationError({"items": "A positive request total is required for budget approval."})
+    total = approval_request_total(requisition)
+    summary = department_budget(department, year)
     if requisition.budget_reserved_amount is not None:
         if requisition.budget_reserved_amount != total:
             raise ValidationError({"department_budget": "The request total no longer matches its budget reservation."})
-        return
-    summary = department_budget(department, year)
+        if not summary["has_budget"]:
+            raise ValidationError({"department_budget": "No budget is allocated to this department for the request's financial year."})
+        if summary["available"] < ZERO:
+            raise ValidationError({"department_budget": "The department budget is no longer sufficient for this reservation."})
+        return {"financial_year": year, "available_amount": summary["available"] + total}
     if not summary["has_budget"]:
         raise ValidationError({"department_budget": "No budget is allocated to this department for the request's financial year."})
     if total > summary["available"]:
         raise ValidationError({"department_budget": "The request total exceeds the available department budget."})
     requisition.budget_reserved_amount = total
     requisition.save(update_fields=["budget_reserved_amount", "updated_at"])
+    return {"financial_year": year, "available_amount": summary["available"]}
+
+
+def validate_finance_budget(requisition, validated_by):
+    """Record Finance's current-round check and reserve funds on success."""
+    if requisition.submitted_at is None:
+        raise ValidationError({"detail": "Only a submitted request can be budget-validated."})
+
+    previous_validation = requisition.finance_budget_validations.filter(
+        submission_at=requisition.submitted_at
+    ).first()
+    was_reserved = requisition.budget_reserved_amount is not None
+    total = approval_request_total(requisition)
+    year = None
+    available = None
+    try:
+        reservation = reserve_budget(requisition)
+    except ValidationError as error:
+        year = financial_year_on(timezone.localdate(requisition.submitted_at))
+        if requisition.department_id and year is not None:
+            available = department_budget(requisition.department, year)["available"]
+            if requisition.budget_reserved_amount is not None:
+                available += requisition.budget_reserved_amount
+        detail = error.detail
+        if isinstance(detail, dict):
+            messages = []
+            for value in detail.values():
+                messages.extend(
+                    str(item) for item in (value if isinstance(value, (list, tuple)) else [value])
+                )
+            message = " ".join(messages)
+        else:
+            message = str(detail)
+        is_sufficient = False
+    else:
+        year = reservation["financial_year"]
+        available = reservation["available_amount"]
+        message = "Sufficient funds are available for this request."
+        is_sufficient = True
+
+    if (
+        is_sufficient
+        and was_reserved
+        and previous_validation is not None
+        and previous_validation.is_sufficient
+        and previous_validation.requested_amount == total
+    ):
+        return previous_validation, False
+
+    validation = FinanceBudgetValidation.objects.create(
+        requisition=requisition,
+        submission_at=requisition.submitted_at,
+        financial_year=year,
+        validated_by=validated_by,
+        requested_amount=total,
+        available_amount=available,
+        is_sufficient=is_sufficient,
+        message=message,
+    )
+    return validation, True
 
 
 def request_budget(requisition):

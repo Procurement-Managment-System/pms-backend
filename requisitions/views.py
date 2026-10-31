@@ -27,7 +27,7 @@ from configuration.models import FinancialYear
 from core.permissions import CanAccessFinance, IsSystemAdmin
 from departments.models import Department
 
-from .budget import available_financial_years, default_financial_year, department_budget, request_budget
+from .budget import available_financial_years, default_financial_year, department_budget, request_budget, validate_finance_budget
 from .models import Requisition, RequisitionPayment, RequisitionReview, SpecificationDelegation
 from .serializers import (
     ApprovalHistorySerializer,
@@ -37,6 +37,7 @@ from .serializers import (
     PaymentPageSerializer,
     PaymentFilterSerializer,
     DepartmentBudgetSerializer,
+    FinanceBudgetValidationSerializer,
     RequisitionAttachmentSerializer,
     RequisitionAttachmentUploadSerializer,
     RequisitionErrorSerializer,
@@ -58,9 +59,13 @@ from .services import (
     confirm_completed_payment,
     can_approve_requisition,
     BUDGET_HOLDER_ROLE_PATTERN,
+    FINANCE_ROLE_PATTERN,
     budget_holder_departments,
+    finance_budget_validated,
     is_budget_holder,
     is_budget_holder_level,
+    is_finance_level,
+    is_finance_user,
     approve_requisition,
     get_approvers,
     is_department_head,
@@ -578,10 +583,10 @@ class RequisitionApproveView(RequisitionAccessMixin, APIView):
             "routes block approval. The requester and next approver are notified. "
             "The final stage sets APPROVED. Decisions, notifications and audits "
             "are recorded atomically; repeated confirmations cannot repeat a stage. "
-            "At a Budget Holder stage the submission-year budget must exist, be "
-            "open and cover the total. Approval reserves those funds before "
-            "advancing; rejected or returned requests release the reservation. "
-            "Competing approvals against the same department balance are serialized."
+            "Finance must separately validate the submission-year budget at the "
+            "Finance stage before approving it. Successful validation reserves funds; "
+            "rejected or returned requests release the reservation. Competing "
+            "validations against the same department balance are serialized."
         ),
         operation_id="requisition_approve",
         request=None,
@@ -613,6 +618,13 @@ class RequisitionApproveView(RequisitionAccessMixin, APIView):
                 {"detail": "You are not an approver for this requisition."},
                 status=status.HTTP_403_FORBIDDEN,
             )
+
+        if is_finance_level(requisition.current_level) and not finance_budget_validated(requisition):
+            raise ValidationError({
+                "finance_budget_validation": (
+                    "Finance must validate sufficient funds before approving this stage."
+                )
+            })
 
         total = approval_request_total(requisition)
         limit = requisition.current_level.approval_limit
@@ -653,6 +665,94 @@ class RequisitionApproveView(RequisitionAccessMixin, APIView):
 
         return Response(
             RequisitionSerializer(requisition, context={"request": request}).data, status=status.HTTP_200_OK
+        )
+
+
+class RequisitionFinanceBudgetValidationView(RequisitionAccessMixin, APIView):
+    authentication_classes = [SessionAuthentication]
+    permission_classes = [CanAccessFinance]
+
+    @extend_schema(
+        tags=["FINANCE"],
+        summary="Validate funds for a requisition",
+        description=(
+            "A Finance approver validates the available department budget for a submitted "
+            "request at a Finance approval stage. A successful check reserves the request "
+            "amount. An insufficient check is recorded without advancing the request; "
+            "Finance may retry after the allocation is corrected. A successful validation "
+            "is required before the Finance approval action can proceed."
+        ),
+        operation_id="requisition_finance_budget_validation",
+        request=None,
+        responses={
+            201: FinanceBudgetValidationSerializer,
+            200: FinanceBudgetValidationSerializer,
+            400: RequisitionErrorSerializer,
+            403: RequisitionErrorSerializer,
+            404: RequisitionErrorSerializer,
+        },
+    )
+    @transaction.atomic
+    def post(self, request, pk):
+        requisition = self.get_locked_object(pk)
+        if requisition.status != Requisition.Status.SUBMITTED:
+            return Response(
+                {"detail": "Only submitted requisitions can be budget-validated."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if requisition.current_level is None or not requisition.current_level.is_active:
+            raise ValidationError({"detail": "An active pending approval level is required."})
+        if not exception_authorization_valid(requisition):
+            raise ValidationError({
+                "workflow_route": (
+                    "Exception authorization is missing or no longer matches this request and route. "
+                    "Return and resubmit for a fresh authorization."
+                )
+            })
+        if not is_finance_level(requisition.current_level):
+            raise ValidationError({
+                "detail": "Finance budget validation is only available at a Finance approval stage."
+            })
+
+        user = current_user(request)
+        if not can_approve_requisition(user, requisition):
+            return Response(
+                {"detail": "You are not the Finance approver for this requisition."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        before = snapshot(requisition)
+        validation, created = validate_finance_budget(requisition, user)
+        if created:
+            requisition.refresh_from_db()
+            changes = diff(before, snapshot(requisition))
+            changes["finance_budget_validation"] = {
+                "from": None,
+                "to": {
+                    "id": validation.pk,
+                    "financial_year": validation.financial_year_id,
+                    "requested_amount": str(validation.requested_amount),
+                    "available_amount": (
+                        str(validation.available_amount)
+                        if validation.available_amount is not None
+                        else None
+                    ),
+                    "is_sufficient": validation.is_sufficient,
+                },
+            }
+            outcome = "passed" if validation.is_sufficient else "found insufficient funds"
+            record_audit(
+                action=AuditLog.Action.OTHER,
+                module=MODULE,
+                request=request,
+                instance=requisition,
+                details=f"Finance budget validation {outcome}. {validation.message}",
+                changes=changes,
+            )
+
+        return Response(
+            FinanceBudgetValidationSerializer(validation).data,
+            status=(status.HTTP_201_CREATED if created else status.HTTP_200_OK),
         )
 
 
@@ -1259,12 +1359,14 @@ class MyRequisitionAttachmentDetailView(MyRequisitionAccessMixin, APIView):
 # Request review (DH-004): a Department Head reviews their department's requests
 
 def _can_review(user, requisition):
-    """Department Heads, scoped Budget Holders and administrators may review."""
+    """Department Heads, scoped Budget Holders, Finance and admins may review."""
     if user is None or requisition.department_id is None:
         return False
     if user.is_staff or user.is_superuser:
         return True
     if is_department_head(user, requisition):
+        return True
+    if is_finance_level(requisition.current_level) and can_approve_requisition(user, requisition):
         return True
     return bool(
         is_budget_holder(user)
@@ -1310,6 +1412,11 @@ class RequisitionReviewListView(RequisitionAccessMixin, APIView):
                 | Q(budget_reserved_amount__isnull=False)
                 | Q(reviews__level__role__iregex=BUDGET_HOLDER_ROLE_PATTERN)
             ).exclude(requester=user).distinct()
+        elif is_finance_user(user) and not (user.is_staff or user.is_superuser):
+            requisitions = requisitions.filter(
+                status=Requisition.Status.SUBMITTED,
+                current_level__role__iregex=FINANCE_ROLE_PATTERN,
+            ).exclude(requester=user)
         else:
             requisitions = requisitions.filter(status=Requisition.Status.SUBMITTED)
             if user is None:
@@ -1360,7 +1467,15 @@ class RequisitionReviewDetailView(RequisitionAccessMixin, APIView):
             )
         user = current_user(request)
         can_approve = can_approve_requisition(user, requisition)
-        if can_approve and is_budget_holder_level(requisition.current_level):
+        is_finance_stage = is_finance_level(requisition.current_level)
+        can_validate_budget = bool(
+            is_finance_stage
+            and can_approve
+            and not finance_budget_validated(requisition)
+        )
+        if is_finance_stage:
+            can_approve = can_approve and finance_budget_validated(requisition)
+        elif can_approve and is_budget_holder_level(requisition.current_level):
             budget = request_budget(requisition)
             can_approve = bool(
                 budget and budget["has_budget"] and budget["financial_year"]
@@ -1370,7 +1485,11 @@ class RequisitionReviewDetailView(RequisitionAccessMixin, APIView):
         return Response(
             RequisitionReviewDetailSerializer(
                 requisition,
-                context={"request": request, "can_approve": can_approve},
+                context={
+                    "request": request,
+                    "can_approve": can_approve,
+                    "can_validate_budget": can_validate_budget,
+                },
             ).data,
             status=status.HTTP_200_OK,
         )
