@@ -292,16 +292,25 @@ def alert_approvers(level, requisition):
         return
 
     label = "Emergency requisition" if requisition.is_emergency else "Requisition"
-    message = (
-        f"{label} '{requisition.title}' from "
-        f"{requisition.department.name} is waiting for approval."
-    )
+    if is_budget_holder_level(level):
+        title = "Budget action required"
+        message = (
+            f"{label} '{requisition.title}' from {requisition.department.name} "
+            "requires your department-wide budget review. Review the request "
+            "and approve, reject, or return it."
+        )
+    else:
+        title = "Approval request"
+        message = (
+            f"{label} '{requisition.title}' from "
+            f"{requisition.department.name} is waiting for approval."
+        )
     approvers = get_approvers(level, requisition)
     if approvers:
         notify_users(
             approvers,
             event=NotificationEvent.APPROVAL_REQUEST,
-            title="Approval request",
+            title=title,
             message=message,
             related=requisition,
         )
@@ -309,7 +318,7 @@ def alert_approvers(level, requisition):
         # No available approver: route to an administrator instead.
         notify_staff(
             event=NotificationEvent.APPROVAL_REQUEST,
-            title="Approval request (no approver available)",
+            title=f"{title} (no approver available)",
             message=message,
             related=requisition,
             exclude_user=requisition.requester,

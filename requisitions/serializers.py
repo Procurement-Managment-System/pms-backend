@@ -335,7 +335,16 @@ class RequisitionPageSerializer(serializers.Serializer):
 
 
 class RequisitionRejectSerializer(serializers.Serializer):
-    reason = serializers.CharField()
+    """Required explanation retained in the rejection review and audit history."""
+
+    reason = serializers.CharField(
+        allow_blank=False,
+        trim_whitespace=True,
+        help_text=(
+            "Required reason for rejecting the request. For a budget rejection, "
+            "explain why the department-wide budget cannot support the expenditure."
+        ),
+    )
 
 
 class RequisitionReturnForRevisionSerializer(serializers.Serializer):
