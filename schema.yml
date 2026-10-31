@@ -3267,8 +3267,13 @@ paths:
   /api/requisitions/{id}/reject/:
     post:
       operationId: requisition_reject
-      description: Returns a submitted requisition to draft with the approver's reason.
-        The requisition leaves the approval pool and the requester is notified.
+      description: Rejects a submitted requisition at its current approval stage.
+        An assigned Budget Holder may use this action when the requested expenditure
+        cannot be supported by the department-wide budget; individual request items
+        are not mapped to budget lines. A nonblank reason is required. The request
+        is marked REJECTED, the decision and reason are recorded in its review history
+        and audit log, any budget reservation is released, and the requester is notified.
+        These changes are committed atomically.
       summary: Reject a requisition
       parameters:
       - in: path
@@ -8364,9 +8369,13 @@ components:
       - results
     RequisitionReject:
       type: object
+      description: Required explanation retained in the rejection review and audit
+        history.
       properties:
         reason:
           type: string
+          description: Required reason for rejecting the request. For a budget rejection,
+            explain why the department-wide budget cannot support the expenditure.
       required:
       - reason
     RequisitionReturnForRevision:
