@@ -761,11 +761,13 @@ class RequisitionRejectView(RequisitionAccessMixin, APIView):
         tags=["REQUISITIONS"],
         summary="Reject a requisition",
         description=(
-            "Rejects a submitted requisition that does not meet the "
-            "procurement conditions (DH-007). A reason is required. The "
-            "requisition is marked REJECTED, leaves the approval pool, is "
-            "locked, and the requester is notified with the reason. Any budget reservation "
-            "is released in the same transaction as the decision and audit record."
+            "Rejects a submitted requisition at its current approval stage. An assigned "
+            "Budget Holder may use this action when the requested expenditure cannot "
+            "be supported by the department-wide budget; individual request items are "
+            "not mapped to budget lines. A nonblank reason is required. The request "
+            "is marked REJECTED, the decision and reason are recorded in its review "
+            "history and audit log, any budget reservation is released, and the "
+            "requester is notified. These changes are committed atomically."
         ),
         operation_id="requisition_reject",
         request=RequisitionRejectSerializer,
