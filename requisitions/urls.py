@@ -11,6 +11,7 @@ from .views import (
     RequisitionAuthorizeExceptionView,
     RequisitionApprovalHistoryView,
     RequisitionDetailView,
+    RequisitionFinanceBudgetValidationView,
     RequisitionListCreateView,
     RequisitionReceiveView,
     RequisitionRejectView,
@@ -97,6 +98,11 @@ urlpatterns = [
         "<int:pk>/approve/",
         RequisitionApproveView.as_view(),
         name="requisition-approve",
+    ),
+    path(
+        "<int:pk>/finance-budget-validation/",
+        RequisitionFinanceBudgetValidationView.as_view(),
+        name="requisition-finance-budget-validation",
     ),
     path(
         "<int:pk>/reject/",
