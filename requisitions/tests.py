@@ -5307,3 +5307,66 @@ class ConcurrentExceptionApprovalTests(ExceptionApprovalSetup, APITransactionTes
             self.assertEqual(authorized, 400)
             self.assertEqual(requisition.workflow_route_id, self.route.pk)
             self.assertFalse(self.exception_audits(requisition).exists())
+            
+class ReviewDetailActionsTests(RequisitionTestBase):
+    """BH-003: the review detail names the requester and lists the allowed actions."""
+
+    def setUp(self):
+        super().setUp()
+        ApprovalLevel.objects.all().delete()
+        self.level = ApprovalLevel.objects.create(
+            name="Department Head", order=1, role="Approver"
+        )
+
+    def submitted_for_head(self, **overrides):
+        requisition = self.make_requisition()
+        requisition.status = Requisition.Status.SUBMITTED
+        requisition.submitted_at = timezone.now()
+        requisition.current_level = self.level
+        for field, value in overrides.items():
+            setattr(requisition, field, value)
+        requisition.save()
+        return requisition
+
+    def test_review_detail_shows_the_requester_name_and_total(self):
+        requisition = self.submitted_for_head()
+        self.client.force_authenticate(self.head)
+        response = self.client.get(f"{REVIEW_BASE}{requisition.id}/")
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data["requester_name"], self.user.get_username())
+        self.assertEqual(
+            Decimal(str(response.data["estimated_total"])), Decimal("20.00")
+        )
+
+    def test_review_detail_lists_the_actions_the_head_may_take(self):
+        requisition = self.submitted_for_head()
+        self.client.force_authenticate(self.head)
+        response = self.client.get(f"{REVIEW_BASE}{requisition.id}/")
+        self.assertIsInstance(response.data["available_actions"], list)
+        self.assertTrue(response.data["can_return"])
+        self.assertIn("return", response.data["available_actions"])
+        if response.data["can_approve"]:
+            self.assertIn("approve", response.data["available_actions"])
+        if response.data["can_reject"]:
+            self.assertIn("reject", response.data["available_actions"])
+
+    def test_available_actions_match_what_the_endpoints_allow(self):
+        requisition = self.submitted_for_head()
+        self.client.force_authenticate(self.head)
+        actions = self.client.get(f"{REVIEW_BASE}{requisition.id}/").data[
+            "available_actions"
+        ]
+        reject = self.client.post(
+            f"{BASE}{requisition.id}/reject/", {"reason": "Check."}, format="json"
+        )
+        # The reject endpoint answers 200 exactly when "reject" is offered.
+        self.assertEqual("reject" in actions, reject.status_code == 200, reject.data)
+
+    def test_no_actions_are_offered_once_the_request_is_no_longer_submitted(self):
+        requisition = self.submitted_for_head(status=Requisition.Status.APPROVED)
+        self.client.force_authenticate(self.head)
+        response = self.client.get(f"{REVIEW_BASE}{requisition.id}/")
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data["available_actions"], [])
+        self.assertFalse(response.data["can_reject"])
+        self.assertFalse(response.data["can_return"])

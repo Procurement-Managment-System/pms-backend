@@ -171,6 +171,19 @@ def _can_decide(user, requisition):
     return user in get_approvers(level, requisition)
 
 
+def _can_return(user, requisition):
+    """Whether ``user`` may return this requisition for revision."""
+    if requisition.status != Requisition.Status.SUBMITTED:
+        return False
+    return bool(
+        is_department_head(user, requisition)
+        or (
+            is_budget_holder_level(requisition.current_level)
+            and can_approve_requisition(user, requisition)
+        )
+    )
+
+
 def _record_emergency_flag(request, requisition):
     record_audit(
         action=AuditLog.Action.OTHER,
@@ -868,10 +881,7 @@ class RequisitionReturnView(RequisitionAccessMixin, APIView):
             )
 
         user = current_user(request)
-        if not (
-            is_department_head(user, requisition)
-            or (is_budget_holder_level(requisition.current_level) and can_approve_requisition(user, requisition))
-        ):
+        if not _can_return(user, requisition):
             return Response(
                 {
                     "detail": (
@@ -1445,7 +1455,8 @@ class RequisitionReviewDetailView(RequisitionAccessMixin, APIView):
         description=(
             "Returns the request information, items with estimated costs, "
             "supporting documents, budget impact and current status. Department Heads "
-            "and assigned Budget Holders may review their scoped requests."
+            "and assigned Budget Holders may review their scoped requests. "
+            "available_actions lists the decisions the viewer may take now."
         ),
         operation_id="requisition_review_retrieve",
         request=None,
@@ -1484,6 +1495,11 @@ class RequisitionReviewDetailView(RequisitionAccessMixin, APIView):
                 and not budget["financial_year"]["is_closed"]
                 and not budget["exceeds_available"]
             )
+        can_reject = (
+            requisition.status == Requisition.Status.SUBMITTED
+            and _can_decide(user, requisition)
+        )
+        can_return = _can_return(user, requisition)
         return Response(
             RequisitionReviewDetailSerializer(
                 requisition,
@@ -1491,6 +1507,8 @@ class RequisitionReviewDetailView(RequisitionAccessMixin, APIView):
                     "request": request,
                     "can_approve": can_approve,
                     "can_validate_budget": can_validate_budget,
+                    "can_reject": can_reject,
+                    "can_return": can_return,
                 },
             ).data,
             status=status.HTTP_200_OK,
@@ -1714,3 +1732,4 @@ class RequisitionAuthorizeExceptionView(RequisitionAccessMixin, APIView):
             reason=form.validated_data["reason"], request=request,
         )
         return Response(RequisitionSerializer(requisition, context={"request": request}).data)
+    
