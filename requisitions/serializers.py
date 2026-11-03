@@ -14,6 +14,7 @@ from drf_spectacular.utils import extend_schema_field
 from audit.models import AuditLog
 from .budget import request_budget
 from .services import can_approve_requisition, get_approvers, is_budget_holder_level, next_level, payment_summary, exception_authorization_valid, excluded_approver_ids, within_approval_limit
+from .services import approval_stages, current_approval_levels, pending_approval_levels
 from .models import Requisition, RequisitionItem, RequisitionPayment, SpecificationDelegation, RequisitionReview, RequisitionAttachment
 
 User = get_user_model()
@@ -22,20 +23,20 @@ User = get_user_model()
 def _pending_approvers(requisition):
     if requisition.status != Requisition.Status.SUBMITTED or requisition.current_level is None:
         return []
-    approvers = get_approvers(requisition.current_level, requisition)
-    if not approvers:
-        approvers = (
-            User.objects.filter(is_active=True)
-            .filter(Q(is_staff=True) | Q(is_superuser=True))
-            .exclude(pk__in=excluded_approver_ids(requisition.current_level, requisition))
-            .order_by("id")
-        )
+    approvers = {}
+    for level in pending_approval_levels(requisition):
+        users = get_approvers(level, requisition)
+        if not users:
+            users = User.objects.filter(is_active=True).filter(
+                Q(is_staff=True) | Q(is_superuser=True)
+            ).exclude(pk__in=excluded_approver_ids(level, requisition)).order_by("id")
+        approvers.update({user.pk: user for user in users})
     return [
         {
             "id": approver.pk,
             "name": approver.get_full_name().strip() or approver.get_username(),
         }
-        for approver in approvers
+        for approver in approvers.values()
     ]
 
 
@@ -542,6 +543,7 @@ class ApprovalStageSerializer(serializers.Serializer):
     id = serializers.IntegerField()
     name = serializers.CharField()
     order = serializers.IntegerField()
+    is_parallel = serializers.BooleanField()
     role = serializers.CharField(allow_blank=True)
     state = serializers.ChoiceField(
         choices=[
@@ -706,6 +708,7 @@ class RequisitionReviewDetailSerializer(RequisitionSerializer):
     can_approve = serializers.SerializerMethodField()
     approval_completes_workflow = serializers.SerializerMethodField()
     department_budget = serializers.SerializerMethodField()
+    approval_stages = serializers.SerializerMethodField()
 
     class Meta(RequisitionSerializer.Meta):
         fields = RequisitionSerializer.Meta.fields + [
@@ -714,6 +717,7 @@ class RequisitionReviewDetailSerializer(RequisitionSerializer):
             "can_approve",
             "approval_completes_workflow",
             "department_budget",
+            "approval_stages",
         ]
 
     @extend_schema_field(RequestBudgetSerializer(allow_null=True))
@@ -723,6 +727,10 @@ class RequisitionReviewDetailSerializer(RequisitionSerializer):
         if data is None:
             return None
         return RequestBudgetSerializer(data).data
+
+    @extend_schema_field(ApprovalStageSerializer(many=True))
+    def get_approval_stages(self, obj):
+        return approval_stages(obj)
 
     @extend_schema_field(OpenApiTypes.BOOL)
     def get_can_approve(self, obj):
@@ -738,6 +746,8 @@ class RequisitionReviewDetailSerializer(RequisitionSerializer):
         if obj.current_level is None:
             return False
         if obj.workflow_route_id or is_budget_holder_level(obj.current_level):
+            if len(current_approval_levels(obj)) > 1 and len(pending_approval_levels(obj)) > 1:
+                return False
             return next_level(obj.current_level, obj) is None
         # Keep the established early-approval flag for the legacy workflow.
         return within_approval_limit(obj.current_level, obj)
