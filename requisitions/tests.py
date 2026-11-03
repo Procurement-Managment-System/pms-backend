@@ -4091,6 +4091,30 @@ class BudgetHolderApprovalTests(BudgetHolderApprovalSetup, APITestCase):
                 self.assertEqual(requisition.budget_reserved_amount, Decimal("20.00"))
                 self.assertEqual(requisition.current_level_id, self.finance_level.pk)
                 self.assertEqual(Notification.objects.count(), count)
+                
+    def test_approval_records_the_comment_with_identity_and_time(self):
+        requisition = self.pending()
+        response = self.decide(requisition, comment="  Funds confirmed.  ")
+        self.assertEqual(response.status_code, 200, response.data)
+        review = RequisitionReview.objects.get(requisition=requisition)
+        self.assertEqual(review.comment, "Funds confirmed.")
+        self.assertEqual(review.reviewer, self.holder)
+        self.assertIsNotNone(review.created_at)
+        audit = AuditLog.objects.get(action=AuditLog.Action.APPROVE)
+        self.assertIn("Comment: Funds confirmed.", audit.details)
+
+    def test_approval_without_a_comment_still_works(self):
+        requisition = self.pending()
+        self.assertEqual(self.decide(requisition).status_code, 200)
+        self.assertEqual(RequisitionReview.objects.get().comment, "")
+
+    def test_an_overlong_comment_is_refused_without_side_effects(self):
+        requisition = self.pending()
+        response = self.decide(requisition, comment="x" * 2001)
+        self.assertEqual(response.status_code, 400)
+        self.assertFalse(RequisitionReview.objects.exists())
+        requisition.refresh_from_db()
+        self.assertIsNone(requisition.budget_reserved_amount)
 
 
 class FinanceBudgetValidationTests(BudgetHolderApprovalSetup, APITestCase):
@@ -4341,6 +4365,30 @@ class BudgetHolderReviewApiTests(BudgetHolderApprovalSetup, APITestCase):
         self.assertFalse(response.data["can_review"])
         self.client.force_authenticate(self.finance_user)
         self.assertTrue(self.client.get(f"{BASE}{requisition.pk}/").data["can_review"])
+        
+        
+    def test_budget_holder_can_view_the_history_of_a_request_they_rejected(self):
+        requisition = self.pending()
+        self.assertEqual(self.decide(requisition, action="reject", reason="Not funded.").status_code, 200)
+        self.client.force_authenticate(self.holder)
+        response = self.client.get(f"{BASE}{requisition.pk}/approval-history/")
+        self.assertEqual(response.status_code, 200, response.data)
+        entry = response.data["history"][0]
+        self.assertEqual(entry["action"], AuditLog.Action.REJECT)
+        self.assertEqual(entry["approver_id"], self.holder.pk)
+        self.assertIn("Not funded.", entry["details"])
+        self.assertIsNotNone(entry["timestamp"])
+
+    def test_department_head_can_view_the_history_of_a_request_they_review(self):
+        requisition = self.pending()
+        self.client.force_authenticate(self.head)
+        self.assertEqual(self.client.get(f"{BASE}{requisition.pk}/approval-history/").status_code, 200)
+
+    def test_an_unassigned_budget_holder_cannot_view_the_history(self):
+        requisition = self.pending()
+        self.other_user.groups.add(self.holder.groups.get())
+        self.client.force_authenticate(self.other_user)
+        self.assertEqual(self.client.get(f"{BASE}{requisition.pk}/approval-history/").status_code, 404)
 
 
 class BudgetReservationBackfillTests(BudgetHolderApprovalSetup, APITestCase):
@@ -5258,6 +5306,16 @@ class ExceptionApprovalTests(ExceptionApprovalSetup, APITestCase):
         baseline = prepare_workspace_change('Approval matrix', row)
         self.assertTrue(baseline['is_exception_path'])
         self.assertTrue(WorkflowRouteSerializer(self.exception_route).data['is_exception_path'])
+        
+    def test_exception_decision_justification_is_in_the_audit_trail(self):
+        requisition = self.pending()
+        self.assertEqual(self.authorize(requisition).status_code, 200)
+        response = self.decide(requisition, comment="Sole supplier available.")
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(RequisitionReview.objects.get().comment, "Sole supplier available.")
+        self.assertTrue(AuditLog.objects.filter(
+            action=AuditLog.Action.APPROVE, details__icontains="Sole supplier available.",
+        ).exists())
 
 
 @unittest.skipUnless(connection.vendor == 'postgresql', 'Requires PostgreSQL exception authorization row locks')

@@ -468,10 +468,17 @@ class RequisitionApprovalHistoryView(RequisitionAccessMixin, APIView):
     def get(self, request, pk):
         requisition = self.get_object(pk)
         user = current_user(request)
-        if user is None or (
-            not (user.is_staff or user.is_superuser)
-            and requisition.requester_id != user.pk
+        # if user is None or (
+        #     not (user.is_staff or user.is_superuser)
+        #     and requisition.requester_id != user.pk
+        # ):
+        
+        if user is None or not (
+            user.is_staff or user.is_superuser
+            or requisition.requester_id == user.pk
+            or _can_review(user, requisition)
         ):
+        
             # Do not disclose whether another request exists.
             return Response({"detail": "Not found."}, status=status.HTTP_404_NOT_FOUND)
 
