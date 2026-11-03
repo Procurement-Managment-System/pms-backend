@@ -1544,6 +1544,86 @@ paths:
       responses:
         '204':
           description: No response body
+  /api/finance/review/:
+    get:
+      operationId: finance_review_list
+      description: Paginated Finance work queue, with title search. Includes the pending
+        Finance branch of parallel Finance/Budget Holder steps and sequential Finance
+        stages. Own requests and completed Finance decisions are excluded. Active
+        Finance users or administrators are required, including in open-access mode.
+        Use the existing requisition approve/reject endpoints to record decisions.
+      summary: List requests pending Finance approval
+      parameters:
+      - in: query
+        name: page
+        schema:
+          type: integer
+        description: Page number.
+      - in: query
+        name: page_size
+        schema:
+          type: integer
+        description: Number of results per page.
+      - in: query
+        name: search
+        schema:
+          type: string
+        description: Search the title.
+      tags:
+      - FINANCE
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RequisitionPage'
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+  /api/finance/review/{id}/:
+    get:
+      operationId: finance_review_retrieve
+      description: Returns requester, department, estimated costs, supporting documents,
+        budget impact and independent stage decisions. Parallel stage states remain
+        separate. Successful review access is audited. Drafts and returned requests
+        remain private.
+      summary: Review a request routed to Finance
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - FINANCE
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RequisitionReviewDetail'
+          description: ''
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RequisitionError'
+          description: ''
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RequisitionError'
+          description: ''
   /api/financial-periods/:
     get:
       operationId: api_financial_periods_list
@@ -4981,6 +5061,46 @@ components:
       - name
       - procurement_method_display
       - updated_at
+    ApprovalStage:
+      type: object
+      description: One stage of the approval workflow and where the request stands
+        (DH-009).
+      properties:
+        id:
+          type: integer
+        name:
+          type: string
+        order:
+          type: integer
+        is_parallel:
+          type: boolean
+        role:
+          type: string
+        state:
+          $ref: '#/components/schemas/StateEnum'
+        approver:
+          type: string
+          nullable: true
+        approver_id:
+          type: integer
+          nullable: true
+        acted_at:
+          type: string
+          format: date-time
+          nullable: true
+        comment:
+          type: string
+      required:
+      - acted_at
+      - approver
+      - approver_id
+      - comment
+      - id
+      - is_parallel
+      - name
+      - order
+      - role
+      - state
     AuditLog:
       type: object
       properties:
@@ -5071,6 +5191,27 @@ components:
     BlankEnum:
       enum:
       - ''
+    BudgetFinancialYear:
+      type: object
+      properties:
+        id:
+          type: integer
+        name:
+          type: string
+        start_date:
+          type: string
+          format: date
+        end_date:
+          type: string
+          format: date
+        is_closed:
+          type: boolean
+      required:
+      - end_date
+      - id
+      - is_closed
+      - name
+      - start_date
     Campus:
       type: object
       properties:
@@ -7788,6 +7929,16 @@ components:
           type: string
           format: date-time
           readOnly: true
+    PaymentStatusEnum:
+      enum:
+      - UNPAID
+      - PARTIALLY_PAID
+      - PAID
+      type: string
+      description: |-
+        * `UNPAID` - Unpaid
+        * `PARTIALLY_PAID` - Partially paid
+        * `PAID` - Paid
     PendingApprover:
       type: object
       properties:
@@ -7822,6 +7973,27 @@ components:
         * `rfq` - Request for Quotation
         * `single_source` - Single Source
         * `direct` - Direct Procurement
+    ProcurementPaymentTotals:
+      type: object
+      properties:
+        approved_amount:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,16}(?:\.\d{0,2})?$
+          nullable: true
+        paid_amount:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,16}(?:\.\d{0,2})?$
+        outstanding_amount:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,16}(?:\.\d{0,2})?$
+          nullable: true
+      required:
+      - approved_amount
+      - outstanding_amount
+      - paid_amount
     ProcurementRule:
       type: object
       properties:
@@ -8072,6 +8244,58 @@ components:
         * `departments` - Departments
         * `user_accounts` - User accounts
         * `system_configuration` - System configuration
+    RequestBudget:
+      type: object
+      description: What one purchase request means for its department's budget (DH-008
+        AC 2).
+      properties:
+        financial_year:
+          allOf:
+          - $ref: '#/components/schemas/BudgetFinancialYear'
+          nullable: true
+        has_budget:
+          type: boolean
+        allocated:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,16}(?:\.\d{0,2})?$
+        pending:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,16}(?:\.\d{0,2})?$
+        committed:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,16}(?:\.\d{0,2})?$
+        spent:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,16}(?:\.\d{0,2})?$
+        available:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,16}(?:\.\d{0,2})?$
+        request_total:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,16}(?:\.\d{0,2})?$
+        available_after_request:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,16}(?:\.\d{0,2})?$
+        exceeds_available:
+          type: boolean
+      required:
+      - allocated
+      - available
+      - available_after_request
+      - committed
+      - exceeds_available
+      - financial_year
+      - has_budget
+      - pending
+      - request_total
+      - spent
     RequestStats:
       type: object
       properties:
@@ -8130,7 +8354,7 @@ components:
           readOnly: true
         status:
           allOf:
-          - $ref: '#/components/schemas/Status2eeEnum'
+          - $ref: '#/components/schemas/Status9c3Enum'
           readOnly: true
         status_display:
           type: string
@@ -8151,12 +8375,57 @@ components:
           items:
             $ref: '#/components/schemas/PendingApprover'
           readOnly: true
+        can_review:
+          type: boolean
+          readOnly: true
+        budget_reserved_amount:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,16}(?:\.\d{0,2})?$
+          readOnly: true
+          nullable: true
+        payment_status:
+          allOf:
+          - $ref: '#/components/schemas/PaymentStatusEnum'
+          readOnly: true
+        payment_status_display:
+          type: string
+          readOnly: true
+        payment_totals:
+          allOf:
+          - $ref: '#/components/schemas/ProcurementPaymentTotals'
+          readOnly: true
         workflow_route:
           type: integer
           readOnly: true
           nullable: true
         workflow_route_name:
           type: string
+          readOnly: true
+        workflow_route_is_exception:
+          type: boolean
+          readOnly: true
+          default: false
+        exception_authorized_by:
+          type: integer
+          readOnly: true
+          nullable: true
+        exception_authorized_at:
+          type: string
+          format: date-time
+          readOnly: true
+          nullable: true
+        exception_reason:
+          type: string
+          readOnly: true
+        exception_authorized_amount:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,16}(?:\.\d{0,2})?$
+          readOnly: true
+          nullable: true
+        exception_authorization_valid:
+          type: boolean
           readOnly: true
         items:
           type: array
@@ -8169,6 +8438,14 @@ components:
           type: string
           readOnly: true
         returned_at:
+          type: string
+          format: date-time
+          readOnly: true
+          nullable: true
+        rejection_reason:
+          type: string
+          readOnly: true
+        rejected_at:
           type: string
           format: date-time
           readOnly: true
@@ -8187,12 +8464,24 @@ components:
           format: date-time
           readOnly: true
       required:
+      - budget_reserved_amount
+      - can_review
       - created_at
       - current_level
       - current_level_name
       - department_name
+      - exception_authorization_valid
+      - exception_authorized_amount
+      - exception_authorized_at
+      - exception_authorized_by
+      - exception_reason
       - id
+      - payment_status
+      - payment_status_display
+      - payment_totals
       - pending_approvers
+      - rejected_at
+      - rejection_reason
       - request_type_display
       - requester
       - return_reason
@@ -8204,7 +8493,36 @@ components:
       - title
       - updated_at
       - workflow_route
+      - workflow_route_is_exception
       - workflow_route_name
+    RequisitionAttachment:
+      type: object
+      properties:
+        id:
+          type: integer
+          readOnly: true
+        file:
+          type: string
+          format: uri
+          nullable: true
+          readOnly: true
+        original_name:
+          type: string
+          readOnly: true
+        uploaded_by:
+          type: integer
+          readOnly: true
+          nullable: true
+        uploaded_at:
+          type: string
+          format: date-time
+          readOnly: true
+      required:
+      - file
+      - id
+      - original_name
+      - uploaded_at
+      - uploaded_by
     RequisitionError:
       type: object
       properties:
@@ -8318,6 +8636,268 @@ components:
       - level_name
       - reviewer
       - reviewer_name
+    RequisitionReviewDetail:
+      type: object
+      description: |-
+        A purchase request as the Department Head reviews it (DH-004).
+
+        Everything in RequisitionSerializer, plus estimated costs and the
+        supporting documents. Read only.
+      properties:
+        id:
+          type: integer
+          readOnly: true
+        requester:
+          type: integer
+          readOnly: true
+        title:
+          type: string
+          maxLength: 255
+        department:
+          type: integer
+          nullable: true
+        department_name:
+          type: string
+          readOnly: true
+        request_type:
+          oneOf:
+          - $ref: '#/components/schemas/RequestTypeEnum'
+          - $ref: '#/components/schemas/BlankEnum'
+        request_type_display:
+          type: string
+          readOnly: true
+        status:
+          allOf:
+          - $ref: '#/components/schemas/Status9c3Enum'
+          readOnly: true
+        status_display:
+          type: string
+          readOnly: true
+        is_emergency:
+          type: boolean
+        emergency_justification:
+          type: string
+        current_level:
+          type: integer
+          readOnly: true
+          nullable: true
+        current_level_name:
+          type: string
+          readOnly: true
+        pending_approvers:
+          type: array
+          items:
+            $ref: '#/components/schemas/PendingApprover'
+          readOnly: true
+        can_review:
+          type: boolean
+          readOnly: true
+        budget_reserved_amount:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,16}(?:\.\d{0,2})?$
+          readOnly: true
+          nullable: true
+        payment_status:
+          allOf:
+          - $ref: '#/components/schemas/PaymentStatusEnum'
+          readOnly: true
+        payment_status_display:
+          type: string
+          readOnly: true
+        payment_totals:
+          allOf:
+          - $ref: '#/components/schemas/ProcurementPaymentTotals'
+          readOnly: true
+        workflow_route:
+          type: integer
+          readOnly: true
+          nullable: true
+        workflow_route_name:
+          type: string
+          readOnly: true
+        workflow_route_is_exception:
+          type: boolean
+          readOnly: true
+          default: false
+        exception_authorized_by:
+          type: integer
+          readOnly: true
+          nullable: true
+        exception_authorized_at:
+          type: string
+          format: date-time
+          readOnly: true
+          nullable: true
+        exception_reason:
+          type: string
+          readOnly: true
+        exception_authorized_amount:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,16}(?:\.\d{0,2})?$
+          readOnly: true
+          nullable: true
+        exception_authorization_valid:
+          type: boolean
+          readOnly: true
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/RequisitionReviewItem'
+          readOnly: true
+        technical_specifications:
+          type: string
+          readOnly: true
+        return_reason:
+          type: string
+          readOnly: true
+        returned_at:
+          type: string
+          format: date-time
+          readOnly: true
+          nullable: true
+        rejection_reason:
+          type: string
+          readOnly: true
+        rejected_at:
+          type: string
+          format: date-time
+          readOnly: true
+          nullable: true
+        submitted_at:
+          type: string
+          format: date-time
+          readOnly: true
+          nullable: true
+        created_at:
+          type: string
+          format: date-time
+          readOnly: true
+        updated_at:
+          type: string
+          format: date-time
+          readOnly: true
+        estimated_total:
+          type: number
+          format: double
+          readOnly: true
+        attachments:
+          type: array
+          items:
+            $ref: '#/components/schemas/RequisitionAttachment'
+          readOnly: true
+        can_approve:
+          type: boolean
+          description: Whether the viewer may approve now (set by the view, DH-005).
+          readOnly: true
+        approval_completes_workflow:
+          type: boolean
+          description: |-
+            True when approving at the current level finishes the workflow,
+            because the total is within the limit an admin configured (DH-005).
+          readOnly: true
+        department_budget:
+          allOf:
+          - $ref: '#/components/schemas/RequestBudget'
+          nullable: true
+          readOnly: true
+        approval_stages:
+          type: array
+          items:
+            $ref: '#/components/schemas/ApprovalStage'
+          readOnly: true
+      required:
+      - approval_completes_workflow
+      - approval_stages
+      - attachments
+      - budget_reserved_amount
+      - can_approve
+      - can_review
+      - created_at
+      - current_level
+      - current_level_name
+      - department_budget
+      - department_name
+      - estimated_total
+      - exception_authorization_valid
+      - exception_authorized_amount
+      - exception_authorized_at
+      - exception_authorized_by
+      - exception_reason
+      - id
+      - items
+      - payment_status
+      - payment_status_display
+      - payment_totals
+      - pending_approvers
+      - rejected_at
+      - rejection_reason
+      - request_type_display
+      - requester
+      - return_reason
+      - returned_at
+      - status
+      - status_display
+      - submitted_at
+      - technical_specifications
+      - title
+      - updated_at
+      - workflow_route
+      - workflow_route_is_exception
+      - workflow_route_name
+    RequisitionReviewItem:
+      type: object
+      description: An item with its estimated cost, as the Department Head reviews
+        it (DH-004).
+      properties:
+        id:
+          type: integer
+          readOnly: true
+        catalogue_item:
+          type: integer
+          nullable: true
+        catalogue_item_name:
+          type: string
+          readOnly: true
+        item_name:
+          type: string
+          readOnly: true
+        custom_name:
+          type: string
+          nullable: true
+          maxLength: 255
+        custom_details:
+          type: string
+          nullable: true
+        unit:
+          type: string
+          nullable: true
+          maxLength: 50
+        quantity:
+          type: integer
+          maximum: 9223372036854775807
+          minimum: 0
+          format: int64
+        estimated_unit_cost:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,12}(?:\.\d{0,2})?$
+          readOnly: true
+          nullable: true
+        notes:
+          type: string
+          nullable: true
+        line_total:
+          type: number
+          format: double
+          readOnly: true
+      required:
+      - catalogue_item_name
+      - estimated_unit_cost
+      - id
+      - item_name
+      - line_total
     RequisitionTracking:
       type: object
       properties:
@@ -8536,6 +9116,22 @@ components:
       description: |-
         * `PENDING` - Pending
         * `RETURNED` - Returned
+    StateEnum:
+      enum:
+      - completed
+      - current
+      - rejected
+      - upcoming
+      - not_required
+      - not_reached
+      type: string
+      description: |-
+        * `completed` - completed
+        * `current` - current
+        * `rejected` - rejected
+        * `upcoming` - upcoming
+        * `not_required` - not_required
+        * `not_reached` - not_reached
     Stats:
       type: object
       properties:
@@ -8584,6 +9180,28 @@ components:
         * `DRAFT` - Draft
         * `SUBMITTED` - Submitted
         * `RETURNED_FOR_REVISION` - Returned for Revision
+        * `APPROVED` - Approved
+        * `RECEIVED` - Received
+        * `DELIVERED` - Delivered
+        * `VERIFIED` - Verified
+        * `DISPUTED` - Disputed
+    Status9c3Enum:
+      enum:
+      - DRAFT
+      - SUBMITTED
+      - RETURNED_FOR_REVISION
+      - REJECTED
+      - APPROVED
+      - RECEIVED
+      - DELIVERED
+      - VERIFIED
+      - DISPUTED
+      type: string
+      description: |-
+        * `DRAFT` - Draft
+        * `SUBMITTED` - Submitted
+        * `RETURNED_FOR_REVISION` - Returned for Revision
+        * `REJECTED` - Rejected
         * `APPROVED` - Approved
         * `RECEIVED` - Received
         * `DELIVERED` - Delivered
