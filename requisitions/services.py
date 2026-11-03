@@ -7,7 +7,6 @@ Emergency requests use the expedited route and its configured role holders.
 
 import hashlib
 import json
-import re
 from decimal import Decimal
 
 from django.contrib.auth import get_user_model
@@ -176,10 +175,6 @@ def _approval_stages(requisition):
     return stages
 
 
-def is_finance_level(level):
-    return bool(level and re.fullmatch(FINANCE_ROLE_PATTERN, level.role, re.IGNORECASE))
-
-
 def current_approval_levels(requisition):
     """The current step, including both branches of a configured parallel pair."""
     if requisition.current_level is None:
@@ -212,6 +207,37 @@ BUDGET_HOLDER_ROLE_PATTERN = r"^budget[ _-]holder$"
 
 def is_budget_holder_level(level):
     return bool(level and level.role.lower().replace("_", " ").replace("-", " ").strip() == "budget holder")
+
+
+def is_finance_level(level):
+    return bool(
+        level
+        and level.role.strip().lower()
+        in {"finance", "finance officer", "cfo", "chief financial officer"}
+    )
+
+
+def is_finance_user(user):
+    return bool(
+        user
+        and user.is_authenticated
+        and user.is_active
+        and user.groups.filter(name__iregex=FINANCE_ROLE_PATTERN).exists()
+    )
+
+
+def finance_budget_validated(requisition):
+    """Whether Finance approved the budget check for this submission round."""
+    if requisition.submitted_at is None:
+        return False
+    validation = requisition.finance_budget_validations.filter(
+        submission_at=requisition.submitted_at
+    ).first()
+    return bool(
+        validation
+        and validation.is_sufficient
+        and requisition.budget_reserved_amount == validation.requested_amount
+    )
 
 
 def is_budget_holder(user):
@@ -261,7 +287,7 @@ def approval_level_for_user(user, requisition):
         return None
     levels = pending_approval_levels(requisition)
     # Finance work-queue decisions target Finance even for dual-role accounts.
-    if user.is_staff or user.is_superuser or user.groups.filter(name__iregex=FINANCE_ROLE_PATTERN).exists():
+    if user.is_staff or user.is_superuser or is_finance_user(user):
         levels.sort(key=lambda level: not is_finance_level(level))
     for level in levels:
         if user.pk in excluded_approver_ids(level, requisition):
@@ -323,16 +349,25 @@ def alert_approvers(level, requisition):
         return
 
     label = "Emergency requisition" if requisition.is_emergency else "Requisition"
-    message = (
-        f"{label} '{requisition.title}' from "
-        f"{requisition.department.name} is waiting for approval."
-    )
+    if is_budget_holder_level(level):
+        title = "Budget action required"
+        message = (
+            f"{label} '{requisition.title}' from {requisition.department.name} "
+            "requires your department-wide budget review. Review the request "
+            "and approve, reject, or return it."
+        )
+    else:
+        title = "Approval request"
+        message = (
+            f"{label} '{requisition.title}' from "
+            f"{requisition.department.name} is waiting for approval."
+        )
     approvers = get_approvers(level, requisition)
     if approvers:
         notify_users(
             approvers,
             event=NotificationEvent.APPROVAL_REQUEST,
-            title="Approval request",
+            title=title,
             message=message,
             related=requisition,
         )
@@ -340,7 +375,7 @@ def alert_approvers(level, requisition):
         # No available approver: route to an administrator instead.
         notify_staff(
             event=NotificationEvent.APPROVAL_REQUEST,
-            title="Approval request (no approver available)",
+            title=f"{title} (no approver available)",
             message=message,
             related=requisition,
             exclude_user=requisition.requester,
@@ -687,7 +722,8 @@ def approve_requisition(requisition, deciding_level=None):
     else:
         level = next_level(previous_level, requisition)
     if is_budget_holder_level(previous_level):
-        # Imported here because the shared budget calculations use requisition_total.
+        # Keep the existing reservation at the Budget Holder stage. Finance
+        # still performs its separate validation before its approval decision.
         from .budget import reserve_budget
 
         reserve_budget(requisition)

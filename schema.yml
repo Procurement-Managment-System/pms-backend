@@ -3017,6 +3017,56 @@ paths:
               schema:
                 $ref: '#/components/schemas/RequisitionError'
           description: ''
+  /api/requisitions/{id}/finance-budget-validation/:
+    post:
+      operationId: requisition_finance_budget_validation
+      description: A Finance approver validates available department budget at a Finance
+        approval stage. Successful validation reserves the request amount. Insufficient
+        validation is recorded without advancing the request, and Finance may retry
+        after the allocation is corrected. A successful validation is required before
+        the Finance approval action can proceed.
+      summary: Validate funds for a requisition
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - FINANCE
+      security:
+      - cookieAuth: []
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FinanceBudgetValidation'
+          description: ''
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FinanceBudgetValidation'
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RequisitionError'
+          description: ''
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RequisitionError'
+          description: ''
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RequisitionError'
+          description: ''
   /api/requisitions/{id}/delegate/:
     post:
       operationId: requisition_delegate
@@ -3297,8 +3347,13 @@ paths:
   /api/requisitions/{id}/reject/:
     post:
       operationId: requisition_reject
-      description: Returns a submitted requisition to draft with the approver's reason.
-        The requisition leaves the approval pool and the requester is notified.
+      description: Rejects a submitted requisition at its current approval stage.
+        An assigned Budget Holder may use this action when the requested expenditure
+        cannot be supported by the department-wide budget; individual request items
+        are not mapped to budget lines. A nonblank reason is required. The request
+        is marked REJECTED, the decision and reason are recorded in its review history
+        and audit log, any budget reservation is released, and the requester is notified.
+        These changes are committed atomically.
       summary: Reject a requisition
       parameters:
       - in: path
@@ -8321,6 +8376,62 @@ components:
       description: |-
         * `goods` - Goods
         * `services` - Services
+    FinanceBudgetValidation:
+      type: object
+      properties:
+        id:
+          type: integer
+          readOnly: true
+        requisition:
+          type: integer
+          readOnly: true
+        submission_at:
+          type: string
+          format: date-time
+          nullable: true
+          readOnly: true
+        financial_year:
+          type: integer
+          nullable: true
+          readOnly: true
+        financial_year_name:
+          type: string
+          nullable: true
+          readOnly: true
+        requested_amount:
+          type: string
+          format: decimal
+          readOnly: true
+        available_amount:
+          type: string
+          format: decimal
+          nullable: true
+          readOnly: true
+        is_sufficient:
+          type: boolean
+          readOnly: true
+        message:
+          type: string
+          readOnly: true
+        validated_by:
+          type: integer
+          nullable: true
+          readOnly: true
+        validator_name:
+          type: string
+          nullable: true
+          readOnly: true
+        validated_at:
+          type: string
+          format: date-time
+          readOnly: true
+      required:
+      - id
+      - requisition
+      - requested_amount
+      - is_sufficient
+      - message
+      - validated_at
     Requisition:
       type: object
       description: |-
@@ -8576,9 +8687,13 @@ components:
       - results
     RequisitionReject:
       type: object
+      description: Required explanation retained in the rejection review and audit
+        history.
       properties:
         reason:
           type: string
+          description: Required reason for rejecting the request. For a budget rejection,
+            explain why the department-wide budget cannot support the expenditure.
       required:
       - reason
     RequisitionReturnForRevision:
@@ -8778,6 +8893,9 @@ components:
           type: string
           format: date-time
           readOnly: true
+        requester_name:
+          type: string
+          readOnly: true
         estimated_total:
           type: number
           format: double
@@ -8790,6 +8908,24 @@ components:
         can_approve:
           type: boolean
           description: Whether the viewer may approve now (set by the view, DH-005).
+          readOnly: true
+        can_reject:
+          type: boolean
+          description: Whether the viewer may reject now (set by the view).
+          readOnly: true
+        can_return:
+          type: boolean
+          description: Whether the viewer may return the request for revision (set by
+            the view).
+          readOnly: true
+        available_actions:
+          type: array
+          items:
+            type: string
+          readOnly: true
+        can_validate_budget:
+          type: boolean
+          description: Whether Finance may run the separate budget-validation action.
           readOnly: true
         approval_completes_workflow:
           type: boolean
@@ -8807,13 +8943,22 @@ components:
           items:
             $ref: '#/components/schemas/ApprovalStage'
           readOnly: true
+        finance_budget_validation:
+          allOf:
+          - $ref: '#/components/schemas/FinanceBudgetValidation'
+          nullable: true
+          readOnly: true
       required:
       - approval_completes_workflow
       - approval_stages
       - attachments
+      - available_actions
       - budget_reserved_amount
       - can_approve
+      - can_reject
+      - can_return
       - can_review
+      - can_validate_budget
       - created_at
       - current_level
       - current_level_name
@@ -8825,6 +8970,7 @@ components:
       - exception_authorized_at
       - exception_authorized_by
       - exception_reason
+      - finance_budget_validation
       - id
       - items
       - payment_status
@@ -8835,6 +8981,7 @@ components:
       - rejection_reason
       - request_type_display
       - requester
+      - requester_name
       - return_reason
       - returned_at
       - status
