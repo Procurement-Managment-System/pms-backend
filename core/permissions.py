@@ -2,6 +2,9 @@ from django.conf import settings
 from rest_framework.permissions import SAFE_METHODS, BasePermission
 
 
+FINANCE_ROLE_PATTERN = r"^(finance|finance officer|cfo|chief financial officer)$"
+
+
 class IsSystemAdmin(BasePermission):
     """Allow only authenticated staff/superusers."""
 
@@ -48,6 +51,6 @@ class CanAccessFinance(BasePermission):
         return bool(
             user and user.is_authenticated and user.is_active
             and (user.is_staff or user.is_superuser or user.groups.filter(
-                name__iregex=r"^(finance|finance officer|cfo|chief financial officer)$"
+                name__iregex=FINANCE_ROLE_PATTERN
             ).exists())
         )
