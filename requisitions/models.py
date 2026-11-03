@@ -80,7 +80,7 @@ class Requisition(models.Model):
     # Set when an approver rejects the request (DH-007).
     rejection_reason = models.TextField(blank=True)
     rejected_at = models.DateTimeField(null=True, blank=True)
-    # Reserved at Budget Holder approval, including while later stages are pending.
+    # Reserved by Finance validation, including while later stages are pending.
     # Cleared when rejected or returned; decisions remain in reviews and audit logs.
     budget_reserved_amount = models.DecimalField(
         max_digits=18, decimal_places=2, null=True, blank=True, editable=False,
@@ -280,6 +280,57 @@ class RequisitionReview(models.Model):
 
     def __str__(self):
         return f"{self.requisition_id}: {self.decision}"
+
+
+class FinanceBudgetValidation(models.Model):
+    """A Finance user's budget check for one submitted requisition round."""
+
+    requisition = models.ForeignKey(
+        Requisition,
+        on_delete=models.CASCADE,
+        related_name="finance_budget_validations",
+    )
+    submission_at = models.DateTimeField()
+    financial_year = models.ForeignKey(
+        "configuration.FinancialYear",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="budget_validations",
+    )
+    validated_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="finance_budget_validations",
+    )
+    requested_amount = models.DecimalField(max_digits=18, decimal_places=2)
+    available_amount = models.DecimalField(
+        max_digits=18, decimal_places=2, null=True, blank=True
+    )
+    is_sufficient = models.BooleanField()
+    message = models.TextField(blank=True)
+    validated_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-validated_at", "-pk"]
+        indexes = [
+            models.Index(
+                fields=["requisition", "submission_at"],
+                name="fin_budget_valid_round_ix",
+            ),
+        ]
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(requested_amount__gt=0),
+                name="finance_budget_requested_amount_positive",
+            ),
+        ]
+
+    def __str__(self):
+        outcome = "sufficient" if self.is_sufficient else "insufficient"
+        return f"Requisition {self.requisition_id}: {outcome} budget validation"
 
 
 def requisition_attachment_path(instance, filename):

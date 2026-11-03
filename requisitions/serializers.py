@@ -15,7 +15,7 @@ from audit.models import AuditLog
 from .budget import request_budget
 from .services import can_approve_requisition, get_approvers, is_budget_holder_level, next_level, payment_summary, exception_authorization_valid, excluded_approver_ids, within_approval_limit
 from .services import approval_stages, current_approval_levels, pending_approval_levels
-from .models import Requisition, RequisitionItem, RequisitionPayment, SpecificationDelegation, RequisitionReview, RequisitionAttachment
+from .models import FinanceBudgetValidation, Requisition, RequisitionItem, RequisitionPayment, SpecificationDelegation, RequisitionReview, RequisitionAttachment
 
 User = get_user_model()
 
@@ -336,7 +336,16 @@ class RequisitionPageSerializer(serializers.Serializer):
 
 
 class RequisitionRejectSerializer(serializers.Serializer):
-    reason = serializers.CharField()
+    """Required explanation retained in the rejection review and audit history."""
+
+    reason = serializers.CharField(
+        allow_blank=False,
+        trim_whitespace=True,
+        help_text=(
+            "Required reason for rejecting the request. For a budget rejection, "
+            "explain why the department-wide budget cannot support the expenditure."
+        ),
+    )
 
 
 class RequisitionReturnForRevisionSerializer(serializers.Serializer):
@@ -677,6 +686,39 @@ class RequestBudgetSerializer(serializers.Serializer):
     exceeds_available = serializers.BooleanField()
 
 
+class FinanceBudgetValidationSerializer(serializers.ModelSerializer):
+    financial_year_name = serializers.SerializerMethodField()
+    validator_name = serializers.SerializerMethodField()
+
+    class Meta:
+        model = FinanceBudgetValidation
+        fields = [
+            "id",
+            "requisition",
+            "submission_at",
+            "financial_year",
+            "financial_year_name",
+            "requested_amount",
+            "available_amount",
+            "is_sufficient",
+            "message",
+            "validated_by",
+            "validator_name",
+            "validated_at",
+        ]
+        read_only_fields = fields
+
+    @extend_schema_field(serializers.CharField(allow_null=True))
+    def get_financial_year_name(self, obj):
+        return obj.financial_year.name if obj.financial_year_id else None
+
+    @extend_schema_field(serializers.CharField(allow_null=True))
+    def get_validator_name(self, obj):
+        if obj.validated_by is None:
+            return None
+        return obj.validated_by.get_full_name().strip() or obj.validated_by.get_username()
+
+
 # Request review (DH-004)
 
 class RequisitionReviewItemSerializer(RequisitionItemSerializer):
@@ -703,22 +745,39 @@ class RequisitionReviewDetailSerializer(RequisitionSerializer):
     """
 
     items = RequisitionReviewItemSerializer(many=True, read_only=True)
+    requester_name = serializers.SerializerMethodField()
     estimated_total = serializers.SerializerMethodField()
     attachments = RequisitionAttachmentSerializer(many=True, read_only=True)
     can_approve = serializers.SerializerMethodField()
+    can_reject = serializers.SerializerMethodField()
+    can_return = serializers.SerializerMethodField()
+    available_actions = serializers.SerializerMethodField()
+    can_validate_budget = serializers.SerializerMethodField()
     approval_completes_workflow = serializers.SerializerMethodField()
     department_budget = serializers.SerializerMethodField()
     approval_stages = serializers.SerializerMethodField()
+    finance_budget_validation = serializers.SerializerMethodField()
 
     class Meta(RequisitionSerializer.Meta):
         fields = RequisitionSerializer.Meta.fields + [
+            "requester_name",
             "estimated_total",
             "attachments",
             "can_approve",
+            "can_reject",
+            "can_return",
+            "available_actions",
+            "can_validate_budget",
             "approval_completes_workflow",
             "department_budget",
             "approval_stages",
+            "finance_budget_validation",
         ]
+
+    @extend_schema_field(OpenApiTypes.STR)
+    def get_requester_name(self, obj):
+        requester = obj.requester
+        return requester.get_full_name().strip() or requester.get_username()
 
     @extend_schema_field(RequestBudgetSerializer(allow_null=True))
     def get_department_budget(self, obj):
@@ -736,6 +795,46 @@ class RequisitionReviewDetailSerializer(RequisitionSerializer):
     def get_can_approve(self, obj):
         """Whether the viewer may approve now (set by the view, DH-005)."""
         return bool(self.context.get("can_approve", False))
+
+    @extend_schema_field(OpenApiTypes.BOOL)
+    def get_can_reject(self, obj):
+        """Whether the viewer may reject now (set by the view)."""
+        return bool(self.context.get("can_reject", False))
+
+    @extend_schema_field(OpenApiTypes.BOOL)
+    def get_can_return(self, obj):
+        """Whether the viewer may return the request for revision (set by the view)."""
+        return bool(self.context.get("can_return", False))
+
+    @extend_schema_field(serializers.ListField(child=serializers.CharField()))
+    def get_available_actions(self, obj):
+        """The decisions the viewer may take now, for the review screen's buttons."""
+        actions = []
+        if self.context.get("can_validate_budget"):
+            actions.append("validate_budget")
+        if self.context.get("can_approve"):
+            actions.append("approve")
+        if self.context.get("can_reject"):
+            actions.append("reject")
+        if self.context.get("can_return"):
+            actions.append("return")
+        return actions
+
+    @extend_schema_field(OpenApiTypes.BOOL)
+    def get_can_validate_budget(self, obj):
+        """Whether Finance may run the separate budget-validation action."""
+        return bool(self.context.get("can_validate_budget", False))
+
+    @extend_schema_field(FinanceBudgetValidationSerializer(allow_null=True))
+    def get_finance_budget_validation(self, obj):
+        if obj.submitted_at is None:
+            return None
+        validation = obj.finance_budget_validations.filter(
+            submission_at=obj.submitted_at
+        ).first()
+        if validation is None:
+            return None
+        return FinanceBudgetValidationSerializer(validation).data
 
     @extend_schema_field(OpenApiTypes.BOOL)
     def get_approval_completes_workflow(self, obj):

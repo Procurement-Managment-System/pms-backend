@@ -21,6 +21,7 @@ from django.test import override_settings
 from django.urls import reverse
 from django.utils import timezone
 from rest_framework import status
+from rest_framework.exceptions import ValidationError
 from rest_framework.test import APIClient, APITestCase, APITransactionTestCase
 
 from approvals.models import ApprovalLevel, ApprovalRule
@@ -32,7 +33,10 @@ from notifications.models import Notification, NotificationEvent
 
 from configuration.models import WorkflowRoute, WorkflowRouteStage
 
+from .services import approval_level_for_user, is_finance_level
+
 from .models import (
+    FinanceBudgetValidation,
     Requisition,
     RequisitionAttachment,
     RequisitionItem,
@@ -116,6 +120,19 @@ class RequisitionTestBase(APITestCase):
                 estimated_unit_cost=Decimal("10.00") if with_cost else None,
             )
         return requisition
+
+    def validate_budget_if_finance(self, requisition, actor):
+        """Exercise the separate Finance action before test helper approvals."""
+        requisition.refresh_from_db()
+        role = requisition.current_level.role.strip().lower() if requisition.current_level else ""
+        if role in {"finance", "finance officer", "cfo", "chief financial officer"}:
+            self.client.force_authenticate(actor)
+            response = self.client.post(
+                f"{BASE}{requisition.pk}/finance-budget-validation/", format="json"
+            )
+            if response.status_code not in (status.HTTP_200_OK, status.HTTP_201_CREATED):
+                return response
+        return None
 
 
 class CreateRequisitionTests(RequisitionTestBase):
@@ -935,6 +952,19 @@ class ApprovalDecisionTests(RequisitionTestBase):
         self.admin = make_user("admin")
         self.admin.is_staff = True
         self.admin.save()
+        today = timezone.localdate()
+        self.year = FinancialYear.objects.create(
+            name="Approval test year",
+            start_date=today.replace(month=1, day=1),
+            end_date=today.replace(month=12, day=31),
+        )
+        center = CostCenter.objects.create(
+            name="Approval test allocation", code="APPROVAL-TEST",
+            department=self.department, owner=self.head,
+        )
+        BudgetAllocation.objects.create(
+            cost_center=center, financial_year=self.year, amount="1000.00"
+        )
 
     def submit(self, requisition=None):
         requisition = requisition or self.make_requisition()
@@ -947,6 +977,9 @@ class ApprovalDecisionTests(RequisitionTestBase):
 
     def approve(self, requisition, as_user):
         self.client.force_authenticate(as_user)
+        validation = self.validate_budget_if_finance(requisition, as_user)
+        if validation is not None:
+            return validation
         return self.client.post(f"{BASE}{requisition.pk}/approve/", format="json")
 
     def reject(self, requisition, as_user, **payload):
@@ -2984,6 +3017,19 @@ class ConfiguredApprovalTests(RequisitionTestBase):
         self.finance_level = ApprovalLevel.objects.create(name="Finance", order=5, role="Finance")
         self.finance = make_user("finance")
         self.finance.groups.add(Group.objects.create(name="Finance"))
+        today = timezone.localdate()
+        year = FinancialYear.objects.create(
+            name="Configured approval year",
+            start_date=today.replace(month=1, day=1),
+            end_date=today.replace(month=12, day=31),
+        )
+        center = CostCenter.objects.create(
+            name="Configured approval allocation", code="CONFIG-APPROVAL",
+            department=self.department, owner=self.head,
+        )
+        BudgetAllocation.objects.create(
+            cost_center=center, financial_year=year, amount="1000.00"
+        )
         self.route = WorkflowRoute.objects.create(name="Goods", code="GOODS", requisition_type="goods")
         WorkflowRouteStage.objects.create(route=self.route, name="Head review", order=1, approval_level=self.head_level)
         WorkflowRouteStage.objects.create(route=self.route, name="Finance review", order=2, approval_level=self.finance_level)
@@ -2996,7 +3042,11 @@ class ConfiguredApprovalTests(RequisitionTestBase):
         return requisition
 
     def approve_as(self, requisition, user=None):
-        self.client.force_authenticate(user or self.head)
+        actor = user or self.head
+        self.client.force_authenticate(actor)
+        validation = self.validate_budget_if_finance(requisition, actor)
+        if validation is not None:
+            return validation
         return self.client.post(f"{BASE}{requisition.pk}/approve/", format="json")
 
     def test_submission_and_approval_follow_route_order_and_notify_next_approver(self):
@@ -3811,7 +3861,23 @@ class BudgetHolderApprovalSetup:
         return requisition
 
     def decide(self, requisition, user=None, action="approve", **payload):
-        self.client.force_authenticate(user or self.holder)
+        actor = user or self.holder
+        self.client.force_authenticate(actor)
+        requisition.refresh_from_db()
+        try:
+            deciding_level = approval_level_for_user(actor, requisition) if action == "approve" else None
+        except ValidationError:
+            # Invalid routes must be exercised through the API's error response.
+            deciding_level = None
+        if (
+            action == "approve"
+            and is_finance_level(deciding_level)
+        ):
+            validation = self.client.post(
+                f"{BASE}{requisition.pk}/finance-budget-validation/", format="json"
+            )
+            if validation.status_code not in (status.HTTP_200_OK, status.HTTP_201_CREATED):
+                return validation
         return self.client.post(f"{BASE}{requisition.pk}/{action}/", payload, format="json")
 
 
@@ -3828,6 +3894,19 @@ class FinanceParallelReviewTests(BudgetHolderApprovalSetup, APITestCase):
         self.client.force_authenticate(self.finance_user)
         return self.client.get(f"{FINANCE_REVIEW_BASE}{requisition.pk}/")
 
+    def test_finance_validation_is_required_while_budget_holder_is_pending(self):
+        requisition = self.pending()
+        self.client.force_authenticate(self.finance_user)
+        self.assertEqual(self.client.post(f"{BASE}{requisition.pk}/approve/", format="json").status_code, 400)
+        self.assertFalse(requisition.reviews.exists())
+        validation = self.client.post(f"{BASE}{requisition.pk}/finance-budget-validation/", format="json")
+        self.assertEqual(validation.status_code, 201, validation.data)
+        self.assertTrue(self.finance_detail(requisition).data["can_approve"])
+        self.assertEqual(self.client.post(f"{BASE}{requisition.pk}/approve/", format="json").status_code, 200)
+        requisition.refresh_from_db()
+        self.assertEqual(requisition.status, Requisition.Status.SUBMITTED)
+        self.assertEqual(requisition.current_level_id, self.budget_level.pk)
+
     def test_both_branches_are_notified_and_shown_as_pending_on_submission(self):
         requisition = self.pending()
         for user in (self.holder, self.finance_user):
@@ -3839,7 +3918,8 @@ class FinanceParallelReviewTests(BudgetHolderApprovalSetup, APITestCase):
         self.assertEqual({row["id"] for row in detail.data["pending_approvers"]}, {self.holder.pk, self.finance_user.pk})
         self.assertEqual({row["state"] for row in detail.data["approval_stages"]}, {"current"})
         self.assertFalse(detail.data["approval_completes_workflow"])
-        self.assertTrue(detail.data["can_approve"])
+        self.assertFalse(detail.data["can_approve"])
+        self.assertTrue(detail.data["can_validate_budget"])
         self.assertEqual([row["id"] for row in self.finance_queue().data["results"]], [requisition.pk])
 
     def test_either_branch_can_approve_first_and_both_are_required(self):
@@ -3850,7 +3930,7 @@ class FinanceParallelReviewTests(BudgetHolderApprovalSetup, APITestCase):
                 self.assertEqual(response.status_code, 200, response.data)
                 requisition.refresh_from_db()
                 self.assertEqual(requisition.status, Requisition.Status.SUBMITTED)
-                self.assertEqual(requisition.budget_reserved_amount, Decimal("20.00") if first == self.holder else None)
+                self.assertEqual(requisition.budget_reserved_amount, Decimal("20.00"))
                 self.assertEqual(self.decide(requisition, first).status_code, 403)
                 detail = self.finance_detail(requisition)
                 states = {row["id"]: row["state"] for row in detail.data["approval_stages"]}
@@ -3939,14 +4019,14 @@ class FinanceParallelReviewTests(BudgetHolderApprovalSetup, APITestCase):
         self.assertEqual(RequisitionReview.objects.filter(requisition=requisition).count(), 1)
 
     def test_finance_approval_does_not_bypass_budget_checks(self):
-        self.allocation.amount = Decimal("10.00")
-        self.allocation.save()
         requisition = self.pending()
         self.assertEqual(self.decide(requisition, self.finance_user).status_code, 200)
+        self.allocation.amount = Decimal("10.00")
+        self.allocation.save()
         self.assertEqual(self.decide(requisition).status_code, 400)
         requisition.refresh_from_db()
         self.assertEqual(requisition.status, Requisition.Status.SUBMITTED)
-        self.assertIsNone(requisition.budget_reserved_amount)
+        self.assertEqual(requisition.budget_reserved_amount, Decimal("20.00"))
         self.assertEqual(RequisitionReview.objects.filter(requisition=requisition).count(), 1)
 
     def test_finance_rejection_records_correct_branch_and_releases_reservation(self):
@@ -4077,6 +4157,9 @@ class ConcurrentFinanceParallelReviewTests(BudgetHolderApprovalSetup, APITransac
         self.route.stages.update(is_parallel=True)
 
     def decide_together(self, requisition, users):
+        self.client.force_authenticate(self.finance_user)
+        validation = self.client.post(f"{BASE}{requisition.pk}/finance-budget-validation/", format="json")
+        self.assertEqual(validation.status_code, 201, validation.data)
         barrier = Barrier(len(users))
 
         def confirm(user_id):
@@ -4108,7 +4191,7 @@ class ConcurrentFinanceParallelReviewTests(BudgetHolderApprovalSetup, APITransac
         self.assertEqual(self.decide_together(requisition, [self.finance_user, self.finance_user]), [200, 403])
         requisition.refresh_from_db()
         self.assertEqual(requisition.status, Requisition.Status.SUBMITTED)
-        self.assertIsNone(requisition.budget_reserved_amount)
+        self.assertEqual(requisition.budget_reserved_amount, Decimal("20.00"))
         self.assertEqual(requisition.reviews.count(), 1)
 
 
@@ -4333,6 +4416,81 @@ class BudgetHolderApprovalTests(BudgetHolderApprovalSetup, APITestCase):
                 self.assertEqual(requisition.budget_reserved_amount, Decimal("20.00"))
                 self.assertEqual(requisition.current_level_id, self.finance_level.pk)
                 self.assertEqual(Notification.objects.count(), count)
+
+
+class FinanceBudgetValidationTests(BudgetHolderApprovalSetup, APITestCase):
+    def enter_finance_stage(self, requisition):
+        response = self.decide(requisition)
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
+        requisition.refresh_from_db()
+        self.assertEqual(requisition.current_level_id, self.finance_level.pk)
+
+    def validate_as_finance(self, requisition):
+        self.client.force_authenticate(self.finance_user)
+        return self.client.post(
+            f"{BASE}{requisition.pk}/finance-budget-validation/", format="json"
+        )
+
+    def test_finance_must_validate_before_approving_and_success_records_audit(self):
+        requisition = self.pending()
+        self.enter_finance_stage(requisition)
+
+        self.client.force_authenticate(self.finance_user)
+        blocked = self.client.post(f"{BASE}{requisition.pk}/approve/", format="json")
+        self.assertEqual(blocked.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(RequisitionReview.objects.filter(requisition=requisition).count(), 1)
+
+        validation_response = self.validate_as_finance(requisition)
+        self.assertEqual(validation_response.status_code, status.HTTP_201_CREATED)
+        validation = FinanceBudgetValidation.objects.get(requisition=requisition)
+        self.assertTrue(validation.is_sufficient)
+        self.assertEqual(validation.validated_by, self.finance_user)
+        self.assertEqual(validation.requested_amount, Decimal("20.00"))
+        self.assertEqual(validation.available_amount, Decimal("100.00"))
+        self.assertEqual(validation.submission_at, requisition.submitted_at)
+        self.assertTrue(
+            AuditLog.objects.filter(
+                object_id=str(requisition.pk),
+                details__icontains="Finance budget validation passed",
+            ).exists()
+        )
+
+        approved = self.client.post(f"{BASE}{requisition.pk}/approve/", format="json")
+        self.assertEqual(approved.status_code, status.HTTP_200_OK, approved.data)
+        self.assertEqual(approved.data["status"], Requisition.Status.APPROVED)
+
+    def test_insufficient_validation_is_recorded_and_can_be_retried_after_funding(self):
+        requisition = self.pending()
+        self.enter_finance_stage(requisition)
+        self.allocation.amount = Decimal("10.00")
+        self.allocation.save()
+
+        insufficient = self.validate_as_finance(requisition)
+        self.assertEqual(insufficient.status_code, status.HTTP_201_CREATED)
+        self.assertFalse(insufficient.data["is_sufficient"])
+        self.assertEqual(insufficient.data["available_amount"], "10.00")
+        self.assertEqual(FinanceBudgetValidation.objects.filter(requisition=requisition).count(), 1)
+
+        self.client.force_authenticate(self.finance_user)
+        blocked = self.client.post(f"{BASE}{requisition.pk}/approve/", format="json")
+        self.assertEqual(blocked.status_code, status.HTTP_400_BAD_REQUEST)
+
+        self.allocation.amount = Decimal("100.00")
+        self.allocation.save()
+        successful = self.validate_as_finance(requisition)
+        self.assertEqual(successful.status_code, status.HTTP_201_CREATED)
+        self.assertTrue(successful.data["is_sufficient"])
+        self.assertEqual(FinanceBudgetValidation.objects.filter(requisition=requisition).count(), 2)
+
+    def test_non_finance_user_cannot_validate_the_finance_stage(self):
+        requisition = self.pending()
+        self.enter_finance_stage(requisition)
+        self.client.force_authenticate(self.head)
+        response = self.client.post(
+            f"{BASE}{requisition.pk}/finance-budget-validation/", format="json"
+        )
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertFalse(FinanceBudgetValidation.objects.filter(requisition=requisition).exists())
 
 
 @unittest.skipUnless(connection.vendor == "postgresql", "Verifies PostgreSQL budget row locking.")
@@ -5474,3 +5632,66 @@ class ConcurrentExceptionApprovalTests(ExceptionApprovalSetup, APITransactionTes
             self.assertEqual(authorized, 400)
             self.assertEqual(requisition.workflow_route_id, self.route.pk)
             self.assertFalse(self.exception_audits(requisition).exists())
+
+class ReviewDetailActionsTests(RequisitionTestBase):
+    """BH-003: the review detail names the requester and lists the allowed actions."""
+
+    def setUp(self):
+        super().setUp()
+        ApprovalLevel.objects.all().delete()
+        self.level = ApprovalLevel.objects.create(
+            name="Department Head", order=1, role="Approver"
+        )
+
+    def submitted_for_head(self, **overrides):
+        requisition = self.make_requisition()
+        requisition.status = Requisition.Status.SUBMITTED
+        requisition.submitted_at = timezone.now()
+        requisition.current_level = self.level
+        for field, value in overrides.items():
+            setattr(requisition, field, value)
+        requisition.save()
+        return requisition
+
+    def test_review_detail_shows_the_requester_name_and_total(self):
+        requisition = self.submitted_for_head()
+        self.client.force_authenticate(self.head)
+        response = self.client.get(f"{REVIEW_BASE}{requisition.id}/")
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data["requester_name"], self.user.get_username())
+        self.assertEqual(
+            Decimal(str(response.data["estimated_total"])), Decimal("20.00")
+        )
+
+    def test_review_detail_lists_the_actions_the_head_may_take(self):
+        requisition = self.submitted_for_head()
+        self.client.force_authenticate(self.head)
+        response = self.client.get(f"{REVIEW_BASE}{requisition.id}/")
+        self.assertIsInstance(response.data["available_actions"], list)
+        self.assertTrue(response.data["can_return"])
+        self.assertIn("return", response.data["available_actions"])
+        if response.data["can_approve"]:
+            self.assertIn("approve", response.data["available_actions"])
+        if response.data["can_reject"]:
+            self.assertIn("reject", response.data["available_actions"])
+
+    def test_available_actions_match_what_the_endpoints_allow(self):
+        requisition = self.submitted_for_head()
+        self.client.force_authenticate(self.head)
+        actions = self.client.get(f"{REVIEW_BASE}{requisition.id}/").data[
+            "available_actions"
+        ]
+        reject = self.client.post(
+            f"{BASE}{requisition.id}/reject/", {"reason": "Check."}, format="json"
+        )
+        # The reject endpoint answers 200 exactly when "reject" is offered.
+        self.assertEqual("reject" in actions, reject.status_code == 200, reject.data)
+
+    def test_no_actions_are_offered_once_the_request_is_no_longer_submitted(self):
+        requisition = self.submitted_for_head(status=Requisition.Status.APPROVED)
+        self.client.force_authenticate(self.head)
+        response = self.client.get(f"{REVIEW_BASE}{requisition.id}/")
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data["available_actions"], [])
+        self.assertFalse(response.data["can_reject"])
+        self.assertFalse(response.data["can_return"])
