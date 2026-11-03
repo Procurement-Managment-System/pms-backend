@@ -9,12 +9,13 @@ from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework import status
 from rest_framework.generics import GenericAPIView
 from rest_framework.exceptions import PermissionDenied, ValidationError
+from rest_framework.authentication import SessionAuthentication
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from audit.services import audited_create, audited_delete, audited_update
-from core.permissions import IsAdminOrReadOnly, IsSystemAdmin
+from core.permissions import IsAdminOrReadOnly, IsStrictSystemAdmin, IsSystemAdmin
 from core.temp_auth import current_user
 
 from .models import (
@@ -25,6 +26,7 @@ from .models import (
     WorkflowRoute,
     WorkflowRouteStage,
     ConfigurationChange,
+    RetentionPolicy,
 )
 from .serializers import (
     EscalationRuleSerializer,
@@ -37,6 +39,7 @@ from .serializers import (
     ConfigurationReviewSerializer,
     RouteSimulationSerializer,
     NotificationPreviewSerializer,
+    RetentionPolicySerializer,
 )
 from .services import (
     configuration_overview,
@@ -286,6 +289,120 @@ class SystemSettingDetailView(SystemSettingBase, GenericAPIView):
     def delete(self, request, pk):
         instance = get_object_or_404(self.get_queryset(), pk=pk)
         audited_delete(instance, request, MODULE, notify=True)
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+# ------------------------------------------------------- Retention policies
+class RetentionPolicyBase(GenericAPIView):
+    queryset = RetentionPolicy.objects.select_related("created_by", "updated_by")
+    serializer_class = RetentionPolicySerializer
+    authentication_classes = [SessionAuthentication]
+    permission_classes = [IsStrictSystemAdmin]
+    pagination_class = None
+
+
+class RetentionPolicyListCreateView(RetentionPolicyBase):
+    @extend_schema(
+        operation_id="retention_policy_list",
+        summary="List retention policies",
+        responses={
+            200: RetentionPolicySerializer(many=True),
+            403: OpenApiTypes.OBJECT,
+        },
+        tags=["ARCHIVING"],
+    )
+    def get(self, request):
+        return Response(self.get_serializer(self.get_queryset(), many=True).data)
+
+    @extend_schema(
+        operation_id="retention_policy_create",
+        summary="Create the requisition retention policy",
+        description=(
+            "Creates the retention period for requisitions and their linked "
+            "approval and delivery records. Only System Admins can manage this policy."
+        ),
+        request=RetentionPolicySerializer,
+        responses={
+            201: RetentionPolicySerializer,
+            400: OpenApiTypes.OBJECT,
+            403: OpenApiTypes.OBJECT,
+            409: OpenApiTypes.OBJECT,
+        },
+        tags=["ARCHIVING"],
+    )
+    @transaction.atomic
+    def post(self, request):
+        if RetentionPolicy.objects.filter(
+            record_type=RetentionPolicy.RecordType.REQUISITION
+        ).exists():
+            return Response(
+                {"detail": "A requisition retention policy already exists; update it instead."},
+                status=status.HTTP_409_CONFLICT,
+            )
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        policy = audited_create(
+            serializer,
+            request,
+            MODULE,
+            created_by=request.user,
+            updated_by=request.user,
+        )
+        return Response(
+            self.get_serializer(policy).data, status=status.HTTP_201_CREATED
+        )
+
+
+class RetentionPolicyDetailView(RetentionPolicyBase):
+    def get_object(self, pk):
+        return get_object_or_404(self.get_queryset(), pk=pk)
+
+    @extend_schema(
+        operation_id="retention_policy_retrieve",
+        summary="Retrieve a retention policy",
+        responses={
+            200: RetentionPolicySerializer,
+            403: OpenApiTypes.OBJECT,
+            404: OpenApiTypes.OBJECT,
+        },
+        tags=["ARCHIVING"],
+    )
+    def get(self, request, pk):
+        return Response(self.get_serializer(self.get_object(pk)).data)
+
+    @extend_schema(
+        operation_id="retention_policy_update",
+        summary="Update a retention policy",
+        request=RetentionPolicySerializer,
+        responses={
+            200: RetentionPolicySerializer,
+            400: OpenApiTypes.OBJECT,
+            403: OpenApiTypes.OBJECT,
+            404: OpenApiTypes.OBJECT,
+        },
+        tags=["ARCHIVING"],
+    )
+    @transaction.atomic
+    def patch(self, request, pk):
+        policy = self.get_object(pk)
+        serializer = self.get_serializer(policy, data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        policy = audited_update(
+            serializer, request, MODULE, updated_by=request.user
+        )
+        return Response(self.get_serializer(policy).data)
+
+    @extend_schema(
+        operation_id="retention_policy_destroy",
+        summary="Delete a retention policy",
+        description="Deleting a policy stops future eligibility checks for its record type.",
+        responses={204: None, 403: OpenApiTypes.OBJECT, 404: OpenApiTypes.OBJECT},
+        tags=["ARCHIVING"],
+    )
+    @transaction.atomic
+    def delete(self, request, pk):
+        policy = self.get_object(pk)
+        audited_delete(policy, request, MODULE)
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
