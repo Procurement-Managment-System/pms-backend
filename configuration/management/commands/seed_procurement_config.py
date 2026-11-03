@@ -89,8 +89,8 @@ WORKFLOW_ROUTES = [
         "requisition_type": "goods",
         "is_emergency_path": False,
         "stages": [
-            ("Budget Holder Review", "Budget Holder", False),
-            ("Finance Validation", "Finance", False),
+            ("Budget Holder Review", "Budget Holder", True),
+            ("Finance Validation", "Finance", True),
             ("Procurement Processing", "Procurement", False),
         ],
     },
@@ -100,8 +100,8 @@ WORKFLOW_ROUTES = [
         "requisition_type": "services",
         "is_emergency_path": False,
         "stages": [
-            ("Budget Holder Review", "Budget Holder", False),
-            ("Finance Validation", "Finance", False),
+            ("Budget Holder Review", "Budget Holder", True),
+            ("Finance Validation", "Finance", True),
             ("Evaluation Committee", "Evaluation Committee", False),
             ("Procurement Manager Approval", "Procurement Manager", False),
         ],
