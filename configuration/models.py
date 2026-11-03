@@ -217,7 +217,11 @@ class WorkflowRoute(models.Model):
 
 
 class WorkflowRouteStage(models.Model):
-    """An ordered approval stage belonging to a workflow route."""
+    """An ordered approval stage belonging to a workflow route.
+
+    Adjacent required Finance and Budget Holder stages marked is_parallel
+    form one approval step. Both decisions are required before advancing.
+    """
 
     route = models.ForeignKey(
         WorkflowRoute, on_delete=models.CASCADE, related_name="stages"

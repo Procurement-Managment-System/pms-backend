@@ -166,6 +166,11 @@ class ProcurementConfigurationAPITests(APITestCase):
         )
         self.assertEqual(len(goods["stages"]), 3)
         self.assertEqual(goods["stages"][0]["order"], 1)
+        self.assertEqual([stage["is_parallel"] for stage in goods["stages"]], [True, True, False])
+        services = next(route for route in response.data["results"] if route["code"] == "SERVICES")
+        self.assertEqual([stage["is_parallel"] for stage in services["stages"]], [True, True, False, False])
+        emergency = next(route for route in response.data["results"] if route["code"] == "EMERGENCY")
+        self.assertFalse(any(stage["is_parallel"] for stage in emergency["stages"]))
 
 
 class ConfigurationWorkspaceTests(APITestCase):
