@@ -21,6 +21,8 @@ from .views import (
     ConfigurationChangeReviewView,
     ConfigurationRouteSimulationView,
     ConfigurationNotificationPreviewView,
+    RetentionPolicyDetailView,
+    RetentionPolicyListCreateView,
 )
 
 urlpatterns = [
@@ -78,6 +80,16 @@ urlpatterns = [
         "system-settings/<int:pk>/",
         SystemSettingDetailView.as_view(),
         name="systemsetting-detail",
+    ),
+    path(
+        "retention-policies/",
+        RetentionPolicyListCreateView.as_view(),
+        name="retention-policy-list",
+    ),
+    path(
+        "retention-policies/<int:pk>/",
+        RetentionPolicyDetailView.as_view(),
+        name="retention-policy-detail",
     ),
     path(
         "procurement-rules/",

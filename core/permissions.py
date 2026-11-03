@@ -18,6 +18,21 @@ class IsSystemAdmin(BasePermission):
         )
 
 
+class IsStrictSystemAdmin(BasePermission):
+    """Require an active staff or superuser account, even in open-access mode."""
+
+    message = "System administrator access is required."
+
+    def has_permission(self, request, view):
+        user = request.user
+        return bool(
+            user
+            and user.is_authenticated
+            and user.is_active
+            and (user.is_staff or user.is_superuser)
+        )
+
+
 class IsAdminOrReadOnly(BasePermission):
     """Any authenticated user may read; only admins may write.
 

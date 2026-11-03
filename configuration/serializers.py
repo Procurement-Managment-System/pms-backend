@@ -14,6 +14,7 @@ from .models import (
     BudgetAllocation,
     BudgetLine,
     ConfigurationChange,
+    RetentionPolicy,
 )
 
 
@@ -141,6 +142,7 @@ class SystemSettingSerializer(serializers.ModelSerializer):
             self._validate_value(value, value_type)
         return attrs
 
+
     @staticmethod
     def _validate_value(value, value_type):
         import json
@@ -177,6 +179,36 @@ class SystemSettingSerializer(serializers.ModelSerializer):
                 json.loads(value or "null")
             except (TypeError, ValueError):
                 raise serializers.ValidationError({"value": "Valid JSON is required."})
+
+
+class RetentionPolicySerializer(serializers.ModelSerializer):
+    record_type_display = serializers.CharField(
+        source="get_record_type_display", read_only=True
+    )
+
+    class Meta:
+        model = RetentionPolicy
+        fields = [
+            "id",
+            "record_type",
+            "record_type_display",
+            "retention_days",
+            "is_active",
+            "description",
+            "created_by",
+            "updated_by",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = [
+            "id",
+            "record_type",
+            "record_type_display",
+            "created_by",
+            "updated_by",
+            "created_at",
+            "updated_at",
+        ]
 
 
 class ProcurementRuleSerializer(serializers.ModelSerializer):
