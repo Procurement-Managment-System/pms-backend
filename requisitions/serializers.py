@@ -15,7 +15,7 @@ from audit.models import AuditLog
 from .budget import request_budget
 from .services import can_approve_requisition, get_approvers, is_budget_holder_level, next_level, payment_summary, exception_authorization_valid, excluded_approver_ids, within_approval_limit
 from .services import approval_stages, current_approval_levels, pending_approval_levels
-from .models import FinanceBudgetValidation, Requisition, RequisitionItem, RequisitionPayment, SingleSourcePurchase, SpecificationDelegation, RequisitionReview, RequisitionAttachment, BidEvaluation, ConflictOfInterestDeclaration
+from .models import FinanceBudgetValidation, Requisition, RequisitionItem, RequisitionPayment, SingleSourcePurchase, SpecificationDelegation, RequisitionReview, RequisitionAttachment, BidEvaluation, ConflictOfInterestDeclaration, ExternalApprovalLink
 
 User = get_user_model()
 
@@ -1085,4 +1085,65 @@ class ConflictOfInterestDeclarationSerializer(serializers.ModelSerializer):
                 raise serializers.ValidationError(
                     "A conflict-of-interest declaration already exists for this requisition."
                 )
+        return attrs
+
+
+class ExternalApprovalLinkSerializer(serializers.ModelSerializer):
+    """Serializer for external approval links (PROC-06)."""
+
+    creator_name = serializers.CharField(
+        source="created_by.get_full_name", read_only=True
+    )
+    requisition_title = serializers.CharField(
+        source="requisition.title", read_only=True
+    )
+    is_active = serializers.BooleanField(read_only=True)
+    is_expired = serializers.BooleanField(read_only=True)
+
+    class Meta:
+        model = ExternalApprovalLink
+        fields = [
+            "id",
+            "requisition",
+            "requisition_title",
+            "token",
+            "approver_email",
+            "approver_name",
+            "expires_at",
+            "is_used",
+            "used_at",
+            "decision",
+            "decision_reason",
+            "created_by",
+            "creator_name",
+            "created_at",
+            "updated_at",
+            "is_active",
+            "is_expired",
+        ]
+        read_only_fields = [
+            "id",
+            "token",
+            "is_used",
+            "used_at",
+            "decision",
+            "decision_reason",
+            "created_by",
+            "created_at",
+            "updated_at",
+        ]
+        extra_kwargs = {
+            "token": {"help_text": "Unique secure token for the approval link."},
+        }
+
+    def validate_expires_at(self, value):
+        from django.utils import timezone
+        if value <= timezone.now():
+            raise serializers.ValidationError("Expiration must be in the future.")
+        return value
+
+    def validate(self, attrs):
+        request = self.context.get("request")
+        if request and not self.instance:
+            attrs["created_by"] = request.user
         return attrs
