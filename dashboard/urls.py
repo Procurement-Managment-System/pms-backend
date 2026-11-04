@@ -3,6 +3,8 @@ from requisitions.views import PaymentConfirmView, PaymentListView, PaymentDetai
 from requisitions.views import FinanceReviewListView, FinanceReviewDetailView
 from requisitions.views import FinanceRequisitionRejectView
 from requisitions.views import FinanceRequisitionReturnView
+from requisitions.views import BidEvaluationListCreateView, BidEvaluationDetailView
+from requisitions.views import ConflictOfInterestDeclarationListCreateView, ConflictOfInterestDeclarationDetailView
 
 from .views import (
     FinanceBudgetDashboardView,
@@ -33,4 +35,12 @@ finance_urlpatterns = [
     path("payments/<int:pk>/", PaymentDetailView.as_view(), name="finance-payment-detail"),
     path("payments/<int:pk>/evidence/", PaymentEvidenceView.as_view(), name="finance-payment-evidence"),
     path("budget-dashboard/", FinanceBudgetDashboardView.as_view(), name="finance-budget-dashboard"),
+]
+
+
+procurement_urlpatterns = [
+    path("bid-evaluations/", BidEvaluationListCreateView.as_view(), name="bid-evaluation-list"),
+    path("bid-evaluations/<int:pk>/", BidEvaluationDetailView.as_view(), name="bid-evaluation-detail"),
+    path("coi-declarations/", ConflictOfInterestDeclarationListCreateView.as_view(), name="coi-declaration-list"),
+    path("coi-declarations/<int:pk>/", ConflictOfInterestDeclarationDetailView.as_view(), name="coi-declaration-detail"),
 ]
