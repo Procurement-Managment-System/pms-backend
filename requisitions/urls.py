@@ -32,8 +32,6 @@ from .views import (
     SpecificationDelegationListView,
     TechnicalSpecificationView,
     
-    FinanceDocumentVerificationListView,
-    FinanceDocumentVerificationDecisionView,
 )
 
 
