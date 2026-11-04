@@ -6587,3 +6587,97 @@ class ProcurementBidEvaluationTests(RequisitionTestBase, APITestCase):
             format="json",
         )
         self.assertEqual(response.status_code, 400)
+
+
+class ProcurementExternalApprovalLinkTests(RequisitionTestBase, APITestCase):
+    """PROC-06: external secure approval links for external approvers."""
+
+    BASE_LINKS = "/api/procurement/external-approvals/"
+
+    def setUp(self):
+        super().setUp()
+        self.procurement_user = make_user("procurement-officer")
+        self.procurement_user.groups.add(Group.objects.create(name="Procurement Officer"))
+        self.other_user = make_user("someone-else")
+        self.requisition = self.make_requisition()
+        from django.utils import timezone
+        from datetime import timedelta
+        self.future = timezone.now() + timedelta(days=7)
+
+    def test_procurement_officer_can_create_external_approval_link(self):
+        self.client.force_authenticate(self.procurement_user)
+        response = self.client.post(
+            self.BASE_LINKS,
+            {
+                "requisition": self.requisition.pk,
+                "approver_email": "external@example.com",
+                "approver_name": "External Approver",
+                "expires_at": self.future.isoformat(),
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertEqual(response.data["approver_email"], "external@example.com")
+        self.assertIsNotNone(response.data["token"])
+        self.assertEqual(response.data["creator_name"], self.procurement_user.get_full_name())
+        self.assertFalse(response.data["is_used"])
+        self.assertFalse(response.data["is_expired"])
+
+    def test_non_procurement_user_cannot_create_external_approval_link(self):
+        self.client.force_authenticate(self.head)
+        response = self.client.post(
+            self.BASE_LINKS,
+            {
+                "requisition": self.requisition.pk,
+                "approver_email": "external@example.com",
+                "expires_at": self.future.isoformat(),
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, 403)
+
+    def test_expires_at_must_be_in_future(self):
+        self.client.force_authenticate(self.procurement_user)
+        past = "2020-01-01T00:00:00Z"
+        response = self.client.post(
+            self.BASE_LINKS,
+            {
+                "requisition": self.requisition.pk,
+                "approver_email": "external@example.com",
+                "expires_at": past,
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, 400)
+
+    def test_list_external_approval_links(self):
+        self.client.force_authenticate(self.procurement_user)
+        self.client.post(
+            self.BASE_LINKS,
+            {
+                "requisition": self.requisition.pk,
+                "approver_email": "external@example.com",
+                "expires_at": self.future.isoformat(),
+            },
+            format="json",
+        )
+        response = self.client.get(self.BASE_LINKS)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["count"], 1)
+
+    def test_retrieve_external_approval_link(self):
+        self.client.force_authenticate(self.procurement_user)
+        create = self.client.post(
+            self.BASE_LINKS,
+            {
+                "requisition": self.requisition.pk,
+                "approver_email": "external@example.com",
+                "expires_at": self.future.isoformat(),
+            },
+            format="json",
+        )
+        link_pk = create.data["id"]
+        response = self.client.get(f"{self.BASE_LINKS}{link_pk}/")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["id"], link_pk)
+        self.assertEqual(response.data["approver_email"], "external@example.com")
