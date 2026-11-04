@@ -908,6 +908,90 @@ class RequisitionRejectView(RequisitionAccessMixin, APIView):
         )
 
 
+class FinanceRequisitionRejectView(RequisitionAccessMixin, APIView):
+    """Finance-specific reject decision endpoint (FIN-008).
+
+    Finance rejects a submitted requisition when financial requirements are
+    not met. A nonblank reason is required. The request is marked REJECTED,
+    the decision and reason are recorded in its review history and audit log,
+    any budget reservation is released, and the requester is notified.
+    """
+
+    authentication_classes = [SessionAuthentication]
+    permission_classes = [CanAccessFinance]
+
+    @extend_schema(
+        tags=["FINANCE"],
+        summary="Reject a requisition (Finance)",
+        description=(
+            "Finance rejects a submitted requisition when financial requirements "
+            "are not met. A nonblank reason is required. The request is marked "
+            "REJECTED, the decision and reason are recorded in its review history "
+            "and audit log, any budget reservation is released, and the requester "
+            "is notified. These changes are committed atomically."
+        ),
+        operation_id="finance_requisition_reject",
+        request=RequisitionRejectSerializer,
+        responses={
+            200: RequisitionSerializer,
+            400: OpenApiTypes.OBJECT,
+            403: OpenApiTypes.OBJECT,
+            404: RequisitionErrorSerializer,
+        },
+    )
+    @transaction.atomic
+    def post(self, request, pk):
+        requisition = self.get_locked_object(pk)
+
+        if requisition.status != Requisition.Status.SUBMITTED:
+            return Response(
+                {"detail": "Only submitted requisitions can be rejected."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        user = current_user(request)
+        if user is None or user.pk == requisition.requester_id:
+            return Response(
+                {"detail": "You cannot reject your own requisition."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        form = RequisitionRejectSerializer(data=request.data)
+        form.is_valid(raise_exception=True)
+        reason = form.validated_data["reason"].strip()
+
+        before = snapshot(requisition)
+        level_before = requisition.current_level
+        with transaction.atomic():
+            reject_requisition(requisition, reason)
+            RequisitionReview.objects.create(
+                requisition=requisition,
+                reviewer=user,
+                level=level_before,
+                decision=RequisitionReview.Decision.REJECTED,
+                comment=reason,
+            )
+        requisition.refresh_from_db()
+        record_audit(
+            action=AuditLog.Action.REJECT,
+            module=MODULE,
+            request=request,
+            instance=requisition,
+            details=(
+                f"Requisition rejected at Finance level '{level_before.name}'. "
+                f"Reason: {reason}"
+            ),
+            changes={
+                **diff(before, snapshot(requisition)),
+                "decision_level": {"from": None, "to": level_before.pk if level_before else None},
+            },
+        )
+
+        return Response(
+            RequisitionSerializer(requisition, context={"request": request}).data, status=status.HTTP_200_OK
+        )
+
+
 class RequisitionReturnView(RequisitionAccessMixin, APIView):
     @extend_schema(
         tags=["REQUISITIONS"],
