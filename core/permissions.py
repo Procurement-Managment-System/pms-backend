@@ -3,6 +3,22 @@ from rest_framework.permissions import SAFE_METHODS, BasePermission
 
 
 FINANCE_ROLE_PATTERN = r"^(finance|finance officer|cfo|chief financial officer)$"
+PROCUREMENT_ROLE_PATTERN = r"^(procurement|procurement officer|procurement manager)$"
+
+
+class CanAccessProcurement(BasePermission):
+    """Procurement processing requires an active procurement account or admin."""
+
+    message = "Procurement access is required."
+
+    def has_permission(self, request, view):
+        user = request.user
+        return bool(
+            user and user.is_authenticated and user.is_active
+            and (user.is_staff or user.is_superuser or user.groups.filter(
+                name__iregex=PROCUREMENT_ROLE_PATTERN
+            ).exists())
+        )
 
 
 class IsActiveUser(BasePermission):

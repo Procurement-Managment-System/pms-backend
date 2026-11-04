@@ -19,15 +19,52 @@ from django.utils import timezone
 from approvals.models import ApprovalLevel, ApprovalRule
 from configuration.models import WorkflowRoute
 from departments.models import CostCenter, Department
-from core.permissions import CanAccessFinance, FINANCE_ROLE_PATTERN
+from core.permissions import CanAccessFinance, CanAccessProcurement, FINANCE_ROLE_PATTERN
 from audit.models import AuditLog
 from audit.services import diff, record_audit, snapshot
 from notifications.models import Notification, NotificationEvent
 from notifications.services import approval_deadline, notify_staff, notify_user, notify_users, resolve_approval_notifications
 
-from .models import Requisition, RequisitionPayment, RequisitionReview, SpecificationDelegation
+from .models import Requisition, RequisitionPayment, RequisitionReview, SingleSourcePurchase, SpecificationDelegation
 
 User = get_user_model()
+
+
+@transaction.atomic
+def record_single_source_purchase(*, requisition, supplier, justification, request):
+    """Record sourcing without repeating or bypassing requisition approval."""
+    from suppliers.models import Supplier
+
+    if not CanAccessProcurement().has_permission(request, None):
+        raise PermissionDenied("Procurement access is required.")
+    requisition = Requisition.objects.select_for_update().get(pk=requisition.pk)
+    if requisition.requester_id == request.user.pk:
+        raise PermissionDenied("You cannot process your own procurement request.")
+    if requisition.status != Requisition.Status.APPROVED:
+        raise ValidationError({"requisition": "Only approved requests can be processed."})
+    if SingleSourcePurchase.objects.filter(requisition=requisition).exists():
+        raise ValidationError({"requisition": "A single-source purchase is already recorded."})
+    supplier = Supplier.objects.select_for_update().get(pk=supplier.pk)
+    if supplier.status != Supplier.Status.ACTIVE:
+        raise ValidationError({"supplier": "Select an active supplier."})
+    justification = justification.strip()
+    if not justification:
+        raise ValidationError({"justification": "A single-source justification is required."})
+    purchase = SingleSourcePurchase.objects.create(
+        requisition=requisition, supplier=supplier, justification=justification,
+        recorded_by=request.user,
+    )
+    record_audit(
+        action=AuditLog.Action.CREATE, module="requisitions", request=request,
+        instance=purchase, details="Single-source purchase recorded for an approved requisition.",
+        changes=diff({}, snapshot(purchase)),
+    )
+    notify_user(
+        requisition.requester, title="Single-source purchase recorded",
+        message=f"Your request '{requisition.title}' will be sourced from {supplier.name}.",
+        related=requisition, deduplication_key=f"single-source:{purchase.pk}",
+    )
+    return purchase
 
 
 # --------------------------------------------------------------------------

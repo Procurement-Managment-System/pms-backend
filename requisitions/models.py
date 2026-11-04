@@ -369,6 +369,28 @@ def payment_evidence_path(instance, filename):
     return f"payments/{instance.requisition_id}/{uuid4().hex}{Path(filename).suffix.lower()}"
 
 
+class SingleSourcePurchase(models.Model):
+    """An immutable sourcing decision following the existing requisition approvals."""
+
+    requisition = models.OneToOneField(
+        Requisition, on_delete=models.PROTECT, related_name="single_source_purchase",
+    )
+    supplier = models.ForeignKey(
+        "suppliers.Supplier", on_delete=models.PROTECT, related_name="single_source_purchases",
+    )
+    justification = models.TextField()
+    recorded_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="single_source_purchases",
+    )
+    recorded_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-recorded_at", "-pk"]
+        constraints = [
+            models.CheckConstraint(condition=~Q(justification=""), name="single_source_justification_not_empty"),
+        ]
+
+
 class RequisitionPayment(models.Model):
     """A completed external payment, recorded by Finance rather than executed here."""
 
