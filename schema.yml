@@ -2908,6 +2908,126 @@ paths:
       responses:
         '204':
           description: No response body
+  /api/procurement/purchase-orders/:
+    get:
+      operationId: api_procurement_purchase_orders_list
+      summary: List Purchase Orders
+      parameters:
+      - name: page
+        required: false
+        in: query
+        description: A page number within the paginated result set.
+        schema:
+          type: integer
+      tags:
+      - PURCHASE ORDERS
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedPurchaseOrderList'
+          description: ''
+    post:
+      operationId: api_procurement_purchase_orders_create
+      description: Snapshot approved goods and supplier details. Prices default to approved
+        estimates; optional line_prices can adjust them within the approved total. Closed
+        competitive sourcing requires a matching supplier quote and recorded award recommendation.
+        A request can have only one PO. Requesters and officers with declared conflicts
+        cannot place orders.
+      summary: Generate an immutable Purchase Order for approved goods
+      tags:
+      - PURCHASE ORDERS
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PurchaseOrder'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/PurchaseOrder'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/PurchaseOrder'
+        required: true
+      security:
+      - cookieAuth: []
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PurchaseOrder'
+          description: ''
+  /api/procurement/purchase-orders/{id}/:
+    get:
+      operationId: api_procurement_purchase_orders_retrieve
+      summary: Review a Purchase Order and dispatch status
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - PURCHASE ORDERS
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PurchaseOrder'
+          description: ''
+  /api/procurement/purchase-orders/{id}/dispatch/:
+    post:
+      operationId: api_procurement_purchase_orders_dispatch_create
+      description: Send the immutable order document to the recorded supplier email
+        after commit. Sent orders are not resent. Delivery status, attempts and failures
+        are recorded; the requester is notified after successful dispatch. SMTP must
+        be configured for real supplier delivery.
+      summary: Dispatch a PO or retry a failed supplier delivery
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - PURCHASE ORDERS
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PurchaseOrder'
+          description: ''
+  /api/procurement/purchase-orders/{id}/document/:
+    get:
+      operationId: api_procurement_purchase_orders_document_retrieve
+      summary: Download a printable Purchase Order
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - PURCHASE ORDERS
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            text/html:
+              schema:
+                type: string
+          description: ''
   /api/reports/:
     get:
       operationId: reports_list
@@ -6787,6 +6907,16 @@ components:
           format: date-time
         notes:
           type: string
+    DeliveryStatus239Enum:
+      enum:
+      - PENDING
+      - SENT
+      - FAILED
+      type: string
+      description: |-
+        * `PENDING` - Pending
+        * `SENT` - Sent
+        * `FAILED` - Failed
     DeliveryStatusEnum:
       enum:
       - pending
@@ -8168,6 +8298,29 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/ProcurementRule'
+    PaginatedPurchaseOrderList:
+      type: object
+      required:
+      - count
+      - results
+      properties:
+        count:
+          type: integer
+          example: 123
+        next:
+          type: string
+          nullable: true
+          format: uri
+          example: http://api.example.org/accounts/?page=4
+        previous:
+          type: string
+          nullable: true
+          format: uri
+          example: http://api.example.org/accounts/?page=2
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/PurchaseOrder'
     PaginatedRoleList:
       type: object
       required:
@@ -9391,6 +9544,126 @@ components:
       - procurement_method
       - procurement_method_display
       - updated_at
+    PurchaseOrder:
+      type: object
+      properties:
+        id:
+          type: integer
+          readOnly: true
+        reference:
+          type: string
+          readOnly: true
+        status:
+          type: string
+          readOnly: true
+        requisition:
+          type: integer
+        supplier:
+          type: integer
+        quote:
+          type: integer
+          nullable: true
+        supplier_name:
+          type: string
+          readOnly: true
+        supplier_email:
+          type: string
+          format: email
+          readOnly: true
+        supplier_address:
+          type: string
+          readOnly: true
+        requisition_title:
+          type: string
+          readOnly: true
+        department_name:
+          type: string
+          readOnly: true
+        lines:
+          readOnly: true
+        line_prices:
+          type: array
+          items:
+            $ref: '#/components/schemas/PurchaseOrderPrice'
+          writeOnly: true
+        total:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,16}(?:\.\d{0,2})?$
+          readOnly: true
+        currency:
+          type: string
+          readOnly: true
+        delivery_address:
+          type: string
+        expected_delivery_date:
+          type: string
+          format: date
+          nullable: true
+        terms:
+          type: string
+        generated_by:
+          type: integer
+          readOnly: true
+        generated_at:
+          type: string
+          format: date-time
+          readOnly: true
+        delivery_status:
+          allOf:
+          - $ref: '#/components/schemas/DeliveryStatus239Enum'
+          readOnly: true
+        delivery_attempts:
+          type: integer
+          readOnly: true
+        last_error:
+          type: string
+          readOnly: true
+        dispatched_at:
+          type: string
+          format: date-time
+          readOnly: true
+          nullable: true
+        dispatched_by:
+          type: integer
+          readOnly: true
+          nullable: true
+      required:
+      - currency
+      - delivery_address
+      - delivery_attempts
+      - delivery_status
+      - department_name
+      - dispatched_at
+      - dispatched_by
+      - generated_at
+      - generated_by
+      - id
+      - last_error
+      - lines
+      - reference
+      - requisition
+      - requisition_title
+      - status
+      - supplier
+      - supplier_address
+      - supplier_email
+      - supplier_name
+      - terms
+      - total
+    PurchaseOrderPrice:
+      type: object
+      properties:
+        requisition_item:
+          type: integer
+          minimum: 1
+        unit_price:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,12}(?:\.\d{0,2})?$
+      required:
+      - requisition_item
+      - unit_price
     RecentAdminActivity:
       type: object
       properties:
