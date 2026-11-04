@@ -6,22 +6,31 @@ from rest_framework.generics import GenericAPIView
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 
-from core.permissions import IsSystemAdmin
-
-from .models import AuditLog
+from .models import AuditLog, PROCUREMENT_MODULES
 from .serializers import AuditLogSerializer
 
 
 # -------------------------------------------------------------- Audit logs
 class AuditLogBase:
-    """Read-only audit trail browsing (AD-009 extends this view)."""
+    """Read-only audit trail browsing.
 
-    permission_classes = [AllowAny]  # NOTE: Change to IsSystemAdmin before wider deployment.
+    Open to unauthenticated callers while the frontend integrates. Role
+    scoping still applies: a non-administrator signed-in user only sees
+    procurement-module entries; administrators see every module.
+    """
+
+    permission_classes = [AllowAny]  # Open while frontend integrates; role scoping still applies.
     serializer_class = AuditLogSerializer
     queryset = AuditLog.objects.select_related("actor")
 
+    def _is_admin(self, user):
+        return bool(user and user.is_authenticated and (user.is_staff or user.is_superuser))
+
     def get_queryset(self):
         queryset = super().get_queryset()
+        user = self.request.user
+        if not self._is_admin(user):
+            queryset = queryset.filter(module__in=PROCUREMENT_MODULES)
         params = self.request.query_params
 
         module = params.get("module")

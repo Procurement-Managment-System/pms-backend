@@ -4,6 +4,7 @@ from django.db import models
 
 class ReportType(models.TextChoices):
     SYSTEM_ACTIVITY = "system_activity", "System activity"
+    PROCUREMENT_ACTIVITY = "procurement_activity", "Procurement activity"
     PROCUREMENT_RULES = "procurement_rules", "Procurement rules"
     APPROVAL_WORKFLOWS = "approval_workflows", "Approval workflows"
     DEPARTMENTS = "departments", "Departments"
