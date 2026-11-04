@@ -108,7 +108,7 @@ class RequisitionAccessMixin:
     permission_classes = [IsAuthenticated]
 
     def get_queryset(self):
-        queryset = Requisition.objects.select_related(
+        queryset = Requisition.objects.filter(archived_at__isnull=True).select_related(
             "requester", "department", "current_level", "workflow_route"
         ).prefetch_related("items__catalogue_item", "payments")
         user = current_user(self.request)

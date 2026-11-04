@@ -159,6 +159,7 @@ class RequisitionSerializer(serializers.ModelSerializer):
     workflow_route_name = serializers.CharField(
         source="workflow_route.name", read_only=True, default=None
     )
+    is_archived = serializers.BooleanField(read_only=True)
 
     class Meta:
         model = Requisition
@@ -193,6 +194,11 @@ class RequisitionSerializer(serializers.ModelSerializer):
             "rejection_reason",
             "rejected_at",
             "submitted_at",
+            "is_legal_hold",
+            "legal_hold_reason",
+            "archived_at",
+            "archive_reason",
+            "is_archived",
             "created_at",
             "updated_at",
         ]
@@ -216,6 +222,11 @@ class RequisitionSerializer(serializers.ModelSerializer):
             "rejection_reason",
             "rejected_at",
             "submitted_at",
+            "is_legal_hold",
+            "legal_hold_reason",
+            "archived_at",
+            "archive_reason",
+            "is_archived",
             "created_at",
             "updated_at",
         ]
