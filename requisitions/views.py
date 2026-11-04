@@ -14,6 +14,8 @@ from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from django.utils import timezone
+
 from approvals.models import ApprovalLevel
 from audit.models import AuditLog
 from audit.services import (
@@ -29,7 +31,7 @@ from core.permissions import CanAccessFinance, CanAccessProcurement, FINANCE_ROL
 from departments.models import Department
 
 from .budget import available_financial_years, default_financial_year, department_budget, request_budget, validate_finance_budget
-from .models import Requisition, RequisitionPayment, RequisitionReview, SingleSourcePurchase, SpecificationDelegation, BidEvaluation, ConflictOfInterestDeclaration, ExternalApprovalLink
+from .models import Requisition, RequisitionPayment, RequisitionReview, RequisitionAttachment, SingleSourcePurchase, SpecificationDelegation, BidEvaluation, ConflictOfInterestDeclaration, ExternalApprovalLink
 from .models import Solicitation, SupplierQuote
 from .models import PurchaseOrder
 from .orders import generate_purchase_order, dispatch_purchase_order, purchase_order_document
@@ -65,6 +67,8 @@ from .serializers import (
     SupplierQuoteSerializer,
     SupplierSolicitationSerializer,
     RequisitionApproveSerializer,
+    FinanceDocumentVerificationSerializer,
+    FinanceDocumentDecisionSerializer,
 )
 from .sourcing import save_solicitation, publish_solicitation, retry_invitations, supplier_invitation, submit_supplier_quote
 from .services import (
@@ -2172,7 +2176,124 @@ class DepartmentBudgetView(APIView):
             DepartmentBudgetSerializer(summary).data, status=status.HTTP_200_OK
         )
 
+class FinanceDocumentVerificationListView(APIView):
+    authentication_classes = [SessionAuthentication]
+    permission_classes = [CanAccessFinance]
 
+    @extend_schema(
+        tags=["FINANCE"],
+        summary="List requisition documents awaiting Finance verification",
+        operation_id="finance_document_verification_list",
+        responses={200: FinanceDocumentVerificationSerializer(many=True)},
+    )
+    def get(self, request):
+        queryset = RequisitionAttachment.objects.select_related(
+            "requisition",
+            "uploaded_by",
+            "reviewed_by",
+        ).order_by("uploaded_at", "id")
+
+        verification_status = request.query_params.get("status")
+
+        if verification_status:
+            valid_statuses = [
+                choice[0]
+                for choice in RequisitionAttachment.VerificationStatus.choices
+            ]
+            if verification_status not in valid_statuses:
+                return Response(
+                    {"detail": "Invalid verification status."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            queryset = queryset.filter(
+                verification_status=verification_status
+            )
+
+        serializer = FinanceDocumentVerificationSerializer(
+            queryset,
+            many=True,
+            context={"request": request},
+        )
+        return Response(serializer.data)
+    
+class FinanceDocumentVerificationDecisionView(APIView):
+    authentication_classes = [SessionAuthentication]
+    permission_classes = [CanAccessFinance]
+
+    @extend_schema(
+        tags=["FINANCE"],
+        summary="Verify or reject a requisition document",
+        operation_id="finance_document_verification_decision",
+        request=FinanceDocumentDecisionSerializer,
+        responses={
+            200: FinanceDocumentVerificationSerializer,
+            400: OpenApiTypes.OBJECT,
+            404: RequisitionErrorSerializer,
+        },
+    )
+    def post(self, request, pk):
+        serializer = FinanceDocumentDecisionSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        decision = serializer.validated_data["decision"]
+        comment = serializer.validated_data.get("comment", "").strip()
+
+        with transaction.atomic():
+            attachment = get_object_or_404(
+                RequisitionAttachment.objects.select_for_update().select_related(
+                    "requisition",
+                    "uploaded_by",
+                    "reviewed_by",
+                ),
+                pk=pk,
+            )
+
+            if (
+                attachment.verification_status
+                != RequisitionAttachment.VerificationStatus.PENDING
+            ):
+                return Response(
+                    {
+                        "detail": (
+                            "This document has already been reviewed."
+                        )
+                    },
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            attachment.verification_status = decision
+            attachment.reviewed_by = request.user
+            attachment.reviewed_at = timezone.now()
+            attachment.verification_comment = comment
+            attachment.save(
+                update_fields=[
+                    "verification_status",
+                    "reviewed_by",
+                    "reviewed_at",
+                    "verification_comment",
+                ]
+            )
+
+            record_audit(
+                action=AuditLog.Action.UPDATE,
+                module="finance",
+                request=request,
+                instance=attachment,
+                details=(
+                    f"Document '{attachment.original_name}' "
+                    f"{decision} by Finance. {comment}"
+                ),
+            )
+
+        return Response(
+            FinanceDocumentVerificationSerializer(
+                attachment,
+                context={"request": request},
+            ).data,
+            status=status.HTTP_200_OK,
+        )
+    
+    
 class FinancePaymentAccessMixin:
     authentication_classes = [SessionAuthentication]
     permission_classes = [CanAccessFinance]
