@@ -5,6 +5,13 @@ from rest_framework.permissions import SAFE_METHODS, BasePermission
 FINANCE_ROLE_PATTERN = r"^(finance|finance officer|cfo|chief financial officer)$"
 
 
+class IsActiveUser(BasePermission):
+    message = "An active authenticated account is required."
+
+    def has_permission(self, request, view):
+        return bool(request.user and request.user.is_authenticated and request.user.is_active)
+
+
 class IsSystemAdmin(BasePermission):
     """Allow only authenticated staff/superusers."""
 
