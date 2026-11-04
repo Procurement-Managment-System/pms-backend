@@ -2,6 +2,7 @@ from datetime import date
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
+from django.core.validators import MinValueValidator
 from django.db import models
 from django.db.models import F, Q
 
@@ -217,7 +218,11 @@ class WorkflowRoute(models.Model):
 
 
 class WorkflowRouteStage(models.Model):
-    """An ordered approval stage belonging to a workflow route."""
+    """An ordered approval stage belonging to a workflow route.
+
+    Adjacent required Finance and Budget Holder stages marked is_parallel
+    form one approval step. Both decisions are required before advancing.
+    """
 
     route = models.ForeignKey(
         WorkflowRoute, on_delete=models.CASCADE, related_name="stages"
@@ -396,3 +401,51 @@ class ConfigurationChange(models.Model):
 
     def __str__(self):
         return f"{self.tab}: {self.record.get('name', self.pk)}"
+
+
+class RetentionPolicy(models.Model):
+    """System Admin-configured retention period for an archivable record type."""
+
+    class RecordType(models.TextChoices):
+        REQUISITION = (
+            "requisitions.requisition",
+            "Requisitions and linked approval/delivery records",
+        )
+
+    record_type = models.CharField(
+        max_length=100,
+        choices=RecordType.choices,
+        default=RecordType.REQUISITION,
+        unique=True,
+    )
+    retention_days = models.PositiveIntegerField(validators=[MinValueValidator(1)])
+    is_active = models.BooleanField(default=True)
+    description = models.TextField(blank=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="retention_policies_created",
+    )
+    updated_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="retention_policies_updated",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["record_type"]
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(retention_days__gt=0),
+                name="retention_policy_days_positive",
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.get_record_type_display()}: {self.retention_days} days"

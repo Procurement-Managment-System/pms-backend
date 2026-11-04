@@ -21,6 +21,13 @@ from .views import (
     ConfigurationChangeReviewView,
     ConfigurationRouteSimulationView,
     ConfigurationNotificationPreviewView,
+    RetentionPolicyDetailView,
+    RetentionPolicyListCreateView,
+    ArchiveRequisitionListView,
+    ArchiveEligibleRequisitionListView,
+    ArchiveRequisitionDetailView,
+    ArchiveRequisitionView,
+    RestoreRequisitionView,
 )
 
 urlpatterns = [
@@ -78,6 +85,41 @@ urlpatterns = [
         "system-settings/<int:pk>/",
         SystemSettingDetailView.as_view(),
         name="systemsetting-detail",
+    ),
+    path(
+        "retention-policies/",
+        RetentionPolicyListCreateView.as_view(),
+        name="retention-policy-list",
+    ),
+    path(
+        "retention-policies/<int:pk>/",
+        RetentionPolicyDetailView.as_view(),
+        name="retention-policy-detail",
+    ),
+    path(
+        "archive/requisitions/",
+        ArchiveRequisitionListView.as_view(),
+        name="archive-requisition-list",
+    ),
+    path(
+        "archive/requisitions/eligible/",
+        ArchiveEligibleRequisitionListView.as_view(),
+        name="archive-requisition-eligible-list",
+    ),
+    path(
+        "archive/requisitions/<int:pk>/",
+        ArchiveRequisitionDetailView.as_view(),
+        name="archive-requisition-detail",
+    ),
+    path(
+        "archive/requisitions/<int:pk>/archive/",
+        ArchiveRequisitionView.as_view(),
+        name="archive-requisition",
+    ),
+    path(
+        "archive/requisitions/<int:pk>/restore/",
+        RestoreRequisitionView.as_view(),
+        name="restore-requisition",
     ),
     path(
         "procurement-rules/",

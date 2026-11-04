@@ -10,11 +10,19 @@ class RequisitionAdmin(admin.ModelAdmin):
         "request_type",
         "status",
         "is_emergency",
+        "is_legal_hold",
+        "archived_at",
         "requester",
         "submitted_at",
         "updated_at",
     )
-    list_filter = ("status", "request_type", "is_emergency")
+    list_filter = (
+        "status",
+        "request_type",
+        "is_emergency",
+        "is_legal_hold",
+    )
+    readonly_fields = ("archived_at", "archived_by", "archive_reason")
     search_fields = ("title", "emergency_justification", "requester__username")
 
 

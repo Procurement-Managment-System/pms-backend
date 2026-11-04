@@ -12,30 +12,152 @@ from rest_framework import serializers
 from drf_spectacular.utils import extend_schema_field
 
 from audit.models import AuditLog
+from suppliers.models import Supplier
+from .models import Solicitation, SolicitationInvitation, SupplierQuote
+from .models import PurchaseOrder
 from .budget import request_budget
 from .services import can_approve_requisition, get_approvers, is_budget_holder_level, next_level, payment_summary, exception_authorization_valid, excluded_approver_ids, within_approval_limit
-from .models import FinanceBudgetValidation, Requisition, RequisitionItem, RequisitionPayment, SpecificationDelegation, RequisitionReview, RequisitionAttachment
+from .services import approval_stages, current_approval_levels, pending_approval_levels
+from .models import FinanceBudgetValidation, Requisition, RequisitionItem, RequisitionPayment, SingleSourcePurchase, SpecificationDelegation, RequisitionReview, RequisitionAttachment, BidEvaluation, ConflictOfInterestDeclaration, ExternalApprovalLink
 
 User = get_user_model()
+
+
+class PurchaseOrderPriceSerializer(serializers.Serializer):
+    requisition_item = serializers.IntegerField(min_value=1)
+    unit_price = serializers.DecimalField(max_digits=14, decimal_places=2, min_value=Decimal("0.01"))
+
+
+class PurchaseOrderSerializer(serializers.ModelSerializer):
+    reference = serializers.CharField(read_only=True)
+    status = serializers.CharField(read_only=True)
+    line_prices = PurchaseOrderPriceSerializer(many=True, required=False, write_only=True)
+
+    class Meta:
+        model = PurchaseOrder
+        fields = [
+            "id", "reference", "status", "requisition", "supplier", "quote", "supplier_name", "supplier_email",
+            "supplier_address", "requisition_title", "department_name", "lines", "line_prices", "total", "currency",
+            "delivery_address", "expected_delivery_date", "terms", "generated_by", "generated_at",
+            "delivery_status", "delivery_attempts", "last_error", "dispatched_at", "dispatched_by",
+        ]
+        read_only_fields = [
+            "id", "supplier_name", "supplier_email", "supplier_address", "requisition_title", "department_name",
+            "lines", "total", "currency", "generated_by", "generated_at", "delivery_status", "delivery_attempts",
+            "last_error", "dispatched_at", "dispatched_by",
+        ]
+        extra_kwargs = {"requisition": {"validators": []}, "quote": {"validators": []}}
+
+
+class SolicitationInvitationSerializer(serializers.ModelSerializer):
+    supplier_name = serializers.CharField(source="supplier.name", read_only=True)
+
+    class Meta:
+        model = SolicitationInvitation
+        fields = ["id", "supplier", "supplier_name", "email", "delivery_status", "delivery_attempts", "last_error", "sent_at"]
+        read_only_fields = fields
+
+
+class SolicitationSerializer(serializers.ModelSerializer):
+    requisition_title = serializers.CharField(source="requisition.title", read_only=True)
+    effective_status = serializers.CharField(read_only=True)
+    invitations = SolicitationInvitationSerializer(many=True, read_only=True)
+
+    class Meta:
+        model = Solicitation
+        fields = ["id", "requisition", "requisition_title", "kind", "instructions", "closing_at", "status", "effective_status", "created_by", "created_at", "published_by", "published_at", "invitations"]
+        read_only_fields = ["id", "status", "created_by", "created_at", "published_by", "published_at"]
+        extra_kwargs = {"requisition": {"validators": []}}
+
+    def validate(self, attrs):
+        if self.instance and "requisition" in attrs and attrs["requisition"].pk != self.instance.requisition_id:
+            raise serializers.ValidationError({"requisition": "The requisition cannot be changed."})
+        return attrs
+
+
+class SolicitationPublishSerializer(serializers.Serializer):
+    suppliers = serializers.PrimaryKeyRelatedField(queryset=Supplier.objects.all(), many=True, allow_empty=False)
+
+
+class SupplierQuoteSerializer(serializers.ModelSerializer):
+    supplier_name = serializers.CharField(source="invitation.supplier.name", read_only=True)
+
+    class Meta:
+        model = SupplierQuote
+        fields = ["id", "supplier_name", "amount", "currency", "response", "submitted_at"]
+        read_only_fields = ["id", "currency", "submitted_at"]
+
+    def validate_amount(self, value):
+        if value <= 0:
+            raise serializers.ValidationError("Quote amount must be positive.")
+        return value
+
+
+class SolicitationItemSerializer(serializers.ModelSerializer):
+    name = serializers.SerializerMethodField()
+    details = serializers.SerializerMethodField()
+
+    class Meta:
+        model = RequisitionItem
+        fields = ["name", "details", "quantity", "unit"]
+
+    def get_name(self, obj) -> str:
+        return obj.catalogue_item.name if obj.catalogue_item_id else obj.custom_name
+
+    def get_details(self, obj) -> str:
+        return obj.catalogue_item.description if obj.catalogue_item_id else obj.custom_details
+
+
+class SupplierSolicitationSerializer(serializers.ModelSerializer):
+    title = serializers.CharField(source="requisition.title", read_only=True)
+    technical_specifications = serializers.CharField(source="requisition.technical_specifications", read_only=True)
+    items = SolicitationItemSerializer(source="requisition.items", many=True, read_only=True)
+    effective_status = serializers.CharField(read_only=True)
+
+    class Meta:
+        model = Solicitation
+        fields = ["id", "kind", "title", "instructions", "technical_specifications", "items", "closing_at", "effective_status"]
+
+
+class SingleSourcePurchaseSerializer(serializers.ModelSerializer):
+    supplier_name = serializers.CharField(source="supplier.name", read_only=True)
+    requisition_title = serializers.CharField(source="requisition.title", read_only=True)
+    procurement_method = serializers.CharField(default="single_source", read_only=True)
+
+    class Meta:
+        model = SingleSourcePurchase
+        fields = [
+            "id", "requisition", "requisition_title", "supplier", "supplier_name",
+            "justification", "procurement_method", "recorded_by", "recorded_at",
+        ]
+        read_only_fields = ["id", "recorded_by", "recorded_at"]
+        # The service checks uniqueness while holding the requisition lock.
+        extra_kwargs = {"requisition": {"validators": []}}
+
+    def validate_justification(self, value):
+        value = value.strip()
+        if not value:
+            raise serializers.ValidationError("A single-source justification is required.")
+        return value
 
 
 def _pending_approvers(requisition):
     if requisition.status != Requisition.Status.SUBMITTED or requisition.current_level is None:
         return []
-    approvers = get_approvers(requisition.current_level, requisition)
-    if not approvers:
-        approvers = (
-            User.objects.filter(is_active=True)
-            .filter(Q(is_staff=True) | Q(is_superuser=True))
-            .exclude(pk__in=excluded_approver_ids(requisition.current_level, requisition))
-            .order_by("id")
-        )
+    approvers = {}
+    for level in pending_approval_levels(requisition):
+        users = get_approvers(level, requisition)
+        if not users:
+            users = User.objects.filter(is_active=True).filter(
+                Q(is_staff=True) | Q(is_superuser=True)
+            ).exclude(pk__in=excluded_approver_ids(level, requisition)).order_by("id")
+        approvers.update({user.pk: user for user in users})
     return [
         {
             "id": approver.pk,
             "name": approver.get_full_name().strip() or approver.get_username(),
         }
-        for approver in approvers
+        for approver in approvers.values()
     ]
 
 
@@ -134,6 +256,7 @@ class RequisitionSerializer(serializers.ModelSerializer):
     items can be completed before it is submitted. Submitting enforces them.
     """
 
+    single_source_purchase = SingleSourcePurchaseSerializer(read_only=True, default=None)
     workflow_route_is_exception = serializers.BooleanField(source="workflow_route.is_exception_path", read_only=True, default=False)
     exception_authorization_valid = serializers.SerializerMethodField()
     payment_status_display = serializers.CharField(source="get_payment_status_display", read_only=True)
@@ -159,6 +282,7 @@ class RequisitionSerializer(serializers.ModelSerializer):
     workflow_route_name = serializers.CharField(
         source="workflow_route.name", read_only=True, default=None
     )
+    is_archived = serializers.BooleanField(read_only=True)
 
     class Meta:
         model = Requisition
@@ -182,6 +306,7 @@ class RequisitionSerializer(serializers.ModelSerializer):
             "payment_status",
             "payment_status_display",
             "payment_totals",
+            "single_source_purchase",
             "workflow_route",
             "workflow_route_name",
             "workflow_route_is_exception", "exception_authorized_by", "exception_authorized_at",
@@ -193,6 +318,11 @@ class RequisitionSerializer(serializers.ModelSerializer):
             "rejection_reason",
             "rejected_at",
             "submitted_at",
+            "is_legal_hold",
+            "legal_hold_reason",
+            "archived_at",
+            "archive_reason",
+            "is_archived",
             "created_at",
             "updated_at",
         ]
@@ -216,6 +346,11 @@ class RequisitionSerializer(serializers.ModelSerializer):
             "rejection_reason",
             "rejected_at",
             "submitted_at",
+            "is_legal_hold",
+            "legal_hold_reason",
+            "archived_at",
+            "archive_reason",
+            "is_archived",
             "created_at",
             "updated_at",
         ]
@@ -561,6 +696,7 @@ class ApprovalStageSerializer(serializers.Serializer):
     id = serializers.IntegerField()
     name = serializers.CharField()
     order = serializers.IntegerField()
+    is_parallel = serializers.BooleanField()
     role = serializers.CharField(allow_blank=True)
     state = serializers.ChoiceField(
         choices=[
@@ -763,6 +899,7 @@ class RequisitionReviewDetailSerializer(RequisitionSerializer):
     can_validate_budget = serializers.SerializerMethodField()
     approval_completes_workflow = serializers.SerializerMethodField()
     department_budget = serializers.SerializerMethodField()
+    approval_stages = serializers.SerializerMethodField()
     finance_budget_validation = serializers.SerializerMethodField()
 
     class Meta(RequisitionSerializer.Meta):
@@ -777,6 +914,7 @@ class RequisitionReviewDetailSerializer(RequisitionSerializer):
             "can_validate_budget",
             "approval_completes_workflow",
             "department_budget",
+            "approval_stages",
             "finance_budget_validation",
         ]
 
@@ -792,6 +930,10 @@ class RequisitionReviewDetailSerializer(RequisitionSerializer):
         if data is None:
             return None
         return RequestBudgetSerializer(data).data
+
+    @extend_schema_field(ApprovalStageSerializer(many=True))
+    def get_approval_stages(self, obj):
+        return approval_stages(obj)
 
     @extend_schema_field(OpenApiTypes.BOOL)
     def get_can_approve(self, obj):
@@ -847,6 +989,8 @@ class RequisitionReviewDetailSerializer(RequisitionSerializer):
         if obj.current_level is None:
             return False
         if obj.workflow_route_id or is_budget_holder_level(obj.current_level):
+            if len(current_approval_levels(obj)) > 1 and len(pending_approval_levels(obj)) > 1:
+                return False
             return next_level(obj.current_level, obj) is None
         # Keep the established early-approval flag for the legacy workflow.
         return within_approval_limit(obj.current_level, obj)
@@ -879,7 +1023,7 @@ class PaymentConfirmationSerializer(serializers.Serializer):
 
     def validate_procurement_reference(self, value):
         if value.upper().startswith("PO-"):
-            raise serializers.ValidationError("Purchase-order records are not available; use a linked REQ reference.")
+            raise serializers.ValidationError("This payment endpoint accepts linked REQ references.")
         match = re.fullmatch(r"REQ-([0-9]+)", value, re.IGNORECASE)
         if not match or not 0 < int(match[1]) <= 9223372036854775807:
             raise serializers.ValidationError("Use an existing requisition reference, such as REQ-1042.")
@@ -954,4 +1098,168 @@ class PaymentFilterSerializer(serializers.Serializer):
 class ExceptionRouteAuthorizationSerializer(serializers.Serializer):
     workflow_route = serializers.IntegerField(min_value=1, max_value=9223372036854775807)
     reason = serializers.CharField(allow_blank=False, trim_whitespace=True, max_length=2000)
-    
+
+
+class BidEvaluationSerializer(serializers.ModelSerializer):
+    """Serializer for bid evaluations (PROC-05)."""
+
+    evaluator_name = serializers.CharField(
+        source="evaluated_by.get_full_name", read_only=True
+    )
+    requisition_title = serializers.CharField(
+        source="requisition.title", read_only=True
+    )
+
+    class Meta:
+        model = BidEvaluation
+        fields = [
+            "id",
+            "requisition",
+            "requisition_title",
+            "evaluated_by",
+            "evaluator_name",
+            "evaluation_date",
+            "criteria",
+            "score",
+            "recommendation",
+            "notes",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = [
+            "id",
+            "evaluated_by",
+            "evaluation_date",
+            "created_at",
+            "updated_at",
+        ]
+
+    def validate_score(self, value):
+        if value is None or value < 0 or value > 100:
+            raise serializers.ValidationError("Score must be between 0 and 100.")
+        return value
+
+    def validate(self, attrs):
+        request = self.context.get("request")
+        if request and not self.instance:
+            attrs["evaluated_by"] = request.user
+        return attrs
+
+
+class ConflictOfInterestDeclarationSerializer(serializers.ModelSerializer):
+    """Serializer for conflict-of-interest declarations (PROC-05)."""
+
+    declarer_name = serializers.CharField(
+        source="declared_by.get_full_name", read_only=True
+    )
+    requisition_title = serializers.CharField(
+        source="requisition.title", read_only=True
+    )
+
+    class Meta:
+        model = ConflictOfInterestDeclaration
+        fields = [
+            "id",
+            "requisition",
+            "requisition_title",
+            "declared_by",
+            "declarer_name",
+            "declaration_date",
+            "status",
+            "details",
+            "recused_at",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = [
+            "id",
+            "declared_by",
+            "declaration_date",
+            "recused_at",
+            "created_at",
+            "updated_at",
+        ]
+
+    def validate(self, attrs):
+        request = self.context.get("request")
+        if request and not self.instance:
+            attrs["declared_by"] = request.user
+            requisition = attrs.get("requisition")
+            if (
+                requisition
+                and ConflictOfInterestDeclaration.objects.filter(
+                    requisition=requisition, declared_by=request.user
+                ).exists()
+            ):
+                raise serializers.ValidationError(
+                    "A conflict-of-interest declaration already exists for this requisition."
+                )
+        return attrs
+
+
+class ExternalApprovalLinkSerializer(serializers.ModelSerializer):
+    """Serializer for external approval links (PROC-06)."""
+
+    creator_name = serializers.CharField(
+        source="created_by.get_full_name", read_only=True
+    )
+    requisition_title = serializers.CharField(
+        source="requisition.title", read_only=True
+    )
+    is_active = serializers.BooleanField(read_only=True)
+    is_expired = serializers.BooleanField(read_only=True)
+
+    class Meta:
+        model = ExternalApprovalLink
+        fields = [
+            "id",
+            "requisition",
+            "requisition_title",
+            "token",
+            "approver_email",
+            "approver_name",
+            "expires_at",
+            "is_used",
+            "used_at",
+            "decision",
+            "decision_reason",
+            "created_by",
+            "creator_name",
+            "created_at",
+            "updated_at",
+            "is_active",
+            "is_expired",
+        ]
+        read_only_fields = [
+            "id",
+            "token",
+            "is_used",
+            "used_at",
+            "decision",
+            "decision_reason",
+            "created_by",
+            "created_at",
+            "updated_at",
+        ]
+        extra_kwargs = {
+            "token": {"help_text": "Unique secure token for the approval link."},
+        }
+
+    def validate_expires_at(self, value):
+        from django.utils import timezone
+        if value <= timezone.now():
+            raise serializers.ValidationError("Expiration must be in the future.")
+        return value
+
+    def validate(self, attrs):
+        request = self.context.get("request")
+        if request and not self.instance:
+            attrs["created_by"] = request.user
+        return attrs
+
+
+class ExternalApprovalDecisionSerializer(serializers.Serializer):
+    """Serializer for external approver decisions (PROC-06)."""
+
+    decision = serializers.ChoiceField(choices=ExternalApprovalLink.Decision.choices)
+    reason = serializers.CharField(allow_blank=True, trim_whitespace=True, required=False, default="")

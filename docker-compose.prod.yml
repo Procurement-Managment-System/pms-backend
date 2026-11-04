@@ -22,6 +22,17 @@ services:
         aliases:
           - pms-backend
 
+  finance-notifications:
+    build: .
+    env_file:
+      - .env
+    restart: unless-stopped
+    depends_on:
+      - backend
+    command: ["python", "manage.py", "process_finance_notifications", "--watch"]
+    networks:
+      - pms_net
+
 networks:
   pms_net:
     external: true

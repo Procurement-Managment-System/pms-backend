@@ -1,15 +1,16 @@
 from django.db import transaction
-from django.db.models import Q
+from django.db.models import Exists, F, OuterRef, Q
 from django.shortcuts import get_object_or_404
-from django.http import FileResponse
+from django.http import FileResponse, HttpResponse
 from drf_spectacular.types import OpenApiTypes
-from drf_spectacular.utils import OpenApiParameter, extend_schema
+from drf_spectacular.utils import OpenApiParameter, extend_schema, extend_schema_view
 from rest_framework import status
+from rest_framework import generics
 from rest_framework.authentication import SessionAuthentication
 from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.parsers import FormParser, MultiPartParser
-from rest_framework.permissions import IsAuthenticated
+from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -23,14 +24,19 @@ from audit.services import (
     record_audit,
     snapshot,
 )
-from configuration.models import FinancialYear
-from core.permissions import CanAccessFinance, IsSystemAdmin
+from configuration.models import FinancialYear, WorkflowRouteStage
+from core.permissions import CanAccessFinance, CanAccessProcurement, FINANCE_ROLE_PATTERN, IsSystemAdmin
 from departments.models import Department
 
 from .budget import available_financial_years, default_financial_year, department_budget, request_budget, validate_finance_budget
-from .models import Requisition, RequisitionPayment, RequisitionReview, SpecificationDelegation
+from .models import Requisition, RequisitionPayment, RequisitionReview, SingleSourcePurchase, SpecificationDelegation, BidEvaluation, ConflictOfInterestDeclaration, ExternalApprovalLink
+from .models import Solicitation, SupplierQuote
+from .models import PurchaseOrder
+from .orders import generate_purchase_order, dispatch_purchase_order, purchase_order_document
 from .serializers import (
+    PurchaseOrderSerializer,
     ApprovalHistorySerializer,
+    SingleSourcePurchaseSerializer,
     ExceptionRouteAuthorizationSerializer,
     PaymentConfirmationSerializer,
     PaymentSerializer,
@@ -38,6 +44,10 @@ from .serializers import (
     PaymentFilterSerializer,
     DepartmentBudgetSerializer,
     FinanceBudgetValidationSerializer,
+    BidEvaluationSerializer,
+    ConflictOfInterestDeclarationSerializer,
+    ExternalApprovalLinkSerializer,
+    ExternalApprovalDecisionSerializer,
     RequisitionAttachmentSerializer,
     RequisitionAttachmentUploadSerializer,
     RequisitionErrorSerializer,
@@ -50,17 +60,26 @@ from .serializers import (
     SpecificationDelegationPageSerializer,
     SpecificationDelegationSerializer,
     TechnicalSpecificationSerializer,
+    SolicitationSerializer,
+    SolicitationPublishSerializer,
+    SupplierQuoteSerializer,
+    SupplierSolicitationSerializer,
     RequisitionApproveSerializer,
 )
+from .sourcing import save_solicitation, publish_solicitation, retry_invitations, supplier_invitation, submit_supplier_quote
 from .services import (
+    record_single_source_purchase,
     approval_stages,
+    approval_level_for_user,
+    current_approval_levels,
+    current_round_reviews,
+    pending_approval_levels,
     approval_request_total,
     authorize_exception_route,
     exception_authorization_valid,
     confirm_completed_payment,
     can_approve_requisition,
     BUDGET_HOLDER_ROLE_PATTERN,
-    FINANCE_ROLE_PATTERN,
     budget_holder_departments,
     finance_budget_validated,
     is_budget_holder,
@@ -86,6 +105,274 @@ from .services import (
 MODULE = "requisitions"
 
 
+class PurchaseOrderAccessMixin:
+    authentication_classes = [SessionAuthentication]
+    permission_classes = [CanAccessProcurement]
+    serializer_class = PurchaseOrderSerializer
+    queryset = PurchaseOrder.objects.select_related("requisition", "supplier")
+
+
+@extend_schema_view(
+    get=extend_schema(tags=["PURCHASE ORDERS"], summary="List Purchase Orders"),
+    post=extend_schema(
+        tags=["PURCHASE ORDERS"], summary="Generate an immutable Purchase Order for approved goods",
+        description="Snapshot approved goods and supplier details. Prices default to approved estimates; optional line_prices can adjust them within the approved total. Closed competitive sourcing requires a matching supplier quote and recorded award recommendation. A request can have only one PO. Requesters and officers with declared conflicts cannot place orders.",
+    ),
+)
+class PurchaseOrderListCreateView(PurchaseOrderAccessMixin, generics.ListCreateAPIView):
+    def perform_create(self, serializer):
+        serializer.instance = generate_purchase_order(serializer.validated_data, self.request)
+
+
+@extend_schema_view(get=extend_schema(tags=["PURCHASE ORDERS"], summary="Review a Purchase Order and dispatch status"))
+class PurchaseOrderDetailView(PurchaseOrderAccessMixin, generics.RetrieveAPIView):
+    def retrieve(self, request, *args, **kwargs):
+        order = self.get_object()
+        record_audit(action=AuditLog.Action.VIEW, module=MODULE, request=request, instance=order, details="Purchase Order reviewed.")
+        return Response(self.get_serializer(order).data)
+
+
+class PurchaseOrderDocumentView(PurchaseOrderAccessMixin, generics.GenericAPIView):
+    @extend_schema(tags=["PURCHASE ORDERS"], summary="Download a printable Purchase Order", responses={(200, "text/html"): OpenApiTypes.STR})
+    def get(self, request, pk):
+        order = self.get_object()
+        record_audit(action=AuditLog.Action.VIEW, module=MODULE, request=request, instance=order, details="Purchase Order document downloaded.")
+        response = HttpResponse(purchase_order_document(order), content_type="text/html; charset=utf-8")
+        response["Content-Disposition"] = f'attachment; filename="{order.reference}.html"'
+        response["Cache-Control"] = "private, no-store"
+        response["Content-Security-Policy"] = "default-src 'none'; sandbox"
+        return response
+
+
+class PurchaseOrderDispatchView(PurchaseOrderAccessMixin, generics.GenericAPIView):
+    @extend_schema(tags=["PURCHASE ORDERS"], summary="Dispatch a PO or retry a failed supplier delivery", request=None, responses={200: PurchaseOrderSerializer}, description="Send the immutable order document to the recorded supplier email after commit. Sent orders are not resent. Delivery status, attempts and failures are recorded; the requester is notified after successful dispatch. SMTP must be configured for real supplier delivery.")
+    def post(self, request, pk):
+        dispatch_purchase_order(self.get_object(), request)
+        return Response(self.get_serializer(self.get_queryset().get(pk=pk)).data)
+
+
+class SolicitationAccessMixin:
+    authentication_classes = [SessionAuthentication]
+    permission_classes = [CanAccessProcurement]
+    serializer_class = SolicitationSerializer
+    queryset = Solicitation.objects.select_related("requisition", "created_by", "published_by").prefetch_related("invitations__supplier")
+
+
+@extend_schema_view(
+    get=extend_schema(tags=["RFQ / RFP"], summary="List RFQs and RFPs"),
+    post=extend_schema(tags=["RFQ / RFP"], summary="Create an RFQ/RFP draft for an approved requisition"),
+)
+class SolicitationListCreateView(SolicitationAccessMixin, generics.ListCreateAPIView):
+    def perform_create(self, serializer):
+        save_solicitation(serializer, self.request)
+
+
+@extend_schema_view(
+    get=extend_schema(tags=["RFQ / RFP"], summary="Review an RFQ/RFP and supplier delivery status"),
+    put=extend_schema(tags=["RFQ / RFP"], summary="Replace an RFQ/RFP draft"),
+    patch=extend_schema(tags=["RFQ / RFP"], summary="Edit an RFQ/RFP draft"),
+)
+class SolicitationDetailView(SolicitationAccessMixin, generics.RetrieveUpdateAPIView):
+    def perform_update(self, serializer):
+        save_solicitation(serializer, self.request)
+
+    def retrieve(self, request, *args, **kwargs):
+        solicitation = self.get_object()
+        record_audit(action=AuditLog.Action.VIEW, module=MODULE, request=request, instance=solicitation, details="RFQ/RFP reviewed.")
+        return Response(self.get_serializer(solicitation).data)
+
+
+class SolicitationPublishView(SolicitationAccessMixin, generics.GenericAPIView):
+    @extend_schema(
+        tags=["RFQ / RFP"], summary="Publish an RFQ/RFP to selected suppliers",
+        request=SolicitationPublishSerializer, responses={200: SolicitationSerializer},
+        description="Requires an approved request, future closing date and the configured minimum active suppliers. Publication is idempotent. Supplier emails are sent after commit; failed invitations can be retried independently.",
+    )
+    def post(self, request, pk):
+        serializer = SolicitationPublishSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        solicitation = publish_solicitation(self.get_object(), serializer.validated_data["suppliers"], request)
+        return Response(self.get_serializer(solicitation).data)
+
+
+class SolicitationRetryView(SolicitationAccessMixin, generics.GenericAPIView):
+    @extend_schema(tags=["RFQ / RFP"], summary="Retry pending or failed supplier invitations", request=None, responses={200: SolicitationSerializer})
+    def post(self, request, pk):
+        solicitation = self.get_object()
+        retry_invitations(solicitation, request)
+        return Response(self.get_serializer(Solicitation.objects.get(pk=pk)).data)
+
+
+class SolicitationQuotesView(SolicitationAccessMixin, generics.ListAPIView):
+    serializer_class = SupplierQuoteSerializer
+
+    def get_queryset(self):
+        if getattr(self, "swagger_fake_view", False):
+            return SupplierQuote.objects.none()
+        solicitation = get_object_or_404(Solicitation, pk=self.kwargs["pk"])
+        if solicitation.effective_status != "CLOSED":
+            raise PermissionDenied("Responses can be reviewed after the closing date.")
+        record_audit(action=AuditLog.Action.VIEW, module=MODULE, request=self.request, instance=solicitation, details="Supplier responses reviewed after closing.")
+        return SupplierQuote.objects.filter(invitation__solicitation=solicitation).select_related("invitation__supplier")
+
+
+class SupplierSolicitationView(APIView):
+    """A private, unguessable invitation grants access only to its own response."""
+
+    authentication_classes = []
+    permission_classes = [AllowAny]
+
+    @extend_schema(tags=["RFQ / RFP"], summary="View an invited supplier's RFQ/RFP", responses=SupplierSolicitationSerializer)
+    def get(self, request, token):
+        invitation = supplier_invitation(token)
+        record_audit(action=AuditLog.Action.VIEW, module=MODULE, request=request, instance=invitation.solicitation, details=f"Supplier {invitation.supplier_id} accessed its invitation.")
+        return Response(SupplierSolicitationSerializer(invitation.solicitation).data)
+
+    @extend_schema(tags=["RFQ / RFP"], summary="Submit one electronic quote before closing", request=SupplierQuoteSerializer, responses={201: SupplierQuoteSerializer})
+    def post(self, request, token):
+        invitation = supplier_invitation(token)
+        serializer = SupplierQuoteSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        quote = submit_supplier_quote(invitation, serializer.validated_data, request)
+        return Response(SupplierQuoteSerializer(quote).data, status=status.HTTP_201_CREATED)
+
+
+@extend_schema_view(
+    get=extend_schema(tags=["SINGLE SOURCE"], summary="List single-source purchases"),
+    post=extend_schema(
+        tags=["SINGLE SOURCE"], summary="Record a single-source purchase",
+        description=(
+            "Procurement officers, procurement managers and administrators may record one immutable "
+            "sourcing decision per approved requisition. An active supplier and nonblank justification "
+            "are required. Requesters cannot process their own requests. Existing requisition approvals "
+            "and supporting documents are reused; no tender is created. The requester is notified "
+            "and the action is audited atomically."
+        ),
+    ),
+)
+class SingleSourcePurchaseListCreateView(generics.ListCreateAPIView):
+    """List sourcing records or record an approved request's direct purchase.
+
+    Existing requisition attachments and approval history remain authoritative.
+    Sourcing records are immutable; this endpoint never starts an open tender.
+    """
+
+    authentication_classes = [SessionAuthentication]
+    permission_classes = [CanAccessProcurement]
+    serializer_class = SingleSourcePurchaseSerializer
+    pagination_class = PageNumberPagination
+    queryset = SingleSourcePurchase.objects.select_related("requisition", "supplier", "recorded_by")
+
+    def perform_create(self, serializer):
+        serializer.instance = record_single_source_purchase(
+            request=self.request, **serializer.validated_data,
+        )
+
+
+@extend_schema_view(get=extend_schema(tags=["SINGLE SOURCE"], summary="Review a single-source purchase"))
+class SingleSourcePurchaseDetailView(generics.RetrieveAPIView):
+    authentication_classes = [SessionAuthentication]
+    permission_classes = [CanAccessProcurement]
+    serializer_class = SingleSourcePurchaseSerializer
+    queryset = SingleSourcePurchase.objects.select_related("requisition", "supplier", "recorded_by")
+
+    def retrieve(self, request, *args, **kwargs):
+        purchase = self.get_object()
+        record_audit(
+            action=AuditLog.Action.VIEW, module=MODULE, request=request,
+            instance=purchase, details="Single-source purchase reviewed.",
+        )
+        return Response(self.get_serializer(purchase).data)
+
+
+class BidEvaluationListCreateView(generics.ListCreateAPIView):
+    """List bid evaluations or create a new one (PROC-05).
+
+    Procurement officers evaluate bids on a requisition and record the
+    score, criteria, and award recommendation. Each evaluation is audited
+    and the evaluator is recorded automatically.
+    """
+
+    authentication_classes = [SessionAuthentication]
+    permission_classes = [CanAccessProcurement]
+    serializer_class = BidEvaluationSerializer
+    pagination_class = PageNumberPagination
+    queryset = BidEvaluation.objects.select_related(
+        "requisition", "evaluated_by",
+    )
+
+    def perform_create(self, serializer):
+        serializer.save(evaluated_by=self.request.user)
+        record_audit(
+            action=AuditLog.Action.CREATE, module=MODULE, request=self.request,
+            instance=serializer.instance,
+            details="Bid evaluation recorded.",
+        )
+
+
+@extend_schema_view(get=extend_schema(tags=["PROCUREMENT"], summary="Review a bid evaluation"))
+class BidEvaluationDetailView(generics.RetrieveAPIView):
+    """Review a single bid evaluation (PROC-05)."""
+
+    authentication_classes = [SessionAuthentication]
+    permission_classes = [CanAccessProcurement]
+    serializer_class = BidEvaluationSerializer
+    queryset = BidEvaluation.objects.select_related("requisition", "evaluated_by")
+
+    def retrieve(self, request, *args, **kwargs):
+        evaluation = self.get_object()
+        record_audit(
+            action=AuditLog.Action.VIEW, module=MODULE, request=request,
+            instance=evaluation, details="Bid evaluation reviewed.",
+        )
+        return Response(self.get_serializer(evaluation).data)
+
+
+class ConflictOfInterestDeclarationListCreateView(generics.ListCreateAPIView):
+    """List COI declarations or create a new one (PROC-05).
+
+    Procurement officers declare any conflict of interest for a requisition
+    before evaluating bids. Each declaration is audited and the declarer is
+    recorded automatically.
+    """
+
+    authentication_classes = [SessionAuthentication]
+    permission_classes = [CanAccessProcurement]
+    serializer_class = ConflictOfInterestDeclarationSerializer
+    pagination_class = PageNumberPagination
+    queryset = ConflictOfInterestDeclaration.objects.select_related(
+        "requisition", "declared_by",
+    )
+
+    def perform_create(self, serializer):
+        serializer.save(declared_by=self.request.user)
+        record_audit(
+            action=AuditLog.Action.CREATE, module=MODULE, request=self.request,
+            instance=serializer.instance,
+            details="Conflict of interest declaration recorded.",
+        )
+
+
+@extend_schema_view(get=extend_schema(tags=["PROCUREMENT"], summary="Review a COI declaration"))
+class ConflictOfInterestDeclarationDetailView(generics.RetrieveAPIView):
+    """Review a single COI declaration (PROC-05)."""
+
+    authentication_classes = [SessionAuthentication]
+    permission_classes = [CanAccessProcurement]
+    serializer_class = ConflictOfInterestDeclarationSerializer
+    queryset = ConflictOfInterestDeclaration.objects.select_related(
+        "requisition", "declared_by",
+    )
+
+    def retrieve(self, request, *args, **kwargs):
+        declaration = self.get_object()
+        record_audit(
+            action=AuditLog.Action.VIEW, module=MODULE, request=request,
+            instance=declaration, details="COI declaration reviewed.",
+        )
+        return Response(self.get_serializer(declaration).data)
+
+
 def current_user(request):
     if request.user.is_authenticated:
         return request.user
@@ -109,8 +396,9 @@ class RequisitionAccessMixin:
     permission_classes = [IsAuthenticated]
 
     def get_queryset(self):
-        queryset = Requisition.objects.select_related(
-            "requester", "department", "current_level", "workflow_route"
+        queryset = Requisition.objects.filter(archived_at__isnull=True).select_related(
+            "requester", "department", "current_level", "workflow_route",
+            "single_source_purchase__supplier",
         ).prefetch_related("items__catalogue_item", "payments")
         user = current_user(self.request)
         if user is None:
@@ -162,6 +450,8 @@ def _can_decide(user, requisition):
     """
     if user is None or not user.is_active or user.pk == requisition.requester_id:
         return False
+    if len(current_approval_levels(requisition)) > 1:
+        return can_approve_requisition(user, requisition)
     if is_budget_holder_level(requisition.current_level):
         return can_approve_requisition(user, requisition)
     if user.is_staff or user.is_superuser:
@@ -179,8 +469,7 @@ def _can_return(user, requisition):
     return bool(
         is_department_head(user, requisition)
         or (
-            is_budget_holder_level(requisition.current_level)
-            and can_approve_requisition(user, requisition)
+            is_budget_holder_level(approval_level_for_user(user, requisition))
         )
     )
 
@@ -512,7 +801,7 @@ class RequisitionApprovalHistoryView(RequisitionAccessMixin, APIView):
             .order_by("created_at", "pk")
         )
         for audit in audits:
-            stage_id = audit.changes.get("current_level", {}).get("from")
+            stage_id = audit.changes.get("decision_level", {}).get("to", audit.changes.get("current_level", {}).get("from"))
             if stage_id is not None:
                 level_ids.add(stage_id)
         stages = {
@@ -522,7 +811,7 @@ class RequisitionApprovalHistoryView(RequisitionAccessMixin, APIView):
 
         history = []
         for audit in audits:
-            stage_id = audit.changes.get("current_level", {}).get("from")
+            stage_id = audit.changes.get("decision_level", {}).get("to", audit.changes.get("current_level", {}).get("from"))
             actor = audit.actor
             action = audit.action
             if action == AuditLog.Action.OTHER and not audit.details.startswith("Exception route authorized."):
@@ -605,10 +894,14 @@ class RequisitionApproveView(RequisitionAccessMixin, APIView):
             "routes block approval. The requester and next approver are notified. "
             "The final stage sets APPROVED. Decisions, notifications and audits "
             "are recorded atomically; repeated confirmations cannot repeat a stage. "
-            "Finance must separately validate the submission-year budget at the "
-            "Finance stage before approving it. Successful validation reserves funds; "
-            "rejected or returned requests release the reservation. Competing "
-            "validations against the same department balance are serialized."
+            "At a Budget Holder stage the submission-year budget must exist, be "
+            "open and cover the total. Approval reserves those funds before "
+            "advancing; rejected or returned requests release the reservation. "
+            "Competing approvals against the same department balance are serialized. "
+            "Adjacent required Finance and Budget Holder stages marked is_parallel "
+            "accept independent decisions in either order. Finance must complete its separate "
+            "budget validation before approving its branch. Both must approve before "
+            "advancing, and the same person cannot approve both branches."
         ),
         operation_id="requisition_approve",
         request=RequisitionApproveSerializer,
@@ -648,17 +941,13 @@ class RequisitionApproveView(RequisitionAccessMixin, APIView):
             })
 
         user = current_user(request)
-
         if not can_approve_requisition(user, requisition):
             return Response(
                 {"detail": "You are not an approver for this requisition."},
                 status=status.HTTP_403_FORBIDDEN,
             )
 
-        if (
-            is_finance_level(requisition.current_level)
-            and not finance_budget_validated(requisition)
-        ):
+        if is_finance_level(requisition.current_level) and not finance_budget_validated(requisition):
             raise ValidationError({
                 "finance_budget_validation": (
                     "Finance must validate sufficient funds before approving this stage."
@@ -667,7 +956,6 @@ class RequisitionApproveView(RequisitionAccessMixin, APIView):
 
         total = approval_request_total(requisition)
         limit = requisition.current_level.approval_limit
-
         if limit is not None and total > limit:
             raise PermissionDenied(
                 "The request total exceeds the current level's approval limit."
@@ -675,9 +963,7 @@ class RequisitionApproveView(RequisitionAccessMixin, APIView):
 
         before = snapshot(requisition)
         level_before = requisition.current_level
-
         level = approve_requisition(requisition)
-
         RequisitionReview.objects.create(
             requisition=requisition,
             reviewer=user,
@@ -685,7 +971,6 @@ class RequisitionApproveView(RequisitionAccessMixin, APIView):
             decision=RequisitionReview.Decision.APPROVED,
             comment=comment,
         )
-
         requisition.refresh_from_db()
 
         details = (
@@ -693,10 +978,6 @@ class RequisitionApproveView(RequisitionAccessMixin, APIView):
             if level is None
             else f"Requisition approved. Moved to approval level '{level.name}'."
         )
-
-        if comment:
-            details += f" Comment: {comment}"
-
         record_audit(
             action=AuditLog.Action.APPROVE,
             module=MODULE,
@@ -709,10 +990,7 @@ class RequisitionApproveView(RequisitionAccessMixin, APIView):
             ),
             changes={
                 **diff(before, snapshot(requisition)),
-                "status": {
-                    "from": before["status"],
-                    "to": requisition.status,
-                },
+                "status": {"from": before["status"], "to": requisition.status},
             },
         )
 
@@ -767,13 +1045,13 @@ class RequisitionFinanceBudgetValidationView(RequisitionAccessMixin, APIView):
                     "Return and resubmit for a fresh authorization."
                 )
             })
-        if not is_finance_level(requisition.current_level):
+        if not any(is_finance_level(level) for level in pending_approval_levels(requisition)):
             raise ValidationError({
                 "detail": "Finance budget validation is only available at a Finance approval stage."
             })
 
         user = current_user(request)
-        if not can_approve_requisition(user, requisition):
+        if not is_finance_level(approval_level_for_user(user, requisition)):
             return Response(
                 {"detail": "You are not the Finance approver for this requisition."},
                 status=status.HTTP_403_FORBIDDEN,
@@ -857,7 +1135,7 @@ class RequisitionRejectView(RequisitionAccessMixin, APIView):
         reason = form.validated_data["reason"].strip()
 
         before = snapshot(requisition)
-        level_before = requisition.current_level
+        level_before = approval_level_for_user(current_user(request), requisition) or requisition.current_level
         with transaction.atomic():
             reject_requisition(requisition, reason)
             RequisitionReview.objects.create(
@@ -879,7 +1157,94 @@ class RequisitionRejectView(RequisitionAccessMixin, APIView):
                 if level_before
                 else f"Requisition rejected. Reason: {reason}"
             ),
-            changes=diff(before, snapshot(requisition)),
+            changes={
+                **diff(before, snapshot(requisition)),
+                "decision_level": {"from": None, "to": level_before.pk if level_before else None},
+            },
+        )
+
+        return Response(
+            RequisitionSerializer(requisition, context={"request": request}).data, status=status.HTTP_200_OK
+        )
+
+
+class FinanceRequisitionRejectView(RequisitionAccessMixin, APIView):
+    """Finance-specific reject decision endpoint (FIN-008).
+
+    Finance rejects a submitted requisition when financial requirements are
+    not met. A nonblank reason is required. The request is marked REJECTED,
+    the decision and reason are recorded in its review history and audit log,
+    any budget reservation is released, and the requester is notified.
+    """
+
+    authentication_classes = [SessionAuthentication]
+    permission_classes = [CanAccessFinance]
+
+    @extend_schema(
+        tags=["FINANCE"],
+        summary="Reject a requisition (Finance)",
+        description=(
+            "Finance rejects a submitted requisition when financial requirements "
+            "are not met. A nonblank reason is required. The request is marked "
+            "REJECTED, the decision and reason are recorded in its review history "
+            "and audit log, any budget reservation is released, and the requester "
+            "is notified. These changes are committed atomically."
+        ),
+        operation_id="finance_requisition_reject",
+        request=RequisitionRejectSerializer,
+        responses={
+            200: RequisitionSerializer,
+            400: OpenApiTypes.OBJECT,
+            403: OpenApiTypes.OBJECT,
+            404: RequisitionErrorSerializer,
+        },
+    )
+    @transaction.atomic
+    def post(self, request, pk):
+        requisition = self.get_locked_object(pk)
+
+        if requisition.status != Requisition.Status.SUBMITTED:
+            return Response(
+                {"detail": "Only submitted requisitions can be rejected."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        user = current_user(request)
+        if user is None or user.pk == requisition.requester_id:
+            return Response(
+                {"detail": "You cannot reject your own requisition."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        form = RequisitionRejectSerializer(data=request.data)
+        form.is_valid(raise_exception=True)
+        reason = form.validated_data["reason"].strip()
+
+        before = snapshot(requisition)
+        level_before = requisition.current_level
+        with transaction.atomic():
+            reject_requisition(requisition, reason)
+            RequisitionReview.objects.create(
+                requisition=requisition,
+                reviewer=user,
+                level=level_before,
+                decision=RequisitionReview.Decision.REJECTED,
+                comment=reason,
+            )
+        requisition.refresh_from_db()
+        record_audit(
+            action=AuditLog.Action.REJECT,
+            module=MODULE,
+            request=request,
+            instance=requisition,
+            details=(
+                f"Requisition rejected at Finance level '{level_before.name}'. "
+                f"Reason: {reason}"
+            ),
+            changes={
+                **diff(before, snapshot(requisition)),
+                "decision_level": {"from": None, "to": level_before.pk if level_before else None},
+            },
         )
 
         return Response(
@@ -952,6 +1317,84 @@ class RequisitionReturnView(RequisitionAccessMixin, APIView):
             instance=requisition,
             details=(
                 "Requisition returned for revision by the assigned reviewer. "
+                f"Reason: {reason}"
+            ),
+            changes=diff(before, snapshot(requisition)),
+        )
+
+        return Response(
+            RequisitionSerializer(requisition, context={"request": request}).data, status=status.HTTP_200_OK
+        )
+
+
+class FinanceRequisitionReturnView(RequisitionAccessMixin, APIView):
+    """Finance-specific return decision endpoint (FIN-008).
+
+    Finance returns a submitted requisition for revision when financial
+    requirements are not met. A nonblank reason is required. The request is
+    marked RETURNED_FOR_REVISION, the reason is recorded, the budget
+    reservation is released, and the requester is notified.
+    """
+
+    authentication_classes = [SessionAuthentication]
+    permission_classes = [CanAccessFinance]
+
+    @extend_schema(
+        tags=["FINANCE"],
+        summary="Return a requisition for revision (Finance)",
+        description=(
+            "Finance returns a submitted requisition for revision when financial "
+            "requirements are not met. A nonblank reason is required so the "
+            "requester knows what to correct. The request leaves the approval "
+            "pool, its reservation is released, and the requester is notified. "
+            "Status, notification and audit commit together."
+        ),
+        operation_id="finance_requisition_return",
+        request=RequisitionReturnForRevisionSerializer,
+        responses={
+            200: RequisitionSerializer,
+            400: OpenApiTypes.OBJECT,
+            403: OpenApiTypes.OBJECT,
+            404: RequisitionErrorSerializer,
+        },
+    )
+    @transaction.atomic
+    def post(self, request, pk):
+        requisition = self.get_locked_object(pk)
+
+        if requisition.status != Requisition.Status.SUBMITTED:
+            return Response(
+                {
+                    "detail": (
+                        "Only submitted requisitions can be returned for "
+                        "revision."
+                    )
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        user = current_user(request)
+        if user is None or user.pk == requisition.requester_id:
+            return Response(
+                {"detail": "You cannot return your own requisition."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        form = RequisitionReturnForRevisionSerializer(data=request.data)
+        form.is_valid(raise_exception=True)
+        reason = form.validated_data["reason"]
+
+        before = snapshot(requisition)
+        return_requisition(requisition, reason)
+        requisition.refresh_from_db()
+
+        record_audit(
+            action=AuditLog.Action.RETURN,
+            module=MODULE,
+            request=request,
+            instance=requisition,
+            details=(
+                "Requisition returned for revision by Finance. "
                 f"Reason: {reason}"
             ),
             changes=diff(before, snapshot(requisition)),
@@ -1423,13 +1866,17 @@ def _can_review(user, requisition):
         return True
     if is_department_head(user, requisition):
         return True
-    if is_finance_level(requisition.current_level) and can_approve_requisition(user, requisition):
-        return True
+    if is_finance_user(user) and user.pk != requisition.requester_id:
+        if (
+            any(is_finance_level(level) for level in current_approval_levels(requisition))
+            or current_round_reviews(requisition).filter(level__role__iregex=FINANCE_ROLE_PATTERN).exists()
+        ):
+            return True
     return bool(
         is_budget_holder(user)
         and budget_holder_departments(user).filter(pk=requisition.department_id).exists()
         and (
-            is_budget_holder_level(requisition.current_level)
+            any(is_budget_holder_level(level) for level in current_approval_levels(requisition))
             or requisition.budget_reserved_amount is not None
             or requisition.reviews.filter(level__role__iregex=BUDGET_HOLDER_ROLE_PATTERN).exists()
         )
@@ -1459,28 +1906,7 @@ class RequisitionReviewListView(RequisitionAccessMixin, APIView):
     )
     def get(self, request):
         user = current_user(request)
-        requisitions = self.get_queryset().filter(department__isnull=False)
-        if is_budget_holder(user) and not (user.is_staff or user.is_superuser):
-            # Include their department's budget decisions for the existing history tabs.
-            requisitions = requisitions.filter(
-                department__in=budget_holder_departments(user),
-            ).filter(
-                Q(status=Requisition.Status.SUBMITTED, current_level__role__iregex=BUDGET_HOLDER_ROLE_PATTERN)
-                | Q(budget_reserved_amount__isnull=False)
-                | Q(reviews__level__role__iregex=BUDGET_HOLDER_ROLE_PATTERN)
-            ).exclude(requester=user).distinct()
-        elif is_finance_user(user) and not (user.is_staff or user.is_superuser):
-            requisitions = requisitions.filter(
-                status=Requisition.Status.SUBMITTED,
-                current_level__role__iregex=FINANCE_ROLE_PATTERN,
-            ).exclude(requester=user)
-        else:
-            requisitions = requisitions.filter(status=Requisition.Status.SUBMITTED)
-            if user is None:
-                requisitions = requisitions.none()
-            elif not (user.is_staff or user.is_superuser):
-                # Keep the established Department Head review workspace.
-                requisitions = requisitions.filter(department__head=user).exclude(requester=user)
+        requisitions = self.get_review_queryset(user)
         search = request.query_params.get("search", "").strip()
         if search:
             requisitions = requisitions.filter(title__icontains=search)
@@ -1491,6 +1917,56 @@ class RequisitionReviewListView(RequisitionAccessMixin, APIView):
         return paginator.get_paginated_response(
             RequisitionSerializer(page, many=True, context={"request": request}).data
         )
+
+    def get_review_queryset(self, user):
+        """Role-specific queue scope; search and pagination remain shared."""
+        requisitions = self.get_queryset().filter(department__isnull=False)
+        if is_budget_holder(user) and not (user.is_staff or user.is_superuser):
+            # Include their department's budget decisions for the existing history tabs.
+            requisitions = requisitions.filter(
+                department__in=budget_holder_departments(user),
+            ).filter(
+                Q(status=Requisition.Status.SUBMITTED, current_level__role__iregex=BUDGET_HOLDER_ROLE_PATTERN)
+                | Q(status=Requisition.Status.SUBMITTED, current_level__route_stages__is_parallel=True,
+                    current_level__route_stages__route_id=F("workflow_route_id"),
+                    workflow_route__stages__is_parallel=True,
+                    workflow_route__stages__approval_level__role__iregex=BUDGET_HOLDER_ROLE_PATTERN)
+                | Q(budget_reserved_amount__isnull=False)
+                | Q(reviews__level__role__iregex=BUDGET_HOLDER_ROLE_PATTERN)
+            ).exclude(requester=user).distinct()
+        elif is_finance_user(user) and not (user.is_staff or user.is_superuser):
+            return self.get_finance_review_queryset(user)
+        else:
+            requisitions = requisitions.filter(status=Requisition.Status.SUBMITTED)
+            if user is None:
+                requisitions = requisitions.none()
+            elif not (user.is_staff or user.is_superuser):
+                # Keep the established Department Head review workspace.
+                requisitions = requisitions.filter(department__head=user).exclude(requester=user)
+        return requisitions
+
+
+    def get_finance_review_queryset(self, user):
+        stages = WorkflowRouteStage.objects.filter(route_id=OuterRef("workflow_route_id"))
+        reviews = RequisitionReview.objects.filter(
+            requisition_id=OuterRef("pk"), created_at__gte=OuterRef("submitted_at"),
+        )
+        return self.get_queryset().filter(
+            status=Requisition.Status.SUBMITTED, department__isnull=False,
+        ).exclude(requester=user).alias(
+            at_parallel_step=Exists(stages.filter(is_parallel=True, approval_level_id=OuterRef("current_level_id"))),
+            parallel_finance=Exists(stages.filter(is_parallel=True, approval_level__role__iregex=FINANCE_ROLE_PATTERN)),
+            current_decided=Exists(reviews.filter(level_id=OuterRef("current_level_id"))),
+            parallel_finance_decided=Exists(reviews.filter(
+                level__role__iregex=FINANCE_ROLE_PATTERN,
+                level__route_stages__route_id=OuterRef("workflow_route_id"),
+                level__route_stages__is_parallel=True,
+            )),
+            signed_budget=Exists(reviews.filter(reviewer=user, level__role__iregex=BUDGET_HOLDER_ROLE_PATTERN)),
+        ).filter(
+            Q(current_level__role__iregex=FINANCE_ROLE_PATTERN, at_parallel_step=False, current_decided=False)
+            | Q(at_parallel_step=True, parallel_finance=True, parallel_finance_decided=False),
+        ).exclude(at_parallel_step=True, signed_budget=True)
 
 
 class RequisitionReviewDetailView(RequisitionAccessMixin, APIView):
@@ -1517,47 +1993,77 @@ class RequisitionReviewDetailView(RequisitionAccessMixin, APIView):
             return Response(
                 {
                     "detail": (
-                        "Only the Department Head or an assigned Budget Holder "
+                        "Only the Department Head, a routed Finance reviewer or an assigned Budget Holder "
                         "can review this request."
                     )
                 },
                 status=status.HTTP_403_FORBIDDEN,
             )
         user = current_user(request)
-        can_approve = can_approve_requisition(user, requisition)
-        is_finance_stage = is_finance_level(requisition.current_level)
-        can_validate_budget = bool(
-            is_finance_stage
-            and can_approve
-            and not finance_budget_validated(requisition)
-        )
+        deciding_level = approval_level_for_user(user, requisition)
+        can_approve = deciding_level is not None
+        is_finance_stage = is_finance_level(deciding_level)
+        can_validate_budget = bool(is_finance_stage and not finance_budget_validated(requisition))
         if is_finance_stage:
             can_approve = can_approve and finance_budget_validated(requisition)
-        elif can_approve and is_budget_holder_level(requisition.current_level):
+        elif can_approve and is_budget_holder_level(deciding_level):
             budget = request_budget(requisition)
             can_approve = bool(
                 budget and budget["has_budget"] and budget["financial_year"]
                 and not budget["financial_year"]["is_closed"]
                 and not budget["exceeds_available"]
             )
-        can_reject = (
-            requisition.status == Requisition.Status.SUBMITTED
-            and _can_decide(user, requisition)
+        data = RequisitionReviewDetailSerializer(
+            requisition,
+            context={
+                "request": request,
+                "can_approve": can_approve,
+                "can_validate_budget": can_validate_budget,
+                "can_reject": requisition.status == Requisition.Status.SUBMITTED and _can_decide(user, requisition),
+                "can_return": _can_return(user, requisition),
+            },
+        ).data
+        record_audit(
+            action=AuditLog.Action.VIEW, module=MODULE, request=request,
+            instance=requisition, details="Procurement request opened for approval review.",
         )
-        can_return = _can_return(user, requisition)
         return Response(
-            RequisitionReviewDetailSerializer(
-                requisition,
-                context={
-                    "request": request,
-                    "can_approve": can_approve,
-                    "can_validate_budget": can_validate_budget,
-                    "can_reject": can_reject,
-                    "can_return": can_return,
-                },
-            ).data,
+            data,
             status=status.HTTP_200_OK,
         )
+
+
+@extend_schema_view(get=extend_schema(
+    tags=["FINANCE"], operation_id="finance_review_list",
+    summary="List requests pending Finance approval",
+    description=(
+        "Paginated Finance work queue, with title search. Includes the pending Finance "
+        "branch of parallel Finance/Budget Holder steps and sequential Finance stages. "
+        "Own requests and completed Finance decisions are excluded. Active Finance "
+        "users or administrators are required, including in open-access mode. "
+        "Use the existing requisition approve/reject endpoints to record decisions."
+    ),
+))
+class FinanceReviewListView(RequisitionReviewListView):
+    """The existing review queue scoped to the caller's pending Finance branch."""
+
+    permission_classes = [CanAccessFinance]
+
+    def get_review_queryset(self, user):
+        return self.get_finance_review_queryset(user)
+
+
+@extend_schema_view(get=extend_schema(
+    tags=["FINANCE"], operation_id="finance_review_retrieve",
+    summary="Review a request routed to Finance",
+    description=(
+        "Returns requester, department, estimated costs, supporting documents, budget "
+        "impact and independent stage decisions. Parallel stage states remain separate. "
+        "Successful review access is audited. Drafts and returned requests remain private."
+    ),
+))
+class FinanceReviewDetailView(RequisitionReviewDetailView):
+    permission_classes = [CanAccessFinance]
 
 
 # Department budget (DH-008): a Department Head views their department's budget
@@ -1687,8 +2193,8 @@ class PaymentConfirmView(FinancePaymentAccessMixin, APIView):
             "PARTIALLY_PAID; full settlement sets PAID without changing delivery/approval status. "
             "Transaction references are unique ignoring case. Identical retries return the existing "
             "record (200); conflicting reuse returns 409. Records, status, notifications and audits "
-            "commit together; failed confirmations remove newly stored evidence. PO references "
-            "require a purchase-order backend, which is not currently available."
+            "commit together; failed confirmations remove newly stored evidence. This payment "
+            "endpoint accepts linked REQ references."
         ),
         request={"multipart/form-data": PaymentConfirmationSerializer},
         responses={
@@ -1777,4 +2283,109 @@ class RequisitionAuthorizeExceptionView(RequisitionAccessMixin, APIView):
             reason=form.validated_data["reason"], request=request,
         )
         return Response(RequisitionSerializer(requisition, context={"request": request}).data)
-    
+
+
+class ExternalApprovalLinkListCreateView(generics.ListCreateAPIView):
+    """List external approval links or create a new one (PROC-06).
+
+    Procurement officers generate unique secure links that let external
+    approvers review and approve/reject a requisition without logging into
+    the dashboard.
+    """
+
+    authentication_classes = [SessionAuthentication]
+    permission_classes = [CanAccessProcurement]
+    serializer_class = ExternalApprovalLinkSerializer
+    pagination_class = PageNumberPagination
+    queryset = ExternalApprovalLink.objects.select_related("requisition", "created_by")
+
+    def perform_create(self, serializer):
+        serializer.save(created_by=self.request.user)
+        record_audit(
+            action=AuditLog.Action.CREATE, module=MODULE, request=self.request,
+            instance=serializer.instance,
+            details="External approval link generated.",
+        )
+
+
+@extend_schema_view(get=extend_schema(tags=["PROCUREMENT"], summary="Review an external approval link"))
+class ExternalApprovalLinkDetailView(generics.RetrieveAPIView):
+    """Review a single external approval link (PROC-06)."""
+
+    authentication_classes = [SessionAuthentication]
+    permission_classes = [CanAccessProcurement]
+    serializer_class = ExternalApprovalLinkSerializer
+    queryset = ExternalApprovalLink.objects.select_related("requisition", "created_by")
+
+    def retrieve(self, request, *args, **kwargs):
+        link = self.get_object()
+        record_audit(
+            action=AuditLog.Action.VIEW, module=MODULE, request=request,
+            instance=link, details="External approval link reviewed.",
+        )
+        return Response(self.get_serializer(link).data)
+
+
+class ExternalApprovalDecisionView(APIView):
+    """External approver decision endpoint (PROC-06).
+
+    External approvers use this with a valid token to approve or reject a
+    requisition without logging into the dashboard.
+    """
+
+    permission_classes = [IsAuthenticated]
+
+    @extend_schema(
+        tags=["PROCUREMENT"], operation_id="external_approval_decision",
+        summary="Approve or reject via secure link",
+        description=(
+            "External approver submits a decision using the secure token link. "
+            "The link must be active (not used and not expired). The decision "
+            "and optional reason are recorded atomically with audit and "
+            "notification."
+        ),
+        request=ExternalApprovalDecisionSerializer,
+        responses={
+            200: ExternalApprovalLinkSerializer,
+            400: OpenApiTypes.OBJECT,
+            403: OpenApiTypes.OBJECT,
+            404: RequisitionErrorSerializer,
+        },
+    )
+    @transaction.atomic
+    def post(self, request, token):
+        link = get_object_or_404(ExternalApprovalLink.objects.select_related("requisition"), token=token)
+
+        if link.is_used:
+            return Response(
+                {"detail": "This approval link has already been used."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if link.is_expired:
+            return Response(
+                {"detail": "This approval link has expired."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        form = ExternalApprovalDecisionSerializer(data=request.data)
+        form.is_valid(raise_exception=True)
+
+        link.is_used = True
+        link.used_at = timezone.now()
+        link.decision = form.validated_data["decision"]
+        link.decision_reason = form.validated_data.get("reason", "")
+        link.save(
+            update_fields=["is_used", "used_at", "decision", "decision_reason", "updated_at"]
+        )
+
+        record_audit(
+            action=AuditLog.Action.UPDATE, module=MODULE, request=request,
+            instance=link,
+            details=f"External decision: {link.decision}. Reason: {link.decision_reason}",
+            changes={"decision": {"from": None, "to": link.decision}},
+        )
+
+        return Response(
+            ExternalApprovalLinkSerializer(link, context={"request": request}).data,
+            status=status.HTTP_200_OK,
+        )
