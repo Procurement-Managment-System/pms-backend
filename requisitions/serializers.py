@@ -1075,4 +1075,14 @@ class ConflictOfInterestDeclarationSerializer(serializers.ModelSerializer):
         request = self.context.get("request")
         if request and not self.instance:
             attrs["declared_by"] = request.user
+            requisition = attrs.get("requisition")
+            if (
+                requisition
+                and ConflictOfInterestDeclaration.objects.filter(
+                    requisition=requisition, declared_by=request.user
+                ).exists()
+            ):
+                raise serializers.ValidationError(
+                    "A conflict-of-interest declaration already exists for this requisition."
+                )
         return attrs
