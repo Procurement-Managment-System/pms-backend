@@ -10,7 +10,7 @@ from rest_framework.authentication import SessionAuthentication
 from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.parsers import FormParser, MultiPartParser
-from rest_framework.permissions import IsAuthenticated
+from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -30,6 +30,9 @@ from departments.models import Department
 
 from .budget import available_financial_years, default_financial_year, department_budget, request_budget, validate_finance_budget
 from .models import Requisition, RequisitionPayment, RequisitionReview, SingleSourcePurchase, SpecificationDelegation
+from .models import Solicitation, SupplierQuote
+from .serializers import SolicitationSerializer, SolicitationPublishSerializer, SupplierQuoteSerializer, SupplierSolicitationSerializer
+from .sourcing import save_solicitation, publish_solicitation, retry_invitations, supplier_invitation, submit_supplier_quote
 from .serializers import (
     ApprovalHistorySerializer,
     SingleSourcePurchaseSerializer,
@@ -89,6 +92,92 @@ from .services import (
 )
 
 MODULE = "requisitions"
+
+
+class SolicitationAccessMixin:
+    authentication_classes = [SessionAuthentication]
+    permission_classes = [CanAccessProcurement]
+    serializer_class = SolicitationSerializer
+    queryset = Solicitation.objects.select_related("requisition", "created_by", "published_by").prefetch_related("invitations__supplier")
+
+
+@extend_schema_view(
+    get=extend_schema(tags=["RFQ / RFP"], summary="List RFQs and RFPs"),
+    post=extend_schema(tags=["RFQ / RFP"], summary="Create an RFQ/RFP draft for an approved requisition"),
+)
+class SolicitationListCreateView(SolicitationAccessMixin, generics.ListCreateAPIView):
+    def perform_create(self, serializer):
+        save_solicitation(serializer, self.request)
+
+
+@extend_schema_view(
+    get=extend_schema(tags=["RFQ / RFP"], summary="Review an RFQ/RFP and supplier delivery status"),
+    put=extend_schema(tags=["RFQ / RFP"], summary="Replace an RFQ/RFP draft"),
+    patch=extend_schema(tags=["RFQ / RFP"], summary="Edit an RFQ/RFP draft"),
+)
+class SolicitationDetailView(SolicitationAccessMixin, generics.RetrieveUpdateAPIView):
+    def perform_update(self, serializer):
+        save_solicitation(serializer, self.request)
+
+    def retrieve(self, request, *args, **kwargs):
+        solicitation = self.get_object()
+        record_audit(action=AuditLog.Action.VIEW, module=MODULE, request=request, instance=solicitation, details="RFQ/RFP reviewed.")
+        return Response(self.get_serializer(solicitation).data)
+
+
+class SolicitationPublishView(SolicitationAccessMixin, generics.GenericAPIView):
+    @extend_schema(
+        tags=["RFQ / RFP"], summary="Publish an RFQ/RFP to selected suppliers",
+        request=SolicitationPublishSerializer, responses={200: SolicitationSerializer},
+        description="Requires an approved request, future closing date and the configured minimum active suppliers. Publication is idempotent. Supplier emails are sent after commit; failed invitations can be retried independently.",
+    )
+    def post(self, request, pk):
+        serializer = SolicitationPublishSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        solicitation = publish_solicitation(self.get_object(), serializer.validated_data["suppliers"], request)
+        return Response(self.get_serializer(solicitation).data)
+
+
+class SolicitationRetryView(SolicitationAccessMixin, generics.GenericAPIView):
+    @extend_schema(tags=["RFQ / RFP"], summary="Retry pending or failed supplier invitations", request=None, responses={200: SolicitationSerializer})
+    def post(self, request, pk):
+        solicitation = self.get_object()
+        retry_invitations(solicitation, request)
+        return Response(self.get_serializer(Solicitation.objects.get(pk=pk)).data)
+
+
+class SolicitationQuotesView(SolicitationAccessMixin, generics.ListAPIView):
+    serializer_class = SupplierQuoteSerializer
+
+    def get_queryset(self):
+        if getattr(self, "swagger_fake_view", False):
+            return SupplierQuote.objects.none()
+        solicitation = get_object_or_404(Solicitation, pk=self.kwargs["pk"])
+        if solicitation.effective_status != "CLOSED":
+            raise PermissionDenied("Responses can be reviewed after the closing date.")
+        record_audit(action=AuditLog.Action.VIEW, module=MODULE, request=self.request, instance=solicitation, details="Supplier responses reviewed after closing.")
+        return SupplierQuote.objects.filter(invitation__solicitation=solicitation).select_related("invitation__supplier")
+
+
+class SupplierSolicitationView(APIView):
+    """A private, unguessable invitation grants access only to its own response."""
+
+    authentication_classes = []
+    permission_classes = [AllowAny]
+
+    @extend_schema(tags=["RFQ / RFP"], summary="View an invited supplier's RFQ/RFP", responses=SupplierSolicitationSerializer)
+    def get(self, request, token):
+        invitation = supplier_invitation(token)
+        record_audit(action=AuditLog.Action.VIEW, module=MODULE, request=request, instance=invitation.solicitation, details=f"Supplier {invitation.supplier_id} accessed its invitation.")
+        return Response(SupplierSolicitationSerializer(invitation.solicitation).data)
+
+    @extend_schema(tags=["RFQ / RFP"], summary="Submit one electronic quote before closing", request=SupplierQuoteSerializer, responses={201: SupplierQuoteSerializer})
+    def post(self, request, token):
+        invitation = supplier_invitation(token)
+        serializer = SupplierQuoteSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        quote = submit_supplier_quote(invitation, serializer.validated_data, request)
+        return Response(SupplierQuoteSerializer(quote).data, status=status.HTTP_201_CREATED)
 
 
 @extend_schema_view(
