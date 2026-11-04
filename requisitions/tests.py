@@ -135,6 +135,304 @@ class RequisitionTestBase(APITestCase):
         return None
 
 
+class SolicitationSetup:
+    url = BASE + "solicitations/"
+
+    def setUp(self):
+        RequisitionTestBase.setUp(self)
+        from suppliers.models import Supplier
+
+        self.officer = make_user("publishingofficer")
+        self.officer.groups.add(Group.objects.create(name="Procurement Officer"))
+        self.suppliers = [Supplier.objects.create(name=f"Supplier {i}", email=f"supplier{i}@example.com") for i in range(3)]
+        self.requisition = RequisitionTestBase.make_requisition(self)
+        self.requisition.status = Requisition.Status.APPROVED
+        self.requisition.save(update_fields=["status"])
+        self.client.force_authenticate(self.officer)
+
+    def draft(self, **overrides):
+        data = {
+            "requisition": self.requisition.pk, "kind": "RFQ",
+            "instructions": "Supply the listed items. Include delivery terms.",
+            "closing_at": (timezone.now() + timedelta(days=7)).isoformat(),
+        }
+        data.update(overrides)
+        return self.client.post(self.url, data, format="json")
+
+    def publish(self, pk, suppliers=None):
+        with self.captureOnCommitCallbacks(execute=True):
+            return self.client.post(
+                f"{self.url}{pk}/publish/",
+                {"suppliers": suppliers if suppliers is not None else [item.pk for item in self.suppliers]},
+                format="json",
+            )
+
+    def published(self):
+        from .models import Solicitation
+
+        response = self.draft()
+        self.assertEqual(response.status_code, 201, response.data)
+        response = self.publish(response.data["id"])
+        self.assertEqual(response.status_code, 200, response.data)
+        return Solicitation.objects.get(pk=response.data["id"])
+
+    def supplier_url(self, solicitation):
+        return reverse("supplier-solicitation", args=[solicitation.invitations.first().token])
+
+
+@override_settings(EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend")
+class SolicitationTests(SolicitationSetup, RequisitionTestBase):
+    def test_publish_is_idempotent_and_delivers_private_invitations(self):
+        from django.core import mail
+        from .models import SolicitationInvitation
+
+        solicitation = self.published()
+        self.assertEqual(len(mail.outbox), 3)
+        self.assertEqual(solicitation.invitations.filter(delivery_status="SENT").count(), 3)
+        self.assertEqual(solicitation.published_by, self.officer)
+        first = solicitation.invitations.first()
+        self.assertIn(str(first.token), mail.outbox[0].body)
+        self.assertEqual(mail.outbox[0].to, [first.email])
+        self.assertEqual(self.publish(solicitation.pk).status_code, 200)
+        self.assertEqual(len(mail.outbox), 3)
+        self.assertEqual(SolicitationInvitation.objects.count(), 3)
+        self.assertEqual(Notification.objects.filter(recipient=self.user).count(), 1)
+        detail = self.client.get(f"{self.url}{solicitation.pk}/")
+        self.assertNotIn("token", detail.data["invitations"][0])
+        self.assertEqual(detail.data["invitations"][0]["delivery_status"], "SENT")
+
+    def test_rfp_draft_can_be_edited_before_publishing(self):
+        response = self.draft(kind="RFP", created_by=self.user.pk, status="PUBLISHED")
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertEqual(response.data["status"], "DRAFT")
+        self.assertEqual(response.data["created_by"], self.officer.pk)
+        detail = f"{self.url}{response.data['id']}/"
+        response = self.client.patch(detail, {"instructions": "Provide a detailed proposal."}, format="json")
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data["kind"], "RFP")
+        self.assertEqual(self.publish(response.data["id"]).status_code, 200)
+
+    def test_published_solicitation_cannot_be_changed_or_deleted(self):
+        solicitation = self.published()
+        url = f"{self.url}{solicitation.pk}/"
+        self.assertEqual(self.client.patch(url, {"instructions": "Changed"}, format="json").status_code, 400)
+        self.assertEqual(self.client.delete(url).status_code, 405)
+
+    def test_draft_validates_kind_instructions_and_future_closing_date(self):
+        for values in ({"kind": "OTHER"}, {"instructions": "  "}, {"closing_at": timezone.now().isoformat()}):
+            with self.subTest(values=values):
+                self.assertEqual(self.draft(**values).status_code, 400)
+
+    def test_only_approved_unarchived_requests_are_eligible(self):
+        for value in Requisition.Status.values:
+            if value == Requisition.Status.APPROVED:
+                continue
+            self.requisition.status = value
+            self.requisition.save(update_fields=["status"])
+            self.assertEqual(self.draft().status_code, 400)
+        self.requisition.status = Requisition.Status.APPROVED
+        self.requisition.archived_at = timezone.now()
+        self.requisition.save(update_fields=["status", "archived_at"])
+        self.assertEqual(self.draft().status_code, 400)
+
+    def test_duplicate_sourcing_and_single_source_are_mutually_exclusive(self):
+        from .models import SingleSourcePurchase, Solicitation
+
+        self.assertEqual(self.draft().status_code, 201)
+        self.assertEqual(self.draft().status_code, 400)
+        single_url = BASE + "single-source/"
+        payload = {"requisition": self.requisition.pk, "supplier": self.suppliers[0].pk, "justification": "Only manufacturer."}
+        self.assertEqual(self.client.post(single_url, payload, format="json").status_code, 400)
+        Solicitation.objects.all().delete()
+        SingleSourcePurchase.objects.create(requisition=self.requisition, supplier=self.suppliers[0], justification="Only manufacturer.", recorded_by=self.officer)
+        self.assertEqual(self.draft().status_code, 400)
+
+    @override_settings(PMS_OPEN_ACCESS=True)
+    def test_permissions_cannot_be_bypassed_by_open_access(self):
+        for actor in (None, self.other_user):
+            self.client.force_authenticate(actor)
+            self.assertEqual(self.client.get(self.url).status_code, 403)
+            self.assertEqual(self.draft().status_code, 403)
+        self.officer.is_active = False
+        self.officer.save(update_fields=["is_active"])
+        self.client.force_authenticate(self.officer)
+        self.assertEqual(self.draft().status_code, 403)
+
+    def test_requester_cannot_process_own_request_even_as_admin(self):
+        self.user.is_staff = True
+        self.user.save(update_fields=["is_staff"])
+        self.client.force_authenticate(self.user)
+        self.assertEqual(self.draft().status_code, 403)
+
+    def test_publication_rechecks_request_eligibility(self):
+        pk = self.draft().data["id"]
+        self.requisition.archived_at = timezone.now()
+        self.requisition.save(update_fields=["archived_at"])
+        self.assertEqual(self.publish(pk).status_code, 400)
+
+    def test_cannot_reassign_draft_to_another_requisition(self):
+        pk = self.draft().data["id"]
+        other = self.make_requisition()
+        response = self.client.patch(f"{self.url}{pk}/", {"requisition": other.pk}, format="json")
+        self.assertEqual(response.status_code, 400)
+
+    def test_requires_configured_minimum_distinct_active_suppliers(self):
+        from configuration.models import SystemSetting
+
+        pk = self.draft().data["id"]
+        ids = [item.pk for item in self.suppliers]
+        for suppliers in ([], ids[:2], [ids[0]] * 3, [999999] * 3):
+            self.assertEqual(self.publish(pk, suppliers).status_code, 400)
+        self.suppliers[0].status = "SUSPENDED"
+        self.suppliers[0].save(update_fields=["status"])
+        self.assertEqual(self.publish(pk).status_code, 400)
+        SystemSetting.objects.create(key="procurement.rfq_min_suppliers", label="Minimum suppliers", value="1", value_type="integer")
+        self.assertEqual(self.publish(pk, ids[1:2]).status_code, 200)
+
+    def test_publish_rechecks_expired_draft(self):
+        from .models import Solicitation
+
+        pk = self.draft().data["id"]
+        Solicitation.objects.filter(pk=pk).update(closing_at=timezone.now() - timedelta(seconds=1))
+        self.assertEqual(self.publish(pk).status_code, 400)
+
+    def test_failed_email_is_recorded_and_retry_does_not_resend_successes(self):
+        from django.core import mail
+
+        with patch("requisitions.sourcing.send_mail", side_effect=RuntimeError("SMTP offline")):
+            solicitation = self.published()
+        self.assertEqual(solicitation.invitations.filter(delivery_status="FAILED").count(), 3)
+        first = solicitation.invitations.first()
+        first.delivery_status = "SENT"
+        first.save(update_fields=["delivery_status"])
+        with self.captureOnCommitCallbacks(execute=True):
+            response = self.client.post(f"{self.url}{solicitation.pk}/retry-invitations/")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(len(mail.outbox), 2)
+        first.refresh_from_db()
+        self.assertEqual(first.delivery_attempts, 1)
+        self.assertEqual(solicitation.invitations.filter(delivery_status="SENT").count(), 3)
+
+    def test_private_supplier_access_excludes_estimates_and_other_suppliers(self):
+        solicitation = self.published()
+        self.client.force_authenticate(None)
+        response = self.client.get(self.supplier_url(solicitation))
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["items"][0]["quantity"], 2)
+        self.assertNotIn("estimated_unit_cost", response.data["items"][0])
+        self.assertNotIn("invitations", response.data)
+        self.assertNotIn("requester", response.data)
+        self.assertNotIn("quotes", response.data)
+
+    def test_unknown_tokens_and_draft_or_revoked_invitations_are_inaccessible(self):
+        from uuid import uuid4
+        from .models import Solicitation
+
+        solicitation = self.published()
+        url = self.supplier_url(solicitation)
+        self.client.force_authenticate(None)
+        self.assertEqual(self.client.get(reverse("supplier-solicitation", args=[uuid4()])).status_code, 404)
+        supplier = solicitation.invitations.first().supplier
+        supplier.status = "SUSPENDED"
+        supplier.save(update_fields=["status"])
+        self.assertEqual(self.client.get(url).status_code, 404)
+        supplier.status = "ACTIVE"
+        supplier.save(update_fields=["status"])
+        # A draft cannot normally have an invitation; simulate revoked publication.
+        Solicitation.objects.filter(pk=solicitation.pk).update(status="DRAFT", published_at=None, published_by=None)
+        self.assertEqual(self.client.get(url).status_code, 404)
+
+    def test_supplier_can_submit_one_positive_quote_and_procurement_is_notified(self):
+        from .models import SupplierQuote
+
+        solicitation = self.published()
+        self.client.force_authenticate(None)
+        url = self.supplier_url(solicitation)
+        data = {"amount": "95.00", "response": "Delivery within seven days.", "currency": "USD"}
+        response = self.client.post(url, data, format="json")
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertEqual(response.data["currency"], "UGX")
+        self.assertEqual(self.client.post(url, data, format="json").status_code, 400)
+        self.assertEqual(SupplierQuote.objects.count(), 1)
+        self.assertTrue(Notification.objects.filter(recipient=self.officer, title="RFQ response received").exists())
+        self.assertTrue(AuditLog.objects.filter(object_type="requisitions.SupplierQuote", action=AuditLog.Action.CREATE).exists())
+
+    def test_quote_validation_and_exact_closing_boundary(self):
+        solicitation = self.published()
+        self.client.force_authenticate(None)
+        url = self.supplier_url(solicitation)
+        for data in ({"amount": "0", "response": "Quote"}, {"amount": "-1", "response": "Quote"}, {"amount": "1", "response": "  "}):
+            self.assertEqual(self.client.post(url, data, format="json").status_code, 400)
+        with patch("requisitions.sourcing.timezone.now", return_value=solicitation.closing_at):
+            self.assertEqual(self.client.post(url, {"amount": "1", "response": "Quote"}, format="json").status_code, 400)
+            self.assertEqual(self.client.get(url).data["effective_status"], "CLOSED")
+
+    def test_quotes_are_only_reviewable_after_closing(self):
+        solicitation = self.published()
+        url = f"{self.url}{solicitation.pk}/quotes/"
+        self.assertEqual(self.client.get(url).status_code, 403)
+        with patch("django.utils.timezone.now", return_value=solicitation.closing_at):
+            response = self.client.get(url)
+        self.assertEqual(response.status_code, 200, response.data)
+
+    def test_publication_audit_failure_rolls_back_and_sends_nothing(self):
+        from django.core import mail
+        from .models import Solicitation, SolicitationInvitation
+
+        pk = self.draft().data["id"]
+        with self.captureOnCommitCallbacks(execute=True):
+            with patch("requisitions.sourcing.record_audit", side_effect=RuntimeError("audit offline")):
+                with self.assertRaises(RuntimeError):
+                    self.publish(pk)
+        self.assertEqual(Solicitation.objects.get(pk=pk).status, "DRAFT")
+        self.assertFalse(SolicitationInvitation.objects.exists())
+        self.assertEqual(len(mail.outbox), 0)
+
+
+@unittest.skipUnless(connection.vendor == "postgresql", "Verifies PostgreSQL solicitation locks.")
+@override_settings(EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend")
+class ConcurrentSolicitationTests(SolicitationSetup, APITransactionTestCase):
+    def together(self, url, data, *, authenticated=True):
+        barrier = Barrier(2)
+
+        def send():
+            close_old_connections()
+            try:
+                client = APIClient()
+                if authenticated:
+                    client.force_authenticate(User.objects.get(pk=self.officer.pk))
+                barrier.wait(timeout=30)
+                return client.post(url, data, format="json").status_code
+            finally:
+                close_old_connections()
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            pending = [executor.submit(send) for _ in range(2)]
+            return sorted(future.result(timeout=60) for future in pending)
+
+    def test_concurrent_publication_sends_each_invitation_once(self):
+        from django.core import mail
+        from .models import SolicitationInvitation
+
+        pk = self.draft().data["id"]
+        result = self.together(f"{self.url}{pk}/publish/", {"suppliers": [item.pk for item in self.suppliers]})
+        self.assertEqual(result, [200, 200])
+        self.assertEqual(SolicitationInvitation.objects.count(), 3)
+        self.assertEqual(len(mail.outbox), 3)
+
+    def test_concurrent_supplier_responses_record_only_one_quote(self):
+        from .models import Solicitation, SupplierQuote
+
+        pk = self.draft().data["id"]
+        response = self.client.post(f"{self.url}{pk}/publish/", {"suppliers": [item.pk for item in self.suppliers]}, format="json")
+        self.assertEqual(response.status_code, 200, response.data)
+        solicitation = Solicitation.objects.get(pk=pk)
+        result = self.together(self.supplier_url(solicitation), {"amount": "10", "response": "Supplier response."}, authenticated=False)
+        self.assertEqual(result, [201, 400])
+        self.assertEqual(SupplierQuote.objects.count(), 1)
+        self.assertEqual(Notification.objects.filter(recipient=self.officer, title="RFQ response received").count(), 1)
+
+
 class SingleSourcePurchaseTests(RequisitionTestBase):
     url = BASE + "single-source/"
 
