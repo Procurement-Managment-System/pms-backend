@@ -1544,6 +1544,213 @@ paths:
       responses:
         '204':
           description: No response body
+  /api/finance/notifications/:
+    get:
+      operationId: finance_notifications_list
+      summary: List my notifications
+      parameters:
+      - in: query
+        name: department
+        schema:
+          type: integer
+          maximum: 9223372036854775807
+          minimum: 1
+          format: int64
+      - in: query
+        name: event
+        schema:
+          enum:
+          - approval_request
+          - approval_overdue
+          - rfq_closing
+          - budget_exhaustion
+          - po_issued
+          - delivery_expected
+          - delivery_delayed
+          - delivered
+          - contract_expiry
+          - supplier_performance
+          - procurement_config_changed
+          - specification_assigned
+          - specification_returned
+          - general
+          type: string
+          minLength: 1
+        description: |-
+          * `approval_request` - Approval Request
+          * `approval_overdue` - Approval Overdue
+          * `rfq_closing` - RFQ Closing
+          * `budget_exhaustion` - Budget Exhaustion
+          * `po_issued` - PO Issued
+          * `delivery_expected` - Delivery Expected
+          * `delivery_delayed` - Delivery Delayed
+          * `delivered` - Delivered
+          * `contract_expiry` - Contract Expiry
+          * `supplier_performance` - Supplier Performance
+          * `procurement_config_changed` - Procurement Configuration Changed
+          * `specification_assigned` - Specification Assigned
+          * `specification_returned` - Specification Returned
+          * `general` - General
+      - in: query
+        name: is_read
+        schema:
+          type: boolean
+      - in: query
+        name: max_age_days
+        schema:
+          type: integer
+          maximum: 36500
+          minimum: 0
+      - in: query
+        name: min_age_days
+        schema:
+          type: integer
+          maximum: 36500
+          minimum: 0
+      - in: query
+        name: overdue
+        schema:
+          type: boolean
+      - name: page
+        required: false
+        in: query
+        description: A page number within the paginated result set.
+        schema:
+          type: integer
+      - in: query
+        name: status
+        schema:
+          enum:
+          - DRAFT
+          - SUBMITTED
+          - RETURNED_FOR_REVISION
+          - REJECTED
+          - APPROVED
+          - RECEIVED
+          - DELIVERED
+          - VERIFIED
+          - DISPUTED
+          type: string
+          minLength: 1
+        description: |-
+          * `DRAFT` - Draft
+          * `SUBMITTED` - Submitted
+          * `RETURNED_FOR_REVISION` - Returned for Revision
+          * `REJECTED` - Rejected
+          * `APPROVED` - Approved
+          * `RECEIVED` - Received
+          * `DELIVERED` - Delivered
+          * `VERIFIED` - Verified
+          * `DISPUTED` - Disputed
+      - in: query
+        name: unread
+        schema:
+          type: boolean
+      - in: query
+        name: urgency
+        schema:
+          enum:
+          - normal
+          - high
+          type: string
+          minLength: 1
+        description: |-
+          * `normal` - normal
+          * `high` - high
+      tags:
+      - FINANCE
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedNotificationList'
+          description: ''
+  /api/finance/notifications/read-all/:
+    post:
+      operationId: finance_notifications_read_all
+      summary: Mark my matching notifications as read
+      tags:
+      - FINANCE
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  updated:
+                    type: integer
+          description: ''
+  /api/finance/notifications/{id}/:
+    get:
+      operationId: finance_notifications_retrieve
+      summary: Retrieve one of my notifications
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - FINANCE
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Notification'
+          description: ''
+  /api/finance/notifications/{id}/open/:
+    post:
+      operationId: finance_notifications_open
+      description: Marks the alert read, audits the click and returns request_url. The
+        request endpoint enforces its own access rules.
+      summary: Record opening a notification's request
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - FINANCE
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Notification'
+          description: ''
+  /api/finance/notifications/{id}/read/:
+    post:
+      operationId: finance_notifications_read
+      summary: Mark a notification as read
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - FINANCE
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Notification'
+          description: ''
   /api/finance/review/:
     get:
       operationId: finance_review_list
@@ -2371,14 +2578,70 @@ paths:
   /api/notifications/:
     get:
       operationId: api_notifications_list
-      description: A user's own notifications.
       summary: List my notifications
       parameters:
       - in: query
+        name: department
+        schema:
+          type: integer
+          maximum: 9223372036854775807
+          minimum: 1
+          format: int64
+      - in: query
         name: event
         schema:
+          enum:
+          - approval_request
+          - approval_overdue
+          - rfq_closing
+          - budget_exhaustion
+          - po_issued
+          - delivery_expected
+          - delivery_delayed
+          - delivered
+          - contract_expiry
+          - supplier_performance
+          - procurement_config_changed
+          - specification_assigned
+          - specification_returned
+          - general
           type: string
-        description: Filter by event (e.g. delivered)
+          minLength: 1
+        description: |-
+          * `approval_request` - Approval Request
+          * `approval_overdue` - Approval Overdue
+          * `rfq_closing` - RFQ Closing
+          * `budget_exhaustion` - Budget Exhaustion
+          * `po_issued` - PO Issued
+          * `delivery_expected` - Delivery Expected
+          * `delivery_delayed` - Delivery Delayed
+          * `delivered` - Delivered
+          * `contract_expiry` - Contract Expiry
+          * `supplier_performance` - Supplier Performance
+          * `procurement_config_changed` - Procurement Configuration Changed
+          * `specification_assigned` - Specification Assigned
+          * `specification_returned` - Specification Returned
+          * `general` - General
+      - in: query
+        name: is_read
+        schema:
+          type: boolean
+      - in: query
+        name: max_age_days
+        schema:
+          type: integer
+          maximum: 36500
+          minimum: 0
+      - in: query
+        name: min_age_days
+        schema:
+          type: integer
+          maximum: 36500
+          minimum: 0
+      - in: query
+        name: overdue
+        schema:
+          type: boolean
       - name: page
         required: false
         in: query
@@ -2386,14 +2649,49 @@ paths:
         schema:
           type: integer
       - in: query
+        name: status
+        schema:
+          enum:
+          - DRAFT
+          - SUBMITTED
+          - RETURNED_FOR_REVISION
+          - REJECTED
+          - APPROVED
+          - RECEIVED
+          - DELIVERED
+          - VERIFIED
+          - DISPUTED
+          type: string
+          minLength: 1
+        description: |-
+          * `DRAFT` - Draft
+          * `SUBMITTED` - Submitted
+          * `RETURNED_FOR_REVISION` - Returned for Revision
+          * `REJECTED` - Rejected
+          * `APPROVED` - Approved
+          * `RECEIVED` - Received
+          * `DELIVERED` - Delivered
+          * `VERIFIED` - Verified
+          * `DISPUTED` - Disputed
+      - in: query
         name: unread
         schema:
           type: boolean
-        description: Only unread
+      - in: query
+        name: urgency
+        schema:
+          enum:
+          - normal
+          - high
+          type: string
+          minLength: 1
+        description: |-
+          * `normal` - normal
+          * `high` - high
       tags:
       - NOTIFICATIONS
       security:
-      - {}
+      - cookieAuth: []
       responses:
         '200':
           content:
@@ -2414,7 +2712,30 @@ paths:
       tags:
       - NOTIFICATIONS
       security:
-      - {}
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Notification'
+          description: ''
+  /api/notifications/{id}/open/:
+    post:
+      operationId: api_notifications_open_create
+      description: Marks the alert read, audits the click and returns request_url. The
+        request endpoint enforces its own access rules.
+      summary: Record opening a notification's request
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - NOTIFICATIONS
+      security:
+      - cookieAuth: []
       responses:
         '200':
           content:
@@ -2435,7 +2756,7 @@ paths:
       tags:
       - NOTIFICATIONS
       security:
-      - {}
+      - cookieAuth: []
       responses:
         '200':
           content:
@@ -2446,11 +2767,11 @@ paths:
   /api/notifications/read-all/:
     post:
       operationId: api_notifications_read_all_create
-      summary: Mark all notifications as read
+      summary: Mark my matching notifications as read
       tags:
       - NOTIFICATIONS
       security:
-      - {}
+      - cookieAuth: []
       responses:
         '200':
           content:
@@ -5703,6 +6024,16 @@ components:
           format: date-time
         notes:
           type: string
+    DeliveryStatusEnum:
+      enum:
+      - pending
+      - delivered
+      - failed
+      type: string
+      description: |-
+        * `pending` - Pending
+        * `delivered` - Delivered
+        * `failed` - Failed
     Department:
       type: object
       properties:
@@ -6038,6 +6369,7 @@ components:
     EventEnum:
       enum:
       - approval_request
+      - approval_overdue
       - rfq_closing
       - budget_exhaustion
       - po_issued
@@ -6053,6 +6385,7 @@ components:
       type: string
       description: |-
         * `approval_request` - Approval Request
+        * `approval_overdue` - Approval Overdue
         * `rfq_closing` - RFQ Closing
         * `budget_exhaustion` - Budget Exhaustion
         * `po_issued` - PO Issued
@@ -6603,17 +6936,83 @@ components:
           type: string
           format: date-time
           readOnly: true
+        approval_level:
+          type: integer
+          readOnly: true
+          nullable: true
+        submission_at:
+          type: string
+          format: date-time
+          readOnly: true
+          nullable: true
+        due_at:
+          type: string
+          format: date-time
+          readOnly: true
+          nullable: true
+        resolved_at:
+          type: string
+          format: date-time
+          readOnly: true
+          nullable: true
+        delivery_status:
+          allOf:
+          - $ref: '#/components/schemas/DeliveryStatusEnum'
+          readOnly: true
+        delivery_attempts:
+          type: integer
+          readOnly: true
+        last_attempt_at:
+          type: string
+          format: date-time
+          readOnly: true
+          nullable: true
+        delivered_at:
+          type: string
+          format: date-time
+          readOnly: true
+          nullable: true
+        last_error:
+          type: string
+          readOnly: true
+        request_url:
+          type: string
+          nullable: true
+          readOnly: true
+        action_required:
+          type: boolean
+          readOnly: true
+        is_overdue:
+          type: boolean
+          readOnly: true
+        urgency:
+          allOf:
+          - $ref: '#/components/schemas/UrgencyEnum'
+          readOnly: true
       required:
+      - action_required
+      - approval_level
       - channel
       - created_at
+      - delivered_at
+      - delivery_attempts
+      - delivery_status
+      - due_at
       - event
       - id
+      - is_overdue
       - is_read
+      - last_attempt_at
+      - last_error
       - message
       - read_at
       - related_id
       - related_type
+      - request_url
+      - resolved_at
+      - submission_at
       - title
+      - urgency
     NotificationRule:
       type: object
       properties:
@@ -9595,6 +9994,14 @@ components:
       description: |-
         * `goods` - Goods
         * `services` - Services
+    UrgencyEnum:
+      enum:
+      - normal
+      - high
+      type: string
+      description: |-
+        * `normal` - normal
+        * `high` - high
     User:
       type: object
       properties:
