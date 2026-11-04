@@ -21,6 +21,7 @@ from django.test import override_settings
 from django.urls import reverse
 from django.utils import timezone
 from rest_framework import status
+from rest_framework.exceptions import ValidationError
 from rest_framework.test import APIClient, APITestCase, APITransactionTestCase
 
 from approvals.models import ApprovalLevel, ApprovalRule
@@ -31,6 +32,8 @@ from departments.models import CostCenter, Department
 from notifications.models import Notification, NotificationEvent
 
 from configuration.models import WorkflowRoute, WorkflowRouteStage
+
+from .services import approval_level_for_user, is_finance_level
 
 from .models import (
     FinanceBudgetValidation,
@@ -48,6 +51,7 @@ BASE = "/api/requisitions/"
 MY_BASE = "/api/requisitions/my/"
 REVIEW_BASE = "/api/requisitions/review/"
 BUDGET_BASE = "/api/requisitions/budget/"
+FINANCE_REVIEW_BASE = "/api/finance/review/"
 
 # Uploaded test files are written here and removed when the tests finish.
 MEDIA_TMP = tempfile.mkdtemp()
@@ -129,6 +133,676 @@ class RequisitionTestBase(APITestCase):
             if response.status_code not in (status.HTTP_200_OK, status.HTTP_201_CREATED):
                 return response
         return None
+
+
+class SolicitationSetup:
+    url = BASE + "solicitations/"
+
+    def setUp(self):
+        RequisitionTestBase.setUp(self)
+        from suppliers.models import Supplier
+
+        self.officer = make_user("publishingofficer")
+        self.officer.groups.add(Group.objects.create(name="Procurement Officer"))
+        self.suppliers = [Supplier.objects.create(name=f"Supplier {i}", email=f"supplier{i}@example.com") for i in range(3)]
+        self.requisition = RequisitionTestBase.make_requisition(self)
+        self.requisition.status = Requisition.Status.APPROVED
+        self.requisition.save(update_fields=["status"])
+        self.client.force_authenticate(self.officer)
+
+    def draft(self, **overrides):
+        data = {
+            "requisition": self.requisition.pk, "kind": "RFQ",
+            "instructions": "Supply the listed items. Include delivery terms.",
+            "closing_at": (timezone.now() + timedelta(days=7)).isoformat(),
+        }
+        data.update(overrides)
+        return self.client.post(self.url, data, format="json")
+
+    def publish(self, pk, suppliers=None):
+        with self.captureOnCommitCallbacks(execute=True):
+            return self.client.post(
+                f"{self.url}{pk}/publish/",
+                {"suppliers": suppliers if suppliers is not None else [item.pk for item in self.suppliers]},
+                format="json",
+            )
+
+    def published(self):
+        from .models import Solicitation
+
+        response = self.draft()
+        self.assertEqual(response.status_code, 201, response.data)
+        response = self.publish(response.data["id"])
+        self.assertEqual(response.status_code, 200, response.data)
+        return Solicitation.objects.get(pk=response.data["id"])
+
+    def supplier_url(self, solicitation):
+        return reverse("supplier-solicitation", args=[solicitation.invitations.first().token])
+
+
+@override_settings(EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend")
+class SolicitationTests(SolicitationSetup, RequisitionTestBase):
+    def test_publish_is_idempotent_and_delivers_private_invitations(self):
+        from django.core import mail
+        from .models import SolicitationInvitation
+
+        solicitation = self.published()
+        self.assertEqual(len(mail.outbox), 3)
+        self.assertEqual(solicitation.invitations.filter(delivery_status="SENT").count(), 3)
+        self.assertEqual(solicitation.published_by, self.officer)
+        first = solicitation.invitations.first()
+        self.assertIn(str(first.token), mail.outbox[0].body)
+        self.assertEqual(mail.outbox[0].to, [first.email])
+        self.assertEqual(self.publish(solicitation.pk).status_code, 200)
+        self.assertEqual(len(mail.outbox), 3)
+        self.assertEqual(SolicitationInvitation.objects.count(), 3)
+        self.assertEqual(Notification.objects.filter(recipient=self.user).count(), 1)
+        detail = self.client.get(f"{self.url}{solicitation.pk}/")
+        self.assertNotIn("token", detail.data["invitations"][0])
+        self.assertEqual(detail.data["invitations"][0]["delivery_status"], "SENT")
+
+    def test_rfp_draft_can_be_edited_before_publishing(self):
+        response = self.draft(kind="RFP", created_by=self.user.pk, status="PUBLISHED")
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertEqual(response.data["status"], "DRAFT")
+        self.assertEqual(response.data["created_by"], self.officer.pk)
+        detail = f"{self.url}{response.data['id']}/"
+        response = self.client.patch(detail, {"instructions": "Provide a detailed proposal."}, format="json")
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data["kind"], "RFP")
+        self.assertEqual(self.publish(response.data["id"]).status_code, 200)
+
+    def test_published_solicitation_cannot_be_changed_or_deleted(self):
+        solicitation = self.published()
+        url = f"{self.url}{solicitation.pk}/"
+        self.assertEqual(self.client.patch(url, {"instructions": "Changed"}, format="json").status_code, 400)
+        self.assertEqual(self.client.delete(url).status_code, 405)
+
+    def test_draft_validates_kind_instructions_and_future_closing_date(self):
+        for values in ({"kind": "OTHER"}, {"instructions": "  "}, {"closing_at": timezone.now().isoformat()}):
+            with self.subTest(values=values):
+                self.assertEqual(self.draft(**values).status_code, 400)
+
+    def test_only_approved_unarchived_requests_are_eligible(self):
+        for value in Requisition.Status.values:
+            if value == Requisition.Status.APPROVED:
+                continue
+            self.requisition.status = value
+            self.requisition.save(update_fields=["status"])
+            self.assertEqual(self.draft().status_code, 400)
+        self.requisition.status = Requisition.Status.APPROVED
+        self.requisition.archived_at = timezone.now()
+        self.requisition.save(update_fields=["status", "archived_at"])
+        self.assertEqual(self.draft().status_code, 400)
+
+    def test_duplicate_sourcing_and_single_source_are_mutually_exclusive(self):
+        from .models import SingleSourcePurchase, Solicitation
+
+        self.assertEqual(self.draft().status_code, 201)
+        self.assertEqual(self.draft().status_code, 400)
+        single_url = BASE + "single-source/"
+        payload = {"requisition": self.requisition.pk, "supplier": self.suppliers[0].pk, "justification": "Only manufacturer."}
+        self.assertEqual(self.client.post(single_url, payload, format="json").status_code, 400)
+        Solicitation.objects.all().delete()
+        SingleSourcePurchase.objects.create(requisition=self.requisition, supplier=self.suppliers[0], justification="Only manufacturer.", recorded_by=self.officer)
+        self.assertEqual(self.draft().status_code, 400)
+
+    @override_settings(PMS_OPEN_ACCESS=True)
+    def test_permissions_cannot_be_bypassed_by_open_access(self):
+        for actor in (None, self.other_user):
+            self.client.force_authenticate(actor)
+            self.assertEqual(self.client.get(self.url).status_code, 403)
+            self.assertEqual(self.draft().status_code, 403)
+        self.officer.is_active = False
+        self.officer.save(update_fields=["is_active"])
+        self.client.force_authenticate(self.officer)
+        self.assertEqual(self.draft().status_code, 403)
+
+    def test_requester_cannot_process_own_request_even_as_admin(self):
+        self.user.is_staff = True
+        self.user.save(update_fields=["is_staff"])
+        self.client.force_authenticate(self.user)
+        self.assertEqual(self.draft().status_code, 403)
+
+    def test_publication_rechecks_request_eligibility(self):
+        pk = self.draft().data["id"]
+        self.requisition.archived_at = timezone.now()
+        self.requisition.save(update_fields=["archived_at"])
+        self.assertEqual(self.publish(pk).status_code, 400)
+
+    def test_cannot_reassign_draft_to_another_requisition(self):
+        pk = self.draft().data["id"]
+        other = self.make_requisition()
+        response = self.client.patch(f"{self.url}{pk}/", {"requisition": other.pk}, format="json")
+        self.assertEqual(response.status_code, 400)
+
+    def test_requires_configured_minimum_distinct_active_suppliers(self):
+        from configuration.models import SystemSetting
+
+        pk = self.draft().data["id"]
+        ids = [item.pk for item in self.suppliers]
+        for suppliers in ([], ids[:2], [ids[0]] * 3, [999999] * 3):
+            self.assertEqual(self.publish(pk, suppliers).status_code, 400)
+        self.suppliers[0].status = "SUSPENDED"
+        self.suppliers[0].save(update_fields=["status"])
+        self.assertEqual(self.publish(pk).status_code, 400)
+        SystemSetting.objects.create(key="procurement.rfq_min_suppliers", label="Minimum suppliers", value="1", value_type="integer")
+        self.assertEqual(self.publish(pk, ids[1:2]).status_code, 200)
+
+    def test_publish_rechecks_expired_draft(self):
+        from .models import Solicitation
+
+        pk = self.draft().data["id"]
+        Solicitation.objects.filter(pk=pk).update(closing_at=timezone.now() - timedelta(seconds=1))
+        self.assertEqual(self.publish(pk).status_code, 400)
+
+    def test_failed_email_is_recorded_and_retry_does_not_resend_successes(self):
+        from django.core import mail
+
+        with patch("requisitions.sourcing.send_mail", side_effect=RuntimeError("SMTP offline")):
+            solicitation = self.published()
+        self.assertEqual(solicitation.invitations.filter(delivery_status="FAILED").count(), 3)
+        first = solicitation.invitations.first()
+        first.delivery_status = "SENT"
+        first.save(update_fields=["delivery_status"])
+        with self.captureOnCommitCallbacks(execute=True):
+            response = self.client.post(f"{self.url}{solicitation.pk}/retry-invitations/")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(len(mail.outbox), 2)
+        first.refresh_from_db()
+        self.assertEqual(first.delivery_attempts, 1)
+        self.assertEqual(solicitation.invitations.filter(delivery_status="SENT").count(), 3)
+
+    def test_private_supplier_access_excludes_estimates_and_other_suppliers(self):
+        solicitation = self.published()
+        self.client.force_authenticate(None)
+        response = self.client.get(self.supplier_url(solicitation))
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["items"][0]["quantity"], 2)
+        self.assertNotIn("estimated_unit_cost", response.data["items"][0])
+        self.assertNotIn("invitations", response.data)
+        self.assertNotIn("requester", response.data)
+        self.assertNotIn("quotes", response.data)
+
+    def test_unknown_tokens_and_draft_or_revoked_invitations_are_inaccessible(self):
+        from uuid import uuid4
+        from .models import Solicitation
+
+        solicitation = self.published()
+        url = self.supplier_url(solicitation)
+        self.client.force_authenticate(None)
+        self.assertEqual(self.client.get(reverse("supplier-solicitation", args=[uuid4()])).status_code, 404)
+        supplier = solicitation.invitations.first().supplier
+        supplier.status = "SUSPENDED"
+        supplier.save(update_fields=["status"])
+        self.assertEqual(self.client.get(url).status_code, 404)
+        supplier.status = "ACTIVE"
+        supplier.save(update_fields=["status"])
+        # A draft cannot normally have an invitation; simulate revoked publication.
+        Solicitation.objects.filter(pk=solicitation.pk).update(status="DRAFT", published_at=None, published_by=None)
+        self.assertEqual(self.client.get(url).status_code, 404)
+
+    def test_supplier_can_submit_one_positive_quote_and_procurement_is_notified(self):
+        from .models import SupplierQuote
+
+        solicitation = self.published()
+        self.client.force_authenticate(None)
+        url = self.supplier_url(solicitation)
+        data = {"amount": "95.00", "response": "Delivery within seven days.", "currency": "USD"}
+        response = self.client.post(url, data, format="json")
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertEqual(response.data["currency"], "UGX")
+        self.assertEqual(self.client.post(url, data, format="json").status_code, 400)
+        self.assertEqual(SupplierQuote.objects.count(), 1)
+        self.assertTrue(Notification.objects.filter(recipient=self.officer, title="RFQ response received").exists())
+        self.assertTrue(AuditLog.objects.filter(object_type="requisitions.SupplierQuote", action=AuditLog.Action.CREATE).exists())
+
+    def test_quote_validation_and_exact_closing_boundary(self):
+        solicitation = self.published()
+        self.client.force_authenticate(None)
+        url = self.supplier_url(solicitation)
+        for data in ({"amount": "0", "response": "Quote"}, {"amount": "-1", "response": "Quote"}, {"amount": "1", "response": "  "}):
+            self.assertEqual(self.client.post(url, data, format="json").status_code, 400)
+        with patch("requisitions.sourcing.timezone.now", return_value=solicitation.closing_at):
+            self.assertEqual(self.client.post(url, {"amount": "1", "response": "Quote"}, format="json").status_code, 400)
+            self.assertEqual(self.client.get(url).data["effective_status"], "CLOSED")
+
+    def test_quotes_are_only_reviewable_after_closing(self):
+        solicitation = self.published()
+        url = f"{self.url}{solicitation.pk}/quotes/"
+        self.assertEqual(self.client.get(url).status_code, 403)
+        with patch("django.utils.timezone.now", return_value=solicitation.closing_at):
+            response = self.client.get(url)
+        self.assertEqual(response.status_code, 200, response.data)
+
+    def test_publication_audit_failure_rolls_back_and_sends_nothing(self):
+        from django.core import mail
+        from .models import Solicitation, SolicitationInvitation
+
+        pk = self.draft().data["id"]
+        with self.captureOnCommitCallbacks(execute=True):
+            with patch("requisitions.sourcing.record_audit", side_effect=RuntimeError("audit offline")):
+                with self.assertRaises(RuntimeError):
+                    self.publish(pk)
+        self.assertEqual(Solicitation.objects.get(pk=pk).status, "DRAFT")
+        self.assertFalse(SolicitationInvitation.objects.exists())
+        self.assertEqual(len(mail.outbox), 0)
+
+
+@unittest.skipUnless(connection.vendor == "postgresql", "Verifies PostgreSQL solicitation locks.")
+@override_settings(EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend")
+class ConcurrentSolicitationTests(SolicitationSetup, APITransactionTestCase):
+    def together(self, url, data, *, authenticated=True):
+        barrier = Barrier(2)
+
+        def send():
+            close_old_connections()
+            try:
+                client = APIClient()
+                if authenticated:
+                    client.force_authenticate(User.objects.get(pk=self.officer.pk))
+                barrier.wait(timeout=30)
+                return client.post(url, data, format="json").status_code
+            finally:
+                close_old_connections()
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            pending = [executor.submit(send) for _ in range(2)]
+            return sorted(future.result(timeout=60) for future in pending)
+
+    def test_concurrent_publication_sends_each_invitation_once(self):
+        from django.core import mail
+        from .models import SolicitationInvitation
+
+        pk = self.draft().data["id"]
+        result = self.together(f"{self.url}{pk}/publish/", {"suppliers": [item.pk for item in self.suppliers]})
+        self.assertEqual(result, [200, 200])
+        self.assertEqual(SolicitationInvitation.objects.count(), 3)
+        self.assertEqual(len(mail.outbox), 3)
+
+    def test_concurrent_supplier_responses_record_only_one_quote(self):
+        from .models import Solicitation, SupplierQuote
+
+        pk = self.draft().data["id"]
+        response = self.client.post(f"{self.url}{pk}/publish/", {"suppliers": [item.pk for item in self.suppliers]}, format="json")
+        self.assertEqual(response.status_code, 200, response.data)
+        solicitation = Solicitation.objects.get(pk=pk)
+        result = self.together(self.supplier_url(solicitation), {"amount": "10", "response": "Supplier response."}, authenticated=False)
+        self.assertEqual(result, [201, 400])
+        self.assertEqual(SupplierQuote.objects.count(), 1)
+        self.assertEqual(Notification.objects.filter(recipient=self.officer, title="RFQ response received").count(), 1)
+
+
+class PurchaseOrderSetup:
+    url = "/api/procurement/purchase-orders/"
+
+    def setUp(self):
+        SolicitationSetup.setUp(self)
+
+    def generate(self, **overrides):
+        data = {
+            "requisition": self.requisition.pk, "supplier": self.suppliers[0].pk,
+            "delivery_address": "GreenHill receiving office", "terms": "Deliver complete goods; payment after inspection.",
+        }
+        data.update(overrides)
+        return self.client.post(self.url, data, format="json")
+
+    def dispatch(self, pk):
+        with self.captureOnCommitCallbacks(execute=True):
+            return self.client.post(f"{self.url}{pk}/dispatch/")
+
+
+@override_settings(EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend")
+class PurchaseOrderTests(PurchaseOrderSetup, RequisitionTestBase):
+    def test_generation_snapshots_goods_and_supplier_and_records_audit(self):
+        from .models import PurchaseOrder
+
+        response = self.generate(total="0.01", generated_by=self.user.pk, delivery_status="SENT")
+        self.assertEqual(response.status_code, 201, response.data)
+        order = PurchaseOrder.objects.get()
+        self.assertEqual(order.total, Decimal("20.00"))
+        self.assertEqual(order.generated_by, self.officer)
+        self.assertEqual(order.delivery_status, "PENDING")
+        self.assertEqual(response.data["status"], "GENERATED")
+        self.assertTrue(response.data["reference"].startswith("PO-"))
+        self.assertEqual(order.lines[0]["quantity"], 2)
+        self.assertTrue(AuditLog.objects.filter(object_type="requisitions.PurchaseOrder", action="create").exists())
+        self.requisition.refresh_from_db()
+        self.assertEqual(self.requisition.status, "APPROVED")
+
+    def test_duplicate_generation_and_edits_are_rejected(self):
+        response = self.generate()
+        self.assertEqual(self.generate().status_code, 400)
+        url = f"{self.url}{response.data['id']}/"
+        for method in (self.client.patch, self.client.put, self.client.delete):
+            self.assertEqual(method(url, {}, format="json").status_code, 405)
+        self.assertEqual(self.client.get(self.url).status_code, 200)
+        self.assertEqual(self.client.get(url).status_code, 200)
+
+    def test_only_approved_unarchived_goods_can_generate_orders(self):
+        for state in Requisition.Status.values:
+            if state == "APPROVED":
+                continue
+            self.requisition.status = state
+            self.requisition.save(update_fields=["status"])
+            self.assertEqual(self.generate().status_code, 400)
+        self.requisition.status = "APPROVED"
+        self.requisition.request_type = "services"
+        self.requisition.save(update_fields=["status", "request_type"])
+        self.assertEqual(self.generate().status_code, 400)
+        self.requisition.request_type = "goods"
+        self.requisition.archived_at = timezone.now()
+        self.requisition.save(update_fields=["request_type", "archived_at"])
+        self.assertEqual(self.generate().status_code, 400)
+
+    @override_settings(PMS_OPEN_ACCESS=True)
+    def test_all_order_endpoints_require_active_procurement_role(self):
+        pk = self.generate().data["id"]
+        self.officer.is_active = False
+        self.officer.save(update_fields=["is_active"])
+        for actor in (None, self.other_user, self.officer):
+            self.client.force_authenticate(actor)
+            self.assertEqual(self.generate().status_code, 403)
+            for suffix in ("", f"{pk}/", f"{pk}/document/"):
+                self.assertEqual(self.client.get(self.url + suffix).status_code, 403)
+            self.assertEqual(self.client.post(f"{self.url}{pk}/dispatch/").status_code, 403)
+
+    def test_requester_cannot_generate_or_dispatch_even_as_admin(self):
+        pk = self.generate().data["id"]
+        self.user.is_staff = True
+        self.user.save(update_fields=["is_staff"])
+        self.client.force_authenticate(self.user)
+        self.assertEqual(self.generate().status_code, 403)
+        self.assertEqual(self.client.post(f"{self.url}{pk}/dispatch/").status_code, 403)
+
+    def test_conflicted_or_recused_officer_cannot_generate_order(self):
+        from .models import ConflictOfInterestDeclaration
+
+        declaration = ConflictOfInterestDeclaration.objects.create(requisition=self.requisition, declared_by=self.officer, status="declared")
+        self.assertEqual(self.generate().status_code, 403)
+        declaration.status = "recused"
+        declaration.save(update_fields=["status"])
+        self.assertEqual(self.generate().status_code, 403)
+
+    def test_inactive_supplier_blank_terms_and_past_delivery_are_rejected(self):
+        for fields in ({"terms": " "}, {"delivery_address": " "}, {"expected_delivery_date": "2000-01-01"}, {"supplier": 999999}):
+            self.assertEqual(self.generate(**fields).status_code, 400)
+        self.suppliers[0].status = "SUSPENDED"
+        self.suppliers[0].save(update_fields=["status"])
+        self.assertEqual(self.generate().status_code, 400)
+
+    def test_prices_are_validated_against_items_and_approved_amount(self):
+        item = self.requisition.items.get()
+        for lines in ([{"requisition_item": item.pk, "unit_price": "0"}],
+                      [{"requisition_item": item.pk, "unit_price": "10.01"}],
+                      [{"requisition_item": 999999, "unit_price": "1"}],
+                      [{"requisition_item": item.pk, "unit_price": "1"}] * 2):
+            self.assertEqual(self.generate(line_prices=lines).status_code, 400)
+        response = self.generate(line_prices=[{"requisition_item": item.pk, "unit_price": "9.50"}])
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertEqual(response.data["total"], "19.00")
+
+    def test_incomplete_item_costs_cannot_generate_orders(self):
+        self.requisition.items.update(estimated_unit_cost=None)
+        self.assertEqual(self.generate().status_code, 400)
+
+    def test_single_source_supplier_must_match_and_late_sourcing_is_blocked(self):
+        from .models import SingleSourcePurchase
+
+        SingleSourcePurchase.objects.create(requisition=self.requisition, supplier=self.suppliers[0], justification="Manufacturer only.", recorded_by=self.officer)
+        self.assertEqual(self.generate(supplier=self.suppliers[1].pk).status_code, 400)
+        self.assertEqual(self.generate().status_code, 201)
+
+    def test_existing_order_prevents_new_sourcing_decisions(self):
+        self.assertEqual(self.generate().status_code, 201)
+        payload = {"requisition": self.requisition.pk, "supplier": self.suppliers[0].pk, "justification": "Manufacturer only."}
+        self.assertEqual(self.client.post(BASE + "single-source/", payload, format="json").status_code, 400)
+        payload = {"requisition": self.requisition.pk, "kind": "RFQ", "instructions": "Supply goods.", "closing_at": (timezone.now() + timedelta(days=1)).isoformat()}
+        self.assertEqual(self.client.post(BASE + "solicitations/", payload, format="json").status_code, 400)
+
+    def test_competitive_order_requires_closed_matching_quote_and_award(self):
+        from .models import BidEvaluation, Solicitation, SolicitationInvitation, SupplierQuote
+
+        solicitation = Solicitation.objects.create(requisition=self.requisition, kind="RFQ", instructions="Goods.", closing_at=timezone.now()+timedelta(days=1), created_by=self.officer)
+        self.assertEqual(self.generate().status_code, 400)
+        solicitation.status = "PUBLISHED"
+        solicitation.published_at = timezone.now()-timedelta(days=2)
+        solicitation.published_by = self.officer
+        solicitation.closing_at = timezone.now()-timedelta(days=1)
+        solicitation.save()
+        invitation = SolicitationInvitation.objects.create(solicitation=solicitation, supplier=self.suppliers[0], email=self.suppliers[0].email)
+        quote = SupplierQuote.objects.create(invitation=invitation, amount="18.00", response="Goods.")
+        self.assertEqual(self.generate().status_code, 400)
+        self.assertEqual(self.generate(quote=quote.pk, supplier=self.suppliers[1].pk).status_code, 400)
+        self.assertEqual(self.generate(quote=quote.pk).status_code, 400)
+        BidEvaluation.objects.create(requisition=self.requisition, evaluated_by=self.officer, criteria="Price", score="90", recommendation="award")
+        self.assertEqual(self.generate(quote=quote.pk).status_code, 400)
+        item = self.requisition.items.get()
+        response = self.generate(quote=quote.pk, line_prices=[{"requisition_item": item.pk, "unit_price": "9.00"}])
+        self.assertEqual(response.status_code, 201, response.data)
+
+    def test_document_escapes_text_and_remains_identical_after_source_edits(self):
+        response = self.generate(terms="<script>alert(1)</script>")
+        url = f"{self.url}{response.data['id']}/document/"
+        first = self.client.get(url)
+        self.assertEqual(first.status_code, 200)
+        self.assertIn(b"&lt;script&gt;", first.content)
+        self.assertNotIn(b"<script>", first.content)
+        self.suppliers[0].name = "Changed supplier"
+        self.suppliers[0].save(update_fields=["name"])
+        self.goods_item.name = "Changed catalogue"
+        self.goods_item.save(update_fields=["name"])
+        self.requisition.items.update(estimated_unit_cost="1")
+        self.assertEqual(self.client.get(url).content, first.content)
+
+    def test_dispatch_attaches_document_notifies_requester_and_is_idempotent(self):
+        from django.core import mail
+        from .models import PurchaseOrder
+
+        pk = self.generate().data["id"]
+        self.assertEqual(self.dispatch(pk).status_code, 200)
+        order = PurchaseOrder.objects.get(pk=pk)
+        self.assertEqual(order.delivery_status, "SENT")
+        self.assertEqual(order.status, "DISPATCHED")
+        self.assertEqual(order.dispatched_by, self.officer)
+        self.assertEqual(len(mail.outbox), 1)
+        attachment = mail.outbox[0].attachments[0]
+        self.assertEqual(attachment.filename, f"{order.reference}.html")
+        self.assertIn(order.reference, attachment.content)
+        self.assertEqual(self.dispatch(pk).status_code, 200)
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertEqual(Notification.objects.filter(recipient=self.user, title="Purchase Order dispatched").count(), 1)
+
+    def test_failed_dispatch_is_recorded_and_can_be_retried(self):
+        from .models import PurchaseOrder
+
+        pk = self.generate().data["id"]
+        with patch("requisitions.orders.EmailMessage.send", side_effect=RuntimeError("SMTP offline")):
+            self.dispatch(pk)
+        order = PurchaseOrder.objects.get(pk=pk)
+        self.assertEqual(order.delivery_status, "FAILED")
+        self.assertEqual(order.status, "GENERATED")
+        self.assertIsNone(order.dispatched_at)
+        self.assertFalse(Notification.objects.exists())
+        self.dispatch(pk)
+        order.refresh_from_db()
+        self.assertEqual(order.delivery_status, "SENT")
+        self.assertEqual(order.delivery_attempts, 2)
+
+    def test_dispatch_rechecks_supplier_and_requisition_eligibility(self):
+        pk = self.generate().data["id"]
+        self.suppliers[0].status = "SUSPENDED"
+        self.suppliers[0].save(update_fields=["status"])
+        self.assertEqual(self.client.post(f"{self.url}{pk}/dispatch/").status_code, 400)
+        self.suppliers[0].status = "ACTIVE"
+        self.suppliers[0].save(update_fields=["status"])
+        self.requisition.archived_at = timezone.now()
+        self.requisition.save(update_fields=["archived_at"])
+        self.assertEqual(self.client.post(f"{self.url}{pk}/dispatch/").status_code, 400)
+
+    def test_generation_audit_failure_rolls_back_order(self):
+        from .models import PurchaseOrder
+
+        with patch("requisitions.orders.record_audit", side_effect=RuntimeError("audit offline")):
+            with self.assertRaises(RuntimeError):
+                self.generate()
+        self.assertFalse(PurchaseOrder.objects.exists())
+
+
+@unittest.skipUnless(connection.vendor == "postgresql", "Verifies PostgreSQL order locks.")
+@override_settings(EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend")
+class ConcurrentPurchaseOrderTests(PurchaseOrderSetup, APITransactionTestCase):
+    def together(self, url, data):
+        barrier = Barrier(2)
+
+        def send():
+            close_old_connections()
+            try:
+                client = APIClient()
+                client.force_authenticate(User.objects.get(pk=self.officer.pk))
+                barrier.wait(timeout=30)
+                return client.post(url, data, format="json").status_code
+            finally:
+                close_old_connections()
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            pending = [executor.submit(send) for _ in range(2)]
+            return sorted(future.result(timeout=60) for future in pending)
+
+    def test_concurrent_generation_creates_one_order(self):
+        from .models import PurchaseOrder
+
+        payload = {"requisition": self.requisition.pk, "supplier": self.suppliers[0].pk, "delivery_address": "Stores", "terms": "Payment after receipt."}
+        self.assertEqual(self.together(self.url, payload), [201, 400])
+        self.assertEqual(PurchaseOrder.objects.count(), 1)
+
+    def test_concurrent_dispatch_sends_one_document(self):
+        from django.core import mail
+        from .models import PurchaseOrder
+
+        pk = self.generate().data["id"]
+        self.assertEqual(self.together(f"{self.url}{pk}/dispatch/", {}), [200, 200])
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertEqual(PurchaseOrder.objects.get(pk=pk).delivery_attempts, 1)
+
+
+class SingleSourcePurchaseTests(RequisitionTestBase):
+    url = BASE + "single-source/"
+
+    def setUp(self):
+        super().setUp()
+        from suppliers.models import Supplier
+
+        self.officer = make_user("sourcingofficer")
+        self.officer.groups.add(Group.objects.create(name="Procurement Officer"))
+        self.supplier = Supplier.objects.create(name="Sole supplier", email="supplier@example.com")
+        self.requisition = self.make_requisition()
+        self.requisition.status = Requisition.Status.APPROVED
+        self.requisition.save(update_fields=["status"])
+        self.client.force_authenticate(self.officer)
+
+    def create_purchase(self, **overrides):
+        payload = {
+            "requisition": self.requisition.pk, "supplier": self.supplier.pk,
+            "justification": "  Manufacturer is the sole authorized provider.  ",
+        }
+        payload.update(overrides)
+        return self.client.post(self.url, payload, format="json")
+
+    def test_records_sourcing_without_changing_approvals(self):
+        from .models import SingleSourcePurchase
+
+        response = self.create_purchase(recorded_by=self.user.pk)
+        self.assertEqual(response.status_code, 201, response.data)
+        purchase = SingleSourcePurchase.objects.get()
+        self.assertEqual(purchase.recorded_by, self.officer)
+        self.assertEqual(purchase.justification, "Manufacturer is the sole authorized provider.")
+        self.assertEqual(response.data["procurement_method"], "single_source")
+        self.requisition.refresh_from_db()
+        self.assertEqual(self.requisition.status, Requisition.Status.APPROVED)
+        self.assertFalse(self.requisition.reviews.exists())
+        self.assertTrue(AuditLog.objects.filter(
+            object_type="requisitions.SingleSourcePurchase", action=AuditLog.Action.CREATE,
+        ).exists())
+        alert = Notification.objects.get(recipient=self.user)
+        self.assertEqual(alert.related_id, str(self.requisition.pk))
+        self.assertTrue(alert.deduplication_key)
+        detail = self.client.get(f"{BASE}{self.requisition.pk}/")
+        self.assertEqual(detail.status_code, 200)
+        self.assertEqual(detail.data["single_source_purchase"]["id"], purchase.pk)
+
+    def test_duplicate_request_creates_no_extra_alert_or_audit(self):
+        self.assertEqual(self.create_purchase().status_code, 201)
+        self.assertEqual(self.create_purchase().status_code, 400)
+        self.assertEqual(Notification.objects.filter(recipient=self.user).count(), 1)
+        self.assertEqual(AuditLog.objects.filter(
+            object_type="requisitions.SingleSourcePurchase", action=AuditLog.Action.CREATE,
+        ).count(), 1)
+
+    def test_all_nonapproved_states_are_rejected(self):
+        for value in Requisition.Status.values:
+            if value == Requisition.Status.APPROVED:
+                continue
+            with self.subTest(status=value):
+                self.requisition.status = value
+                self.requisition.save(update_fields=["status"])
+                self.assertEqual(self.create_purchase().status_code, 400)
+
+    def test_self_processing_is_forbidden_even_for_admin(self):
+        self.client.force_authenticate(self.user)
+        self.user.is_staff = True
+        self.user.save(update_fields=["is_staff"])
+        self.assertEqual(self.create_purchase().status_code, 403)
+
+    def test_inactive_and_suspended_suppliers_are_rejected(self):
+        for value in ("INACTIVE", "SUSPENDED"):
+            self.supplier.status = value
+            self.supplier.save(update_fields=["status"])
+            self.assertEqual(self.create_purchase().status_code, 400)
+
+    def test_blank_justification_and_unknown_relations_are_rejected(self):
+        for values in ({"justification": "  "}, {"supplier": 999999}, {"requisition": 999999}):
+            with self.subTest(values=values):
+                self.assertEqual(self.create_purchase(**values).status_code, 400)
+
+    @override_settings(PMS_OPEN_ACCESS=True)
+    def test_role_permissions_apply_even_with_open_access(self):
+        for actor in (None, self.other_user):
+            self.client.force_authenticate(actor)
+            self.assertEqual(self.create_purchase().status_code, 403)
+            self.assertEqual(self.client.get(self.url).status_code, 403)
+        self.officer.is_active = False
+        self.officer.save(update_fields=["is_active"])
+        self.client.force_authenticate(self.officer)
+        self.assertEqual(self.create_purchase().status_code, 403)
+
+    def test_list_detail_are_available_and_records_are_immutable(self):
+        response = self.create_purchase()
+        detail_url = f"{self.url}{response.data['id']}/"
+        self.assertEqual(self.client.get(self.url).status_code, 200)
+        self.assertEqual(self.client.get(detail_url).status_code, 200)
+        for method in (self.client.patch, self.client.put, self.client.delete):
+            self.assertEqual(method(detail_url, {}, format="json").status_code, 405)
+        self.client.force_authenticate(self.other_user)
+        self.assertEqual(self.client.get(detail_url).status_code, 403)
+
+    def test_audit_failure_rolls_back_purchase_and_notification(self):
+        from .models import SingleSourcePurchase
+
+        with patch("requisitions.services.record_audit", side_effect=RuntimeError("audit offline")):
+            with self.assertRaises(RuntimeError):
+                self.create_purchase()
+        self.assertFalse(SingleSourcePurchase.objects.exists())
+        self.assertFalse(Notification.objects.exists())
+
+    def test_notification_failure_rolls_back_purchase_and_audit(self):
+        from .models import SingleSourcePurchase
+
+        with patch("requisitions.services.notify_user", side_effect=RuntimeError("notification offline")):
+            with self.assertRaises(RuntimeError):
+                self.create_purchase()
+        self.assertFalse(SingleSourcePurchase.objects.exists())
+        self.assertFalse(AuditLog.objects.filter(object_type="requisitions.SingleSourcePurchase").exists())
 
 
 class CreateRequisitionTests(RequisitionTestBase):
@@ -2210,14 +2884,16 @@ class RequestReviewTests(RequisitionTestBase):
         response = self.client.get(f"{REVIEW_BASE}{draft.id}/")
         self.assertEqual(response.status_code, 404)
 
-    def test_review_does_not_change_the_request(self):
+    def test_review_records_access_without_changing_the_request(self):
         requisition = self.submitted()
         self.as_head()
         self.client.get(f"{REVIEW_BASE}{requisition.id}/")
         requisition.refresh_from_db()
         self.assertEqual(requisition.status, Requisition.Status.SUBMITTED)
         self.assertFalse(Notification.objects.exists())
-        self.assertFalse(AuditLog.objects.exists())
+        audit = AuditLog.objects.get(action=AuditLog.Action.VIEW)
+        self.assertEqual(audit.actor_id, self.head.pk)
+        self.assertEqual(audit.object_id, str(requisition.pk))
 
 
 # --------------------------------------------------------------------------
@@ -3858,9 +4534,14 @@ class BudgetHolderApprovalSetup:
         actor = user or self.holder
         self.client.force_authenticate(actor)
         requisition.refresh_from_db()
+        try:
+            deciding_level = approval_level_for_user(actor, requisition) if action == "approve" else None
+        except ValidationError:
+            # Invalid routes must be exercised through the API's error response.
+            deciding_level = None
         if (
             action == "approve"
-            and requisition.current_level_id == self.finance_level.pk
+            and is_finance_level(deciding_level)
         ):
             validation = self.client.post(
                 f"{BASE}{requisition.pk}/finance-budget-validation/", format="json"
@@ -3868,6 +4549,320 @@ class BudgetHolderApprovalSetup:
             if validation.status_code not in (status.HTTP_200_OK, status.HTTP_201_CREATED):
                 return validation
         return self.client.post(f"{BASE}{requisition.pk}/{action}/", payload, format="json")
+
+
+class FinanceParallelReviewTests(BudgetHolderApprovalSetup, APITestCase):
+    def setUp(self):
+        super().setUp()
+        self.route.stages.update(is_parallel=True)
+
+    def finance_queue(self):
+        self.client.force_authenticate(self.finance_user)
+        return self.client.get(FINANCE_REVIEW_BASE)
+
+    def finance_detail(self, requisition):
+        self.client.force_authenticate(self.finance_user)
+        return self.client.get(f"{FINANCE_REVIEW_BASE}{requisition.pk}/")
+
+    def test_finance_validation_is_required_while_budget_holder_is_pending(self):
+        requisition = self.pending()
+        self.client.force_authenticate(self.finance_user)
+        self.assertEqual(self.client.post(f"{BASE}{requisition.pk}/approve/", format="json").status_code, 400)
+        self.assertFalse(requisition.reviews.exists())
+        validation = self.client.post(f"{BASE}{requisition.pk}/finance-budget-validation/", format="json")
+        self.assertEqual(validation.status_code, 201, validation.data)
+        self.assertTrue(self.finance_detail(requisition).data["can_approve"])
+        self.assertEqual(self.client.post(f"{BASE}{requisition.pk}/approve/", format="json").status_code, 200)
+        requisition.refresh_from_db()
+        self.assertEqual(requisition.status, Requisition.Status.SUBMITTED)
+        self.assertEqual(requisition.current_level_id, self.budget_level.pk)
+
+    def test_both_branches_are_notified_and_shown_as_pending_on_submission(self):
+        requisition = self.pending()
+        for user in (self.holder, self.finance_user):
+            self.assertTrue(Notification.objects.filter(
+                recipient=user, event=NotificationEvent.APPROVAL_REQUEST,
+            ).exists())
+        detail = self.finance_detail(requisition)
+        self.assertEqual(detail.status_code, 200, detail.data)
+        self.assertEqual({row["id"] for row in detail.data["pending_approvers"]}, {self.holder.pk, self.finance_user.pk})
+        self.assertEqual({row["state"] for row in detail.data["approval_stages"]}, {"current"})
+        self.assertFalse(detail.data["approval_completes_workflow"])
+        self.assertFalse(detail.data["can_approve"])
+        self.assertTrue(detail.data["can_validate_budget"])
+        self.assertEqual([row["id"] for row in self.finance_queue().data["results"]], [requisition.pk])
+
+    def test_either_branch_can_approve_first_and_both_are_required(self):
+        for first, second in ((self.finance_user, self.holder), (self.holder, self.finance_user)):
+            with self.subTest(first=first.pk):
+                requisition = self.pending()
+                response = self.decide(requisition, first)
+                self.assertEqual(response.status_code, 200, response.data)
+                requisition.refresh_from_db()
+                self.assertEqual(requisition.status, Requisition.Status.SUBMITTED)
+                self.assertEqual(requisition.budget_reserved_amount, Decimal("20.00"))
+                self.assertEqual(self.decide(requisition, first).status_code, 403)
+                detail = self.finance_detail(requisition)
+                states = {row["id"]: row["state"] for row in detail.data["approval_stages"]}
+                self.assertEqual(states[self.finance_level.pk], "completed" if first == self.finance_user else "current")
+                self.assertEqual(states[self.budget_level.pk], "completed" if first == self.holder else "current")
+                response = self.decide(requisition, second)
+                self.assertEqual(response.status_code, 200, response.data)
+                requisition.refresh_from_db()
+                self.assertEqual(requisition.status, Requisition.Status.APPROVED)
+                self.assertEqual(requisition.budget_reserved_amount, Decimal("20.00"))
+                self.assertEqual(RequisitionReview.objects.filter(requisition=requisition).count(), 2)
+                self.assertEqual(AuditLog.objects.filter(object_id=str(requisition.pk), action=AuditLog.Action.APPROVE).count(), 2)
+
+    def test_parallel_step_advances_once_to_the_next_sequential_stage(self):
+        level = ApprovalLevel.objects.create(name="Procurement", role="Procurement", order=30)
+        WorkflowRouteStage.objects.create(route=self.route, name="Processing", order=3, approval_level=level)
+        requisition = self.pending()
+        self.assertEqual(self.decide(requisition, self.finance_user).status_code, 200)
+        requisition.refresh_from_db()
+        self.assertEqual(requisition.current_level_id, self.budget_level.pk)
+        self.assertEqual(self.decide(requisition).status_code, 200)
+        requisition.refresh_from_db()
+        self.assertEqual(requisition.current_level_id, level.pk)
+        self.assertEqual(requisition.status, Requisition.Status.SUBMITTED)
+
+    def test_finance_queue_excludes_completed_branch_and_detail_retains_decisions(self):
+        requisition = self.pending()
+        self.assertEqual(self.decide(requisition, self.finance_user).status_code, 200)
+        self.assertEqual(self.finance_queue().data["results"], [])
+        detail = self.finance_detail(requisition)
+        self.assertEqual(detail.status_code, 200)
+        self.assertFalse(detail.data["can_approve"])
+        self.assertEqual(len(detail.data["approval_stages"]), 2)
+
+    def test_review_contains_existing_budget_requester_department_and_documents(self):
+        requisition = self.pending()
+        RequisitionAttachment.objects.create(
+            requisition=requisition, file="requisitions/quote.pdf", original_name="quote.pdf", uploaded_by=self.user,
+        )
+        detail = self.finance_detail(requisition)
+        self.assertEqual(detail.status_code, 200, detail.data)
+        self.assertEqual(detail.data["requester"], self.user.pk)
+        self.assertEqual(detail.data["department"], self.department.pk)
+        self.assertEqual(detail.data["attachments"][0]["original_name"], "quote.pdf")
+        self.assertTrue(detail.data["department_budget"]["has_budget"])
+        self.assertEqual(AuditLog.objects.filter(
+            object_id=str(requisition.pk), actor=self.finance_user, action=AuditLog.Action.VIEW,
+        ).count(), 1)
+
+    @override_settings(PMS_OPEN_ACCESS=True)
+    def test_finance_endpoints_require_active_finance_access(self):
+        requisition = self.pending()
+        for user in (None, self.other_user, self.holder):
+            self.client.force_authenticate(user)
+            for url in (FINANCE_REVIEW_BASE, f"{FINANCE_REVIEW_BASE}{requisition.pk}/"):
+                self.assertIn(self.client.get(url).status_code, (401, 403))
+        self.finance_user.is_active = False
+        self.finance_user.save()
+        self.client.force_authenticate(self.finance_user)
+        self.assertEqual(self.client.get(FINANCE_REVIEW_BASE).status_code, 403)
+
+    def test_finance_cannot_approve_own_request_even_as_staff(self):
+        self.finance_user.is_staff = True
+        self.finance_user.save()
+        requisition = self.pending(user=self.finance_user)
+        self.assertEqual(self.decide(requisition, self.finance_user).status_code, 403)
+        self.assertEqual(self.finance_queue().data["results"], [])
+
+    def test_same_person_cannot_sign_both_parallel_branches(self):
+        self.finance_user.groups.add(self.holder.groups.get())
+        CostCenter.objects.create(
+            name="Finance budget assignment", code="FIN-HOLDER", department=self.department, owner=self.finance_user,
+        )
+        requisition = self.pending()
+        self.assertEqual(self.decide(requisition, self.finance_user).status_code, 200)
+        self.assertEqual(self.decide(requisition, self.finance_user).status_code, 403)
+        self.assertEqual(self.finance_queue().data["results"], [])
+        self.assertEqual(self.decide(requisition).status_code, 200)
+
+    def test_each_branch_uses_its_own_approval_limit(self):
+        self.finance_level.approval_limit = Decimal("10.00")
+        self.finance_level.save()
+        requisition = self.pending()
+        self.assertEqual(self.decide(requisition, self.finance_user).status_code, 403)
+        self.assertEqual(self.decide(requisition).status_code, 200)
+        self.assertEqual(RequisitionReview.objects.filter(requisition=requisition).count(), 1)
+
+    def test_finance_approval_does_not_bypass_budget_checks(self):
+        requisition = self.pending()
+        self.assertEqual(self.decide(requisition, self.finance_user).status_code, 200)
+        self.allocation.amount = Decimal("10.00")
+        self.allocation.save()
+        self.assertEqual(self.decide(requisition).status_code, 400)
+        requisition.refresh_from_db()
+        self.assertEqual(requisition.status, Requisition.Status.SUBMITTED)
+        self.assertEqual(requisition.budget_reserved_amount, Decimal("20.00"))
+        self.assertEqual(RequisitionReview.objects.filter(requisition=requisition).count(), 1)
+
+    def test_finance_rejection_records_correct_branch_and_releases_reservation(self):
+        requisition = self.pending()
+        self.assertEqual(self.decide(requisition).status_code, 200)
+        response = self.decide(requisition, self.finance_user, action="reject", reason="Unjustified cost.")
+        self.assertEqual(response.status_code, 200, response.data)
+        requisition.refresh_from_db()
+        self.assertEqual(requisition.status, Requisition.Status.REJECTED)
+        self.assertIsNone(requisition.budget_reserved_amount)
+        review = requisition.reviews.get(decision=RequisitionReview.Decision.REJECTED)
+        self.assertEqual(review.level_id, self.finance_level.pk)
+        self.assertEqual(self.decide(requisition).status_code, 400)
+
+    def test_failed_audit_rolls_back_branch_review_and_reservation(self):
+        requisition = self.pending()
+        with patch("requisitions.views.record_audit", side_effect=RuntimeError("Audit unavailable")):
+            with self.assertRaises(RuntimeError):
+                self.decide(requisition)
+        requisition.refresh_from_db()
+        self.assertIsNone(requisition.budget_reserved_amount)
+        self.assertFalse(requisition.reviews.exists())
+
+    def test_incomplete_parallel_configuration_is_rejected(self):
+        self.route.stages.filter(approval_level=self.finance_level).update(is_parallel=False)
+        requisition = self.make_requisition()
+        response = self.client.post(f"{BASE}{requisition.pk}/submit/", format="json")
+        self.assertEqual(response.status_code, 400)
+        requisition.refresh_from_db()
+        self.assertEqual(requisition.status, Requisition.Status.DRAFT)
+
+    def test_finance_first_route_order_keeps_budget_holder_review_available(self):
+        budget_stage = self.route.stages.get(approval_level=self.budget_level)
+        finance_stage = self.route.stages.get(approval_level=self.finance_level)
+        budget_stage.order = 3
+        budget_stage.save()
+        finance_stage.order = 1
+        finance_stage.save()
+        budget_stage.order = 2
+        budget_stage.save()
+        requisition = self.pending()
+        self.client.force_authenticate(self.holder)
+        self.assertEqual(self.client.get(f"{REVIEW_BASE}{requisition.pk}/").status_code, 200)
+        self.assertEqual(self.client.get(REVIEW_BASE).data["count"], 1)
+        self.assertEqual(self.decide(requisition).status_code, 200)
+        self.assertEqual(self.decide(requisition, self.finance_user).status_code, 200)
+
+    def test_return_and_resubmission_reset_both_branches_and_notifications(self):
+        requisition = self.pending()
+        self.assertEqual(self.decide(requisition, self.finance_user).status_code, 200)
+        self.assertEqual(self.decide(requisition, action="return", reason="Revise the justification.").status_code, 200)
+        self.assertEqual(self.finance_detail(requisition).status_code, 404)
+        Notification.objects.all().delete()
+        self.client.force_authenticate(self.user)
+        response = self.client.post(f"{BASE}{requisition.pk}/submit/", format="json")
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual({row["id"] for row in response.data["pending_approvers"]}, {self.holder.pk, self.finance_user.pk})
+        self.assertTrue(Notification.objects.filter(recipient=self.finance_user, event=NotificationEvent.APPROVAL_REQUEST).exists())
+        self.assertEqual(self.finance_queue().data["count"], 1)
+        self.assertEqual(self.decide(requisition).status_code, 200)
+        self.assertEqual(self.decide(requisition, self.finance_user).status_code, 200)
+
+    def test_history_records_finance_branch_instead_of_current_step_anchor(self):
+        requisition = self.pending()
+        self.assertEqual(self.decide(requisition, self.finance_user).status_code, 200)
+        self.client.force_authenticate(self.user)
+        response = self.client.get(f"{BASE}{requisition.pk}/approval-history/")
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data["history"][0]["stage_id"], self.finance_level.pk)
+        self.assertEqual(response.data["history"][0]["approver_id"], self.finance_user.pk)
+
+    def test_queue_search_pagination_empty_results_and_invalid_page(self):
+        first = self.pending()
+        first.title = "Finance equipment"
+        first.save(update_fields=["title"])
+        second = self.pending()
+        second.title = "Laboratory supplies"
+        second.save(update_fields=["title"])
+        self.client.force_authenticate(self.finance_user)
+        response = self.client.get(FINANCE_REVIEW_BASE, {"search": "equipment", "page_size": 1})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["count"], 1)
+        self.assertEqual(response.data["results"][0]["id"], first.pk)
+        self.assertEqual(self.client.get(FINANCE_REVIEW_BASE, {"search": "missing"}).data["results"], [])
+        self.assertEqual(self.client.get(FINANCE_REVIEW_BASE, {"page": "bad"}).status_code, 404)
+
+    def test_finance_role_aliases_use_the_existing_finance_access_policy(self):
+        self.finance_user.groups.clear()
+        self.finance_user.groups.add(Group.objects.create(name="CFO"))
+        requisition = self.pending()
+        self.assertEqual(self.finance_queue().data["count"], 1)
+        self.assertEqual(self.finance_detail(requisition).status_code, 200)
+        self.assertEqual(self.decide(requisition, self.finance_user).status_code, 200)
+
+    def test_unrelated_request_is_not_available_for_finance_review(self):
+        self.route.stages.filter(approval_level=self.finance_level).delete()
+        self.route.stages.update(is_parallel=False)
+        requisition = self.pending()
+        self.assertEqual(self.finance_queue().data["results"], [])
+        self.assertEqual(self.finance_detail(requisition).status_code, 403)
+        self.assertFalse(AuditLog.objects.filter(action=AuditLog.Action.VIEW).exists())
+
+    def test_finance_queue_waits_until_prior_sequential_stage_completes(self):
+        level = ApprovalLevel.objects.create(name="Department review", role="Department Head", order=0)
+        WorkflowRouteStage.objects.create(route=self.route, name="Department review", order=0, approval_level=level)
+        requisition = self.pending()
+        self.assertEqual(self.finance_queue().data["results"], [])
+        self.assertEqual(self.finance_detail(requisition).status_code, 403)
+        self.assertEqual(self.decide(requisition, self.head).status_code, 200)
+        self.assertEqual(self.finance_queue().data["count"], 1)
+        for user in (self.holder, self.finance_user):
+            self.assertTrue(Notification.objects.filter(recipient=user, event=NotificationEvent.APPROVAL_REQUEST).exists())
+
+    def test_completed_parallel_decision_does_not_hide_a_later_finance_stage(self):
+        level = ApprovalLevel.objects.create(name="Final financial review", role="Finance", order=30)
+        WorkflowRouteStage.objects.create(route=self.route, name=level.name, order=3, approval_level=level)
+        requisition = self.pending()
+        self.assertEqual(self.decide(requisition, self.finance_user).status_code, 200)
+        self.assertEqual(self.decide(requisition).status_code, 200)
+        self.assertEqual(self.finance_queue().data["count"], 1)
+        self.assertEqual(self.decide(requisition, self.finance_user).status_code, 200)
+
+
+@unittest.skipUnless(connection.vendor == "postgresql", "Verifies PostgreSQL parallel approval row locks.")
+class ConcurrentFinanceParallelReviewTests(BudgetHolderApprovalSetup, APITransactionTestCase):
+    def setUp(self):
+        super().setUp()
+        self.route.stages.update(is_parallel=True)
+
+    def decide_together(self, requisition, users):
+        self.client.force_authenticate(self.finance_user)
+        validation = self.client.post(f"{BASE}{requisition.pk}/finance-budget-validation/", format="json")
+        self.assertEqual(validation.status_code, 201, validation.data)
+        barrier = Barrier(len(users))
+
+        def confirm(user_id):
+            close_old_connections()
+            try:
+                client = APIClient()
+                client.force_authenticate(User.objects.get(pk=user_id))
+                barrier.wait(timeout=30)
+                return client.post(f"{BASE}{requisition.pk}/approve/", format="json").status_code
+            finally:
+                close_old_connections()
+
+        with ThreadPoolExecutor(max_workers=len(users)) as executor:
+            futures = [executor.submit(confirm, user.pk) for user in users]
+            return sorted(future.result(timeout=60) for future in futures)
+
+    def test_simultaneous_parallel_approvals_record_both_and_reserve_once(self):
+        requisition = self.pending()
+        self.assertEqual(self.decide_together(requisition, [self.holder, self.finance_user]), [200, 200])
+        requisition.refresh_from_db()
+        self.assertEqual(requisition.status, Requisition.Status.APPROVED)
+        self.assertEqual(requisition.budget_reserved_amount, Decimal("20.00"))
+        self.assertEqual(requisition.reviews.count(), 2)
+        self.assertEqual(AuditLog.objects.filter(action=AuditLog.Action.APPROVE).count(), 2)
+        self.assertEqual(Notification.objects.filter(recipient=self.user, title="Requisition approved").count(), 1)
+
+    def test_simultaneous_finance_retries_cannot_complete_the_budget_branch(self):
+        requisition = self.pending()
+        self.assertEqual(self.decide_together(requisition, [self.finance_user, self.finance_user]), [200, 403])
+        requisition.refresh_from_db()
+        self.assertEqual(requisition.status, Requisition.Status.SUBMITTED)
+        self.assertEqual(requisition.budget_reserved_amount, Decimal("20.00"))
+        self.assertEqual(requisition.reviews.count(), 1)
 
 
 class BudgetHolderApprovalTests(BudgetHolderApprovalSetup, APITestCase):
@@ -4190,6 +5185,97 @@ class FinanceBudgetValidationTests(BudgetHolderApprovalSetup, APITestCase):
         )
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
         self.assertFalse(FinanceBudgetValidation.objects.filter(requisition=requisition).exists())
+
+
+class FinanceDecisionTests(BudgetHolderApprovalSetup, APITestCase):
+    def finance_reject(self, requisition, reason="Funds not available."):
+        self.client.force_authenticate(self.finance_user)
+        return self.client.post(
+            f"{FINANCE_REVIEW_BASE}{requisition.pk}/reject/",
+            {"reason": reason},
+            format="json",
+        )
+
+    def finance_return(self, requisition, reason="Revise the budget lines."):
+        self.client.force_authenticate(self.finance_user)
+        return self.client.post(
+            f"{FINANCE_REVIEW_BASE}{requisition.pk}/return/",
+            {"reason": reason},
+            format="json",
+        )
+
+    def test_finance_reject_marks_requisition_rejected_with_reason(self):
+        requisition = self.pending()
+        response = self.finance_reject(requisition)
+        self.assertEqual(response.status_code, 200, response.data)
+        requisition.refresh_from_db()
+        self.assertEqual(requisition.status, Requisition.Status.REJECTED)
+        self.assertEqual(requisition.rejection_reason, "Funds not available.")
+        self.assertIsNone(requisition.budget_reserved_amount)
+        review = requisition.reviews.get(decision=RequisitionReview.Decision.REJECTED)
+        self.assertEqual(review.reviewer, self.finance_user)
+        self.assertEqual(review.comment, "Funds not available.")
+        self.assertTrue(AuditLog.objects.filter(action=AuditLog.Action.REJECT, actor=self.finance_user).exists())
+        self.assertTrue(Notification.objects.filter(recipient=self.user, title="Requisition rejected").exists())
+
+    def test_finance_reject_requires_a_reason(self):
+        requisition = self.pending()
+        response = self.finance_reject(requisition, reason="")
+        self.assertEqual(response.status_code, 400)
+        requisition.refresh_from_db()
+        self.assertEqual(requisition.status, Requisition.Status.SUBMITTED)
+
+    def test_finance_return_marks_requisition_returned_with_reason(self):
+        requisition = self.pending()
+        response = self.finance_return(requisition)
+        self.assertEqual(response.status_code, 200, response.data)
+        requisition.refresh_from_db()
+        self.assertEqual(requisition.status, Requisition.Status.RETURNED_FOR_REVISION)
+        self.assertEqual(requisition.return_reason, "Revise the budget lines.")
+        self.assertIsNone(requisition.budget_reserved_amount)
+        self.assertTrue(AuditLog.objects.filter(action=AuditLog.Action.RETURN, actor=self.finance_user).exists())
+        self.assertTrue(Notification.objects.filter(recipient=self.user).exists())
+
+    def test_finance_return_requires_a_reason(self):
+        requisition = self.pending()
+        response = self.finance_return(requisition, reason="")
+        self.assertEqual(response.status_code, 400)
+        requisition.refresh_from_db()
+        self.assertEqual(requisition.status, Requisition.Status.SUBMITTED)
+
+    def test_finance_cannot_decide_own_request(self):
+        requisition = self.pending()
+        requisition.requester = self.finance_user
+        requisition.save(update_fields=["requester"])
+        response = self.finance_reject(requisition)
+        self.assertEqual(response.status_code, 403)
+        requisition.refresh_from_db()
+        self.assertEqual(requisition.status, Requisition.Status.SUBMITTED)
+
+    def test_non_finance_user_cannot_use_finance_decision_endpoints(self):
+        requisition = self.pending()
+        self.client.force_authenticate(self.holder)
+        response = self.client.post(
+            f"{FINANCE_REVIEW_BASE}{requisition.pk}/reject/",
+            {"reason": "Not finance."},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 403)
+        response = self.client.post(
+            f"{FINANCE_REVIEW_BASE}{requisition.pk}/return/",
+            {"reason": "Not finance."},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 403)
+        requisition.refresh_from_db()
+        self.assertEqual(requisition.status, Requisition.Status.SUBMITTED)
+
+    def test_finance_cannot_decide_non_submitted_requisition(self):
+        requisition = self.make_requisition()
+        response = self.finance_reject(requisition)
+        self.assertEqual(response.status_code, 404)
+        response = self.finance_return(requisition)
+        self.assertEqual(response.status_code, 404)
 
 
 @unittest.skipUnless(connection.vendor == "postgresql", "Verifies PostgreSQL budget row locking.")
@@ -5365,7 +6451,7 @@ class ConcurrentExceptionApprovalTests(ExceptionApprovalSetup, APITransactionTes
             self.assertEqual(authorized, 400)
             self.assertEqual(requisition.workflow_route_id, self.route.pk)
             self.assertFalse(self.exception_audits(requisition).exists())
-            
+
 class ReviewDetailActionsTests(RequisitionTestBase):
     """BH-003: the review detail names the requester and lists the allowed actions."""
 
@@ -5428,3 +6514,228 @@ class ReviewDetailActionsTests(RequisitionTestBase):
         self.assertEqual(response.data["available_actions"], [])
         self.assertFalse(response.data["can_reject"])
         self.assertFalse(response.data["can_return"])
+
+
+class ProcurementBidEvaluationTests(RequisitionTestBase, APITestCase):
+    """PROC-05: bid evaluations and conflict-of-interest declarations."""
+
+    BASE_EVAL = "/api/procurement/bid-evaluations/"
+    BASE_COI = "/api/procurement/coi-declarations/"
+
+    def setUp(self):
+        super().setUp()
+        self.procurement_user = make_user("procurement-officer")
+        self.procurement_user.groups.add(Group.objects.create(name="Procurement Officer"))
+        self.other_user = make_user("someone-else")
+        self.requisition = self.make_requisition()
+
+    def test_procurement_officer_can_create_bid_evaluation(self):
+        self.client.force_authenticate(self.procurement_user)
+        response = self.client.post(
+            self.BASE_EVAL,
+            {
+                "requisition": self.requisition.pk,
+                "criteria": "Price, technical, delivery.",
+                "score": "85.50",
+                "recommendation": "award",
+                "notes": "Looks good.",
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertEqual(response.data["score"], "85.50")
+        self.assertEqual(response.data["recommendation"], "award")
+        self.assertEqual(response.data["evaluator_name"], self.procurement_user.get_full_name())
+
+    def test_non_procurement_user_cannot_create_bid_evaluation(self):
+        self.client.force_authenticate(self.head)
+        response = self.client.post(
+            self.BASE_EVAL,
+            {
+                "requisition": self.requisition.pk,
+                "criteria": "Price.",
+                "score": "90.00",
+                "recommendation": "award",
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, 403)
+
+    def test_bid_evaluation_score_must_be_in_range(self):
+        self.client.force_authenticate(self.procurement_user)
+        response = self.client.post(
+            self.BASE_EVAL,
+            {
+                "requisition": self.requisition.pk,
+                "criteria": "Price.",
+                "score": "101.00",
+                "recommendation": "award",
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, 400)
+
+    def test_list_bid_evaluations(self):
+        self.client.force_authenticate(self.procurement_user)
+        self.client.post(
+            self.BASE_EVAL,
+            {
+                "requisition": self.requisition.pk,
+                "criteria": "Price.",
+                "score": "80.00",
+                "recommendation": "award",
+            },
+            format="json",
+        )
+        response = self.client.get(self.BASE_EVAL)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["count"], 1)
+
+    def test_retrieve_bid_evaluation(self):
+        self.client.force_authenticate(self.procurement_user)
+        create = self.client.post(
+            self.BASE_EVAL,
+            {
+                "requisition": self.requisition.pk,
+                "criteria": "Price.",
+                "score": "75.00",
+                "recommendation": "rebid",
+            },
+            format="json",
+        )
+        eval_pk = create.data["id"]
+        response = self.client.get(f"{self.BASE_EVAL}{eval_pk}/")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["score"], "75.00")
+        self.assertEqual(response.data["recommendation"], "rebid")
+
+    def test_procurement_officer_can_create_coi_declaration(self):
+        self.client.force_authenticate(self.procurement_user)
+        response = self.client.post(
+            self.BASE_COI,
+            {
+                "requisition": self.requisition.pk,
+                "status": "none",
+                "details": "No conflict.",
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertEqual(response.data["status"], "none")
+        self.assertEqual(response.data["declarer_name"], self.procurement_user.get_full_name())
+
+    def test_coi_declaration_is_unique_per_requisition_per_user(self):
+        self.client.force_authenticate(self.procurement_user)
+        self.client.post(
+            self.BASE_COI,
+            {
+                "requisition": self.requisition.pk,
+                "status": "none",
+                "details": "No conflict.",
+            },
+            format="json",
+        )
+        response = self.client.post(
+            self.BASE_COI,
+            {
+                "requisition": self.requisition.pk,
+                "status": "declared",
+                "details": "Changed mind.",
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, 400)
+
+
+class ProcurementExternalApprovalLinkTests(RequisitionTestBase, APITestCase):
+    """PROC-06: external secure approval links for external approvers."""
+
+    BASE_LINKS = "/api/procurement/external-approvals/"
+
+    def setUp(self):
+        super().setUp()
+        self.procurement_user = make_user("procurement-officer")
+        self.procurement_user.groups.add(Group.objects.create(name="Procurement Officer"))
+        self.other_user = make_user("someone-else")
+        self.requisition = self.make_requisition()
+        from django.utils import timezone
+        from datetime import timedelta
+        self.future = timezone.now() + timedelta(days=7)
+
+    def test_procurement_officer_can_create_external_approval_link(self):
+        self.client.force_authenticate(self.procurement_user)
+        response = self.client.post(
+            self.BASE_LINKS,
+            {
+                "requisition": self.requisition.pk,
+                "approver_email": "external@example.com",
+                "approver_name": "External Approver",
+                "expires_at": self.future.isoformat(),
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertEqual(response.data["approver_email"], "external@example.com")
+        self.assertIsNotNone(response.data["token"])
+        self.assertEqual(response.data["creator_name"], self.procurement_user.get_full_name())
+        self.assertFalse(response.data["is_used"])
+        self.assertFalse(response.data["is_expired"])
+
+    def test_non_procurement_user_cannot_create_external_approval_link(self):
+        self.client.force_authenticate(self.head)
+        response = self.client.post(
+            self.BASE_LINKS,
+            {
+                "requisition": self.requisition.pk,
+                "approver_email": "external@example.com",
+                "expires_at": self.future.isoformat(),
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, 403)
+
+    def test_expires_at_must_be_in_future(self):
+        self.client.force_authenticate(self.procurement_user)
+        past = "2020-01-01T00:00:00Z"
+        response = self.client.post(
+            self.BASE_LINKS,
+            {
+                "requisition": self.requisition.pk,
+                "approver_email": "external@example.com",
+                "expires_at": past,
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, 400)
+
+    def test_list_external_approval_links(self):
+        self.client.force_authenticate(self.procurement_user)
+        self.client.post(
+            self.BASE_LINKS,
+            {
+                "requisition": self.requisition.pk,
+                "approver_email": "external@example.com",
+                "expires_at": self.future.isoformat(),
+            },
+            format="json",
+        )
+        response = self.client.get(self.BASE_LINKS)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["count"], 1)
+
+    def test_retrieve_external_approval_link(self):
+        self.client.force_authenticate(self.procurement_user)
+        create = self.client.post(
+            self.BASE_LINKS,
+            {
+                "requisition": self.requisition.pk,
+                "approver_email": "external@example.com",
+                "expires_at": self.future.isoformat(),
+            },
+            format="json",
+        )
+        link_pk = create.data["id"]
+        response = self.client.get(f"{self.BASE_LINKS}{link_pk}/")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["id"], link_pk)
+        self.assertEqual(response.data["approver_email"], "external@example.com")

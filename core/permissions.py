@@ -2,6 +2,32 @@ from django.conf import settings
 from rest_framework.permissions import SAFE_METHODS, BasePermission
 
 
+FINANCE_ROLE_PATTERN = r"^(finance|finance officer|cfo|chief financial officer)$"
+PROCUREMENT_ROLE_PATTERN = r"^(procurement|procurement officer|procurement manager)$"
+
+
+class CanAccessProcurement(BasePermission):
+    """Procurement processing requires an active procurement account or admin."""
+
+    message = "Procurement access is required."
+
+    def has_permission(self, request, view):
+        user = request.user
+        return bool(
+            user and user.is_authenticated and user.is_active
+            and (user.is_staff or user.is_superuser or user.groups.filter(
+                name__iregex=PROCUREMENT_ROLE_PATTERN
+            ).exists())
+        )
+
+
+class IsActiveUser(BasePermission):
+    message = "An active authenticated account is required."
+
+    def has_permission(self, request, view):
+        return bool(request.user and request.user.is_authenticated and request.user.is_active)
+
+
 class IsSystemAdmin(BasePermission):
     """Allow only authenticated staff/superusers."""
 
@@ -14,6 +40,21 @@ class IsSystemAdmin(BasePermission):
         return bool(
             user
             and user.is_authenticated
+            and (user.is_staff or user.is_superuser)
+        )
+
+
+class IsStrictSystemAdmin(BasePermission):
+    """Require an active staff or superuser account, even in open-access mode."""
+
+    message = "System administrator access is required."
+
+    def has_permission(self, request, view):
+        user = request.user
+        return bool(
+            user
+            and user.is_authenticated
+            and user.is_active
             and (user.is_staff or user.is_superuser)
         )
 
@@ -48,6 +89,6 @@ class CanAccessFinance(BasePermission):
         return bool(
             user and user.is_authenticated and user.is_active
             and (user.is_staff or user.is_superuser or user.groups.filter(
-                name__iregex=r"^(finance|finance officer|cfo|chief financial officer)$"
+                name__iregex=FINANCE_ROLE_PATTERN
             ).exists())
         )

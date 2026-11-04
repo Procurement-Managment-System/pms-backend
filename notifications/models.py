@@ -4,6 +4,7 @@ from django.db import models
 
 class NotificationEvent(models.TextChoices):
     APPROVAL_REQUEST = "approval_request", "Approval Request"
+    APPROVAL_OVERDUE = "approval_overdue", "Approval Overdue"
     RFQ_CLOSING = "rfq_closing", "RFQ Closing"
     BUDGET_EXHAUSTION = "budget_exhaustion", "Budget Exhaustion"
     PO_ISSUED = "po_issued", "PO Issued"
@@ -86,6 +87,11 @@ class NotificationRule(models.Model):
 class Notification(models.Model):
     """An individual notification delivered to a user."""
 
+    class DeliveryStatus(models.TextChoices):
+        PENDING = "pending", "Pending"
+        DELIVERED = "delivered", "Delivered"
+        FAILED = "failed", "Failed"
+
     recipient = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.CASCADE,
@@ -105,15 +111,33 @@ class Notification(models.Model):
     )
     related_type = models.CharField(max_length=100, blank=True)
     related_id = models.CharField(max_length=64, blank=True)
+    approval_level = models.ForeignKey(
+        "approvals.ApprovalLevel", null=True, blank=True,
+        on_delete=models.SET_NULL, related_name="notifications",
+    )
+    submission_at = models.DateTimeField(null=True, blank=True)
+    due_at = models.DateTimeField(null=True, blank=True)
+    resolved_at = models.DateTimeField(null=True, blank=True)
+    deduplication_key = models.CharField(max_length=64, null=True, blank=True, unique=True, editable=False)
+    delivery_status = models.CharField(max_length=16, choices=DeliveryStatus.choices, default=DeliveryStatus.PENDING)
+    delivery_attempts = models.PositiveIntegerField(default=0)
+    last_attempt_at = models.DateTimeField(null=True, blank=True)
+    delivered_at = models.DateTimeField(null=True, blank=True)
+    last_error = models.TextField(blank=True)
     is_read = models.BooleanField(default=False)
     read_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
-        ordering = ["-created_at"]
+        ordering = ["-created_at", "-pk"]
         indexes = [
             models.Index(fields=["recipient", "is_read"]),
             models.Index(fields=["event"]),
+            models.Index(fields=["related_type", "related_id"], name="notification_related_object"),
+            models.Index(
+                fields=["delivery_status", "last_attempt_at"],
+                condition=models.Q(resolved_at__isnull=True), name="notification_pending_delivery",
+            ),
         ]
 
     def __str__(self):

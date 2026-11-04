@@ -19,15 +19,56 @@ from django.utils import timezone
 from approvals.models import ApprovalLevel, ApprovalRule
 from configuration.models import WorkflowRoute
 from departments.models import CostCenter, Department
-from core.permissions import CanAccessFinance
+from core.permissions import CanAccessFinance, CanAccessProcurement, FINANCE_ROLE_PATTERN
 from audit.models import AuditLog
 from audit.services import diff, record_audit, snapshot
-from notifications.models import NotificationEvent
-from notifications.services import notify_staff, notify_user, notify_users
+from notifications.models import Notification, NotificationEvent
+from notifications.services import approval_deadline, notify_staff, notify_user, notify_users, resolve_approval_notifications
 
-from .models import Requisition, RequisitionPayment, RequisitionReview, SpecificationDelegation
+from .models import Requisition, RequisitionPayment, RequisitionReview, SingleSourcePurchase, SpecificationDelegation
 
 User = get_user_model()
+
+
+@transaction.atomic
+def record_single_source_purchase(*, requisition, supplier, justification, request):
+    """Record sourcing without repeating or bypassing requisition approval."""
+    from suppliers.models import Supplier
+
+    if not CanAccessProcurement().has_permission(request, None):
+        raise PermissionDenied("Procurement access is required.")
+    requisition = Requisition.objects.select_for_update().get(pk=requisition.pk)
+    if requisition.requester_id == request.user.pk:
+        raise PermissionDenied("You cannot process your own procurement request.")
+    if requisition.status != Requisition.Status.APPROVED:
+        raise ValidationError({"requisition": "Only approved requests can be processed."})
+    if SingleSourcePurchase.objects.filter(requisition=requisition).exists():
+        raise ValidationError({"requisition": "A single-source purchase is already recorded."})
+    if hasattr(requisition, "solicitation"):
+        raise ValidationError({"requisition": "Competitive sourcing is already recorded for this request."})
+    if hasattr(requisition, "purchase_order"):
+        raise ValidationError({"requisition": "A Purchase Order already exists for this request."})
+    supplier = Supplier.objects.select_for_update().get(pk=supplier.pk)
+    if supplier.status != Supplier.Status.ACTIVE:
+        raise ValidationError({"supplier": "Select an active supplier."})
+    justification = justification.strip()
+    if not justification:
+        raise ValidationError({"justification": "A single-source justification is required."})
+    purchase = SingleSourcePurchase.objects.create(
+        requisition=requisition, supplier=supplier, justification=justification,
+        recorded_by=request.user,
+    )
+    record_audit(
+        action=AuditLog.Action.CREATE, module="requisitions", request=request,
+        instance=purchase, details="Single-source purchase recorded for an approved requisition.",
+        changes=diff({}, snapshot(purchase)),
+    )
+    notify_user(
+        requisition.requester, title="Single-source purchase recorded",
+        message=f"Your request '{requisition.title}' will be sourced from {supplier.name}.",
+        related=requisition, deduplication_key=f"single-source:{purchase.pk}",
+    )
+    return purchase
 
 
 # --------------------------------------------------------------------------
@@ -153,18 +194,56 @@ def _approval_stages(requisition):
     if (
         not route.is_active or not stages or None in levels
         or len(set(levels)) != len(levels)
-        or any(not stage.approval_level.is_active or stage.is_parallel for stage in stages)
+        or any(not stage.approval_level.is_active for stage in stages)
     ):
         raise ValidationError({
             "workflow_route": (
-                "Configure an active sequential route with distinct active approval levels."
+                "Configure an active route with distinct active approval levels."
             ),
+        })
+    parallel = [stage for stage in stages if stage.is_parallel]
+    if parallel and (
+        route.is_exception_path
+        or len(parallel) != 2
+        or stages.index(parallel[1]) != stages.index(parallel[0]) + 1
+        or sum(is_budget_holder_level(stage.approval_level) for stage in parallel) != 1
+        or sum(is_finance_level(stage.approval_level) for stage in parallel) != 1
+        or not all(stage.is_required for stage in parallel)
+    ):
+        raise ValidationError({
+            "workflow_route": "Parallel review requires adjacent, required Finance and Budget Holder stages on a non-exception route."
         })
     return stages
 
 
+def current_approval_levels(requisition):
+    """The current step, including both branches of a configured parallel pair."""
+    if requisition.current_level is None:
+        return []
+    if not requisition.workflow_route_id:
+        return [requisition.current_level]
+    stages = _approval_stages(requisition)
+    for stage in stages:
+        if stage.approval_level_id == requisition.current_level_id:
+            if stage.is_parallel:
+                return [item.approval_level for item in stages if item.is_parallel]
+            return [stage.approval_level]
+    raise ValidationError({"workflow_route": "The current approval level is not part of this request's route."})
+
+
+def current_round_reviews(requisition):
+    reviews = requisition.reviews.all()
+    return reviews.filter(created_at__gte=requisition.submitted_at) if requisition.submitted_at else reviews.none()
+
+
+def pending_approval_levels(requisition):
+    if requisition.status != Requisition.Status.SUBMITTED:
+        return []
+    decided = set(current_round_reviews(requisition).values_list("level_id", flat=True))
+    return [level for level in current_approval_levels(requisition) if level.pk not in decided]
+
+
 BUDGET_HOLDER_ROLE_PATTERN = r"^budget[ _-]holder$"
-FINANCE_ROLE_PATTERN = r"^(finance|finance officer|cfo|chief financial officer)$"
 
 
 def is_budget_holder_level(level):
@@ -223,24 +302,42 @@ def excluded_approver_ids(level, requisition):
     excluded = [requisition.requester_id]
     if is_budget_holder_level(level) and requisition.exception_authorized_by_id:
         excluded.append(requisition.exception_authorized_by_id)
+    levels = current_approval_levels(requisition)
+    if len(levels) > 1:
+        excluded.extend(current_round_reviews(requisition).filter(
+            level_id__in=[item.pk for item in levels],
+        ).exclude(level=level).values_list("reviewer_id", flat=True))
     return excluded
 
 
 def can_approve_requisition(user, requisition):
     """The same current-stage permission for API decisions and status displays."""
+    return approval_level_for_user(user, requisition) is not None
+
+
+def approval_level_for_user(user, requisition):
+    """Resolve the caller's pending branch using the established role routing."""
     if (
         user is None or not user.is_active or not user.is_authenticated
         or user.pk == requisition.requester_id
         or requisition.status != Requisition.Status.SUBMITTED
         or requisition.current_level is None or not requisition.current_level.is_active
     ):
-        return False
+        return None
     if not exception_authorization_valid(requisition):
-        return False
-    if user.pk in excluded_approver_ids(requisition.current_level, requisition):
-        return False
-    approvers = get_approvers(requisition.current_level, requisition)
-    return user in approvers if approvers else bool(user.is_staff or user.is_superuser)
+        return None
+    levels = pending_approval_levels(requisition)
+    # Finance work-queue decisions target Finance even for dual-role accounts.
+    if user.is_staff or user.is_superuser or is_finance_user(user):
+        levels.sort(key=lambda level: not is_finance_level(level))
+    for level in levels:
+        if user.pk in excluded_approver_ids(level, requisition):
+            continue
+        approvers = get_approvers(level, requisition)
+        eligible = user in approvers if approvers else bool(user.is_staff or user.is_superuser)
+        if eligible:
+            return level
+    return None
 
 
 def get_approvers(level, requisition):
@@ -268,12 +365,13 @@ def get_approvers(level, requisition):
         ).exclude(pk__in=excluded_approver_ids(level, requisition)).distinct())
     if first_level is None:
         return []
-    if level.pk != first_level.pk or (
+    if is_finance_level(level) or level.pk != first_level.pk or (
         requisition.workflow_route_id and requisition.workflow_route.is_emergency_path
     ):
-        return list(User.objects.filter(
-            is_active=True, groups__name=level.role,
-        ).exclude(pk__in=excluded_approver_ids(level, requisition)).distinct())
+        role_filter = Q(groups__name__iregex=FINANCE_ROLE_PATTERN) if is_finance_level(level) else Q(groups__name=level.role)
+        return list(User.objects.filter(role_filter, is_active=True).exclude(
+            pk__in=excluded_approver_ids(level, requisition),
+        ).distinct())
     head = requisition.department.head if requisition.department_id else None
     if requisition.department_id and not requisition.department.is_active:
         return []
@@ -282,7 +380,7 @@ def get_approvers(level, requisition):
     return [head]
 
 
-def alert_approvers(level, requisition):
+def alert_approvers(level, requisition, *, overdue=False):
     """Ask the approvers of ``level`` to review ``requisition``.
 
     Falls back to the administrators when no approver is available for the
@@ -305,23 +403,38 @@ def alert_approvers(level, requisition):
             f"{label} '{requisition.title}' from "
             f"{requisition.department.name} is waiting for approval."
         )
+    if overdue:
+        title = "Finance approval overdue"
+        message = f"'{requisition.title}' from {requisition.department.name} is overdue for '{level.name}'."
+    elif requisition.is_emergency:
+        title = f"EMERGENCY requisition: {requisition.title}"
+    event = NotificationEvent.APPROVAL_OVERDUE if overdue else NotificationEvent.APPROVAL_REQUEST
+    workflow = {
+        "approval_level": level,
+        "submission_at": requisition.submitted_at,
+        "due_at": approval_deadline(requisition, level),
+        "deduplication_key": f"{event}:{requisition.pk}:{requisition.submitted_at}:{requisition.workflow_route_id}:{level.pk}",
+    }
     approvers = get_approvers(level, requisition)
     if approvers:
         notify_users(
             approvers,
-            event=NotificationEvent.APPROVAL_REQUEST,
+            event=event,
             title=title,
             message=message,
             related=requisition,
+            **workflow,
         )
     else:
         # No available approver: route to an administrator instead.
         notify_staff(
-            event=NotificationEvent.APPROVAL_REQUEST,
+            event=event,
             title=f"{title} (no approver available)",
             message=message,
             related=requisition,
             exclude_user=requisition.requester,
+            exclude_user_ids=excluded_approver_ids(level, requisition),
+            **workflow,
         )
 
 
@@ -361,7 +474,8 @@ def route_requisition(requisition):
         related=requisition,
     )
 
-    alert_approvers(level, requisition)
+    for pending in pending_approval_levels(requisition):
+        alert_approvers(pending, requisition)
     return level
 
 
@@ -380,6 +494,8 @@ def next_level(current, requisition=None):
         stages = _approval_stages(requisition)
         for index, stage in enumerate(stages):
             if stage.approval_level_id == current.pk:
+                if stage.is_parallel:
+                    index = max(i for i, item in enumerate(stages) if item.is_parallel)
                 return stages[index + 1].approval_level if index + 1 < len(stages) else None
         raise ValidationError({"workflow_route": "The current approval level is not part of this request's route."})
     return (
@@ -429,6 +545,11 @@ def approval_stages(requisition):
         Q(is_active=True) | Q(pk__in=list(decided))
     ).order_by("order", "name")
 
+    route_stages = {}
+    if requisition.workflow_route_id:
+        route_stages = {stage.approval_level_id: stage for stage in _approval_stages(requisition)}
+        levels = [stage.approval_level for stage in route_stages.values()]
+    pending_ids = {level.pk for level in pending_approval_levels(requisition)}
     stages = []
     for level in levels:
         review = decided.get(level.pk)
@@ -438,7 +559,7 @@ def approval_stages(requisition):
             state = STAGE_REJECTED
         elif (
             requisition.status == Requisition.Status.SUBMITTED
-            and requisition.current_level_id == level.pk
+            and level.pk in pending_ids
         ):
             state = STAGE_CURRENT
         elif requisition.status in _APPROVED_STATUSES:
@@ -449,11 +570,13 @@ def approval_stages(requisition):
             state = STAGE_UPCOMING
 
         reviewer = review.reviewer if review else None
+        route_stage = route_stages.get(level.pk)
         stages.append(
             {
                 "id": level.pk,
                 "name": level.name,
-                "order": level.order,
+                "order": route_stage.order if route_stage else level.order,
+                "is_parallel": bool(route_stage and route_stage.is_parallel),
                 "role": level.role,
                 "state": state,
                 "approver": (
@@ -619,6 +742,7 @@ def authorize_exception_route(requisition, *, route_id, reason, request):
         'workflow_route', 'current_level', 'exception_authorized_by', 'exception_authorized_at',
         'exception_reason', 'exception_authorized_amount', 'exception_fingerprint', 'updated_at',
     ])
+    resolve_approval_notifications(requisition, reset=before["workflow_route"] != requisition.workflow_route_id)
     record_audit(
         action=AuditLog.Action.OTHER, module='requisitions', request=request, instance=requisition,
         details=f'Exception route authorized. Reason: {reason}',
@@ -634,7 +758,7 @@ def authorize_exception_route(requisition, *, route_id, reason, request):
     return requisition, True
 
 
-def approve_requisition(requisition):
+def approve_requisition(requisition, deciding_level=None):
     """Record an approval decision.
 
     The requisition advances to the next approval level when one exists, and
@@ -643,7 +767,8 @@ def approve_requisition(requisition):
     Returns the level the requisition now waits on (None when it is fully
     approved).
     """
-    previous_level = requisition.current_level
+    previous_level = deciding_level or requisition.current_level
+    parallel = len(current_approval_levels(requisition)) > 1
     # Configured routes require every stage; matrix bands apply to legacy chains.
     if (
         not requisition.workflow_route_id
@@ -659,11 +784,16 @@ def approve_requisition(requisition):
         from .budget import reserve_budget
 
         reserve_budget(requisition)
+    if parallel and pending_approval_levels(requisition):
+        # The caller records this branch before advancing, under the request lock.
+        resolve_approval_notifications(requisition)
+        return requisition.current_level
     requisition.current_level = level
 
     if level is None:
         requisition.status = Requisition.Status.APPROVED
         requisition.save(update_fields=["status", "current_level", "updated_at"])
+        resolve_approval_notifications(requisition)
         notify_user(
             requisition.requester,
             event=NotificationEvent.GENERAL,
@@ -674,7 +804,9 @@ def approve_requisition(requisition):
         return None
 
     requisition.save(update_fields=["current_level", "updated_at"])
-    alert_approvers(level, requisition)
+    resolve_approval_notifications(requisition)
+    for pending in pending_approval_levels(requisition):
+        alert_approvers(pending, requisition)
     notify_user(
         requisition.requester,
         event=NotificationEvent.GENERAL,
@@ -711,6 +843,7 @@ def reject_requisition(requisition, reason):
             "updated_at",
         ]
     )
+    resolve_approval_notifications(requisition)
     notify_user(
         requisition.requester,
         event=NotificationEvent.GENERAL,
@@ -764,6 +897,7 @@ def return_requisition(requisition, reason):
             "updated_at",
         ]
     )
+    resolve_approval_notifications(requisition)
     notify_user(
         requisition.requester,
         event=NotificationEvent.GENERAL,
@@ -846,13 +980,20 @@ def notify_emergency_approvers(requisition, route):
     )
 
     recipients = approver_recipients(route).exclude(pk=requisition.requester_id)
+    # Current approvers already received their keyed workflow alert above.
+    notified = Notification.objects.filter(
+        related_type=requisition._meta.label, related_id=str(requisition.pk),
+        submission_at=requisition.submitted_at, event=NotificationEvent.APPROVAL_REQUEST,
+    ).values_list("recipient_id", flat=True)
     if recipients.exists():
         return notify_users(
-            recipients,
+            recipients.exclude(pk__in=notified),
             event=NotificationEvent.APPROVAL_REQUEST,
             title=title,
             message=message,
             related=requisition,
+            submission_at=requisition.submitted_at,
+            deduplication_key=f"emergency:{requisition.pk}:{requisition.submitted_at}",
         )
 
     return notify_staff(
@@ -861,6 +1002,9 @@ def notify_emergency_approvers(requisition, route):
         message=message,
         related=requisition,
         exclude_user=requisition.requester,
+        exclude_user_ids=notified,
+        submission_at=requisition.submitted_at,
+        deduplication_key=f"emergency:{requisition.pk}:{requisition.submitted_at}",
     )
 
 
@@ -876,9 +1020,9 @@ def submit_requisition(requisition):
 
     route = resolve_workflow_route(requisition)
     requisition.workflow_route = route
+    requisition.submitted_at = timezone.now()
     # Resolve the route before selecting and notifying its first approver.
     route_requisition(requisition)
-    requisition.submitted_at = timezone.now()
     requisition.save(
         update_fields=["workflow_route", "submitted_at", "updated_at"]
     )

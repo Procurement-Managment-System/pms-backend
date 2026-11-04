@@ -103,11 +103,28 @@ class Requisition(models.Model):
     )
     exception_fingerprint = models.CharField(max_length=64, blank=True, editable=False)
     submitted_at = models.DateTimeField(null=True, blank=True)
+    # AD-010: closed records are soft-archived so their linked approval,
+    # delivery, attachment and payment history stays intact and restorable.
+    archived_at = models.DateTimeField(null=True, blank=True, editable=False)
+    archived_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        editable=False,
+        on_delete=models.PROTECT,
+        related_name="requisitions_archived",
+    )
+    archive_reason = models.TextField(blank=True, editable=False)
+    # A legal hold always wins over a retention rule: a held record cannot be
+    # archived until the hold is lifted.
+    is_legal_hold = models.BooleanField(default=False)
+    legal_hold_reason = models.TextField(blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
         ordering = ["-created_at"]
+        indexes = [models.Index(fields=["archived_at"])]
         constraints = [
             models.CheckConstraint(
                 condition=Q(budget_reserved_amount__isnull=True) | Q(budget_reserved_amount__gt=0),
@@ -138,6 +155,10 @@ class Requisition(models.Model):
                     )
                 }
             )
+
+    @property
+    def is_archived(self):
+        return self.archived_at is not None
 
     def __str__(self):
         return f"{self.title} ({self.request_type})"
@@ -369,6 +390,159 @@ def payment_evidence_path(instance, filename):
     return f"payments/{instance.requisition_id}/{uuid4().hex}{Path(filename).suffix.lower()}"
 
 
+class PurchaseOrder(models.Model):
+    """Immutable commercial details, independent of later catalogue/contact edits."""
+
+    class DeliveryStatus(models.TextChoices):
+        PENDING = "PENDING", "Pending"
+        SENT = "SENT", "Sent"
+        FAILED = "FAILED", "Failed"
+
+    requisition = models.OneToOneField(Requisition, on_delete=models.PROTECT, related_name="purchase_order")
+    supplier = models.ForeignKey("suppliers.Supplier", on_delete=models.PROTECT, related_name="purchase_orders")
+    quote = models.OneToOneField("SupplierQuote", null=True, blank=True, on_delete=models.PROTECT, related_name="purchase_order")
+    supplier_name = models.CharField(max_length=255)
+    supplier_email = models.EmailField()
+    supplier_address = models.TextField(blank=True)
+    requisition_title = models.CharField(max_length=255)
+    department_name = models.CharField(max_length=150, blank=True)
+    lines = models.JSONField()
+    total = models.DecimalField(max_digits=18, decimal_places=2)
+    currency = models.CharField(max_length=3, default="UGX", editable=False)
+    delivery_address = models.TextField()
+    expected_delivery_date = models.DateField(null=True, blank=True)
+    terms = models.TextField()
+    generated_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="purchase_orders_generated")
+    generated_at = models.DateTimeField(auto_now_add=True)
+    delivery_status = models.CharField(max_length=8, choices=DeliveryStatus.choices, default=DeliveryStatus.PENDING)
+    delivery_attempts = models.PositiveIntegerField(default=0)
+    last_error = models.CharField(max_length=255, blank=True)
+    dispatched_at = models.DateTimeField(null=True, blank=True)
+    dispatched_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.PROTECT, related_name="purchase_orders_dispatched")
+
+    class Meta:
+        ordering = ["-generated_at", "-pk"]
+        constraints = [
+            models.CheckConstraint(condition=Q(total__gt=0), name="purchase_order_total_positive"),
+            models.CheckConstraint(condition=Q(currency="UGX"), name="purchase_order_currency_ugx"),
+            models.CheckConstraint(condition=~Q(delivery_address="") & ~Q(terms=""), name="purchase_order_terms_required"),
+            models.CheckConstraint(condition=(
+                Q(delivery_status="SENT", dispatched_at__isnull=False, dispatched_by__isnull=False)
+                | Q(delivery_status__in=["PENDING", "FAILED"], dispatched_at__isnull=True, dispatched_by__isnull=True)
+            ), name="purchase_order_dispatch_complete"),
+        ]
+
+    @property
+    def reference(self):
+        return f"PO-{self.pk:06d}"
+
+    @property
+    def status(self):
+        return "DISPATCHED" if self.delivery_status == self.DeliveryStatus.SENT else "GENERATED"
+
+    def __str__(self):
+        return self.reference
+
+
+class Solicitation(models.Model):
+    """An RFQ or RFP issued against an approved requisition."""
+
+    class Kind(models.TextChoices):
+        RFQ = "RFQ", "Request for quotation"
+        RFP = "RFP", "Request for proposal"
+
+    class Status(models.TextChoices):
+        DRAFT = "DRAFT", "Draft"
+        PUBLISHED = "PUBLISHED", "Published"
+
+    requisition = models.OneToOneField(Requisition, on_delete=models.PROTECT, related_name="solicitation")
+    kind = models.CharField(max_length=3, choices=Kind.choices)
+    instructions = models.TextField()
+    closing_at = models.DateTimeField()
+    status = models.CharField(max_length=16, choices=Status.choices, default=Status.DRAFT, editable=False)
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="solicitations_created")
+    created_at = models.DateTimeField(auto_now_add=True)
+    published_at = models.DateTimeField(null=True, blank=True, editable=False)
+    published_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.PROTECT, related_name="solicitations_published")
+
+    class Meta:
+        ordering = ["-created_at", "-pk"]
+        constraints = [
+            models.CheckConstraint(condition=Q(kind__in=["RFQ", "RFP"]), name="solicitation_kind_valid"),
+            models.CheckConstraint(condition=~Q(instructions=""), name="solicitation_instructions_required"),
+            models.CheckConstraint(condition=(
+                Q(status="DRAFT", published_at__isnull=True, published_by__isnull=True)
+                | Q(status="PUBLISHED", published_at__isnull=False, published_by__isnull=False, closing_at__gt=models.F("published_at"))
+            ), name="solicitation_publication_complete"),
+        ]
+
+    @property
+    def effective_status(self):
+        from django.utils import timezone
+
+        if self.status == self.Status.PUBLISHED and self.closing_at <= timezone.now():
+            return "CLOSED"
+        return self.status
+
+
+class SolicitationInvitation(models.Model):
+    class DeliveryStatus(models.TextChoices):
+        PENDING = "PENDING", "Pending"
+        SENT = "SENT", "Sent"
+        FAILED = "FAILED", "Failed"
+
+    solicitation = models.ForeignKey(Solicitation, on_delete=models.PROTECT, related_name="invitations")
+    supplier = models.ForeignKey("suppliers.Supplier", on_delete=models.PROTECT, related_name="solicitation_invitations")
+    token = models.UUIDField(default=uuid4, unique=True, editable=False)
+    email = models.EmailField()
+    delivery_status = models.CharField(max_length=8, choices=DeliveryStatus.choices, default=DeliveryStatus.PENDING)
+    delivery_attempts = models.PositiveIntegerField(default=0)
+    last_error = models.CharField(max_length=255, blank=True)
+    sent_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["pk"]
+        constraints = [models.UniqueConstraint(fields=["solicitation", "supplier"], name="solicitation_supplier_unique")]
+
+
+class SupplierQuote(models.Model):
+    invitation = models.OneToOneField(SolicitationInvitation, on_delete=models.PROTECT, related_name="quote")
+    amount = models.DecimalField(max_digits=18, decimal_places=2)
+    currency = models.CharField(max_length=3, default="UGX", editable=False)
+    response = models.TextField()
+    submitted_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["submitted_at", "pk"]
+        constraints = [
+            models.CheckConstraint(condition=Q(amount__gt=0), name="supplier_quote_amount_positive"),
+            models.CheckConstraint(condition=Q(currency="UGX"), name="supplier_quote_currency_ugx"),
+            models.CheckConstraint(condition=~Q(response=""), name="supplier_quote_response_required"),
+        ]
+
+
+class SingleSourcePurchase(models.Model):
+    """An immutable sourcing decision following the existing requisition approvals."""
+
+    requisition = models.OneToOneField(
+        Requisition, on_delete=models.PROTECT, related_name="single_source_purchase",
+    )
+    supplier = models.ForeignKey(
+        "suppliers.Supplier", on_delete=models.PROTECT, related_name="single_source_purchases",
+    )
+    justification = models.TextField()
+    recorded_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="single_source_purchases",
+    )
+    recorded_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-recorded_at", "-pk"]
+        constraints = [
+            models.CheckConstraint(condition=~Q(justification=""), name="single_source_justification_not_empty"),
+        ]
+
+
 class RequisitionPayment(models.Model):
     """A completed external payment, recorded by Finance rather than executed here."""
 
@@ -426,3 +600,159 @@ class RequisitionPayment(models.Model):
 
     def __str__(self):
         return f"{self.procurement_reference} / {self.transaction_reference}"
+
+
+class BidEvaluation(models.Model):
+    """A procurement officer's evaluation of bids on a requisition.
+
+    Records the evaluation criteria, scores, and the award recommendation
+    so that award decisions remain compliant and auditable.
+    """
+
+    class Recommendation(models.TextChoices):
+        AWARD = "award", "Award"
+        REJECT = "reject", "Reject"
+        REBID = "rebid", "Rebid"
+
+    requisition = models.ForeignKey(
+        Requisition,
+        on_delete=models.CASCADE,
+        related_name="bid_evaluations",
+    )
+    evaluated_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="bid_evaluations",
+    )
+    evaluation_date = models.DateTimeField(auto_now_add=True)
+    criteria = models.TextField(
+        help_text="Evaluation criteria used (e.g. price, technical, delivery).",
+    )
+    score = models.DecimalField(
+        max_digits=5, decimal_places=2,
+        help_text="Overall weighted score out of 100.",
+    )
+    recommendation = models.CharField(
+        max_length=10,
+        choices=Recommendation.choices,
+    )
+    notes = models.TextField(blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-evaluation_date", "-pk"]
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(score__gte=0) & Q(score__lte=100),
+                name="bid_evaluation_score_range",
+            ),
+        ]
+
+    def __str__(self):
+        return f"Bid evaluation {self.pk} for requisition {self.requisition_id}"
+
+
+class ConflictOfInterestDeclaration(models.Model):
+    """A procurement officer's conflict-of-interest declaration for a requisition.
+
+    Ensures award decisions remain compliant by recording whether the evaluator
+    has any personal or financial interest in a bidder.
+    """
+
+    class Declaration(models.TextChoices):
+        NONE = "none", "No conflict"
+        DECLARED = "declared", "Conflict declared"
+        RECUSED = "recused", "Recused from evaluation"
+
+    requisition = models.ForeignKey(
+        Requisition,
+        on_delete=models.CASCADE,
+        related_name="coi_declarations",
+    )
+    declared_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="coi_declarations",
+    )
+    declaration_date = models.DateTimeField(auto_now_add=True)
+    status = models.CharField(
+        max_length=10,
+        choices=Declaration.choices,
+        default=Declaration.NONE,
+    )
+    details = models.TextField(
+        blank=True,
+        help_text="Description of the conflict, if any.",
+    )
+    recused_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-declaration_date", "-pk"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["requisition", "declared_by"],
+                name="coi_one_declaration_per_requisition_per_user",
+            ),
+        ]
+
+    def __str__(self):
+        return f"COI declaration {self.pk} for requisition {self.requisition_id}"
+
+
+class ExternalApprovalLink(models.Model):
+    """A secure, time-limited approval link for external approvers (PROC-06).
+
+    External approvers can review and approve/reject a requisition without
+    logging into the main dashboard by using the unique token URL.
+    """
+
+    class Decision(models.TextChoices):
+        APPROVED = "approved", "Approved"
+        REJECTED = "rejected", "Rejected"
+
+    requisition = models.ForeignKey(
+        Requisition,
+        on_delete=models.CASCADE,
+        related_name="external_approval_links",
+    )
+    token = models.UUIDField(default=uuid4, unique=True, editable=False)
+    approver_email = models.EmailField()
+    approver_name = models.CharField(max_length=255, blank=True)
+    expires_at = models.DateTimeField()
+    is_used = models.BooleanField(default=False)
+    used_at = models.DateTimeField(null=True, blank=True)
+    decision = models.CharField(
+        max_length=10, choices=Decision.choices, blank=True
+    )
+    decision_reason = models.TextField(blank=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="created_external_approval_links",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-created_at", "-pk"]
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(expires_at__gt=models.F("created_at")),
+                name="external_approval_link_expires_after_created",
+            ),
+        ]
+
+    def __str__(self):
+        return f"External approval link {self.token} for requisition {self.requisition_id}"
+
+    @property
+    def is_expired(self):
+        from django.utils import timezone
+        return timezone.now() > self.expires_at
+
+    @property
+    def is_active(self):
+        return not self.is_used and not self.is_expired
