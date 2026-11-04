@@ -6,12 +6,8 @@ from rest_framework.generics import GenericAPIView
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 
-from .models import AuditLog
+from .models import AuditLog, PROCUREMENT_MODULES
 from .serializers import AuditLogSerializer
-
-
-# Modules a Procurement Officer is authorized to review in the audit trail.
-PROCUREMENT_MODULES = {"requisitions", "suppliers", "deliveries", "reports"}
 
 
 # -------------------------------------------------------------- Audit logs

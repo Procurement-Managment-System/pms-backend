@@ -2,6 +2,10 @@ from django.conf import settings
 from django.db import models
 
 
+# Modules a Procurement Officer is authorized to review in the audit trail.
+PROCUREMENT_MODULES = {"requisitions", "suppliers", "deliveries", "reports"}
+
+
 class AuditLog(models.Model):
     """Immutable record of an action performed in the system."""
 
