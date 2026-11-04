@@ -9,6 +9,7 @@ from rest_framework.response import Response
 from .models import AuditLog, PROCUREMENT_MODULES
 from .serializers import AuditLogSerializer
 
+from core.permissions import CanAccessFinance
 
 # -------------------------------------------------------------- Audit logs
 class AuditLogBase:
@@ -114,3 +115,20 @@ class AuditLogDetailView(AuditLogBase, GenericAPIView):
     def get(self, request, pk):
         instance = get_object_or_404(self.get_queryset(), pk=pk)
         return Response(self.get_serializer(instance).data)
+    
+class FinanceAuditLogListView(AuditLogBase, GenericAPIView):
+    permission_classes = [CanAccessFinance]
+
+    def get_queryset(self):
+        return super().get_queryset().filter(
+            module__in=("finance", "requisitions")
+        )
+
+    def get(self, request):
+        queryset = self.get_queryset()
+        page = self.paginate_queryset(queryset)
+        if page is not None:
+            serializer = self.get_serializer(page, many=True)
+            return self.get_paginated_response(serializer.data)
+        return Response(self.get_serializer(queryset, many=True).data)    
+    
