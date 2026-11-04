@@ -546,3 +546,103 @@ class RequisitionPayment(models.Model):
 
     def __str__(self):
         return f"{self.procurement_reference} / {self.transaction_reference}"
+
+
+class BidEvaluation(models.Model):
+    """A procurement officer's evaluation of bids on a requisition.
+
+    Records the evaluation criteria, scores, and the award recommendation
+    so that award decisions remain compliant and auditable.
+    """
+
+    class Recommendation(models.TextChoices):
+        AWARD = "award", "Award"
+        REJECT = "reject", "Reject"
+        REBID = "rebid", "Rebid"
+
+    requisition = models.ForeignKey(
+        Requisition,
+        on_delete=models.CASCADE,
+        related_name="bid_evaluations",
+    )
+    evaluated_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="bid_evaluations",
+    )
+    evaluation_date = models.DateTimeField(auto_now_add=True)
+    criteria = models.TextField(
+        help_text="Evaluation criteria used (e.g. price, technical, delivery).",
+    )
+    score = models.DecimalField(
+        max_digits=5, decimal_places=2,
+        help_text="Overall weighted score out of 100.",
+    )
+    recommendation = models.CharField(
+        max_length=10,
+        choices=Recommendation.choices,
+    )
+    notes = models.TextField(blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-evaluation_date", "-pk"]
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(score__gte=0) & Q(score__lte=100),
+                name="bid_evaluation_score_range",
+            ),
+        ]
+
+    def __str__(self):
+        return f"Bid evaluation {self.pk} for requisition {self.requisition_id}"
+
+
+class ConflictOfInterestDeclaration(models.Model):
+    """A procurement officer's conflict-of-interest declaration for a requisition.
+
+    Ensures award decisions remain compliant by recording whether the evaluator
+    has any personal or financial interest in a bidder.
+    """
+
+    class Declaration(models.TextChoices):
+        NONE = "none", "No conflict"
+        DECLARED = "declared", "Conflict declared"
+        RECUSED = "recused", "Recused from evaluation"
+
+    requisition = models.ForeignKey(
+        Requisition,
+        on_delete=models.CASCADE,
+        related_name="coi_declarations",
+    )
+    declared_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="coi_declarations",
+    )
+    declaration_date = models.DateTimeField(auto_now_add=True)
+    status = models.CharField(
+        max_length=10,
+        choices=Declaration.choices,
+        default=Declaration.NONE,
+    )
+    details = models.TextField(
+        blank=True,
+        help_text="Description of the conflict, if any.",
+    )
+    recused_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-declaration_date", "-pk"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["requisition", "declared_by"],
+                name="coi_one_declaration_per_requisition_per_user",
+            ),
+        ]
+
+    def __str__(self):
+        return f"COI declaration {self.pk} for requisition {self.requisition_id}"

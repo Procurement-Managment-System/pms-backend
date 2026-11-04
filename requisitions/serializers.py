@@ -17,7 +17,7 @@ from .models import Solicitation, SolicitationInvitation, SupplierQuote
 from .budget import request_budget
 from .services import can_approve_requisition, get_approvers, is_budget_holder_level, next_level, payment_summary, exception_authorization_valid, excluded_approver_ids, within_approval_limit
 from .services import approval_stages, current_approval_levels, pending_approval_levels
-from .models import FinanceBudgetValidation, Requisition, RequisitionItem, RequisitionPayment, SingleSourcePurchase, SpecificationDelegation, RequisitionReview, RequisitionAttachment
+from .models import FinanceBudgetValidation, Requisition, RequisitionItem, RequisitionPayment, SingleSourcePurchase, SpecificationDelegation, RequisitionReview, RequisitionAttachment, BidEvaluation, ConflictOfInterestDeclaration
 
 User = get_user_model()
 
@@ -1061,3 +1061,100 @@ class PaymentFilterSerializer(serializers.Serializer):
 class ExceptionRouteAuthorizationSerializer(serializers.Serializer):
     workflow_route = serializers.IntegerField(min_value=1, max_value=9223372036854775807)
     reason = serializers.CharField(allow_blank=False, trim_whitespace=True, max_length=2000)
+
+
+class BidEvaluationSerializer(serializers.ModelSerializer):
+    """Serializer for bid evaluations (PROC-05)."""
+
+    evaluator_name = serializers.CharField(
+        source="evaluated_by.get_full_name", read_only=True
+    )
+    requisition_title = serializers.CharField(
+        source="requisition.title", read_only=True
+    )
+
+    class Meta:
+        model = BidEvaluation
+        fields = [
+            "id",
+            "requisition",
+            "requisition_title",
+            "evaluated_by",
+            "evaluator_name",
+            "evaluation_date",
+            "criteria",
+            "score",
+            "recommendation",
+            "notes",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = [
+            "id",
+            "evaluated_by",
+            "evaluation_date",
+            "created_at",
+            "updated_at",
+        ]
+
+    def validate_score(self, value):
+        if value is None or value < 0 or value > 100:
+            raise serializers.ValidationError("Score must be between 0 and 100.")
+        return value
+
+    def validate(self, attrs):
+        request = self.context.get("request")
+        if request and not self.instance:
+            attrs["evaluated_by"] = request.user
+        return attrs
+
+
+class ConflictOfInterestDeclarationSerializer(serializers.ModelSerializer):
+    """Serializer for conflict-of-interest declarations (PROC-05)."""
+
+    declarer_name = serializers.CharField(
+        source="declared_by.get_full_name", read_only=True
+    )
+    requisition_title = serializers.CharField(
+        source="requisition.title", read_only=True
+    )
+
+    class Meta:
+        model = ConflictOfInterestDeclaration
+        fields = [
+            "id",
+            "requisition",
+            "requisition_title",
+            "declared_by",
+            "declarer_name",
+            "declaration_date",
+            "status",
+            "details",
+            "recused_at",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = [
+            "id",
+            "declared_by",
+            "declaration_date",
+            "recused_at",
+            "created_at",
+            "updated_at",
+        ]
+
+    def validate(self, attrs):
+        request = self.context.get("request")
+        if request and not self.instance:
+            attrs["declared_by"] = request.user
+            requisition = attrs.get("requisition")
+            if (
+                requisition
+                and ConflictOfInterestDeclaration.objects.filter(
+                    requisition=requisition, declared_by=request.user
+                ).exists()
+            ):
+                raise serializers.ValidationError(
+                    "A conflict-of-interest declaration already exists for this requisition."
+                )
+        return attrs
