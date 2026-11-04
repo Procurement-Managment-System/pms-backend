@@ -1067,6 +1067,84 @@ class RequisitionReturnView(RequisitionAccessMixin, APIView):
         )
 
 
+class FinanceRequisitionReturnView(RequisitionAccessMixin, APIView):
+    """Finance-specific return decision endpoint (FIN-008).
+
+    Finance returns a submitted requisition for revision when financial
+    requirements are not met. A nonblank reason is required. The request is
+    marked RETURNED_FOR_REVISION, the reason is recorded, the budget
+    reservation is released, and the requester is notified.
+    """
+
+    authentication_classes = [SessionAuthentication]
+    permission_classes = [CanAccessFinance]
+
+    @extend_schema(
+        tags=["FINANCE"],
+        summary="Return a requisition for revision (Finance)",
+        description=(
+            "Finance returns a submitted requisition for revision when financial "
+            "requirements are not met. A nonblank reason is required so the "
+            "requester knows what to correct. The request leaves the approval "
+            "pool, its reservation is released, and the requester is notified. "
+            "Status, notification and audit commit together."
+        ),
+        operation_id="finance_requisition_return",
+        request=RequisitionReturnForRevisionSerializer,
+        responses={
+            200: RequisitionSerializer,
+            400: OpenApiTypes.OBJECT,
+            403: OpenApiTypes.OBJECT,
+            404: RequisitionErrorSerializer,
+        },
+    )
+    @transaction.atomic
+    def post(self, request, pk):
+        requisition = self.get_locked_object(pk)
+
+        if requisition.status != Requisition.Status.SUBMITTED:
+            return Response(
+                {
+                    "detail": (
+                        "Only submitted requisitions can be returned for "
+                        "revision."
+                    )
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        user = current_user(request)
+        if user is None or user.pk == requisition.requester_id:
+            return Response(
+                {"detail": "You cannot return your own requisition."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        form = RequisitionReturnForRevisionSerializer(data=request.data)
+        form.is_valid(raise_exception=True)
+        reason = form.validated_data["reason"]
+
+        before = snapshot(requisition)
+        return_requisition(requisition, reason)
+        requisition.refresh_from_db()
+
+        record_audit(
+            action=AuditLog.Action.RETURN,
+            module=MODULE,
+            request=request,
+            instance=requisition,
+            details=(
+                "Requisition returned for revision by Finance. "
+                f"Reason: {reason}"
+            ),
+            changes=diff(before, snapshot(requisition)),
+        )
+
+        return Response(
+            RequisitionSerializer(requisition, context={"request": request}).data, status=status.HTTP_200_OK
+        )
+
+
 class RequisitionReceiveView(RequisitionAccessMixin, APIView):
     permission_classes = [IsAuthenticated]
 
