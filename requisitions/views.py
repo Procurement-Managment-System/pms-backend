@@ -1,7 +1,7 @@
 from django.db import transaction
 from django.db.models import Exists, F, OuterRef, Q
 from django.shortcuts import get_object_or_404
-from django.http import FileResponse
+from django.http import FileResponse, HttpResponse
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiParameter, extend_schema, extend_schema_view
 from rest_framework import status
@@ -31,6 +31,9 @@ from departments.models import Department
 from .budget import available_financial_years, default_financial_year, department_budget, request_budget, validate_finance_budget
 from .models import Requisition, RequisitionPayment, RequisitionReview, SingleSourcePurchase, SpecificationDelegation, BidEvaluation, ConflictOfInterestDeclaration
 from .models import Solicitation, SupplierQuote
+from .models import PurchaseOrder
+from .orders import generate_purchase_order, dispatch_purchase_order, purchase_order_document
+from .serializers import PurchaseOrderSerializer
 from .serializers import SolicitationSerializer, SolicitationPublishSerializer, SupplierQuoteSerializer, SupplierSolicitationSerializer
 from .sourcing import save_solicitation, publish_solicitation, retry_invitations, supplier_invitation, submit_supplier_quote
 from .serializers import (
@@ -94,6 +97,52 @@ from .services import (
 )
 
 MODULE = "requisitions"
+
+
+class PurchaseOrderAccessMixin:
+    authentication_classes = [SessionAuthentication]
+    permission_classes = [CanAccessProcurement]
+    serializer_class = PurchaseOrderSerializer
+    queryset = PurchaseOrder.objects.select_related("requisition", "supplier")
+
+
+@extend_schema_view(
+    get=extend_schema(tags=["PURCHASE ORDERS"], summary="List Purchase Orders"),
+    post=extend_schema(
+        tags=["PURCHASE ORDERS"], summary="Generate an immutable Purchase Order for approved goods",
+        description="Snapshot approved goods and supplier details. Prices default to approved estimates; optional line_prices can adjust them within the approved total. Closed competitive sourcing requires a matching supplier quote and recorded award recommendation. A request can have only one PO. Requesters and officers with declared conflicts cannot place orders.",
+    ),
+)
+class PurchaseOrderListCreateView(PurchaseOrderAccessMixin, generics.ListCreateAPIView):
+    def perform_create(self, serializer):
+        serializer.instance = generate_purchase_order(serializer.validated_data, self.request)
+
+
+@extend_schema_view(get=extend_schema(tags=["PURCHASE ORDERS"], summary="Review a Purchase Order and dispatch status"))
+class PurchaseOrderDetailView(PurchaseOrderAccessMixin, generics.RetrieveAPIView):
+    def retrieve(self, request, *args, **kwargs):
+        order = self.get_object()
+        record_audit(action=AuditLog.Action.VIEW, module=MODULE, request=request, instance=order, details="Purchase Order reviewed.")
+        return Response(self.get_serializer(order).data)
+
+
+class PurchaseOrderDocumentView(PurchaseOrderAccessMixin, generics.GenericAPIView):
+    @extend_schema(tags=["PURCHASE ORDERS"], summary="Download a printable Purchase Order", responses={(200, "text/html"): OpenApiTypes.STR})
+    def get(self, request, pk):
+        order = self.get_object()
+        record_audit(action=AuditLog.Action.VIEW, module=MODULE, request=request, instance=order, details="Purchase Order document downloaded.")
+        response = HttpResponse(purchase_order_document(order), content_type="text/html; charset=utf-8")
+        response["Content-Disposition"] = f'attachment; filename="{order.reference}.html"'
+        response["Cache-Control"] = "private, no-store"
+        response["Content-Security-Policy"] = "default-src 'none'; sandbox"
+        return response
+
+
+class PurchaseOrderDispatchView(PurchaseOrderAccessMixin, generics.GenericAPIView):
+    @extend_schema(tags=["PURCHASE ORDERS"], summary="Dispatch a PO or retry a failed supplier delivery", request=None, responses={200: PurchaseOrderSerializer}, description="Send the immutable order document to the recorded supplier email after commit. Sent orders are not resent. Delivery status, attempts and failures are recorded; the requester is notified after successful dispatch. SMTP must be configured for real supplier delivery.")
+    def post(self, request, pk):
+        dispatch_purchase_order(self.get_object(), request)
+        return Response(self.get_serializer(self.get_queryset().get(pk=pk)).data)
 
 
 class SolicitationAccessMixin:
@@ -2112,8 +2161,8 @@ class PaymentConfirmView(FinancePaymentAccessMixin, APIView):
             "PARTIALLY_PAID; full settlement sets PAID without changing delivery/approval status. "
             "Transaction references are unique ignoring case. Identical retries return the existing "
             "record (200); conflicting reuse returns 409. Records, status, notifications and audits "
-            "commit together; failed confirmations remove newly stored evidence. PO references "
-            "require a purchase-order backend, which is not currently available."
+            "commit together; failed confirmations remove newly stored evidence. This payment "
+            "endpoint accepts linked REQ references."
         ),
         request={"multipart/form-data": PaymentConfirmationSerializer},
         responses={
