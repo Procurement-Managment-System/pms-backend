@@ -23,6 +23,7 @@ from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+
 from audit.models import AuditLog
 from audit.services import record_audit
 from core.temp_auth import current_user
@@ -42,8 +43,7 @@ from .serializers import (
     ReportRunSerializer,
     ReportTypeSerializer,
 )
-from .services import REPORT_CATALOG, build_report
-
+from .services import REPORT_CATALOG, build_report, build_report_summary
 
 def _is_admin(user):
     return user is not None and (user.is_staff or user.is_superuser)
@@ -250,6 +250,7 @@ class ReportListCreateView(APIView):
             stored_filters["department_name"] = department.name
 
         # 4. Save the generated snapshot and its metadata atomically.
+        summary = build_report_summary(report_type, filters)
         with transaction.atomic():
             report = ReportRun.objects.create(
                 report_type=report_type,
