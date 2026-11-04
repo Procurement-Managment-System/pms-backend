@@ -7,6 +7,9 @@ import json
 from datetime import timedelta
 from decimal import Decimal
 
+from requisitions.models import FinanceBudgetValidation
+from .services import build_report_summary
+
 from django.contrib.auth import get_user_model
 from django.utils import timezone
 from rest_framework import status
@@ -252,6 +255,38 @@ class DepartmentReportsAPITests(APITestCase):
             estimated_unit_cost=None if cost is None else Decimal(cost),
         )
         return requisition
+    
+    
+    def test_finance_budget_validation_summary_aggregates_all_records(self):
+        requisition = self.make_request()
+
+        FinanceBudgetValidation.objects.create(
+            requisition=requisition,
+            submission_at=timezone.now(),
+            requested_amount=Decimal("100.00"),
+            available_amount=Decimal("150.00"),
+            is_sufficient=True,
+            message="Sufficient budget",
+        )
+        FinanceBudgetValidation.objects.create(
+            requisition=requisition,
+            submission_at=timezone.now(),
+            requested_amount=Decimal("200.00"),
+            available_amount=Decimal("150.00"),
+            is_sufficient=False,
+            message="Insufficient budget",
+        )
+
+        summary = build_report_summary(
+            "finance_budget_validations",
+            {},
+        )
+
+        self.assertEqual(summary["total_validations"], 2)
+        self.assertEqual(summary["sufficient"], 1)
+        self.assertEqual(summary["insufficient"], 1)
+        self.assertEqual(Decimal(summary["requested_amount"]), Decimal("300.00"))
+        self.assertEqual(Decimal(summary["available_amount"]), Decimal("300.00"))
 
     def generate(self, report_type="department_requests", **filters):
         return self.client.post(
