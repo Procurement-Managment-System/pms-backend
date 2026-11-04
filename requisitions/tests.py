@@ -4612,6 +4612,97 @@ class FinanceBudgetValidationTests(BudgetHolderApprovalSetup, APITestCase):
         self.assertFalse(FinanceBudgetValidation.objects.filter(requisition=requisition).exists())
 
 
+class FinanceDecisionTests(BudgetHolderApprovalSetup, APITestCase):
+    def finance_reject(self, requisition, reason="Funds not available."):
+        self.client.force_authenticate(self.finance_user)
+        return self.client.post(
+            f"{FINANCE_REVIEW_BASE}{requisition.pk}/reject/",
+            {"reason": reason},
+            format="json",
+        )
+
+    def finance_return(self, requisition, reason="Revise the budget lines."):
+        self.client.force_authenticate(self.finance_user)
+        return self.client.post(
+            f"{FINANCE_REVIEW_BASE}{requisition.pk}/return/",
+            {"reason": reason},
+            format="json",
+        )
+
+    def test_finance_reject_marks_requisition_rejected_with_reason(self):
+        requisition = self.pending()
+        response = self.finance_reject(requisition)
+        self.assertEqual(response.status_code, 200, response.data)
+        requisition.refresh_from_db()
+        self.assertEqual(requisition.status, Requisition.Status.REJECTED)
+        self.assertEqual(requisition.rejection_reason, "Funds not available.")
+        self.assertIsNone(requisition.budget_reserved_amount)
+        review = requisition.reviews.get(decision=RequisitionReview.Decision.REJECTED)
+        self.assertEqual(review.reviewer, self.finance_user)
+        self.assertEqual(review.comment, "Funds not available.")
+        self.assertTrue(AuditLog.objects.filter(action=AuditLog.Action.REJECT, actor=self.finance_user).exists())
+        self.assertTrue(Notification.objects.filter(recipient=self.user, title="Requisition rejected").exists())
+
+    def test_finance_reject_requires_a_reason(self):
+        requisition = self.pending()
+        response = self.finance_reject(requisition, reason="")
+        self.assertEqual(response.status_code, 400)
+        requisition.refresh_from_db()
+        self.assertEqual(requisition.status, Requisition.Status.SUBMITTED)
+
+    def test_finance_return_marks_requisition_returned_with_reason(self):
+        requisition = self.pending()
+        response = self.finance_return(requisition)
+        self.assertEqual(response.status_code, 200, response.data)
+        requisition.refresh_from_db()
+        self.assertEqual(requisition.status, Requisition.Status.RETURNED_FOR_REVISION)
+        self.assertEqual(requisition.return_reason, "Revise the budget lines.")
+        self.assertIsNone(requisition.budget_reserved_amount)
+        self.assertTrue(AuditLog.objects.filter(action=AuditLog.Action.RETURN, actor=self.finance_user).exists())
+        self.assertTrue(Notification.objects.filter(recipient=self.user, title="Requisition returned").exists())
+
+    def test_finance_return_requires_a_reason(self):
+        requisition = self.pending()
+        response = self.finance_return(requisition, reason="")
+        self.assertEqual(response.status_code, 400)
+        requisition.refresh_from_db()
+        self.assertEqual(requisition.status, Requisition.Status.SUBMITTED)
+
+    def test_finance_cannot_decide_own_request(self):
+        requisition = self.pending()
+        requisition.requester = self.finance_user
+        requisition.save(update_fields=["requester"])
+        response = self.finance_reject(requisition)
+        self.assertEqual(response.status_code, 403)
+        requisition.refresh_from_db()
+        self.assertEqual(requisition.status, Requisition.Status.SUBMITTED)
+
+    def test_non_finance_user_cannot_use_finance_decision_endpoints(self):
+        requisition = self.pending()
+        self.client.force_authenticate(self.holder)
+        response = self.client.post(
+            f"{FINANCE_REVIEW_BASE}{requisition.pk}/reject/",
+            {"reason": "Not finance."},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 403)
+        response = self.client.post(
+            f"{FINANCE_REVIEW_BASE}{requisition.pk}/return/",
+            {"reason": "Not finance."},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 403)
+        requisition.refresh_from_db()
+        self.assertEqual(requisition.status, Requisition.Status.SUBMITTED)
+
+    def test_finance_cannot_decide_non_submitted_requisition(self):
+        requisition = self.make_requisition()
+        response = self.finance_reject(requisition)
+        self.assertEqual(response.status_code, 400)
+        response = self.finance_return(requisition)
+        self.assertEqual(response.status_code, 400)
+
+
 @unittest.skipUnless(connection.vendor == "postgresql", "Verifies PostgreSQL budget row locking.")
 class ConcurrentBudgetApprovalTests(BudgetHolderApprovalSetup, APITransactionTestCase):
     def confirm_together(self, requisitions):
