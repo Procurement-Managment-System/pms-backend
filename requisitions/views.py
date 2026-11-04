@@ -29,7 +29,7 @@ from core.permissions import CanAccessFinance, CanAccessProcurement, FINANCE_ROL
 from departments.models import Department
 
 from .budget import available_financial_years, default_financial_year, department_budget, request_budget, validate_finance_budget
-from .models import Requisition, RequisitionPayment, RequisitionReview, SingleSourcePurchase, SpecificationDelegation, BidEvaluation, ConflictOfInterestDeclaration
+from .models import Requisition, RequisitionPayment, RequisitionReview, SingleSourcePurchase, SpecificationDelegation, BidEvaluation, ConflictOfInterestDeclaration, ExternalApprovalLink
 from .serializers import (
     ApprovalHistorySerializer,
     SingleSourcePurchaseSerializer,
@@ -42,6 +42,8 @@ from .serializers import (
     FinanceBudgetValidationSerializer,
     BidEvaluationSerializer,
     ConflictOfInterestDeclarationSerializer,
+    ExternalApprovalLinkSerializer,
+    ExternalApprovalDecisionSerializer,
     RequisitionAttachmentSerializer,
     RequisitionAttachmentUploadSerializer,
     RequisitionErrorSerializer,
@@ -2113,3 +2115,109 @@ class RequisitionAuthorizeExceptionView(RequisitionAccessMixin, APIView):
             reason=form.validated_data["reason"], request=request,
         )
         return Response(RequisitionSerializer(requisition, context={"request": request}).data)
+
+
+class ExternalApprovalLinkListCreateView(generics.ListCreateAPIView):
+    """List external approval links or create a new one (PROC-06).
+
+    Procurement officers generate unique secure links that let external
+    approvers review and approve/reject a requisition without logging into
+    the dashboard.
+    """
+
+    authentication_classes = [SessionAuthentication]
+    permission_classes = [CanAccessProcurement]
+    serializer_class = ExternalApprovalLinkSerializer
+    pagination_class = PageNumberPagination
+    queryset = ExternalApprovalLink.objects.select_related("requisition", "created_by")
+
+    def perform_create(self, serializer):
+        serializer.save(created_by=self.request.user)
+        record_audit(
+            action=AuditLog.Action.CREATE, module=MODULE, request=self.request,
+            instance=serializer.instance,
+            details="External approval link generated.",
+        )
+
+
+@extend_schema_view(get=extend_schema(tags=["PROCUREMENT"], summary="Review an external approval link"))
+class ExternalApprovalLinkDetailView(generics.RetrieveAPIView):
+    """Review a single external approval link (PROC-06)."""
+
+    authentication_classes = [SessionAuthentication]
+    permission_classes = [CanAccessProcurement]
+    serializer_class = ExternalApprovalLinkSerializer
+    queryset = ExternalApprovalLink.objects.select_related("requisition", "created_by")
+
+    def retrieve(self, request, *args, **kwargs):
+        link = self.get_object()
+        record_audit(
+            action=AuditLog.Action.VIEW, module=MODULE, request=request,
+            instance=link, details="External approval link reviewed.",
+        )
+        return Response(self.get_serializer(link).data)
+
+
+class ExternalApprovalDecisionView(APIView):
+    """External approver decision endpoint (PROC-06).
+
+    External approvers use this with a valid token to approve or reject a
+    requisition without logging into the dashboard.
+    """
+
+    permission_classes = [IsAuthenticated]
+
+    @extend_schema(
+        tags=["PROCUREMENT"], operation_id="external_approval_decision",
+        summary="Approve or reject via secure link",
+        description=(
+            "External approver submits a decision using the secure token link. "
+            "The link must be active (not used and not expired). The decision "
+            "and optional reason are recorded atomically with audit and "
+            "notification."
+        ),
+        request=ExternalApprovalDecisionSerializer,
+        responses={
+            200: ExternalApprovalLinkSerializer,
+            400: OpenApiTypes.OBJECT,
+            403: OpenApiTypes.OBJECT,
+            404: RequisitionErrorSerializer,
+        },
+    )
+    @transaction.atomic
+    def post(self, request, token):
+        link = get_object_or_404(ExternalApprovalLink.objects.select_related("requisition"), token=token)
+
+        if link.is_used:
+            return Response(
+                {"detail": "This approval link has already been used."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if link.is_expired:
+            return Response(
+                {"detail": "This approval link has expired."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        form = ExternalApprovalDecisionSerializer(data=request.data)
+        form.is_valid(raise_exception=True)
+
+        link.is_used = True
+        link.used_at = timezone.now()
+        link.decision = form.validated_data["decision"]
+        link.decision_reason = form.validated_data.get("reason", "")
+        link.save(
+            update_fields=["is_used", "used_at", "decision", "decision_reason", "updated_at"]
+        )
+
+        record_audit(
+            action=AuditLog.Action.UPDATE, module=MODULE, request=request,
+            instance=link,
+            details=f"External decision: {link.decision}. Reason: {link.decision_reason}",
+            changes={"decision": {"from": None, "to": link.decision}},
+        )
+
+        return Response(
+            ExternalApprovalLinkSerializer(link, context={"request": request}).data,
+            status=status.HTTP_200_OK,
+        )

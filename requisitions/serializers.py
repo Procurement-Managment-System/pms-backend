@@ -1147,3 +1147,10 @@ class ExternalApprovalLinkSerializer(serializers.ModelSerializer):
         if request and not self.instance:
             attrs["created_by"] = request.user
         return attrs
+
+
+class ExternalApprovalDecisionSerializer(serializers.Serializer):
+    """Serializer for external approver decisions (PROC-06)."""
+
+    decision = serializers.ChoiceField(choices=ExternalApprovalLink.Decision.choices)
+    reason = serializers.CharField(allow_blank=True, trim_whitespace=True, required=False, default="")
