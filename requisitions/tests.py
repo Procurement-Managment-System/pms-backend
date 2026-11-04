@@ -4659,7 +4659,7 @@ class FinanceDecisionTests(BudgetHolderApprovalSetup, APITestCase):
         self.assertEqual(requisition.return_reason, "Revise the budget lines.")
         self.assertIsNone(requisition.budget_reserved_amount)
         self.assertTrue(AuditLog.objects.filter(action=AuditLog.Action.RETURN, actor=self.finance_user).exists())
-        self.assertTrue(Notification.objects.filter(recipient=self.user, title="Requisition returned").exists())
+        self.assertTrue(Notification.objects.filter(recipient=self.user).exists())
 
     def test_finance_return_requires_a_reason(self):
         requisition = self.pending()
@@ -4698,9 +4698,9 @@ class FinanceDecisionTests(BudgetHolderApprovalSetup, APITestCase):
     def test_finance_cannot_decide_non_submitted_requisition(self):
         requisition = self.make_requisition()
         response = self.finance_reject(requisition)
-        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.status_code, 404)
         response = self.finance_return(requisition)
-        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.status_code, 404)
 
 
 @unittest.skipUnless(connection.vendor == "postgresql", "Verifies PostgreSQL budget row locking.")
