@@ -5,6 +5,7 @@ from django.http import FileResponse
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiParameter, extend_schema, extend_schema_view
 from rest_framework import status
+from rest_framework import generics
 from rest_framework.authentication import SessionAuthentication
 from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
 from rest_framework.pagination import PageNumberPagination
@@ -24,13 +25,14 @@ from audit.services import (
     snapshot,
 )
 from configuration.models import FinancialYear, WorkflowRouteStage
-from core.permissions import CanAccessFinance, FINANCE_ROLE_PATTERN, IsSystemAdmin
+from core.permissions import CanAccessFinance, CanAccessProcurement, FINANCE_ROLE_PATTERN, IsSystemAdmin
 from departments.models import Department
 
 from .budget import available_financial_years, default_financial_year, department_budget, request_budget, validate_finance_budget
-from .models import Requisition, RequisitionPayment, RequisitionReview, SpecificationDelegation
+from .models import Requisition, RequisitionPayment, RequisitionReview, SingleSourcePurchase, SpecificationDelegation
 from .serializers import (
     ApprovalHistorySerializer,
+    SingleSourcePurchaseSerializer,
     ExceptionRouteAuthorizationSerializer,
     PaymentConfirmationSerializer,
     PaymentSerializer,
@@ -52,6 +54,7 @@ from .serializers import (
     TechnicalSpecificationSerializer,
 )
 from .services import (
+    record_single_source_purchase,
     approval_stages,
     approval_level_for_user,
     current_approval_levels,
@@ -88,6 +91,54 @@ from .services import (
 MODULE = "requisitions"
 
 
+@extend_schema_view(
+    get=extend_schema(tags=["SINGLE SOURCE"], summary="List single-source purchases"),
+    post=extend_schema(
+        tags=["SINGLE SOURCE"], summary="Record a single-source purchase",
+        description=(
+            "Procurement officers, procurement managers and administrators may record one immutable "
+            "sourcing decision per approved requisition. An active supplier and nonblank justification "
+            "are required. Requesters cannot process their own requests. Existing requisition approvals "
+            "and supporting documents are reused; no tender is created. The requester is notified "
+            "and the action is audited atomically."
+        ),
+    ),
+)
+class SingleSourcePurchaseListCreateView(generics.ListCreateAPIView):
+    """List sourcing records or record an approved request's direct purchase.
+
+    Existing requisition attachments and approval history remain authoritative.
+    Sourcing records are immutable; this endpoint never starts an open tender.
+    """
+
+    authentication_classes = [SessionAuthentication]
+    permission_classes = [CanAccessProcurement]
+    serializer_class = SingleSourcePurchaseSerializer
+    pagination_class = PageNumberPagination
+    queryset = SingleSourcePurchase.objects.select_related("requisition", "supplier", "recorded_by")
+
+    def perform_create(self, serializer):
+        serializer.instance = record_single_source_purchase(
+            request=self.request, **serializer.validated_data,
+        )
+
+
+@extend_schema_view(get=extend_schema(tags=["SINGLE SOURCE"], summary="Review a single-source purchase"))
+class SingleSourcePurchaseDetailView(generics.RetrieveAPIView):
+    authentication_classes = [SessionAuthentication]
+    permission_classes = [CanAccessProcurement]
+    serializer_class = SingleSourcePurchaseSerializer
+    queryset = SingleSourcePurchase.objects.select_related("requisition", "supplier", "recorded_by")
+
+    def retrieve(self, request, *args, **kwargs):
+        purchase = self.get_object()
+        record_audit(
+            action=AuditLog.Action.VIEW, module=MODULE, request=request,
+            instance=purchase, details="Single-source purchase reviewed.",
+        )
+        return Response(self.get_serializer(purchase).data)
+
+
 def current_user(request):
     if request.user.is_authenticated:
         return request.user
@@ -112,7 +163,8 @@ class RequisitionAccessMixin:
 
     def get_queryset(self):
         queryset = Requisition.objects.filter(archived_at__isnull=True).select_related(
-            "requester", "department", "current_level", "workflow_route"
+            "requester", "department", "current_level", "workflow_route",
+            "single_source_purchase__supplier",
         ).prefetch_related("items__catalogue_item", "payments")
         user = current_user(self.request)
         if user is None:
