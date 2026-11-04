@@ -25,11 +25,11 @@ class ReportGenerateSerializer(serializers.Serializer):
             raise serializers.ValidationError(
                 {"date_to": "The end date must be on or after the start date."}
             )
-        if report_type != ReportType.SYSTEM_ACTIVITY:
+        if report_type not in (ReportType.SYSTEM_ACTIVITY, ReportType.PROCUREMENT_ACTIVITY):
             for field in ("module", "action"):
                 if field in attrs:
                     raise serializers.ValidationError(
-                        {field: "This filter is only available for system activity reports."}
+                        {field: "This filter is only available for system activity and procurement activity reports."}
                     )
         if report_type not in DEPARTMENT_REPORT_TYPES:
             for field in ("department", "financial_year", "status"):
