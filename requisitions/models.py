@@ -390,6 +390,60 @@ def payment_evidence_path(instance, filename):
     return f"payments/{instance.requisition_id}/{uuid4().hex}{Path(filename).suffix.lower()}"
 
 
+class PurchaseOrder(models.Model):
+    """Immutable commercial details, independent of later catalogue/contact edits."""
+
+    class DeliveryStatus(models.TextChoices):
+        PENDING = "PENDING", "Pending"
+        SENT = "SENT", "Sent"
+        FAILED = "FAILED", "Failed"
+
+    requisition = models.OneToOneField(Requisition, on_delete=models.PROTECT, related_name="purchase_order")
+    supplier = models.ForeignKey("suppliers.Supplier", on_delete=models.PROTECT, related_name="purchase_orders")
+    quote = models.OneToOneField("SupplierQuote", null=True, blank=True, on_delete=models.PROTECT, related_name="purchase_order")
+    supplier_name = models.CharField(max_length=255)
+    supplier_email = models.EmailField()
+    supplier_address = models.TextField(blank=True)
+    requisition_title = models.CharField(max_length=255)
+    department_name = models.CharField(max_length=150, blank=True)
+    lines = models.JSONField()
+    total = models.DecimalField(max_digits=18, decimal_places=2)
+    currency = models.CharField(max_length=3, default="UGX", editable=False)
+    delivery_address = models.TextField()
+    expected_delivery_date = models.DateField(null=True, blank=True)
+    terms = models.TextField()
+    generated_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="purchase_orders_generated")
+    generated_at = models.DateTimeField(auto_now_add=True)
+    delivery_status = models.CharField(max_length=8, choices=DeliveryStatus.choices, default=DeliveryStatus.PENDING)
+    delivery_attempts = models.PositiveIntegerField(default=0)
+    last_error = models.CharField(max_length=255, blank=True)
+    dispatched_at = models.DateTimeField(null=True, blank=True)
+    dispatched_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.PROTECT, related_name="purchase_orders_dispatched")
+
+    class Meta:
+        ordering = ["-generated_at", "-pk"]
+        constraints = [
+            models.CheckConstraint(condition=Q(total__gt=0), name="purchase_order_total_positive"),
+            models.CheckConstraint(condition=Q(currency="UGX"), name="purchase_order_currency_ugx"),
+            models.CheckConstraint(condition=~Q(delivery_address="") & ~Q(terms=""), name="purchase_order_terms_required"),
+            models.CheckConstraint(condition=(
+                Q(delivery_status="SENT", dispatched_at__isnull=False, dispatched_by__isnull=False)
+                | Q(delivery_status__in=["PENDING", "FAILED"], dispatched_at__isnull=True, dispatched_by__isnull=True)
+            ), name="purchase_order_dispatch_complete"),
+        ]
+
+    @property
+    def reference(self):
+        return f"PO-{self.pk:06d}"
+
+    @property
+    def status(self):
+        return "DISPATCHED" if self.delivery_status == self.DeliveryStatus.SENT else "GENERATED"
+
+    def __str__(self):
+        return self.reference
+
+
 class Solicitation(models.Model):
     """An RFQ or RFP issued against an approved requisition."""
 
