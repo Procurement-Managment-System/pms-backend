@@ -27,6 +27,8 @@ def _check_procurement(request, requisition):
         raise ValidationError({"requisition": "An approved, unarchived request is required."})
     if SingleSourcePurchase.objects.filter(requisition=requisition).exists():
         raise ValidationError({"requisition": "This request is already processed as Single-Source."})
+    if hasattr(requisition, "purchase_order"):
+        raise ValidationError({"requisition": "A Purchase Order already exists for this request."})
 
 
 @transaction.atomic
