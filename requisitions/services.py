@@ -22,8 +22,8 @@ from departments.models import CostCenter, Department
 from core.permissions import CanAccessFinance, FINANCE_ROLE_PATTERN
 from audit.models import AuditLog
 from audit.services import diff, record_audit, snapshot
-from notifications.models import NotificationEvent
-from notifications.services import notify_staff, notify_user, notify_users
+from notifications.models import Notification, NotificationEvent
+from notifications.services import approval_deadline, notify_staff, notify_user, notify_users, resolve_approval_notifications
 
 from .models import Requisition, RequisitionPayment, RequisitionReview, SpecificationDelegation
 
@@ -339,7 +339,7 @@ def get_approvers(level, requisition):
     return [head]
 
 
-def alert_approvers(level, requisition):
+def alert_approvers(level, requisition, *, overdue=False):
     """Ask the approvers of ``level`` to review ``requisition``.
 
     Falls back to the administrators when no approver is available for the
@@ -362,23 +362,38 @@ def alert_approvers(level, requisition):
             f"{label} '{requisition.title}' from "
             f"{requisition.department.name} is waiting for approval."
         )
+    if overdue:
+        title = "Finance approval overdue"
+        message = f"'{requisition.title}' from {requisition.department.name} is overdue for '{level.name}'."
+    elif requisition.is_emergency:
+        title = f"EMERGENCY requisition: {requisition.title}"
+    event = NotificationEvent.APPROVAL_OVERDUE if overdue else NotificationEvent.APPROVAL_REQUEST
+    workflow = {
+        "approval_level": level,
+        "submission_at": requisition.submitted_at,
+        "due_at": approval_deadline(requisition, level),
+        "deduplication_key": f"{event}:{requisition.pk}:{requisition.submitted_at}:{requisition.workflow_route_id}:{level.pk}",
+    }
     approvers = get_approvers(level, requisition)
     if approvers:
         notify_users(
             approvers,
-            event=NotificationEvent.APPROVAL_REQUEST,
+            event=event,
             title=title,
             message=message,
             related=requisition,
+            **workflow,
         )
     else:
         # No available approver: route to an administrator instead.
         notify_staff(
-            event=NotificationEvent.APPROVAL_REQUEST,
+            event=event,
             title=f"{title} (no approver available)",
             message=message,
             related=requisition,
             exclude_user=requisition.requester,
+            exclude_user_ids=excluded_approver_ids(level, requisition),
+            **workflow,
         )
 
 
@@ -686,6 +701,7 @@ def authorize_exception_route(requisition, *, route_id, reason, request):
         'workflow_route', 'current_level', 'exception_authorized_by', 'exception_authorized_at',
         'exception_reason', 'exception_authorized_amount', 'exception_fingerprint', 'updated_at',
     ])
+    resolve_approval_notifications(requisition, reset=before["workflow_route"] != requisition.workflow_route_id)
     record_audit(
         action=AuditLog.Action.OTHER, module='requisitions', request=request, instance=requisition,
         details=f'Exception route authorized. Reason: {reason}',
@@ -729,12 +745,14 @@ def approve_requisition(requisition, deciding_level=None):
         reserve_budget(requisition)
     if parallel and pending_approval_levels(requisition):
         # The caller records this branch before advancing, under the request lock.
+        resolve_approval_notifications(requisition)
         return requisition.current_level
     requisition.current_level = level
 
     if level is None:
         requisition.status = Requisition.Status.APPROVED
         requisition.save(update_fields=["status", "current_level", "updated_at"])
+        resolve_approval_notifications(requisition)
         notify_user(
             requisition.requester,
             event=NotificationEvent.GENERAL,
@@ -745,6 +763,7 @@ def approve_requisition(requisition, deciding_level=None):
         return None
 
     requisition.save(update_fields=["current_level", "updated_at"])
+    resolve_approval_notifications(requisition)
     for pending in pending_approval_levels(requisition):
         alert_approvers(pending, requisition)
     notify_user(
@@ -783,6 +802,7 @@ def reject_requisition(requisition, reason):
             "updated_at",
         ]
     )
+    resolve_approval_notifications(requisition)
     notify_user(
         requisition.requester,
         event=NotificationEvent.GENERAL,
@@ -836,6 +856,7 @@ def return_requisition(requisition, reason):
             "updated_at",
         ]
     )
+    resolve_approval_notifications(requisition)
     notify_user(
         requisition.requester,
         event=NotificationEvent.GENERAL,
@@ -918,13 +939,20 @@ def notify_emergency_approvers(requisition, route):
     )
 
     recipients = approver_recipients(route).exclude(pk=requisition.requester_id)
+    # Current approvers already received their keyed workflow alert above.
+    notified = Notification.objects.filter(
+        related_type=requisition._meta.label, related_id=str(requisition.pk),
+        submission_at=requisition.submitted_at, event=NotificationEvent.APPROVAL_REQUEST,
+    ).values_list("recipient_id", flat=True)
     if recipients.exists():
         return notify_users(
-            recipients,
+            recipients.exclude(pk__in=notified),
             event=NotificationEvent.APPROVAL_REQUEST,
             title=title,
             message=message,
             related=requisition,
+            submission_at=requisition.submitted_at,
+            deduplication_key=f"emergency:{requisition.pk}:{requisition.submitted_at}",
         )
 
     return notify_staff(
@@ -933,6 +961,9 @@ def notify_emergency_approvers(requisition, route):
         message=message,
         related=requisition,
         exclude_user=requisition.requester,
+        exclude_user_ids=notified,
+        submission_at=requisition.submitted_at,
+        deduplication_key=f"emergency:{requisition.pk}:{requisition.submitted_at}",
     )
 
 
