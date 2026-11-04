@@ -6,8 +6,10 @@ downloads the department reports (DH-010) for their own department.
 
 import csv
 import json
+from wsgiref import types
 
 from django.db import transaction
+from django.db.migrations import serializer
 from django.db.models import Q
 from django.http import HttpResponse
 from django.shortcuts import get_object_or_404
@@ -24,9 +26,15 @@ from rest_framework.views import APIView
 from audit.models import AuditLog
 from audit.services import record_audit
 from core.temp_auth import current_user
+from core.permissions import CanAccessFinance
 from departments.models import Department
 
 from .models import DEPARTMENT_REPORT_TYPES, ReportRun, ReportType
+
+from .models import (
+    FINANCE_REPORT_TYPES,
+)
+
 from .serializers import (
     ReportGenerateSerializer,
     ReportRunListSerializer,
@@ -42,39 +50,47 @@ def _is_admin(user):
 
 
 def _administrators_only(request, report_type):
-    """True when a signed-in user who is not an administrator asks for a system report.
+    """Check whether the caller is authorized for the requested report."""
 
-    The system reports stay with administrators; a Department Head only gets
-    the department reports. While authentication is off nobody is signed in,
-    so nothing is refused.
-    """
+    user = request.user
+
+    if not user.is_authenticated or not user.is_active:
+        return True
+
+    if _is_admin(user):
+        return False
+
+    if report_type in FINANCE_REPORT_TYPES:
+        return not CanAccessFinance().has_permission(request, None)
+
     if report_type in DEPARTMENT_REPORT_TYPES:
         return False
-    return request.user.is_authenticated and not _is_admin(request.user)
+
+    return True
 
 
 def _visible_runs(request):
-    """The saved reports the caller may open.
+    """Return only report snapshots the caller is authorized to access."""
 
-    A department report belongs to the Department Head who generated it
-    (administrators see them all). The system reports are for administrators.
-    """
     runs = ReportRun.objects.select_related("generated_by")
-    user = current_user(request)
-    if request.user.is_authenticated:
-        if _is_admin(user):
-            return runs
-        return runs.filter(report_type__in=DEPARTMENT_REPORT_TYPES, generated_by=user)
+    user = request.user
 
-    # TEMPORARY: authentication is off, so the system reports stay visible to
-    # everyone, as before; department reports still belong to their owner.
-    system_types = [
-        value for value in ReportType.values if value not in DEPARTMENT_REPORT_TYPES
-    ]
-    scope = Q(report_type__in=system_types)
-    if user is not None:
-        scope |= Q(generated_by=user)
-    return runs.filter(scope)
+    if not user.is_authenticated or not user.is_active:
+        return runs.none()
+
+    if _is_admin(user):
+        return runs
+
+    if CanAccessFinance().has_permission(request, None):
+        return runs.filter(
+            Q(report_type__in=FINANCE_REPORT_TYPES)
+            | Q(report_type__in=DEPARTMENT_REPORT_TYPES, generated_by=user)
+        )
+
+    return runs.filter(
+        report_type__in=DEPARTMENT_REPORT_TYPES,
+        generated_by=user,
+    )
 
 
 def _resolve_department(user, requested_id):
@@ -135,14 +151,31 @@ class ReportTypeListView(APIView):
         responses=ReportTypeSerializer(many=True),
     )
     def get(self, request):
-        """GET: provide the report catalog so the frontend can build its selector."""
+        """Return only report options available to the caller."""
+
+        user = request.user
+
+        if not user.is_authenticated or not user.is_active:
+            allowed_types = set()
+        elif _is_admin(user):
+            allowed_types = set(ReportType.values)
+        else:
+            allowed_types = set()
+
+        if CanAccessFinance().has_permission(request, self):
+            allowed_types.update(FINANCE_REPORT_TYPES)
+
+        if Department.objects.filter(head=user).exists():
+            allowed_types.update(DEPARTMENT_REPORT_TYPES)
+
         types = [
             {**item, "export_formats": ["csv", "json"]}
             for item in REPORT_CATALOG
+            if item["report_type"] in allowed_types
         ]
+
         serializer = ReportTypeSerializer(types, many=True)
         return Response(serializer.data, status=status.HTTP_200_OK)
-
 
 class ReportListCreateView(APIView):
     """List generated reports or synchronously generate a new snapshot."""
