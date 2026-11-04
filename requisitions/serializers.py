@@ -12,12 +12,84 @@ from rest_framework import serializers
 from drf_spectacular.utils import extend_schema_field
 
 from audit.models import AuditLog
+from suppliers.models import Supplier
+from .models import Solicitation, SolicitationInvitation, SupplierQuote
 from .budget import request_budget
 from .services import can_approve_requisition, get_approvers, is_budget_holder_level, next_level, payment_summary, exception_authorization_valid, excluded_approver_ids, within_approval_limit
 from .services import approval_stages, current_approval_levels, pending_approval_levels
 from .models import FinanceBudgetValidation, Requisition, RequisitionItem, RequisitionPayment, SingleSourcePurchase, SpecificationDelegation, RequisitionReview, RequisitionAttachment, BidEvaluation, ConflictOfInterestDeclaration, ExternalApprovalLink
 
 User = get_user_model()
+
+
+class SolicitationInvitationSerializer(serializers.ModelSerializer):
+    supplier_name = serializers.CharField(source="supplier.name", read_only=True)
+
+    class Meta:
+        model = SolicitationInvitation
+        fields = ["id", "supplier", "supplier_name", "email", "delivery_status", "delivery_attempts", "last_error", "sent_at"]
+        read_only_fields = fields
+
+
+class SolicitationSerializer(serializers.ModelSerializer):
+    requisition_title = serializers.CharField(source="requisition.title", read_only=True)
+    effective_status = serializers.CharField(read_only=True)
+    invitations = SolicitationInvitationSerializer(many=True, read_only=True)
+
+    class Meta:
+        model = Solicitation
+        fields = ["id", "requisition", "requisition_title", "kind", "instructions", "closing_at", "status", "effective_status", "created_by", "created_at", "published_by", "published_at", "invitations"]
+        read_only_fields = ["id", "status", "created_by", "created_at", "published_by", "published_at"]
+        extra_kwargs = {"requisition": {"validators": []}}
+
+    def validate(self, attrs):
+        if self.instance and "requisition" in attrs and attrs["requisition"].pk != self.instance.requisition_id:
+            raise serializers.ValidationError({"requisition": "The requisition cannot be changed."})
+        return attrs
+
+
+class SolicitationPublishSerializer(serializers.Serializer):
+    suppliers = serializers.PrimaryKeyRelatedField(queryset=Supplier.objects.all(), many=True, allow_empty=False)
+
+
+class SupplierQuoteSerializer(serializers.ModelSerializer):
+    supplier_name = serializers.CharField(source="invitation.supplier.name", read_only=True)
+
+    class Meta:
+        model = SupplierQuote
+        fields = ["id", "supplier_name", "amount", "currency", "response", "submitted_at"]
+        read_only_fields = ["id", "currency", "submitted_at"]
+
+    def validate_amount(self, value):
+        if value <= 0:
+            raise serializers.ValidationError("Quote amount must be positive.")
+        return value
+
+
+class SolicitationItemSerializer(serializers.ModelSerializer):
+    name = serializers.SerializerMethodField()
+    details = serializers.SerializerMethodField()
+
+    class Meta:
+        model = RequisitionItem
+        fields = ["name", "details", "quantity", "unit"]
+
+    def get_name(self, obj) -> str:
+        return obj.catalogue_item.name if obj.catalogue_item_id else obj.custom_name
+
+    def get_details(self, obj) -> str:
+        return obj.catalogue_item.description if obj.catalogue_item_id else obj.custom_details
+
+
+class SupplierSolicitationSerializer(serializers.ModelSerializer):
+    title = serializers.CharField(source="requisition.title", read_only=True)
+    technical_specifications = serializers.CharField(source="requisition.technical_specifications", read_only=True)
+    items = SolicitationItemSerializer(source="requisition.items", many=True, read_only=True)
+    effective_status = serializers.CharField(read_only=True)
+
+    class Meta:
+        model = Solicitation
+        fields = ["id", "kind", "title", "instructions", "technical_specifications", "items", "closing_at", "effective_status"]
 
 
 class SingleSourcePurchaseSerializer(serializers.ModelSerializer):

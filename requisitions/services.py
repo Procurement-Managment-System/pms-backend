@@ -44,6 +44,8 @@ def record_single_source_purchase(*, requisition, supplier, justification, reque
         raise ValidationError({"requisition": "Only approved requests can be processed."})
     if SingleSourcePurchase.objects.filter(requisition=requisition).exists():
         raise ValidationError({"requisition": "A single-source purchase is already recorded."})
+    if hasattr(requisition, "solicitation"):
+        raise ValidationError({"requisition": "Competitive sourcing is already recorded for this request."})
     supplier = Supplier.objects.select_for_update().get(pk=supplier.pk)
     if supplier.status != Supplier.Status.ACTIVE:
         raise ValidationError({"supplier": "Select an active supplier."})

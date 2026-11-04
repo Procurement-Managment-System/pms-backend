@@ -1,6 +1,12 @@
 from django.urls import path
 
 from .views import (
+    SolicitationListCreateView,
+    SolicitationDetailView,
+    SolicitationPublishView,
+    SolicitationRetryView,
+    SolicitationQuotesView,
+    SupplierSolicitationView,
     SingleSourcePurchaseListCreateView,
     SingleSourcePurchaseDetailView,
     DepartmentBudgetView,
@@ -28,6 +34,12 @@ from .views import (
 )
 
 urlpatterns = [
+    path("solicitations/", SolicitationListCreateView.as_view(), name="solicitation-list"),
+    path("solicitations/<int:pk>/", SolicitationDetailView.as_view(), name="solicitation-detail"),
+    path("solicitations/<int:pk>/publish/", SolicitationPublishView.as_view(), name="solicitation-publish"),
+    path("solicitations/<int:pk>/retry-invitations/", SolicitationRetryView.as_view(), name="solicitation-retry"),
+    path("solicitations/<int:pk>/quotes/", SolicitationQuotesView.as_view(), name="solicitation-quotes"),
+    path("supplier-invitations/<uuid:token>/", SupplierSolicitationView.as_view(), name="supplier-solicitation"),
     path("single-source/", SingleSourcePurchaseListCreateView.as_view(), name="single-source-list"),
     path("single-source/<int:pk>/", SingleSourcePurchaseDetailView.as_view(), name="single-source-detail"),
     path("<int:pk>/authorize-exception/", RequisitionAuthorizeExceptionView.as_view(), name="requisition-authorize-exception"),
