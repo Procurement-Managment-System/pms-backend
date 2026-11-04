@@ -390,6 +390,83 @@ def payment_evidence_path(instance, filename):
     return f"payments/{instance.requisition_id}/{uuid4().hex}{Path(filename).suffix.lower()}"
 
 
+class Solicitation(models.Model):
+    """An RFQ or RFP issued against an approved requisition."""
+
+    class Kind(models.TextChoices):
+        RFQ = "RFQ", "Request for quotation"
+        RFP = "RFP", "Request for proposal"
+
+    class Status(models.TextChoices):
+        DRAFT = "DRAFT", "Draft"
+        PUBLISHED = "PUBLISHED", "Published"
+
+    requisition = models.OneToOneField(Requisition, on_delete=models.PROTECT, related_name="solicitation")
+    kind = models.CharField(max_length=3, choices=Kind.choices)
+    instructions = models.TextField()
+    closing_at = models.DateTimeField()
+    status = models.CharField(max_length=16, choices=Status.choices, default=Status.DRAFT, editable=False)
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="solicitations_created")
+    created_at = models.DateTimeField(auto_now_add=True)
+    published_at = models.DateTimeField(null=True, blank=True, editable=False)
+    published_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.PROTECT, related_name="solicitations_published")
+
+    class Meta:
+        ordering = ["-created_at", "-pk"]
+        constraints = [
+            models.CheckConstraint(condition=Q(kind__in=["RFQ", "RFP"]), name="solicitation_kind_valid"),
+            models.CheckConstraint(condition=~Q(instructions=""), name="solicitation_instructions_required"),
+            models.CheckConstraint(condition=(
+                Q(status="DRAFT", published_at__isnull=True, published_by__isnull=True)
+                | Q(status="PUBLISHED", published_at__isnull=False, published_by__isnull=False, closing_at__gt=models.F("published_at"))
+            ), name="solicitation_publication_complete"),
+        ]
+
+    @property
+    def effective_status(self):
+        from django.utils import timezone
+
+        if self.status == self.Status.PUBLISHED and self.closing_at <= timezone.now():
+            return "CLOSED"
+        return self.status
+
+
+class SolicitationInvitation(models.Model):
+    class DeliveryStatus(models.TextChoices):
+        PENDING = "PENDING", "Pending"
+        SENT = "SENT", "Sent"
+        FAILED = "FAILED", "Failed"
+
+    solicitation = models.ForeignKey(Solicitation, on_delete=models.PROTECT, related_name="invitations")
+    supplier = models.ForeignKey("suppliers.Supplier", on_delete=models.PROTECT, related_name="solicitation_invitations")
+    token = models.UUIDField(default=uuid4, unique=True, editable=False)
+    email = models.EmailField()
+    delivery_status = models.CharField(max_length=8, choices=DeliveryStatus.choices, default=DeliveryStatus.PENDING)
+    delivery_attempts = models.PositiveIntegerField(default=0)
+    last_error = models.CharField(max_length=255, blank=True)
+    sent_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["pk"]
+        constraints = [models.UniqueConstraint(fields=["solicitation", "supplier"], name="solicitation_supplier_unique")]
+
+
+class SupplierQuote(models.Model):
+    invitation = models.OneToOneField(SolicitationInvitation, on_delete=models.PROTECT, related_name="quote")
+    amount = models.DecimalField(max_digits=18, decimal_places=2)
+    currency = models.CharField(max_length=3, default="UGX", editable=False)
+    response = models.TextField()
+    submitted_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["submitted_at", "pk"]
+        constraints = [
+            models.CheckConstraint(condition=Q(amount__gt=0), name="supplier_quote_amount_positive"),
+            models.CheckConstraint(condition=Q(currency="UGX"), name="supplier_quote_currency_ugx"),
+            models.CheckConstraint(condition=~Q(response=""), name="supplier_quote_response_required"),
+        ]
+
+
 class SingleSourcePurchase(models.Model):
     """An immutable sourcing decision following the existing requisition approvals."""
 
