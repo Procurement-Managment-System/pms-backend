@@ -4932,6 +4932,8 @@ class FinanceBudgetValidationTests(BudgetHolderApprovalSetup, APITestCase):
         )
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
         self.assertFalse(FinanceBudgetValidation.objects.filter(requisition=requisition).exists())
+        
+
 
 
 class FinanceDecisionTests(BudgetHolderApprovalSetup, APITestCase):
@@ -5023,6 +5025,171 @@ class FinanceDecisionTests(BudgetHolderApprovalSetup, APITestCase):
         self.assertEqual(response.status_code, 404)
         response = self.finance_return(requisition)
         self.assertEqual(response.status_code, 404)
+        
+        
+
+class FinanceDocumentVerificationTests(BudgetHolderApprovalSetup, APITestCase):
+    LIST_URL = "/api/finance/document-verifications/"
+
+    def attach(self, requisition, name="invoice.pdf"):
+        return RequisitionAttachment.objects.create(
+            requisition=requisition,
+            file=f"requisitions/{name}",
+            original_name=name,
+            uploaded_by=self.user,
+        )
+
+    def list_documents(self, status_filter=None):
+        self.client.force_authenticate(self.finance_user)
+        url = self.LIST_URL
+        if status_filter:
+            url += f"?status={status_filter}"
+        return self.client.get(url)
+
+    def decide_document(self, attachment, decision, comment="Documents checked."):
+        self.client.force_authenticate(self.finance_user)
+        return self.client.post(
+            f"{self.LIST_URL}{attachment.pk}/decision/",
+            {"decision": decision, "comment": comment},
+            format="json",
+        )
+
+    def test_finance_can_list_pending_documents(self):
+        requisition = self.pending()
+        attachment = self.attach(requisition)
+
+        response = self.list_documents()
+
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(len(response.data), 1)
+        self.assertEqual(response.data[0]["id"], attachment.pk)
+
+    def test_finance_can_filter_documents_by_status(self):
+        requisition = self.pending()
+        pending = self.attach(requisition, "pending.pdf")
+        verified = self.attach(requisition, "verified.pdf")
+        verified.verification_status = RequisitionAttachment.VerificationStatus.VERIFIED
+        verified.save(update_fields=["verification_status"])
+
+        response = self.list_documents("pending")
+
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(
+            [row["id"] for row in response.data],
+            [pending.pk],
+        )
+
+    def test_invalid_status_filter_is_rejected(self):
+        response = self.list_documents("invalid")
+
+        self.assertEqual(response.status_code, 400)
+
+    def test_finance_can_verify_a_pending_document(self):
+        requisition = self.pending()
+        attachment = self.attach(requisition)
+
+        response = self.decide_document(
+            attachment,
+            RequisitionAttachment.VerificationStatus.VERIFIED,
+        )
+
+        self.assertEqual(response.status_code, 200, response.data)
+
+        attachment.refresh_from_db()
+        self.assertEqual(
+            attachment.verification_status,
+            RequisitionAttachment.VerificationStatus.VERIFIED,
+        )
+        self.assertEqual(attachment.reviewed_by, self.finance_user)
+        self.assertIsNotNone(attachment.reviewed_at)
+        self.assertEqual(
+            attachment.verification_comment,
+            "Documents checked.",
+        )
+
+    def test_finance_can_reject_a_document_with_a_reason(self):
+        requisition = self.pending()
+        attachment = self.attach(requisition)
+
+        response = self.decide_document(
+            attachment,
+            RequisitionAttachment.VerificationStatus.REJECTED,
+            "Invoice amount does not match.",
+        )
+
+        self.assertEqual(response.status_code, 200, response.data)
+
+        attachment.refresh_from_db()
+        self.assertEqual(
+            attachment.verification_status,
+            RequisitionAttachment.VerificationStatus.REJECTED,
+        )
+        self.assertEqual(
+            attachment.verification_comment,
+            "Invoice amount does not match.",
+        )
+        self.assertEqual(attachment.reviewed_by, self.finance_user)
+
+    def test_rejection_requires_a_comment(self):
+        requisition = self.pending()
+        attachment = self.attach(requisition)
+
+        response = self.decide_document(
+            attachment,
+            RequisitionAttachment.VerificationStatus.REJECTED,
+            "",
+        )
+
+        self.assertEqual(response.status_code, 400)
+
+        attachment.refresh_from_db()
+        self.assertEqual(
+            attachment.verification_status,
+            RequisitionAttachment.VerificationStatus.PENDING,
+        )
+
+    def test_document_cannot_be_reviewed_twice(self):
+        requisition = self.pending()
+        attachment = self.attach(requisition)
+
+        first = self.decide_document(
+            attachment,
+            RequisitionAttachment.VerificationStatus.VERIFIED,
+        )
+        self.assertEqual(first.status_code, 200)
+
+        second = self.decide_document(
+            attachment,
+            RequisitionAttachment.VerificationStatus.REJECTED,
+            "Trying a second decision.",
+        )
+        self.assertEqual(second.status_code, 400)
+
+    def test_non_finance_user_cannot_list_or_decide_documents(self):
+        requisition = self.pending()
+        attachment = self.attach(requisition)
+
+        self.client.force_authenticate(self.holder)
+
+        listing = self.client.get(self.LIST_URL)
+        self.assertEqual(listing.status_code, 403)
+
+        decision = self.client.post(
+            f"{self.LIST_URL}{attachment.pk}/decision/",
+            {
+                "decision": RequisitionAttachment.VerificationStatus.VERIFIED,
+                "comment": "Not Finance.",
+            },
+            format="json",
+        )
+        self.assertEqual(decision.status_code, 403)
+
+        attachment.refresh_from_db()
+        self.assertEqual(
+            attachment.verification_status,
+            RequisitionAttachment.VerificationStatus.PENDING,
+        )
+
 
 
 @unittest.skipUnless(connection.vendor == "postgresql", "Verifies PostgreSQL budget row locking.")
