@@ -8,7 +8,7 @@ shape model instances into the response fields the frontend receives.
 from django.contrib.auth import get_user_model
 from rest_framework import serializers
 
-from .models import Campus, CostCenter, Department
+from .models import Campus, CostCenter, Department, DepartmentMembership
 
 User = get_user_model()
 
@@ -23,6 +23,39 @@ class DepartmentHeadSerializer(serializers.ModelSerializer):
     def get_full_name(self, user) -> str:
         return user.get_full_name()
 
+
+class DepartmentMembershipSerializer(serializers.ModelSerializer):
+    user = DepartmentHeadSerializer(read_only=True)
+
+    user_id = serializers.PrimaryKeyRelatedField(
+        source="user",
+        queryset=User.objects.filter(is_active=True),
+        write_only=True,
+    )
+
+    department_name = serializers.CharField(
+        source="department.name",
+        read_only=True,
+    )
+
+    department_id = serializers.PrimaryKeyRelatedField(
+        source="department",
+        queryset=Department.objects.filter(is_active=True),
+        write_only=True,
+    )
+
+    class Meta:
+        model = DepartmentMembership
+        fields = [
+            "id",
+            "user",
+            "user_id",
+            "department_name",
+            "department_id",
+            "is_active",
+            "created_at",
+        ]
+        read_only_fields = ["id", "created_at"]
 
 class DepartmentSerializer(serializers.ModelSerializer):
     head = DepartmentHeadSerializer(read_only=True)
