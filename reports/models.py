@@ -15,6 +15,20 @@ class ReportType(models.TextChoices):
     DEPARTMENT_REQUESTS = "department_requests", "Department requests"
     DEPARTMENT_SPENDING = "department_spending", "Department spending"
     DEPARTMENT_PROCUREMENT = "department_procurement", "Department procurement activity"
+    
+    FINANCE_BUDGET_VALIDATIONS = (
+        "finance_budget_validations",
+        "Finance budget validations",
+    )
+    FINANCE_PAYMENTS = ("finance_payments", "Finance payments")
+    FINANCE_PURCHASE_ORDERS = (
+        "finance_purchase_orders",
+        "Finance purchase orders",
+    )
+    FINANCE_DOCUMENT_VERIFICATIONS = (
+        "finance_document_verifications",
+        "Finance document verifications",
+    )
 
 
 # The reports that belong to a department rather than to the administrators.
@@ -24,6 +38,13 @@ DEPARTMENT_REPORT_TYPES = (
     ReportType.DEPARTMENT_PROCUREMENT,
 )
 
+
+FINANCE_REPORT_TYPES = (
+    ReportType.FINANCE_BUDGET_VALIDATIONS,
+    ReportType.FINANCE_PAYMENTS,
+    ReportType.FINANCE_PURCHASE_ORDERS,
+    ReportType.FINANCE_DOCUMENT_VERIFICATIONS,
+)
 
 class ReportRun(models.Model):
     """A generated snapshot that can be retrieved and exported later."""
