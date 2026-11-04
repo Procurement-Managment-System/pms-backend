@@ -1,0 +1,166 @@
+"""Generate immutable goods orders and dispatch their saved commercial details."""
+
+from decimal import Decimal
+
+from django.conf import settings
+from django.core.mail import EmailMessage
+from django.db import transaction
+from django.utils import timezone
+from django.utils.html import format_html, format_html_join
+from rest_framework.exceptions import PermissionDenied, ValidationError
+
+from audit.models import AuditLog
+from audit.services import record_audit
+from core.permissions import CanAccessProcurement
+from notifications.services import notify_user
+from suppliers.models import Supplier
+
+from .models import BidEvaluation, ConflictOfInterestDeclaration, PurchaseOrder, Requisition, SingleSourcePurchase, Solicitation, SupplierQuote
+from .services import requisition_total
+
+
+def _check_order_access(request, requisition):
+    if not CanAccessProcurement().has_permission(request, None):
+        raise PermissionDenied("Procurement access is required.")
+    if requisition.requester_id == request.user.pk:
+        raise PermissionDenied("You cannot place an order for your own request.")
+    if (requisition.status != Requisition.Status.APPROVED or requisition.is_archived
+            or requisition.request_type != Requisition.RequestType.GOODS):
+        raise ValidationError({"requisition": "An approved, unarchived goods request is required."})
+    if ConflictOfInterestDeclaration.objects.filter(
+        requisition=requisition, declared_by=request.user,
+        status__in=[ConflictOfInterestDeclaration.Declaration.DECLARED, ConflictOfInterestDeclaration.Declaration.RECUSED],
+    ).exists():
+        raise PermissionDenied("A declared conflict of interest prevents placing this order.")
+
+
+@transaction.atomic
+def generate_purchase_order(data, request):
+    data = dict(data)
+    requisition = Requisition.objects.select_for_update().get(pk=data.pop("requisition").pk)
+    _check_order_access(request, requisition)
+    if PurchaseOrder.objects.filter(requisition=requisition).exists():
+        raise ValidationError({"requisition": "A Purchase Order already exists for this request."})
+    supplier = Supplier.objects.select_for_update().get(pk=data.pop("supplier").pk)
+    if supplier.status != Supplier.Status.ACTIVE or not supplier.email.strip():
+        raise ValidationError({"supplier": "Select an active supplier with an email address."})
+    single_source = SingleSourcePurchase.objects.filter(requisition=requisition).first()
+    if single_source and single_source.supplier_id != supplier.pk:
+        raise ValidationError({"supplier": "The supplier must match the Single-Source decision."})
+    quote = data.pop("quote", None)
+    solicitation = Solicitation.objects.filter(requisition=requisition).first()
+    if solicitation:
+        if solicitation.effective_status != "CLOSED":
+            raise ValidationError({"requisition": "Competitive sourcing must close before an order is generated."})
+        if (quote is None or not SupplierQuote.objects.filter(
+                pk=quote.pk, invitation__solicitation=solicitation, invitation__supplier=supplier,
+        ).exists()):
+            raise ValidationError({"quote": "Select this supplier's response to the closed solicitation."})
+        if not BidEvaluation.objects.filter(requisition=requisition, recommendation=BidEvaluation.Recommendation.AWARD).exists():
+            raise ValidationError({"quote": "An award recommendation must be recorded before placing the order."})
+    elif quote is not None:
+        raise ValidationError({"quote": "The quote must belong to this requisition's solicitation."})
+    items = list(requisition.items.select_related("catalogue_item").order_by("pk"))
+    if not items or any(item.estimated_unit_cost is None or item.estimated_unit_cost <= 0 or item.quantity <= 0 for item in items):
+        raise ValidationError({"requisition": "Complete positive goods quantities and costs are required."})
+    overrides = data.pop("line_prices", [])
+    prices = {item["requisition_item"]: item["unit_price"] for item in overrides}
+    if len(prices) != len(overrides) or set(prices) - {item.pk for item in items}:
+        raise ValidationError({"line_prices": "Each price must identify a distinct item on this requisition."})
+    lines = []
+    total = Decimal("0.00")
+    for item in items:
+        price = prices.get(item.pk, item.estimated_unit_cost)
+        line_total = price * item.quantity
+        total += line_total
+        lines.append({
+            "requisition_item": item.pk, "name": item.catalogue_item.name if item.catalogue_item_id else item.custom_name,
+            "details": item.catalogue_item.description if item.catalogue_item_id else item.custom_details,
+            "quantity": item.quantity, "unit": item.unit, "unit_price": str(price), "total": str(line_total),
+        })
+    approved = requisition.budget_reserved_amount or requisition_total(requisition)
+    if total > approved:
+        raise ValidationError({"line_prices": "The order total exceeds the approved amount."})
+    if quote is not None and total != quote.amount:
+        raise ValidationError({"line_prices": "The order total must match the selected supplier quote."})
+    expected = data.get("expected_delivery_date")
+    if expected and expected < timezone.localdate():
+        raise ValidationError({"expected_delivery_date": "Delivery date cannot be in the past."})
+    order = PurchaseOrder.objects.create(
+        requisition=requisition, supplier=supplier, quote=quote, generated_by=request.user,
+        supplier_name=supplier.name, supplier_email=supplier.email, supplier_address=supplier.address,
+        requisition_title=requisition.title, department_name=requisition.department.name if requisition.department_id else "",
+        lines=lines, total=total, **data,
+    )
+    record_audit(
+        action=AuditLog.Action.CREATE, module="requisitions", request=request, instance=order,
+        details=f"{order.reference} generated for requisition {requisition.pk}; total {total} UGX.",
+    )
+    return order
+
+
+def purchase_order_document(order):
+    """Render only saved values; escaping also applies to supplier-entered text."""
+    rows = format_html_join("", "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>", (
+        (line["name"], line["details"], line["quantity"], line["unit"], line["unit_price"], line["total"]) for line in order.lines
+    ))
+    return format_html(
+        '<!doctype html><html><head><meta charset="utf-8"><title>{}</title></head><body>'
+        '<h1>Purchase Order {}</h1><p>Issued: {}</p><h2>Supplier</h2><p>{}<br>{}<br>{}</p>'
+        '<p>Request: {}<br>Department: {}</p><table><thead><tr><th>Goods</th><th>Description</th>'
+        '<th>Quantity</th><th>Unit</th><th>Unit price (UGX)</th><th>Total (UGX)</th></tr></thead>'
+        '<tbody>{}</tbody></table><p>Total: {} UGX</p><h2>Delivery address</h2><pre>{}</pre>'
+        '<p>Expected delivery: {}</p><h2>Terms</h2><pre>{}</pre></body></html>',
+        order.reference, order.reference, order.generated_at.isoformat(), order.supplier_name,
+        order.supplier_email, order.supplier_address, order.requisition_title, order.department_name,
+        rows, order.total, order.delivery_address, order.expected_delivery_date or "As agreed", order.terms,
+    )
+
+
+@transaction.atomic
+def dispatch_purchase_order(order, request):
+    requisition = Requisition.objects.select_for_update().get(pk=order.requisition_id)
+    _check_order_access(request, requisition)
+    order = PurchaseOrder.objects.select_for_update().get(pk=order.pk)
+    if order.delivery_status == PurchaseOrder.DeliveryStatus.SENT:
+        return order
+    if not Supplier.objects.filter(pk=order.supplier_id, status=Supplier.Status.ACTIVE).exists():
+        raise ValidationError({"supplier": "The supplier is no longer active."})
+    record_audit(action=AuditLog.Action.OTHER, module="requisitions", request=request, instance=order, details="Purchase Order dispatch requested.")
+    transaction.on_commit(lambda: deliver_purchase_order(order.pk, request), robust=True)
+    return order
+
+
+@transaction.atomic
+def deliver_purchase_order(order_id, request):
+    order = PurchaseOrder.objects.select_for_update(of=("self",)).select_related("requisition", "supplier").get(pk=order_id)
+    if order.delivery_status == PurchaseOrder.DeliveryStatus.SENT:
+        return
+    order.delivery_attempts += 1
+    order.last_error = ""
+    try:
+        _check_order_access(request, order.requisition)
+        if order.supplier.status != Supplier.Status.ACTIVE:
+            raise ValueError("The supplier is no longer active.")
+        email = EmailMessage(
+            f"Purchase Order {order.reference}",
+            f"Please fulfil the attached Purchase Order {order.reference} for {order.total} UGX according to its delivery terms.",
+            settings.DEFAULT_FROM_EMAIL, [order.supplier_email],
+        )
+        email.attach(f"{order.reference}.html", str(purchase_order_document(order)), "text/html")
+        if email.send(fail_silently=False) != 1:
+            raise ValueError("Email backend did not accept the order.")
+    except Exception:
+        order.delivery_status = PurchaseOrder.DeliveryStatus.FAILED
+        order.last_error = "Dispatch failed; check email configuration and order eligibility before retrying."
+    else:
+        order.delivery_status = PurchaseOrder.DeliveryStatus.SENT
+        order.dispatched_at = timezone.now()
+        order.dispatched_by = request.user
+        notify_user(
+            order.requisition.requester, title="Purchase Order dispatched",
+            message=f"{order.reference} was placed with {order.supplier_name}.",
+            related=order.requisition, deduplication_key=f"purchase-order-dispatched:{order.pk}",
+        )
+    order.save(update_fields=["delivery_attempts", "delivery_status", "last_error", "dispatched_at", "dispatched_by"])
+    record_audit(action=AuditLog.Action.OTHER, module="requisitions", request=request, instance=order, details=f"Purchase Order supplier dispatch: {order.delivery_status}.")

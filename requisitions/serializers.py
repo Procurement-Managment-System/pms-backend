@@ -14,12 +14,39 @@ from drf_spectacular.utils import extend_schema_field
 from audit.models import AuditLog
 from suppliers.models import Supplier
 from .models import Solicitation, SolicitationInvitation, SupplierQuote
+from .models import PurchaseOrder
 from .budget import request_budget
 from .services import can_approve_requisition, get_approvers, is_budget_holder_level, next_level, payment_summary, exception_authorization_valid, excluded_approver_ids, within_approval_limit
 from .services import approval_stages, current_approval_levels, pending_approval_levels
 from .models import FinanceBudgetValidation, Requisition, RequisitionItem, RequisitionPayment, SingleSourcePurchase, SpecificationDelegation, RequisitionReview, RequisitionAttachment, BidEvaluation, ConflictOfInterestDeclaration, ExternalApprovalLink
 
 User = get_user_model()
+
+
+class PurchaseOrderPriceSerializer(serializers.Serializer):
+    requisition_item = serializers.IntegerField(min_value=1)
+    unit_price = serializers.DecimalField(max_digits=14, decimal_places=2, min_value=Decimal("0.01"))
+
+
+class PurchaseOrderSerializer(serializers.ModelSerializer):
+    reference = serializers.CharField(read_only=True)
+    status = serializers.CharField(read_only=True)
+    line_prices = PurchaseOrderPriceSerializer(many=True, required=False, write_only=True)
+
+    class Meta:
+        model = PurchaseOrder
+        fields = [
+            "id", "reference", "status", "requisition", "supplier", "quote", "supplier_name", "supplier_email",
+            "supplier_address", "requisition_title", "department_name", "lines", "line_prices", "total", "currency",
+            "delivery_address", "expected_delivery_date", "terms", "generated_by", "generated_at",
+            "delivery_status", "delivery_attempts", "last_error", "dispatched_at", "dispatched_by",
+        ]
+        read_only_fields = [
+            "id", "supplier_name", "supplier_email", "supplier_address", "requisition_title", "department_name",
+            "lines", "total", "currency", "generated_by", "generated_at", "delivery_status", "delivery_attempts",
+            "last_error", "dispatched_at", "dispatched_by",
+        ]
+        extra_kwargs = {"requisition": {"validators": []}, "quote": {"validators": []}}
 
 
 class SolicitationInvitationSerializer(serializers.ModelSerializer):
@@ -986,7 +1013,7 @@ class PaymentConfirmationSerializer(serializers.Serializer):
 
     def validate_procurement_reference(self, value):
         if value.upper().startswith("PO-"):
-            raise serializers.ValidationError("Purchase-order records are not available; use a linked REQ reference.")
+            raise serializers.ValidationError("This payment endpoint accepts linked REQ references.")
         match = re.fullmatch(r"REQ-([0-9]+)", value, re.IGNORECASE)
         if not match or not 0 < int(match[1]) <= 9223372036854775807:
             raise serializers.ValidationError("Use an existing requisition reference, such as REQ-1042.")

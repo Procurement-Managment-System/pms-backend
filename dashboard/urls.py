@@ -1,4 +1,5 @@
 from django.urls import path
+from requisitions.views import PurchaseOrderListCreateView, PurchaseOrderDetailView, PurchaseOrderDocumentView, PurchaseOrderDispatchView
 from requisitions.views import PaymentConfirmView, PaymentListView, PaymentDetailView, PaymentEvidenceView
 from requisitions.views import FinanceReviewListView, FinanceReviewDetailView
 from requisitions.views import FinanceRequisitionRejectView
@@ -40,6 +41,10 @@ finance_urlpatterns = [
 
 
 procurement_urlpatterns = [
+    path("purchase-orders/", PurchaseOrderListCreateView.as_view(), name="purchase-order-list"),
+    path("purchase-orders/<int:pk>/", PurchaseOrderDetailView.as_view(), name="purchase-order-detail"),
+    path("purchase-orders/<int:pk>/document/", PurchaseOrderDocumentView.as_view(), name="purchase-order-document"),
+    path("purchase-orders/<int:pk>/dispatch/", PurchaseOrderDispatchView.as_view(), name="purchase-order-dispatch"),
     path("bid-evaluations/", BidEvaluationListCreateView.as_view(), name="bid-evaluation-list"),
     path("bid-evaluations/<int:pk>/", BidEvaluationDetailView.as_view(), name="bid-evaluation-detail"),
     path("coi-declarations/", ConflictOfInterestDeclarationListCreateView.as_view(), name="coi-declaration-list"),
