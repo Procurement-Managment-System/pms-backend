@@ -831,6 +831,8 @@ class RequisitionSubmitView(RequisitionAccessMixin, APIView):
 
 
 
+
+
 class RequisitionApproveView(RequisitionAccessMixin, APIView):
     @extend_schema(
         tags=["REQUISITIONS"],
@@ -844,18 +846,19 @@ class RequisitionApproveView(RequisitionAccessMixin, APIView):
             "later stages use their configured role holders. Administrators are "
             "fallback approvers only when no eligible stage approver exists. "
             "The sum of quantity times estimated unit cost must be within the "
-            "current level's approval_limit, including for administrators. A null "
-            "limit imposes no amount cap. Missing costs, inactive levels and invalid "
-            "routes block approval. The requester and next approver are notified. "
-            "The final stage sets APPROVED. Decisions, notifications and audits "
-            "are recorded atomically; repeated confirmations cannot repeat a stage. "
-            "At a Budget Holder stage the submission-year budget must exist, be "
-            "open and cover the total. Approval reserves those funds before "
-            "advancing; rejected or returned requests release the reservation. "
-            "Competing approvals against the same department balance are serialized. "
-            "Adjacent required Finance and Budget Holder stages marked is_parallel "
-            "accept independent decisions in either order. Finance must complete its separate "
-            "budget validation before approving its branch. Both must approve before "
+            "reviewer's assigned approval level's approval_limit, including for "
+            "administrators. A null limit imposes no amount cap. Missing costs, "
+            "inactive levels and invalid routes block approval. The requester "
+            "and next approver are notified. The final stage sets APPROVED. "
+            "Decisions, notifications and audits are recorded atomically; "
+            "repeated confirmations cannot repeat a stage. At a Budget Holder "
+            "stage the submission-year budget must exist, be open and cover "
+            "the total. Approval reserves those funds before advancing; rejected "
+            "or returned requests release the reservation. Competing approvals "
+            "against the same department balance are serialized. Adjacent required "
+            "Finance and Budget Holder stages marked is_parallel accept independent "
+            "decisions in either order. Finance must complete its separate budget "
+            "validation before approving its branch. Both must approve before "
             "advancing, and the same person cannot approve both branches."
         ),
         operation_id="requisition_approve",
@@ -869,7 +872,7 @@ class RequisitionApproveView(RequisitionAccessMixin, APIView):
     )
     @transaction.atomic
     def post(self, request, pk):
-        # Validate the optional approval comment before processing approval.
+        # Validate the optional approval comment.
         form = RequisitionApproveSerializer(data=request.data)
         form.is_valid(raise_exception=True)
         comment = form.validated_data.get("comment", "")
@@ -882,7 +885,10 @@ class RequisitionApproveView(RequisitionAccessMixin, APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        if requisition.current_level is None or not requisition.current_level.is_active:
+        if (
+            requisition.current_level is None
+            or not requisition.current_level.is_active
+        ):
             raise ValidationError(
                 {"detail": "An active pending approval level is required."}
             )
@@ -896,29 +902,41 @@ class RequisitionApproveView(RequisitionAccessMixin, APIView):
             })
 
         user = current_user(request)
-        if not can_approve_requisition(user, requisition):
+
+        # Resolve the specific approval branch assigned to this reviewer.
+        level_before = approval_level_for_user(user, requisition)
+
+        if level_before is None:
             return Response(
                 {"detail": "You are not an approver for this requisition."},
                 status=status.HTTP_403_FORBIDDEN,
             )
 
-        if is_finance_level(requisition.current_level) and not finance_budget_validated(requisition):
+        # Finance validation applies to the Finance branch.
+        if (
+            is_finance_level(level_before)
+            and not finance_budget_validated(requisition)
+        ):
             raise ValidationError({
                 "finance_budget_validation": (
                     "Finance must validate sufficient funds before approving this stage."
                 )
             })
 
+        # Enforce the approval limit of the reviewer's assigned branch.
         total = approval_request_total(requisition)
-        limit = requisition.current_level.approval_limit
+        limit = level_before.approval_limit
+
         if limit is not None and total > limit:
             raise PermissionDenied(
-                "The request total exceeds the current level's approval limit."
+                "The request total exceeds the reviewer's approval level's approval limit."
             )
 
         before = snapshot(requisition)
-        level_before = requisition.current_level
-        level = approve_requisition(requisition)
+
+        # Record the decision before processing the workflow transition.
+        # pending_approval_levels() must see this decision when checking
+        # whether all parallel branches have completed.
         RequisitionReview.objects.create(
             requisition=requisition,
             reviewer=user,
@@ -926,6 +944,13 @@ class RequisitionApproveView(RequisitionAccessMixin, APIView):
             decision=RequisitionReview.Decision.APPROVED,
             comment=comment,
         )
+
+        # Process the exact branch approved by this reviewer.
+        level = approve_requisition(
+            requisition,
+            deciding_level=level_before,
+        )
+
         requisition.refresh_from_db()
 
         details = (
@@ -933,19 +958,30 @@ class RequisitionApproveView(RequisitionAccessMixin, APIView):
             if level is None
             else f"Requisition approved. Moved to approval level '{level.name}'."
         )
+
+        audit_details = (
+            f"Approval recorded at '{level_before.name}'. {details}"
+        )
+
+        if comment.strip():
+            audit_details += f" Comment: {comment.strip()}"
+
         record_audit(
             action=AuditLog.Action.APPROVE,
             module=MODULE,
             request=request,
             instance=requisition,
-            details=(
-                f"Approval recorded at '{level_before.name}'. {details}"
-                if level_before
-                else details
-            ),
-            changes={
+            details=audit_details,
+                        changes={
                 **diff(before, snapshot(requisition)),
-                "status": {"from": before["status"], "to": requisition.status},
+                "status": {
+                    "from": before["status"],
+                    "to": requisition.status,
+                },
+                "decision_level": {
+                    "from": None,
+                    "to": level_before.pk,
+                },
             },
         )
 
@@ -956,6 +992,8 @@ class RequisitionApproveView(RequisitionAccessMixin, APIView):
             ).data,
             status=status.HTTP_200_OK,
         )
+
+
 
 
 
