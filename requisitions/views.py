@@ -50,6 +50,7 @@ from .serializers import (
     SpecificationDelegationPageSerializer,
     SpecificationDelegationSerializer,
     TechnicalSpecificationSerializer,
+    RequisitionApproveSerializer,
 )
 from .services import (
     approval_stages,
@@ -585,6 +586,7 @@ class RequisitionSubmitView(RequisitionAccessMixin, APIView):
         return _submit_requisition(self, request, pk)
 
 
+
 class RequisitionApproveView(RequisitionAccessMixin, APIView):
     @extend_schema(
         tags=["REQUISITIONS"],
@@ -609,7 +611,7 @@ class RequisitionApproveView(RequisitionAccessMixin, APIView):
             "validations against the same department balance are serialized."
         ),
         operation_id="requisition_approve",
-        request=None,
+        request=RequisitionApproveSerializer,
         responses={
             200: RequisitionSerializer,
             400: OpenApiTypes.OBJECT,
@@ -619,6 +621,11 @@ class RequisitionApproveView(RequisitionAccessMixin, APIView):
     )
     @transaction.atomic
     def post(self, request, pk):
+        # Validate the optional approval comment before processing approval.
+        form = RequisitionApproveSerializer(data=request.data)
+        form.is_valid(raise_exception=True)
+        comment = form.validated_data.get("comment", "")
+
         requisition = self.get_locked_object(pk)
 
         if requisition.status != Requisition.Status.SUBMITTED:
@@ -628,18 +635,30 @@ class RequisitionApproveView(RequisitionAccessMixin, APIView):
             )
 
         if requisition.current_level is None or not requisition.current_level.is_active:
-            raise ValidationError({"detail": "An active pending approval level is required."})
+            raise ValidationError(
+                {"detail": "An active pending approval level is required."}
+            )
 
         if not exception_authorization_valid(requisition):
-            raise ValidationError({"workflow_route": "Exception authorization is missing or no longer matches this request and route. Return and resubmit for a fresh authorization."})
+            raise ValidationError({
+                "workflow_route": (
+                    "Exception authorization is missing or no longer matches "
+                    "this request and route. Return and resubmit for a fresh authorization."
+                )
+            })
+
         user = current_user(request)
+
         if not can_approve_requisition(user, requisition):
             return Response(
                 {"detail": "You are not an approver for this requisition."},
                 status=status.HTTP_403_FORBIDDEN,
             )
 
-        if is_finance_level(requisition.current_level) and not finance_budget_validated(requisition):
+        if (
+            is_finance_level(requisition.current_level)
+            and not finance_budget_validated(requisition)
+        ):
             raise ValidationError({
                 "finance_budget_validation": (
                     "Finance must validate sufficient funds before approving this stage."
@@ -648,18 +667,25 @@ class RequisitionApproveView(RequisitionAccessMixin, APIView):
 
         total = approval_request_total(requisition)
         limit = requisition.current_level.approval_limit
+
         if limit is not None and total > limit:
-            raise PermissionDenied("The request total exceeds the current level's approval limit.")
+            raise PermissionDenied(
+                "The request total exceeds the current level's approval limit."
+            )
 
         before = snapshot(requisition)
         level_before = requisition.current_level
+
         level = approve_requisition(requisition)
+
         RequisitionReview.objects.create(
             requisition=requisition,
             reviewer=user,
             level=level_before,
             decision=RequisitionReview.Decision.APPROVED,
+            comment=comment,
         )
+
         requisition.refresh_from_db()
 
         details = (
@@ -667,6 +693,10 @@ class RequisitionApproveView(RequisitionAccessMixin, APIView):
             if level is None
             else f"Requisition approved. Moved to approval level '{level.name}'."
         )
+
+        if comment:
+            details += f" Comment: {comment}"
+
         record_audit(
             action=AuditLog.Action.APPROVE,
             module=MODULE,
@@ -679,13 +709,21 @@ class RequisitionApproveView(RequisitionAccessMixin, APIView):
             ),
             changes={
                 **diff(before, snapshot(requisition)),
-                "status": {"from": before["status"], "to": requisition.status},
+                "status": {
+                    "from": before["status"],
+                    "to": requisition.status,
+                },
             },
         )
 
         return Response(
-            RequisitionSerializer(requisition, context={"request": request}).data, status=status.HTTP_200_OK
+            RequisitionSerializer(
+                requisition,
+                context={"request": request},
+            ).data,
+            status=status.HTTP_200_OK,
         )
+
 
 
 class RequisitionFinanceBudgetValidationView(RequisitionAccessMixin, APIView):

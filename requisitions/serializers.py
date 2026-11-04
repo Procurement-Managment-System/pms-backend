@@ -334,6 +334,16 @@ class RequisitionPageSerializer(serializers.Serializer):
     results = RequisitionSerializer(many=True)
 
 
+class RequisitionApproveSerializer(serializers.Serializer):
+    """Optional comment retained in the approval review and audit history."""
+
+    comment = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        trim_whitespace=True,
+        max_length=2000,
+    )
+    
 class RequisitionRejectSerializer(serializers.Serializer):
     """Required explanation retained in the rejection review and audit history."""
 
