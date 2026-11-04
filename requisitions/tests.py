@@ -135,6 +135,125 @@ class RequisitionTestBase(APITestCase):
         return None
 
 
+class SingleSourcePurchaseTests(RequisitionTestBase):
+    url = BASE + "single-source/"
+
+    def setUp(self):
+        super().setUp()
+        from suppliers.models import Supplier
+
+        self.officer = make_user("sourcingofficer")
+        self.officer.groups.add(Group.objects.create(name="Procurement Officer"))
+        self.supplier = Supplier.objects.create(name="Sole supplier", email="supplier@example.com")
+        self.requisition = self.make_requisition()
+        self.requisition.status = Requisition.Status.APPROVED
+        self.requisition.save(update_fields=["status"])
+        self.client.force_authenticate(self.officer)
+
+    def create_purchase(self, **overrides):
+        payload = {
+            "requisition": self.requisition.pk, "supplier": self.supplier.pk,
+            "justification": "  Manufacturer is the sole authorized provider.  ",
+        }
+        payload.update(overrides)
+        return self.client.post(self.url, payload, format="json")
+
+    def test_records_sourcing_without_changing_approvals(self):
+        from .models import SingleSourcePurchase
+
+        response = self.create_purchase(recorded_by=self.user.pk)
+        self.assertEqual(response.status_code, 201, response.data)
+        purchase = SingleSourcePurchase.objects.get()
+        self.assertEqual(purchase.recorded_by, self.officer)
+        self.assertEqual(purchase.justification, "Manufacturer is the sole authorized provider.")
+        self.assertEqual(response.data["procurement_method"], "single_source")
+        self.requisition.refresh_from_db()
+        self.assertEqual(self.requisition.status, Requisition.Status.APPROVED)
+        self.assertFalse(self.requisition.reviews.exists())
+        self.assertTrue(AuditLog.objects.filter(
+            object_type="requisitions.SingleSourcePurchase", action=AuditLog.Action.CREATE,
+        ).exists())
+        alert = Notification.objects.get(recipient=self.user)
+        self.assertEqual(alert.related_id, str(self.requisition.pk))
+        self.assertTrue(alert.deduplication_key)
+        detail = self.client.get(f"{BASE}{self.requisition.pk}/")
+        self.assertEqual(detail.status_code, 200)
+        self.assertEqual(detail.data["single_source_purchase"]["id"], purchase.pk)
+
+    def test_duplicate_request_creates_no_extra_alert_or_audit(self):
+        self.assertEqual(self.create_purchase().status_code, 201)
+        self.assertEqual(self.create_purchase().status_code, 400)
+        self.assertEqual(Notification.objects.filter(recipient=self.user).count(), 1)
+        self.assertEqual(AuditLog.objects.filter(
+            object_type="requisitions.SingleSourcePurchase", action=AuditLog.Action.CREATE,
+        ).count(), 1)
+
+    def test_all_nonapproved_states_are_rejected(self):
+        for value in Requisition.Status.values:
+            if value == Requisition.Status.APPROVED:
+                continue
+            with self.subTest(status=value):
+                self.requisition.status = value
+                self.requisition.save(update_fields=["status"])
+                self.assertEqual(self.create_purchase().status_code, 400)
+
+    def test_self_processing_is_forbidden_even_for_admin(self):
+        self.client.force_authenticate(self.user)
+        self.user.is_staff = True
+        self.user.save(update_fields=["is_staff"])
+        self.assertEqual(self.create_purchase().status_code, 403)
+
+    def test_inactive_and_suspended_suppliers_are_rejected(self):
+        for value in ("INACTIVE", "SUSPENDED"):
+            self.supplier.status = value
+            self.supplier.save(update_fields=["status"])
+            self.assertEqual(self.create_purchase().status_code, 400)
+
+    def test_blank_justification_and_unknown_relations_are_rejected(self):
+        for values in ({"justification": "  "}, {"supplier": 999999}, {"requisition": 999999}):
+            with self.subTest(values=values):
+                self.assertEqual(self.create_purchase(**values).status_code, 400)
+
+    @override_settings(PMS_OPEN_ACCESS=True)
+    def test_role_permissions_apply_even_with_open_access(self):
+        for actor in (None, self.other_user):
+            self.client.force_authenticate(actor)
+            self.assertEqual(self.create_purchase().status_code, 403)
+            self.assertEqual(self.client.get(self.url).status_code, 403)
+        self.officer.is_active = False
+        self.officer.save(update_fields=["is_active"])
+        self.client.force_authenticate(self.officer)
+        self.assertEqual(self.create_purchase().status_code, 403)
+
+    def test_list_detail_are_available_and_records_are_immutable(self):
+        response = self.create_purchase()
+        detail_url = f"{self.url}{response.data['id']}/"
+        self.assertEqual(self.client.get(self.url).status_code, 200)
+        self.assertEqual(self.client.get(detail_url).status_code, 200)
+        for method in (self.client.patch, self.client.put, self.client.delete):
+            self.assertEqual(method(detail_url, {}, format="json").status_code, 405)
+        self.client.force_authenticate(self.other_user)
+        self.assertEqual(self.client.get(detail_url).status_code, 403)
+
+    def test_audit_failure_rolls_back_purchase_and_notification(self):
+        from .models import SingleSourcePurchase
+
+        with patch("requisitions.services.record_audit", side_effect=RuntimeError("audit offline")):
+            with self.assertRaises(RuntimeError):
+                self.create_purchase()
+        self.assertFalse(SingleSourcePurchase.objects.exists())
+        self.assertFalse(Notification.objects.exists())
+
+    def test_notification_failure_rolls_back_purchase_and_audit(self):
+        from .models import SingleSourcePurchase
+
+        with patch("requisitions.services.notify_user", side_effect=RuntimeError("notification offline")):
+            with self.assertRaises(RuntimeError):
+                self.create_purchase()
+        self.assertFalse(SingleSourcePurchase.objects.exists())
+        self.assertFalse(AuditLog.objects.filter(object_type="requisitions.SingleSourcePurchase").exists())
+
+
 class CreateRequisitionTests(RequisitionTestBase):
     def setUp(self):
         super().setUp()
