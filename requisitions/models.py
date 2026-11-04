@@ -700,3 +700,59 @@ class ConflictOfInterestDeclaration(models.Model):
 
     def __str__(self):
         return f"COI declaration {self.pk} for requisition {self.requisition_id}"
+
+
+class ExternalApprovalLink(models.Model):
+    """A secure, time-limited approval link for external approvers (PROC-06).
+
+    External approvers can review and approve/reject a requisition without
+    logging into the main dashboard by using the unique token URL.
+    """
+
+    class Decision(models.TextChoices):
+        APPROVED = "approved", "Approved"
+        REJECTED = "rejected", "Rejected"
+
+    requisition = models.ForeignKey(
+        Requisition,
+        on_delete=models.CASCADE,
+        related_name="external_approval_links",
+    )
+    token = models.UUIDField(default=uuid4, unique=True, editable=False)
+    approver_email = models.EmailField()
+    approver_name = models.CharField(max_length=255, blank=True)
+    expires_at = models.DateTimeField()
+    is_used = models.BooleanField(default=False)
+    used_at = models.DateTimeField(null=True, blank=True)
+    decision = models.CharField(
+        max_length=10, choices=Decision.choices, blank=True
+    )
+    decision_reason = models.TextField(blank=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="created_external_approval_links",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-created_at", "-pk"]
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(expires_at__gt=models.F("created_at")),
+                name="external_approval_link_expires_after_created",
+            ),
+        ]
+
+    def __str__(self):
+        return f"External approval link {self.token} for requisition {self.requisition_id}"
+
+    @property
+    def is_expired(self):
+        from django.utils import timezone
+        return timezone.now() > self.expires_at
+
+    @property
+    def is_active(self):
+        return not self.is_used and not self.is_expired
