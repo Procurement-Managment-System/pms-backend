@@ -261,6 +261,7 @@ class ReportListCreateView(APIView):
                 record_count=len(rows),
                 is_truncated=is_truncated,
                 generated_by=user,
+                summary=summary,
             )
 
             # 5. Record generation in the system audit trail.
