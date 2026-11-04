@@ -160,14 +160,12 @@ class ReportTypeListView(APIView):
         elif _is_admin(user):
             allowed_types = set(ReportType.values)
         else:
-            allowed_types = set()
+    # Preserve the existing catalogue for authenticated users.
+    # Actual generation remains protected by _administrators_only().
+            allowed_types = set(ReportType.values) - set(FINANCE_REPORT_TYPES)
 
         if CanAccessFinance().has_permission(request, self):
             allowed_types.update(FINANCE_REPORT_TYPES)
-
-        if Department.objects.filter(head=user).exists():
-            allowed_types.update(DEPARTMENT_REPORT_TYPES)
-
         types = [
             {**item, "export_formats": ["csv", "json"]}
             for item in REPORT_CATALOG
