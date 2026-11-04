@@ -24,6 +24,7 @@ from requisitions.models import (
     RequisitionPayment,
 )
 from requisitions.services import requisition_total
+from django.db.models import Sum
 
 from .models import DEPARTMENT_REPORT_TYPES, ReportType
 
@@ -593,3 +594,55 @@ def build_report(report_type, filters, department=None):
         columns, rows = BUILDERS[report_type](filters)
     is_truncated = len(rows) > MAX_REPORT_ROWS
     return columns, rows[:MAX_REPORT_ROWS], is_truncated
+
+def build_report_summary(report_type, filters):
+    """Calculate financial report aggregates from the complete filtered dataset."""
+
+    if report_type == ReportType.FINANCE_BUDGET_VALIDATIONS:
+        records = FinanceBudgetValidation.objects.all()
+        records = _date_filter(records, filters, "validated_at")
+        totals = records.aggregate(
+            requested_amount=Sum("requested_amount"),
+            available_amount=Sum("available_amount"),
+        )
+        return {
+            "total_validations": records.count(),
+            "sufficient": records.filter(is_sufficient=True).count(),
+            "insufficient": records.filter(is_sufficient=False).count(),
+            "requested_amount": _plain(totals["requested_amount"]),
+            "available_amount": _plain(totals["available_amount"]),
+        }
+
+    if report_type == ReportType.FINANCE_PAYMENTS:
+        records = RequisitionPayment.objects.all()
+        if filters.get("date_from"):
+            records = records.filter(payment_date__gte=filters["date_from"])
+        if filters.get("date_to"):
+            records = records.filter(payment_date__lte=filters["date_to"])
+
+        totals = records.aggregate(total_amount=Sum("amount"))
+        return {
+            "total_payments": records.count(),
+            "total_amount": _plain(totals["total_amount"]),
+        }
+
+    if report_type == ReportType.FINANCE_PURCHASE_ORDERS:
+        records = PurchaseOrder.objects.all()
+        records = _date_filter(records, filters, "generated_at")
+        totals = records.aggregate(total_value=Sum("total"))
+        return {
+            "total_purchase_orders": records.count(),
+            "total_value": _plain(totals["total_value"]),
+        }
+
+    if report_type == ReportType.FINANCE_DOCUMENT_VERIFICATIONS:
+        records = RequisitionAttachment.objects.all()
+        records = _date_filter(records, filters, "uploaded_at")
+        return {
+            "total_documents": records.count(),
+            "pending": records.filter(verification_status="pending").count(),
+            "verified": records.filter(verification_status="verified").count(),
+            "rejected": records.filter(verification_status="rejected").count(),
+        }
+
+    return {}
