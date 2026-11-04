@@ -64,6 +64,7 @@ class ReportRunSerializer(serializers.ModelSerializer):
             "filters",
             "columns",
             "results",
+            "summary",
             "record_count",
             "is_truncated",
             "generated_by",
