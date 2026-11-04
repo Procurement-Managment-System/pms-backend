@@ -8,8 +8,10 @@ from django.contrib.auth import get_user_model
 from django.core.management import call_command
 from django.core.exceptions import ValidationError
 from django.test import override_settings
+from django.utils import timezone
 from rest_framework import status
 from rest_framework.test import APITestCase
+from requisitions.models import Requisition
 
 from approvals.models import ApprovalLevel
 from audit.models import AuditLog
@@ -23,6 +25,7 @@ from .models import (
     FinancialYear,
     BudgetAllocation,
     ConfigurationChange,
+    RetentionPolicy,
 )
 
 User = get_user_model()
@@ -1218,3 +1221,232 @@ class FinancialPeriodTests(APITestCase):
             self.assertEqual(period.kind, kind)
             self.assertEqual(period.name, name)
             self.assertEqual(period.parent.code if period.parent else None, parent_code)
+
+
+class RequisitionArchiveTests(APITestCase):
+    def setUp(self):
+        self.admin = User.objects.create_user(
+            username="archive-admin", password="pass12345", is_staff=True
+        )
+        self.clerk = User.objects.create_user(
+            username="archive-clerk", password="pass12345"
+        )
+        self.requester = User.objects.create_user(
+            username="archive-requester", password="pass12345"
+        )
+        self.policy = RetentionPolicy.objects.create(
+            record_type=RetentionPolicy.RecordType.REQUISITION,
+            retention_days=30,
+        )
+        self.client.force_authenticate(self.admin)
+
+    def _requisition(
+        self,
+        *,
+        status=Requisition.Status.VERIFIED,
+        payment_status=Requisition.PaymentStatus.PAID,
+        age_days=60,
+        **kwargs,
+    ):
+        requisition = Requisition.objects.create(
+            requester=self.requester,
+            title=f"Archive candidate {Requisition.objects.count() + 1}",
+            status=status,
+            payment_status=payment_status,
+            **kwargs,
+        )
+        Requisition.objects.filter(pk=requisition.pk).update(
+            updated_at=timezone.now() - timedelta(days=age_days)
+        )
+        requisition.refresh_from_db()
+        return requisition
+
+    def test_eligible_closed_paid_record_can_be_archived_and_audited(self):
+        requisition = self._requisition()
+
+        response = self.client.post(
+            f"/api/archive/requisitions/{requisition.pk}/archive/",
+            {"reason": "Retention period elapsed"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
+        requisition.refresh_from_db()
+        self.assertIsNotNone(requisition.archived_at)
+        self.assertEqual(requisition.archived_by, self.admin)
+        self.assertEqual(requisition.archive_reason, "Retention period elapsed")
+        self.assertTrue(
+            AuditLog.objects.filter(
+                module="configuration",
+                object_type="requisitions.Requisition",
+                object_id=str(requisition.pk),
+                details__icontains="Archived requisition",
+            ).exists()
+        )
+
+    def test_archived_record_leaves_the_active_requisition_list(self):
+        requisition = self._requisition()
+        self.client.post(f"/api/archive/requisitions/{requisition.pk}/archive/")
+
+        response = self.client.get("/api/requisitions/")
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertNotIn(
+            requisition.pk, [row["id"] for row in response.data["results"]]
+        )
+
+        archived = self.client.get("/api/archive/requisitions/")
+        self.assertEqual(archived.status_code, status.HTTP_200_OK)
+        self.assertIn(
+            requisition.pk, [row["id"] for row in archived.data["results"]]
+        )
+
+    def test_archive_blocks_records_still_in_workflow(self):
+        requisition = self._requisition(status=Requisition.Status.SUBMITTED)
+
+        response = self.client.post(
+            f"/api/archive/requisitions/{requisition.pk}/archive/"
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        requisition.refresh_from_db()
+        self.assertIsNone(requisition.archived_at)
+        self.assertIn("still required by workflow", str(response.data))
+
+    def test_archive_blocks_legally_held_records(self):
+        requisition = self._requisition(
+            is_legal_hold=True, legal_hold_reason="Court order"
+        )
+
+        response = self.client.post(
+            f"/api/archive/requisitions/{requisition.pk}/archive/"
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("legal hold", str(response.data))
+
+    def test_archive_waits_for_the_retention_period(self):
+        requisition = self._requisition(age_days=5)
+
+        response = self.client.post(
+            f"/api/archive/requisitions/{requisition.pk}/archive/"
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("retention period not reached", str(response.data))
+
+    def test_archive_blocks_unpaid_delivered_records(self):
+        requisition = self._requisition(
+            status=Requisition.Status.DELIVERED,
+            payment_status=Requisition.PaymentStatus.UNPAID,
+        )
+
+        response = self.client.post(
+            f"/api/archive/requisitions/{requisition.pk}/archive/"
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("outstanding payment", str(response.data))
+
+    def test_rejected_records_do_not_require_payment(self):
+        requisition = self._requisition(
+            status=Requisition.Status.REJECTED,
+            payment_status=Requisition.PaymentStatus.UNPAID,
+        )
+
+        response = self.client.post(
+            f"/api/archive/requisitions/{requisition.pk}/archive/"
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
+
+    def test_archive_preserves_linked_records_and_history(self):
+        from deliveries.models import Delivery
+        from requisitions.models import RequisitionReview
+
+        requisition = self._requisition()
+        delivery = Delivery.objects.create(
+            requisition=requisition, recorded_by=self.admin
+        )
+        review = RequisitionReview.objects.create(
+            requisition=requisition,
+            reviewer=self.admin,
+            decision=RequisitionReview.Decision.APPROVED,
+            comment="Reviewed before closure",
+        )
+
+        response = self.client.post(
+            f"/api/archive/requisitions/{requisition.pk}/archive/"
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
+        requisition.refresh_from_db()
+        self.assertEqual(requisition.delivery.pk, delivery.pk)
+        self.assertEqual(requisition.reviews.get(pk=review.pk).comment, "Reviewed before closure")
+
+    def test_restore_returns_the_record_to_the_active_workspace(self):
+        requisition = self._requisition()
+        self.client.post(f"/api/archive/requisitions/{requisition.pk}/archive/")
+
+        response = self.client.post(
+            f"/api/archive/requisitions/{requisition.pk}/restore/"
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
+        requisition.refresh_from_db()
+        self.assertIsNone(requisition.archived_at)
+        self.assertIsNone(requisition.archived_by)
+        self.assertEqual(requisition.archive_reason, "")
+        self.assertTrue(
+            AuditLog.objects.filter(
+                module="configuration",
+                object_id=str(requisition.pk),
+                details__icontains="Restored an archived requisition",
+            ).exists()
+        )
+
+    def test_restore_requires_an_archived_record(self):
+        requisition = self._requisition()
+
+        response = self.client.post(
+            f"/api/archive/requisitions/{requisition.pk}/restore/"
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_non_admin_cannot_archive_or_restore(self):
+        requisition = self._requisition()
+        self.client.force_authenticate(self.clerk)
+
+        archive = self.client.post(
+            f"/api/archive/requisitions/{requisition.pk}/archive/"
+        )
+        restore = self.client.post(
+            f"/api/archive/requisitions/{requisition.pk}/restore/"
+        )
+
+        self.assertEqual(archive.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(restore.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_eligible_endpoint_shows_only_archive_ready_records(self):
+        eligible = self._requisition()
+        blocked = self._requisition(status=Requisition.Status.DRAFT)
+
+        response = self.client.get("/api/archive/requisitions/eligible/")
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        ids = [row["id"] for row in response.data["results"]]
+        self.assertIn(eligible.pk, ids)
+        self.assertNotIn(blocked.pk, ids)
+
+    def test_archive_requires_an_active_retention_policy(self):
+        self.policy.is_active = False
+        self.policy.save(update_fields=["is_active"])
+        requisition = self._requisition()
+
+        response = self.client.post(
+            f"/api/archive/requisitions/{requisition.pk}/archive/"
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("No active requisition retention policy", str(response.data))

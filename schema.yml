@@ -4600,6 +4600,198 @@ paths:
               schema:
                 $ref: '#/components/schemas/SupplierError'
           description: ''
+  /api/retention-policies/:
+    get:
+      operationId: retention_policy_list
+      summary: List retention policies
+      tags:
+      - ARCHIVING
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/RetentionPolicy'
+          description: ''
+        '403':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+    post:
+      operationId: retention_policy_create
+      description: Creates the retention period for requisitions and their linked
+        approval and delivery records. Only System Admins can manage this policy.
+      summary: Create the requisition retention policy
+      tags:
+      - ARCHIVING
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RetentionPolicy'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/RetentionPolicy'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/RetentionPolicy'
+        required: true
+      security:
+      - cookieAuth: []
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RetentionPolicy'
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+        '403':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+        '409':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+  /api/retention-policies/{id}/:
+    get:
+      operationId: retention_policy_retrieve
+      summary: Retrieve a retention policy
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - ARCHIVING
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RetentionPolicy'
+          description: ''
+        '403':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+        '404':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+    patch:
+      operationId: retention_policy_update
+      summary: Update a retention policy
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - ARCHIVING
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PatchedRetentionPolicy'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/PatchedRetentionPolicy'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/PatchedRetentionPolicy'
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RetentionPolicy'
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+        '403':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+        '404':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+    delete:
+      operationId: retention_policy_destroy
+      description: Deleting a policy stops future eligibility checks for its record
+        type.
+      summary: Delete a retention policy
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - ARCHIVING
+      security:
+      - cookieAuth: []
+      responses:
+        '204':
+          description: No response body
+        '403':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+        '404':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
   /api/system-settings/:
     get:
       operationId: api_system_settings_list
@@ -5214,6 +5406,226 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Session'
+          description: ''
+  /api/archive/requisitions/:
+    get:
+      operationId: archive_requisition_list
+      summary: List archived requisitions
+      parameters:
+      - in: query
+        name: is_legal_hold
+        schema:
+          type: boolean
+        description: Filter legally held records (true or false).
+      - name: page
+        required: false
+        in: query
+        description: A page number within the paginated result set.
+        schema:
+          type: integer
+      - in: query
+        name: search
+        schema:
+          type: string
+        description: Search in the title.
+      - in: query
+        name: status
+        schema:
+          type: string
+        description: Filter by requisition status.
+      tags:
+      - ARCHIVING
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedArchivedRequisitionList'
+          description: ''
+  /api/archive/requisitions/{id}/:
+    get:
+      operationId: archive_requisition_retrieve
+      summary: Inspect a requisition's archive eligibility
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - ARCHIVING
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RequisitionArchiveEligibility'
+          description: ''
+        '403':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+        '404':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+  /api/archive/requisitions/{id}/archive/:
+    post:
+      operationId: archive_requisition
+      description: Soft-archives a closed, fully paid requisition when its retention
+        period has passed. Linked approval, delivery, attachment and payment records
+        are preserved and the action is audit-logged.
+      summary: Archive an eligible requisition
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - ARCHIVING
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RequisitionArchiveRequest'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/RequisitionArchiveRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/RequisitionArchiveRequest'
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ArchivedRequisition'
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+        '403':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+        '404':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+  /api/archive/requisitions/{id}/restore/:
+    post:
+      operationId: restore_requisition
+      summary: Restore an archived requisition
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - ARCHIVING
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ArchivedRequisition'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/ArchivedRequisition'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/ArchivedRequisition'
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ArchivedRequisition'
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+        '403':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+        '404':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+  /api/archive/requisitions/eligible/:
+    get:
+      operationId: archive_requisition_eligible_list
+      description: Applies the active retention policy, legal-hold flag, workflow
+        status and payment state to show which records may be archived.
+      summary: List requisitions that can be archived
+      parameters:
+      - in: query
+        name: include_ineligible
+        schema:
+          type: boolean
+        description: Include records with the reasons they are blocked.
+      - name: page
+        required: false
+        in: query
+        description: A page number within the paginated result set.
+        schema:
+          type: integer
+      - in: query
+        name: search
+        schema:
+          type: string
+        description: Search in the title.
+      - in: query
+        name: status
+        schema:
+          type: string
+        description: Filter by requisition status.
+      tags:
+      - ARCHIVING
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedRequisitionArchiveEligibilityList'
           description: ''
 components:
   schemas:
@@ -8517,6 +8929,12 @@ components:
       - available
       - items
       - list_url
+    RecordTypeEnum:
+      enum:
+      - requisitions.requisition
+      type: string
+      description: '* `requisitions.requisition` - Requisitions and linked approval/delivery
+        records'
     ReportGenerate:
       type: object
       properties:
@@ -9895,6 +10313,91 @@ components:
       - approval_matrix_enabled
       - campuses
       - system_version
+    RetentionPolicy:
+      type: object
+      properties:
+        id:
+          type: integer
+          readOnly: true
+        record_type:
+          allOf:
+          - $ref: '#/components/schemas/RecordTypeEnum'
+          readOnly: true
+        record_type_display:
+          type: string
+          readOnly: true
+        retention_days:
+          type: integer
+          maximum: 9223372036854775807
+          minimum: 1
+          format: int64
+        is_active:
+          type: boolean
+        description:
+          type: string
+        created_by:
+          type: integer
+          readOnly: true
+          nullable: true
+        updated_by:
+          type: integer
+          readOnly: true
+          nullable: true
+        created_at:
+          type: string
+          format: date-time
+          readOnly: true
+        updated_at:
+          type: string
+          format: date-time
+          readOnly: true
+      required:
+      - created_at
+      - created_by
+      - id
+      - record_type
+      - record_type_display
+      - retention_days
+      - updated_at
+      - updated_by
+    PatchedRetentionPolicy:
+      type: object
+      properties:
+        id:
+          type: integer
+          readOnly: true
+        record_type:
+          allOf:
+          - $ref: '#/components/schemas/RecordTypeEnum'
+          readOnly: true
+        record_type_display:
+          type: string
+          readOnly: true
+        retention_days:
+          type: integer
+          maximum: 9223372036854775807
+          minimum: 1
+          format: int64
+        is_active:
+          type: boolean
+        description:
+          type: string
+        created_by:
+          type: integer
+          readOnly: true
+          nullable: true
+        updated_by:
+          type: integer
+          readOnly: true
+          nullable: true
+        created_at:
+          type: string
+          format: date-time
+          readOnly: true
+        updated_at:
+          type: string
+          format: date-time
+          readOnly: true
     SystemSetting:
       type: object
       properties:
@@ -10232,6 +10735,252 @@ components:
       - name
       - route
       - updated_at
+    ArchivedRequisition:
+      type: object
+      properties:
+        id:
+          type: integer
+          readOnly: true
+        title:
+          type: string
+          readOnly: true
+        request_type:
+          type: string
+          readOnly: true
+        status:
+          type: string
+          readOnly: true
+        status_display:
+          type: string
+          readOnly: true
+        requester_name:
+          type: string
+          readOnly: true
+        department_name:
+          type: string
+          readOnly: true
+        payment_status:
+          type: string
+          readOnly: true
+        payment_status_display:
+          type: string
+          readOnly: true
+        is_legal_hold:
+          type: boolean
+          readOnly: true
+        legal_hold_reason:
+          type: string
+          readOnly: true
+        archive_reason:
+          type: string
+          readOnly: true
+        archived_at:
+          type: string
+          format: date-time
+          readOnly: true
+          nullable: true
+        archived_by:
+          type: integer
+          readOnly: true
+          nullable: true
+        archived_by_name:
+          type: string
+          readOnly: true
+        is_archived:
+          type: boolean
+          readOnly: true
+        created_at:
+          type: string
+          format: date-time
+          readOnly: true
+        updated_at:
+          type: string
+          format: date-time
+          readOnly: true
+      required:
+      - archive_reason
+      - archived_at
+      - archived_by
+      - archived_by_name
+      - created_at
+      - department_name
+      - id
+      - is_archived
+      - is_legal_hold
+      - legal_hold_reason
+      - payment_status
+      - payment_status_display
+      - request_type
+      - requester_name
+      - status
+      - status_display
+      - title
+      - updated_at
+    RequisitionArchiveEligibility:
+      type: object
+      properties:
+        id:
+          type: integer
+          readOnly: true
+        title:
+          type: string
+          readOnly: true
+        request_type:
+          type: string
+          readOnly: true
+        status:
+          type: string
+          readOnly: true
+        status_display:
+          type: string
+          readOnly: true
+        requester_name:
+          type: string
+          readOnly: true
+        department_name:
+          type: string
+          readOnly: true
+        payment_status:
+          type: string
+          readOnly: true
+        payment_status_display:
+          type: string
+          readOnly: true
+        is_legal_hold:
+          type: boolean
+          readOnly: true
+        legal_hold_reason:
+          type: string
+          readOnly: true
+        archive_reason:
+          type: string
+          readOnly: true
+        archived_at:
+          type: string
+          format: date-time
+          readOnly: true
+          nullable: true
+        archived_by:
+          type: integer
+          readOnly: true
+          nullable: true
+        archived_by_name:
+          type: string
+          readOnly: true
+        is_archived:
+          type: boolean
+          readOnly: true
+        created_at:
+          type: string
+          format: date-time
+          readOnly: true
+        updated_at:
+          type: string
+          format: date-time
+          readOnly: true
+        eligible:
+          type: boolean
+          readOnly: true
+        reasons:
+          type: array
+          items:
+            type: string
+          readOnly: true
+        retention_days:
+          type: integer
+          readOnly: true
+          nullable: true
+        age_days:
+          type: integer
+          readOnly: true
+          nullable: true
+        last_activity_at:
+          type: string
+          format: date-time
+          readOnly: true
+          nullable: true
+        eligible_on:
+          type: string
+          format: date
+          readOnly: true
+          nullable: true
+      required:
+      - age_days
+      - archive_reason
+      - archived_at
+      - archived_by
+      - archived_by_name
+      - created_at
+      - department_name
+      - eligible
+      - eligible_on
+      - id
+      - is_archived
+      - is_legal_hold
+      - last_activity_at
+      - legal_hold_reason
+      - payment_status
+      - payment_status_display
+      - reasons
+      - request_type
+      - requester_name
+      - retention_days
+      - status
+      - status_display
+      - title
+      - updated_at
+    RequisitionArchiveRequest:
+      type: object
+      properties:
+        reason:
+          type: string
+          maxLength: 2000
+    PaginatedArchivedRequisitionList:
+      type: object
+      required:
+      - count
+      - results
+      properties:
+        count:
+          type: integer
+          example: 123
+        next:
+          type: string
+          nullable: true
+          format: uri
+          example: http://api.example.org/accounts/?page=4
+        previous:
+          type: string
+          nullable: true
+          format: uri
+          example: http://api.example.org/accounts/?page=2
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/ArchivedRequisition'
+    PaginatedRequisitionArchiveEligibilityList:
+      type: object
+      required:
+      - count
+      - results
+      properties:
+        count:
+          type: integer
+          example: 123
+        next:
+          type: string
+          nullable: true
+          format: uri
+          example: http://api.example.org/accounts/?page=4
+        previous:
+          type: string
+          nullable: true
+          format: uri
+          example: http://api.example.org/accounts/?page=2
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/RequisitionArchiveEligibility'
   securitySchemes:
     cookieAuth:
       type: apiKey
