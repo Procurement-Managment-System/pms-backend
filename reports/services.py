@@ -106,6 +106,35 @@ REPORT_CATALOG = [
         "audience": "department_head",
         "filters": ["department", "date_from", "date_to", "status"],
     },
+    
+    {
+        "report_type": ReportType.FINANCE_BUDGET_VALIDATIONS,
+        "name": "Finance budget validations",
+        "description": "Budget validation decisions, requested amounts, available funds and Finance reviewers.",
+        "audience": "finance",
+        "filters": ["date_from", "date_to"],
+    },
+    {
+        "report_type": ReportType.FINANCE_PAYMENTS,
+        "name": "Finance payments",
+        "description": "Confirmed payments, suppliers, transaction references and payment dates.",
+        "audience": "finance",
+        "filters": ["date_from", "date_to"],
+    },
+    {
+        "report_type": ReportType.FINANCE_PURCHASE_ORDERS,
+        "name": "Finance purchase orders",
+        "description": "Purchase order values, suppliers and dispatch information.",
+        "audience": "finance",
+        "filters": ["date_from", "date_to"],
+    },
+    {
+        "report_type": ReportType.FINANCE_DOCUMENT_VERIFICATIONS,
+        "name": "Finance document verifications",
+        "description": "Document verification decisions, reviewers and review timestamps.",
+        "audience": "finance",
+        "filters": ["date_from", "date_to"],
+    },
 ]
 
 
