@@ -5,6 +5,7 @@ from requisitions.views import FinanceRequisitionRejectView
 from requisitions.views import FinanceRequisitionReturnView
 from requisitions.views import BidEvaluationListCreateView, BidEvaluationDetailView
 from requisitions.views import ConflictOfInterestDeclarationListCreateView, ConflictOfInterestDeclarationDetailView
+from requisitions.views import ExternalApprovalLinkListCreateView, ExternalApprovalLinkDetailView, ExternalApprovalDecisionView
 
 from .views import (
     FinanceBudgetDashboardView,
@@ -43,4 +44,7 @@ procurement_urlpatterns = [
     path("bid-evaluations/<int:pk>/", BidEvaluationDetailView.as_view(), name="bid-evaluation-detail"),
     path("coi-declarations/", ConflictOfInterestDeclarationListCreateView.as_view(), name="coi-declaration-list"),
     path("coi-declarations/<int:pk>/", ConflictOfInterestDeclarationDetailView.as_view(), name="coi-declaration-detail"),
+    path("external-approvals/", ExternalApprovalLinkListCreateView.as_view(), name="external-approval-link-list"),
+    path("external-approvals/<int:pk>/", ExternalApprovalLinkDetailView.as_view(), name="external-approval-link-detail"),
+    path("external-approvals/<uuid:token>/decision/", ExternalApprovalDecisionView.as_view(), name="external-approval-decision"),
 ]
