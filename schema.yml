@@ -3223,6 +3223,278 @@ paths:
               schema:
                 $ref: '#/components/schemas/SingleSourcePurchase'
           description: ''
+  /api/requisitions/solicitations/:
+    get:
+      operationId: api_requisitions_solicitations_list
+      summary: List RFQs and RFPs
+      parameters:
+      - name: page
+        required: false
+        in: query
+        description: A page number within the paginated result set.
+        schema:
+          type: integer
+      tags:
+      - RFQ / RFP
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedSolicitationList'
+          description: ''
+    post:
+      operationId: api_requisitions_solicitations_create
+      summary: Create an RFQ/RFP draft for an approved requisition
+      tags:
+      - RFQ / RFP
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Solicitation'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/Solicitation'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/Solicitation'
+        required: true
+      security:
+      - cookieAuth: []
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Solicitation'
+          description: ''
+  /api/requisitions/solicitations/{id}/:
+    get:
+      operationId: api_requisitions_solicitations_retrieve
+      summary: Review an RFQ/RFP and supplier delivery status
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - RFQ / RFP
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Solicitation'
+          description: ''
+    put:
+      operationId: api_requisitions_solicitations_update
+      summary: Replace an RFQ/RFP draft
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - RFQ / RFP
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Solicitation'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/Solicitation'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/Solicitation'
+        required: true
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Solicitation'
+          description: ''
+    patch:
+      operationId: api_requisitions_solicitations_partial_update
+      summary: Edit an RFQ/RFP draft
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - RFQ / RFP
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PatchedSolicitation'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/PatchedSolicitation'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/PatchedSolicitation'
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Solicitation'
+          description: ''
+  /api/requisitions/solicitations/{id}/publish/:
+    post:
+      operationId: api_requisitions_solicitations_publish_create
+      description: Requires an approved request, future closing date and the configured
+        minimum active suppliers. Publication is idempotent. Supplier emails are sent
+        after commit; failed invitations can be retried independently.
+      summary: Publish an RFQ/RFP to selected suppliers
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - RFQ / RFP
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SolicitationPublish'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/SolicitationPublish'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/SolicitationPublish'
+        required: true
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Solicitation'
+          description: ''
+  /api/requisitions/solicitations/{id}/quotes/:
+    get:
+      operationId: api_requisitions_solicitations_quotes_list
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      - name: page
+        required: false
+        in: query
+        description: A page number within the paginated result set.
+        schema:
+          type: integer
+      tags:
+      - api
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedSupplierQuoteList'
+          description: ''
+  /api/requisitions/solicitations/{id}/retry-invitations/:
+    post:
+      operationId: api_requisitions_solicitations_retry_invitations_create
+      summary: Retry pending or failed supplier invitations
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - RFQ / RFP
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Solicitation'
+          description: ''
+  /api/requisitions/supplier-invitations/{token}/:
+    get:
+      operationId: api_requisitions_supplier_invitations_retrieve
+      description: A private, unguessable invitation grants access only to its own response.
+      summary: View an invited supplier's RFQ/RFP
+      parameters:
+      - in: path
+        name: token
+        schema:
+          type: string
+          format: uuid
+        required: true
+      tags:
+      - RFQ / RFP
+      security:
+      - {}
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SupplierSolicitation'
+          description: ''
+    post:
+      operationId: api_requisitions_supplier_invitations_create
+      description: A private, unguessable invitation grants access only to its own response.
+      summary: Submit one electronic quote before closing
+      parameters:
+      - in: path
+        name: token
+        schema:
+          type: string
+          format: uuid
+        required: true
+      tags:
+      - RFQ / RFP
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SupplierQuote'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/SupplierQuote'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/SupplierQuote'
+        required: true
+      security:
+      - {}
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SupplierQuote'
+          description: ''
   /api/requisitions/{id}/:
     get:
       operationId: requisition_retrieve
@@ -7278,6 +7550,14 @@ components:
         * `notifications` - Notifications
         * `finance` - Finance
         * `security` - Security
+    Kind9aeEnum:
+      enum:
+      - RFQ
+      - RFP
+      type: string
+      description: |-
+        * `RFQ` - Request for quotation
+        * `RFP` - Request for proposal
     KindEnum:
       enum:
       - financial_year
@@ -7934,6 +8214,52 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/SingleSourcePurchase'
+    PaginatedSolicitationList:
+      type: object
+      required:
+      - count
+      - results
+      properties:
+        count:
+          type: integer
+          example: 123
+        next:
+          type: string
+          nullable: true
+          format: uri
+          example: http://api.example.org/accounts/?page=4
+        previous:
+          type: string
+          nullable: true
+          format: uri
+          example: http://api.example.org/accounts/?page=2
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/Solicitation'
+    PaginatedSupplierQuoteList:
+      type: object
+      required:
+      - count
+      - results
+      properties:
+        count:
+          type: integer
+          example: 123
+        next:
+          type: string
+          nullable: true
+          format: uri
+          example: http://api.example.org/accounts/?page=4
+        previous:
+          type: string
+          nullable: true
+          format: uri
+          example: http://api.example.org/accounts/?page=2
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/SupplierQuote'
     PaginatedSystemSettingList:
       type: object
       required:
@@ -8685,6 +9011,52 @@ components:
           type: integer
         workspaceId:
           type: string
+    PatchedSolicitation:
+      type: object
+      properties:
+        id:
+          type: integer
+          readOnly: true
+        requisition:
+          type: integer
+        requisition_title:
+          type: string
+          readOnly: true
+        kind:
+          $ref: '#/components/schemas/Kind9aeEnum'
+        instructions:
+          type: string
+        closing_at:
+          type: string
+          format: date-time
+        status:
+          allOf:
+          - $ref: '#/components/schemas/SolicitationStatusEnum'
+          readOnly: true
+        effective_status:
+          type: string
+          readOnly: true
+        created_by:
+          type: integer
+          readOnly: true
+        created_at:
+          type: string
+          format: date-time
+          readOnly: true
+        published_by:
+          type: integer
+          readOnly: true
+          nullable: true
+        published_at:
+          type: string
+          format: date-time
+          readOnly: true
+          nullable: true
+        invitations:
+          type: array
+          items:
+            $ref: '#/components/schemas/SolicitationInvitation'
+          readOnly: true
     PatchedSupplier:
       type: object
       properties:
@@ -10151,6 +10523,152 @@ components:
       - requisition_title
       - supplier
       - supplier_name
+    Solicitation:
+      type: object
+      properties:
+        id:
+          type: integer
+          readOnly: true
+        requisition:
+          type: integer
+        requisition_title:
+          type: string
+          readOnly: true
+        kind:
+          $ref: '#/components/schemas/Kind9aeEnum'
+        instructions:
+          type: string
+        closing_at:
+          type: string
+          format: date-time
+        status:
+          allOf:
+          - $ref: '#/components/schemas/SolicitationStatusEnum'
+          readOnly: true
+        effective_status:
+          type: string
+          readOnly: true
+        created_by:
+          type: integer
+          readOnly: true
+        created_at:
+          type: string
+          format: date-time
+          readOnly: true
+        published_by:
+          type: integer
+          readOnly: true
+          nullable: true
+        published_at:
+          type: string
+          format: date-time
+          readOnly: true
+          nullable: true
+        invitations:
+          type: array
+          items:
+            $ref: '#/components/schemas/SolicitationInvitation'
+          readOnly: true
+      required:
+      - closing_at
+      - created_at
+      - created_by
+      - effective_status
+      - id
+      - instructions
+      - invitations
+      - kind
+      - published_at
+      - published_by
+      - requisition
+      - requisition_title
+      - status
+    SolicitationInvitation:
+      type: object
+      properties:
+        id:
+          type: integer
+          readOnly: true
+        supplier:
+          type: integer
+          readOnly: true
+        supplier_name:
+          type: string
+          readOnly: true
+        email:
+          type: string
+          format: email
+          readOnly: true
+        delivery_status:
+          allOf:
+          - $ref: '#/components/schemas/SolicitationInvitationDeliveryStatusEnum'
+          readOnly: true
+        delivery_attempts:
+          type: integer
+          readOnly: true
+        last_error:
+          type: string
+          readOnly: true
+        sent_at:
+          type: string
+          format: date-time
+          readOnly: true
+          nullable: true
+      required:
+      - delivery_attempts
+      - delivery_status
+      - email
+      - id
+      - last_error
+      - sent_at
+      - supplier
+      - supplier_name
+    SolicitationInvitationDeliveryStatusEnum:
+      enum:
+      - PENDING
+      - SENT
+      - FAILED
+      type: string
+      description: |-
+        * `PENDING` - Pending
+        * `SENT` - Sent
+        * `FAILED` - Failed
+    SolicitationItem:
+      type: object
+      properties:
+        name:
+          type: string
+          readOnly: true
+        details:
+          type: string
+          readOnly: true
+        quantity:
+          type: integer
+          maximum: 2147483647
+          minimum: 0
+        unit:
+          type: string
+          maxLength: 50
+      required:
+      - details
+      - name
+    SolicitationPublish:
+      type: object
+      properties:
+        suppliers:
+          type: array
+          items:
+            type: integer
+      required:
+      - suppliers
+    SolicitationStatusEnum:
+      enum:
+      - DRAFT
+      - PUBLISHED
+      type: string
+      description: |-
+        * `DRAFT` - Draft
+        * `PUBLISHED` - Published
     SpecificationDelegation:
       type: object
       properties:
@@ -10403,6 +10921,71 @@ components:
       - next
       - previous
       - results
+    SupplierQuote:
+      type: object
+      properties:
+        id:
+          type: integer
+          readOnly: true
+        supplier_name:
+          type: string
+          readOnly: true
+        amount:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,16}(?:\.\d{0,2})?$
+        currency:
+          type: string
+          readOnly: true
+        response:
+          type: string
+        submitted_at:
+          type: string
+          format: date-time
+          readOnly: true
+      required:
+      - amount
+      - currency
+      - id
+      - response
+      - submitted_at
+      - supplier_name
+    SupplierSolicitation:
+      type: object
+      properties:
+        id:
+          type: integer
+          readOnly: true
+        kind:
+          $ref: '#/components/schemas/Kind9aeEnum'
+        title:
+          type: string
+          readOnly: true
+        instructions:
+          type: string
+        technical_specifications:
+          type: string
+          readOnly: true
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/SolicitationItem'
+          readOnly: true
+        closing_at:
+          type: string
+          format: date-time
+        effective_status:
+          type: string
+          readOnly: true
+      required:
+      - closing_at
+      - effective_status
+      - id
+      - instructions
+      - items
+      - kind
+      - technical_specifications
+      - title
     SupplierStatusEnum:
       enum:
       - ACTIVE
