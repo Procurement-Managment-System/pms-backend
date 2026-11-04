@@ -29,7 +29,7 @@ from core.permissions import CanAccessFinance, CanAccessProcurement, FINANCE_ROL
 from departments.models import Department
 
 from .budget import available_financial_years, default_financial_year, department_budget, request_budget, validate_finance_budget
-from .models import Requisition, RequisitionPayment, RequisitionReview, SingleSourcePurchase, SpecificationDelegation
+from .models import Requisition, RequisitionPayment, RequisitionReview, SingleSourcePurchase, SpecificationDelegation, BidEvaluation, ConflictOfInterestDeclaration
 from .models import Solicitation, SupplierQuote
 from .serializers import SolicitationSerializer, SolicitationPublishSerializer, SupplierQuoteSerializer, SupplierSolicitationSerializer
 from .sourcing import save_solicitation, publish_solicitation, retry_invitations, supplier_invitation, submit_supplier_quote
@@ -43,6 +43,8 @@ from .serializers import (
     PaymentFilterSerializer,
     DepartmentBudgetSerializer,
     FinanceBudgetValidationSerializer,
+    BidEvaluationSerializer,
+    ConflictOfInterestDeclarationSerializer,
     RequisitionAttachmentSerializer,
     RequisitionAttachmentUploadSerializer,
     RequisitionErrorSerializer,
@@ -226,6 +228,94 @@ class SingleSourcePurchaseDetailView(generics.RetrieveAPIView):
             instance=purchase, details="Single-source purchase reviewed.",
         )
         return Response(self.get_serializer(purchase).data)
+
+
+class BidEvaluationListCreateView(generics.ListCreateAPIView):
+    """List bid evaluations or create a new one (PROC-05).
+
+    Procurement officers evaluate bids on a requisition and record the
+    score, criteria, and award recommendation. Each evaluation is audited
+    and the evaluator is recorded automatically.
+    """
+
+    authentication_classes = [SessionAuthentication]
+    permission_classes = [CanAccessProcurement]
+    serializer_class = BidEvaluationSerializer
+    pagination_class = PageNumberPagination
+    queryset = BidEvaluation.objects.select_related(
+        "requisition", "evaluated_by",
+    )
+
+    def perform_create(self, serializer):
+        serializer.save(evaluated_by=self.request.user)
+        record_audit(
+            action=AuditLog.Action.CREATE, module=MODULE, request=self.request,
+            instance=serializer.instance,
+            details="Bid evaluation recorded.",
+        )
+
+
+@extend_schema_view(get=extend_schema(tags=["PROCUREMENT"], summary="Review a bid evaluation"))
+class BidEvaluationDetailView(generics.RetrieveAPIView):
+    """Review a single bid evaluation (PROC-05)."""
+
+    authentication_classes = [SessionAuthentication]
+    permission_classes = [CanAccessProcurement]
+    serializer_class = BidEvaluationSerializer
+    queryset = BidEvaluation.objects.select_related("requisition", "evaluated_by")
+
+    def retrieve(self, request, *args, **kwargs):
+        evaluation = self.get_object()
+        record_audit(
+            action=AuditLog.Action.VIEW, module=MODULE, request=request,
+            instance=evaluation, details="Bid evaluation reviewed.",
+        )
+        return Response(self.get_serializer(evaluation).data)
+
+
+class ConflictOfInterestDeclarationListCreateView(generics.ListCreateAPIView):
+    """List COI declarations or create a new one (PROC-05).
+
+    Procurement officers declare any conflict of interest for a requisition
+    before evaluating bids. Each declaration is audited and the declarer is
+    recorded automatically.
+    """
+
+    authentication_classes = [SessionAuthentication]
+    permission_classes = [CanAccessProcurement]
+    serializer_class = ConflictOfInterestDeclarationSerializer
+    pagination_class = PageNumberPagination
+    queryset = ConflictOfInterestDeclaration.objects.select_related(
+        "requisition", "declared_by",
+    )
+
+    def perform_create(self, serializer):
+        serializer.save(declared_by=self.request.user)
+        record_audit(
+            action=AuditLog.Action.CREATE, module=MODULE, request=self.request,
+            instance=serializer.instance,
+            details="Conflict of interest declaration recorded.",
+        )
+
+
+@extend_schema_view(get=extend_schema(tags=["PROCUREMENT"], summary="Review a COI declaration"))
+class ConflictOfInterestDeclarationDetailView(generics.RetrieveAPIView):
+    """Review a single COI declaration (PROC-05)."""
+
+    authentication_classes = [SessionAuthentication]
+    permission_classes = [CanAccessProcurement]
+    serializer_class = ConflictOfInterestDeclarationSerializer
+    queryset = ConflictOfInterestDeclaration.objects.select_related(
+        "requisition", "declared_by",
+    )
+
+    def retrieve(self, request, *args, **kwargs):
+        declaration = self.get_object()
+        record_audit(
+            action=AuditLog.Action.VIEW, module=MODULE, request=request,
+            instance=declaration, details="COI declaration reviewed.",
+        )
+        return Response(self.get_serializer(declaration).data)
 
 
 def current_user(request):

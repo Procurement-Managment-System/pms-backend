@@ -6203,3 +6203,134 @@ class ReviewDetailActionsTests(RequisitionTestBase):
         self.assertEqual(response.data["available_actions"], [])
         self.assertFalse(response.data["can_reject"])
         self.assertFalse(response.data["can_return"])
+
+
+class ProcurementBidEvaluationTests(RequisitionTestBase, APITestCase):
+    """PROC-05: bid evaluations and conflict-of-interest declarations."""
+
+    BASE_EVAL = "/api/procurement/bid-evaluations/"
+    BASE_COI = "/api/procurement/coi-declarations/"
+
+    def setUp(self):
+        super().setUp()
+        self.procurement_user = make_user("procurement-officer")
+        self.procurement_user.groups.add(Group.objects.create(name="Procurement Officer"))
+        self.other_user = make_user("someone-else")
+        self.requisition = self.make_requisition()
+
+    def test_procurement_officer_can_create_bid_evaluation(self):
+        self.client.force_authenticate(self.procurement_user)
+        response = self.client.post(
+            self.BASE_EVAL,
+            {
+                "requisition": self.requisition.pk,
+                "criteria": "Price, technical, delivery.",
+                "score": "85.50",
+                "recommendation": "award",
+                "notes": "Looks good.",
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertEqual(response.data["score"], "85.50")
+        self.assertEqual(response.data["recommendation"], "award")
+        self.assertEqual(response.data["evaluator_name"], self.procurement_user.get_full_name())
+
+    def test_non_procurement_user_cannot_create_bid_evaluation(self):
+        self.client.force_authenticate(self.head)
+        response = self.client.post(
+            self.BASE_EVAL,
+            {
+                "requisition": self.requisition.pk,
+                "criteria": "Price.",
+                "score": "90.00",
+                "recommendation": "award",
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, 403)
+
+    def test_bid_evaluation_score_must_be_in_range(self):
+        self.client.force_authenticate(self.procurement_user)
+        response = self.client.post(
+            self.BASE_EVAL,
+            {
+                "requisition": self.requisition.pk,
+                "criteria": "Price.",
+                "score": "101.00",
+                "recommendation": "award",
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, 400)
+
+    def test_list_bid_evaluations(self):
+        self.client.force_authenticate(self.procurement_user)
+        self.client.post(
+            self.BASE_EVAL,
+            {
+                "requisition": self.requisition.pk,
+                "criteria": "Price.",
+                "score": "80.00",
+                "recommendation": "award",
+            },
+            format="json",
+        )
+        response = self.client.get(self.BASE_EVAL)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["count"], 1)
+
+    def test_retrieve_bid_evaluation(self):
+        self.client.force_authenticate(self.procurement_user)
+        create = self.client.post(
+            self.BASE_EVAL,
+            {
+                "requisition": self.requisition.pk,
+                "criteria": "Price.",
+                "score": "75.00",
+                "recommendation": "rebid",
+            },
+            format="json",
+        )
+        eval_pk = create.data["id"]
+        response = self.client.get(f"{self.BASE_EVAL}{eval_pk}/")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["score"], "75.00")
+        self.assertEqual(response.data["recommendation"], "rebid")
+
+    def test_procurement_officer_can_create_coi_declaration(self):
+        self.client.force_authenticate(self.procurement_user)
+        response = self.client.post(
+            self.BASE_COI,
+            {
+                "requisition": self.requisition.pk,
+                "status": "none",
+                "details": "No conflict.",
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertEqual(response.data["status"], "none")
+        self.assertEqual(response.data["declarer_name"], self.procurement_user.get_full_name())
+
+    def test_coi_declaration_is_unique_per_requisition_per_user(self):
+        self.client.force_authenticate(self.procurement_user)
+        self.client.post(
+            self.BASE_COI,
+            {
+                "requisition": self.requisition.pk,
+                "status": "none",
+                "details": "No conflict.",
+            },
+            format="json",
+        )
+        response = self.client.post(
+            self.BASE_COI,
+            {
+                "requisition": self.requisition.pk,
+                "status": "declared",
+                "details": "Changed mind.",
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, 400)
