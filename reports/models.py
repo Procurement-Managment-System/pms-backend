@@ -58,6 +58,7 @@ class ReportRun(models.Model):
     filters = models.JSONField(default=dict, blank=True)
     columns = models.JSONField(default=list, blank=True)
     results = models.JSONField(default=list, blank=True)
+    summary = models.JSONField(default=dict, blank=True)
     record_count = models.PositiveIntegerField(default=0)
     is_truncated = models.BooleanField(default=False)
     generated_by = models.ForeignKey(
