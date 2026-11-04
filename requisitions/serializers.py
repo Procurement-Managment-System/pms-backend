@@ -15,9 +15,31 @@ from audit.models import AuditLog
 from .budget import request_budget
 from .services import can_approve_requisition, get_approvers, is_budget_holder_level, next_level, payment_summary, exception_authorization_valid, excluded_approver_ids, within_approval_limit
 from .services import approval_stages, current_approval_levels, pending_approval_levels
-from .models import FinanceBudgetValidation, Requisition, RequisitionItem, RequisitionPayment, SpecificationDelegation, RequisitionReview, RequisitionAttachment
+from .models import FinanceBudgetValidation, Requisition, RequisitionItem, RequisitionPayment, SingleSourcePurchase, SpecificationDelegation, RequisitionReview, RequisitionAttachment
 
 User = get_user_model()
+
+
+class SingleSourcePurchaseSerializer(serializers.ModelSerializer):
+    supplier_name = serializers.CharField(source="supplier.name", read_only=True)
+    requisition_title = serializers.CharField(source="requisition.title", read_only=True)
+    procurement_method = serializers.CharField(default="single_source", read_only=True)
+
+    class Meta:
+        model = SingleSourcePurchase
+        fields = [
+            "id", "requisition", "requisition_title", "supplier", "supplier_name",
+            "justification", "procurement_method", "recorded_by", "recorded_at",
+        ]
+        read_only_fields = ["id", "recorded_by", "recorded_at"]
+        # The service checks uniqueness while holding the requisition lock.
+        extra_kwargs = {"requisition": {"validators": []}}
+
+    def validate_justification(self, value):
+        value = value.strip()
+        if not value:
+            raise serializers.ValidationError("A single-source justification is required.")
+        return value
 
 
 def _pending_approvers(requisition):
@@ -135,6 +157,7 @@ class RequisitionSerializer(serializers.ModelSerializer):
     items can be completed before it is submitted. Submitting enforces them.
     """
 
+    single_source_purchase = SingleSourcePurchaseSerializer(read_only=True, default=None)
     workflow_route_is_exception = serializers.BooleanField(source="workflow_route.is_exception_path", read_only=True, default=False)
     exception_authorization_valid = serializers.SerializerMethodField()
     payment_status_display = serializers.CharField(source="get_payment_status_display", read_only=True)
@@ -183,6 +206,7 @@ class RequisitionSerializer(serializers.ModelSerializer):
             "payment_status",
             "payment_status_display",
             "payment_totals",
+            "single_source_purchase",
             "workflow_route",
             "workflow_route_name",
             "workflow_route_is_exception", "exception_authorized_by", "exception_authorized_at",

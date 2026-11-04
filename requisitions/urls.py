@@ -1,6 +1,8 @@
 from django.urls import path
 
 from .views import (
+    SingleSourcePurchaseListCreateView,
+    SingleSourcePurchaseDetailView,
     DepartmentBudgetView,
     MyRequisitionAttachmentDetailView,
     MyRequisitionAttachmentListCreateView,
@@ -26,6 +28,8 @@ from .views import (
 )
 
 urlpatterns = [
+    path("single-source/", SingleSourcePurchaseListCreateView.as_view(), name="single-source-list"),
+    path("single-source/<int:pk>/", SingleSourcePurchaseDetailView.as_view(), name="single-source-detail"),
     path("<int:pk>/authorize-exception/", RequisitionAuthorizeExceptionView.as_view(), name="requisition-authorize-exception"),
     # My requisitions (DH-002 / DH-003): a Department Head's own requests,
     # drafts included. The owner-only scoping lives in the views.
