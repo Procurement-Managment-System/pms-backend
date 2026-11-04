@@ -79,3 +79,32 @@ class CostCenter(models.Model):
 
     def __str__(self):
         return f"{self.code} — {self.name}"
+    
+class DepartmentMembership(models.Model):
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="department_memberships",
+    )
+
+    department = models.ForeignKey(
+        Department,
+        on_delete=models.PROTECT,
+        related_name="memberships",
+    )
+
+    is_active = models.BooleanField(default=True)
+
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["department__name", "user__username"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["user", "department"],
+                name="unique_user_department_membership",
+            )
+        ]
+
+    def __str__(self):
+        return f"{self.user} — {self.department}"
