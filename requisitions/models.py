@@ -103,11 +103,28 @@ class Requisition(models.Model):
     )
     exception_fingerprint = models.CharField(max_length=64, blank=True, editable=False)
     submitted_at = models.DateTimeField(null=True, blank=True)
+    # AD-010: closed records are soft-archived so their linked approval,
+    # delivery, attachment and payment history stays intact and restorable.
+    archived_at = models.DateTimeField(null=True, blank=True, editable=False)
+    archived_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        editable=False,
+        on_delete=models.PROTECT,
+        related_name="requisitions_archived",
+    )
+    archive_reason = models.TextField(blank=True, editable=False)
+    # A legal hold always wins over a retention rule: a held record cannot be
+    # archived until the hold is lifted.
+    is_legal_hold = models.BooleanField(default=False)
+    legal_hold_reason = models.TextField(blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
         ordering = ["-created_at"]
+        indexes = [models.Index(fields=["archived_at"])]
         constraints = [
             models.CheckConstraint(
                 condition=Q(budget_reserved_amount__isnull=True) | Q(budget_reserved_amount__gt=0),
@@ -138,6 +155,10 @@ class Requisition(models.Model):
                     )
                 }
             )
+
+    @property
+    def is_archived(self):
+        return self.archived_at is not None
 
     def __str__(self):
         return f"{self.title} ({self.request_type})"

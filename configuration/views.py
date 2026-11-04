@@ -9,13 +9,15 @@ from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework import status
 from rest_framework.generics import GenericAPIView
 from rest_framework.exceptions import PermissionDenied, ValidationError
+from rest_framework.authentication import SessionAuthentication
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from audit.services import audited_create, audited_delete, audited_update
-from core.permissions import IsAdminOrReadOnly, IsSystemAdmin
+from core.permissions import IsAdminOrReadOnly, IsStrictSystemAdmin, IsSystemAdmin
 from core.temp_auth import current_user
+from requisitions.models import Requisition
 
 from .models import (
     EscalationRule,
@@ -25,6 +27,7 @@ from .models import (
     WorkflowRoute,
     WorkflowRouteStage,
     ConfigurationChange,
+    RetentionPolicy,
 )
 from .serializers import (
     EscalationRuleSerializer,
@@ -37,9 +40,17 @@ from .serializers import (
     ConfigurationReviewSerializer,
     RouteSimulationSerializer,
     NotificationPreviewSerializer,
+    RetentionPolicySerializer,
+    ArchivedRequisitionSerializer,
+    RequisitionArchiveEligibilitySerializer,
+    RequisitionArchiveRequestSerializer,
 )
 from .services import (
+    archive_requisition,
+    attach_archive_evaluation,
     configuration_overview,
+    evaluate_requisition_archive,
+    restore_requisition,
     workspace_data,
     review_configuration_change,
     simulate_route,
@@ -287,6 +298,291 @@ class SystemSettingDetailView(SystemSettingBase, GenericAPIView):
         instance = get_object_or_404(self.get_queryset(), pk=pk)
         audited_delete(instance, request, MODULE, notify=True)
         return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+# ------------------------------------------------------- Retention policies
+class RetentionPolicyBase(GenericAPIView):
+    queryset = RetentionPolicy.objects.select_related("created_by", "updated_by")
+    serializer_class = RetentionPolicySerializer
+    authentication_classes = [SessionAuthentication]
+    permission_classes = [IsStrictSystemAdmin]
+    pagination_class = None
+
+
+class RetentionPolicyListCreateView(RetentionPolicyBase):
+    @extend_schema(
+        operation_id="retention_policy_list",
+        summary="List retention policies",
+        responses={
+            200: RetentionPolicySerializer(many=True),
+            403: OpenApiTypes.OBJECT,
+        },
+        tags=["ARCHIVING"],
+    )
+    def get(self, request):
+        return Response(self.get_serializer(self.get_queryset(), many=True).data)
+
+    @extend_schema(
+        operation_id="retention_policy_create",
+        summary="Create the requisition retention policy",
+        description=(
+            "Creates the retention period for requisitions and their linked "
+            "approval and delivery records. Only System Admins can manage this policy."
+        ),
+        request=RetentionPolicySerializer,
+        responses={
+            201: RetentionPolicySerializer,
+            400: OpenApiTypes.OBJECT,
+            403: OpenApiTypes.OBJECT,
+            409: OpenApiTypes.OBJECT,
+        },
+        tags=["ARCHIVING"],
+    )
+    @transaction.atomic
+    def post(self, request):
+        if RetentionPolicy.objects.filter(
+            record_type=RetentionPolicy.RecordType.REQUISITION
+        ).exists():
+            return Response(
+                {"detail": "A requisition retention policy already exists; update it instead."},
+                status=status.HTTP_409_CONFLICT,
+            )
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        policy = audited_create(
+            serializer,
+            request,
+            MODULE,
+            created_by=request.user,
+            updated_by=request.user,
+        )
+        return Response(
+            self.get_serializer(policy).data, status=status.HTTP_201_CREATED
+        )
+
+
+class RetentionPolicyDetailView(RetentionPolicyBase):
+    def get_object(self, pk):
+        return get_object_or_404(self.get_queryset(), pk=pk)
+
+    @extend_schema(
+        operation_id="retention_policy_retrieve",
+        summary="Retrieve a retention policy",
+        responses={
+            200: RetentionPolicySerializer,
+            403: OpenApiTypes.OBJECT,
+            404: OpenApiTypes.OBJECT,
+        },
+        tags=["ARCHIVING"],
+    )
+    def get(self, request, pk):
+        return Response(self.get_serializer(self.get_object(pk)).data)
+
+    @extend_schema(
+        operation_id="retention_policy_update",
+        summary="Update a retention policy",
+        request=RetentionPolicySerializer,
+        responses={
+            200: RetentionPolicySerializer,
+            400: OpenApiTypes.OBJECT,
+            403: OpenApiTypes.OBJECT,
+            404: OpenApiTypes.OBJECT,
+        },
+        tags=["ARCHIVING"],
+    )
+    @transaction.atomic
+    def patch(self, request, pk):
+        policy = self.get_object(pk)
+        serializer = self.get_serializer(policy, data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        policy = audited_update(
+            serializer, request, MODULE, updated_by=request.user
+        )
+        return Response(self.get_serializer(policy).data)
+
+    @extend_schema(
+        operation_id="retention_policy_destroy",
+        summary="Delete a retention policy",
+        description="Deleting a policy stops future eligibility checks for its record type.",
+        responses={204: None, 403: OpenApiTypes.OBJECT, 404: OpenApiTypes.OBJECT},
+        tags=["ARCHIVING"],
+    )
+    @transaction.atomic
+    def delete(self, request, pk):
+        policy = self.get_object(pk)
+        audited_delete(policy, request, MODULE)
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+# --------------------------------------------------- Archive and restore
+class ArchiveRequisitionBase(GenericAPIView):
+    queryset = Requisition.objects.select_related(
+        "requester", "department", "archived_by"
+    )
+    serializer_class = ArchivedRequisitionSerializer
+    authentication_classes = [SessionAuthentication]
+    permission_classes = [IsStrictSystemAdmin]
+
+    def get_queryset(self):
+        queryset = super().get_queryset()
+        search = self.request.query_params.get("search", "").strip()
+        if search:
+            queryset = queryset.filter(title__icontains=search)
+        status_filter = self.request.query_params.get("status", "").strip()
+        if status_filter:
+            queryset = queryset.filter(status=status_filter.upper())
+        legal_hold = self.request.query_params.get("is_legal_hold")
+        if legal_hold is not None:
+            queryset = queryset.filter(
+                is_legal_hold=legal_hold.strip().lower() == "true"
+            )
+        return queryset
+
+
+class ArchiveRequisitionListView(ArchiveRequisitionBase):
+    @extend_schema(
+        operation_id="archive_requisition_list",
+        summary="List archived requisitions",
+        parameters=[
+            OpenApiParameter("search", str, description="Search in the title."),
+            OpenApiParameter("status", str, description="Filter by requisition status."),
+            OpenApiParameter(
+                "is_legal_hold",
+                bool,
+                description="Filter legally held records (true or false).",
+            ),
+        ],
+        responses={200: ArchivedRequisitionSerializer(many=True)},
+        tags=["ARCHIVING"],
+    )
+    def get(self, request):
+        queryset = self.get_queryset().filter(archived_at__isnull=False)
+        queryset = queryset.order_by("-archived_at", "-pk")
+        page = self.paginate_queryset(queryset)
+        if page is not None:
+            return self.get_paginated_response(
+                self.get_serializer(page, many=True).data
+            )
+        return Response(self.get_serializer(queryset, many=True).data)
+
+
+class ArchiveEligibleRequisitionListView(ArchiveRequisitionBase):
+    serializer_class = RequisitionArchiveEligibilitySerializer
+
+    @extend_schema(
+        operation_id="archive_requisition_eligible_list",
+        summary="List requisitions that can be archived",
+        description=(
+            "Applies the active retention policy, legal-hold flag, workflow "
+            "status and payment state to show which records may be archived."
+        ),
+        parameters=[
+            OpenApiParameter("search", str, description="Search in the title."),
+            OpenApiParameter("status", str, description="Filter by requisition status."),
+            OpenApiParameter(
+                "include_ineligible",
+                bool,
+                description="Include records with the reasons they are blocked.",
+            ),
+        ],
+        responses={200: RequisitionArchiveEligibilitySerializer(many=True)},
+        tags=["ARCHIVING"],
+    )
+    def get(self, request):
+        include_ineligible = (
+            request.query_params.get("include_ineligible", "").strip().lower()
+            == "true"
+        )
+        records = []
+        for requisition in self.get_queryset().filter(archived_at__isnull=True):
+            evaluation = evaluate_requisition_archive(requisition)
+            if evaluation["eligible"] or include_ineligible:
+                records.append(
+                    attach_archive_evaluation(requisition, evaluation)
+                )
+        records.sort(key=lambda record: record.updated_at)
+        page = self.paginate_queryset(records)
+        if page is not None:
+            return self.get_paginated_response(
+                self.get_serializer(page, many=True).data
+            )
+        return Response(self.get_serializer(records, many=True).data)
+
+
+class ArchiveRequisitionDetailView(ArchiveRequisitionBase):
+    serializer_class = RequisitionArchiveEligibilitySerializer
+
+    def get_object(self, pk):
+        return get_object_or_404(self.get_queryset(), pk=pk)
+
+    @extend_schema(
+        operation_id="archive_requisition_retrieve",
+        summary="Inspect a requisition's archive eligibility",
+        responses={
+            200: RequisitionArchiveEligibilitySerializer,
+            403: OpenApiTypes.OBJECT,
+            404: OpenApiTypes.OBJECT,
+        },
+        tags=["ARCHIVING"],
+    )
+    def get(self, request, pk):
+        requisition = self.get_object(pk)
+        attach_archive_evaluation(
+            requisition, evaluate_requisition_archive(requisition)
+        )
+        return Response(self.get_serializer(requisition).data)
+
+
+class ArchiveRequisitionView(GenericAPIView):
+    authentication_classes = [SessionAuthentication]
+    permission_classes = [IsStrictSystemAdmin]
+    serializer_class = RequisitionArchiveRequestSerializer
+
+    @extend_schema(
+        operation_id="archive_requisition",
+        summary="Archive an eligible requisition",
+        description=(
+            "Soft-archives a closed, fully paid requisition when its retention "
+            "period has passed. Linked approval, delivery, attachment and "
+            "payment records are preserved and the action is audit-logged."
+        ),
+        request=RequisitionArchiveRequestSerializer,
+        responses={
+            200: ArchivedRequisitionSerializer,
+            400: OpenApiTypes.OBJECT,
+            403: OpenApiTypes.OBJECT,
+            404: OpenApiTypes.OBJECT,
+        },
+        tags=["ARCHIVING"],
+    )
+    def post(self, request, pk):
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        requisition = archive_requisition(
+            pk, request, serializer.validated_data.get("reason", "")
+        )
+        return Response(ArchivedRequisitionSerializer(requisition).data)
+
+
+class RestoreRequisitionView(GenericAPIView):
+    authentication_classes = [SessionAuthentication]
+    permission_classes = [IsStrictSystemAdmin]
+    serializer_class = ArchivedRequisitionSerializer
+
+    @extend_schema(
+        operation_id="restore_requisition",
+        summary="Restore an archived requisition",
+        responses={
+            200: ArchivedRequisitionSerializer,
+            400: OpenApiTypes.OBJECT,
+            403: OpenApiTypes.OBJECT,
+            404: OpenApiTypes.OBJECT,
+        },
+        tags=["ARCHIVING"],
+    )
+    def post(self, request, pk):
+        requisition = restore_requisition(pk, request)
+        return Response(ArchivedRequisitionSerializer(requisition).data)
 
 
 # ------------------------------------------------------ Procurement rules
