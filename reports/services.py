@@ -4,7 +4,7 @@ from django.contrib.auth import get_user_model
 from rest_framework.exceptions import ValidationError
 
 from approvals.models import ApprovalLevel, ApprovalRule, Delegation
-from audit.models import AuditLog
+from audit.models import AuditLog, PROCUREMENT_MODULES
 from configuration.models import (
     EscalationRule,
     FinancialYear,
@@ -27,6 +27,16 @@ REPORT_CATALOG = [
         "report_type": ReportType.SYSTEM_ACTIVITY,
         "name": "System activity",
         "description": "Audit trail activity recorded across the system.",
+        "audience": "administrator",
+        "filters": ["date_from", "date_to", "module", "action"],
+    },
+    {
+        "report_type": ReportType.PROCUREMENT_ACTIVITY,
+        "name": "Procurement activity",
+        "description": (
+            "Audit events for procurement work: requisitions, suppliers, "
+            "deliveries, and report exports, filterable by module and action."
+        ),
         "audience": "administrator",
         "filters": ["date_from", "date_to", "module", "action"],
     },
@@ -117,6 +127,33 @@ def _plain(value):
 
 def _build_system_activity(filters):
     records = AuditLog.objects.select_related("actor").all()
+    records = _date_filter(records, filters)
+    if filters.get("module"):
+        records = records.filter(module__iexact=filters["module"])
+    if filters.get("action"):
+        records = records.filter(action__iexact=filters["action"])
+    columns = ["id", "created_at", "actor", "action", "module", "object_type", "object_id", "object_repr", "details", "status"]
+    rows = [
+        {
+            "id": row.pk,
+            "created_at": row.created_at.isoformat(),
+            "actor": row.actor.get_username() if row.actor_id else None,
+            "action": row.action,
+            "module": row.module,
+            "object_type": row.object_type,
+            "object_id": row.object_id,
+            "object_repr": row.object_repr,
+            "details": row.details,
+            "status": row.status,
+        }
+        for row in records.order_by("-created_at", "-id")[: MAX_REPORT_ROWS + 1]
+    ]
+    return columns, rows
+
+
+def _build_procurement_activity(filters):
+    """Audit events scoped to procurement modules."""
+    records = AuditLog.objects.select_related("actor").filter(module__in=PROCUREMENT_MODULES)
     records = _date_filter(records, filters)
     if filters.get("module"):
         records = records.filter(module__iexact=filters["module"])
@@ -333,6 +370,7 @@ def _build_department_procurement(filters, department):
 
 BUILDERS = {
     ReportType.SYSTEM_ACTIVITY: _build_system_activity,
+    ReportType.PROCUREMENT_ACTIVITY: _build_procurement_activity,
     ReportType.PROCUREMENT_RULES: _build_procurement_rules,
     ReportType.APPROVAL_WORKFLOWS: _build_approval_workflows,
     ReportType.DEPARTMENTS: _build_departments,
