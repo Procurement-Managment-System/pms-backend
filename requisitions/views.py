@@ -2229,11 +2229,7 @@ class FinanceDocumentVerificationDecisionView(APIView):
 
         with transaction.atomic():
             attachment = get_object_or_404(
-                RequisitionAttachment.objects.select_for_update().select_related(
-                    "requisition",
-                    "uploaded_by",
-                    "reviewed_by",
-                ),
+                RequisitionAttachment.objects.select_for_update(),
                 pk=pk,
             )
 
