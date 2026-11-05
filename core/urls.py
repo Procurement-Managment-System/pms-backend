@@ -10,7 +10,8 @@ from drf_spectacular.views import (
     SpectacularSwaggerView,
 )
 from dashboard.views import AdminUserRoleAssignmentView
-from dashboard.urls import department_urlpatterns
+from dashboard.urls import department_urlpatterns, finance_urlpatterns, procurement_urlpatterns
+from notifications.urls import finance_urlpatterns as finance_notification_urlpatterns
 from catalogue.urls import frontend_urlpatterns as catalogue_frontend_urls
 from suppliers.urls import frontend_urlpatterns as supplier_frontend_urls
 
@@ -18,6 +19,9 @@ urlpatterns = [
     path("api/frontend/", include(catalogue_frontend_urls)),
     path("api/frontend/", include(supplier_frontend_urls)),
     path("api/department/", include(department_urlpatterns)),
+    path("api/finance/", include(finance_urlpatterns)),
+    path("api/finance/", include(finance_notification_urlpatterns)),
+    path("api/procurement/", include(procurement_urlpatterns)),
     path("admin/dashboard/", include("dashboard.urls")),
     path(
         "admin/users/<int:user_id>/role",

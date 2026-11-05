@@ -1,4 +1,5 @@
 import json
+from datetime import timedelta
 from decimal import Decimal
 from django.conf import settings
 
@@ -16,6 +17,7 @@ from approvals.models import ApprovalLevel, ApprovalRule, Delegation
 from .models import (
     EscalationRule,
     ProcurementRule,
+    RetentionPolicy,
     SystemSetting,
     WorkflowRoute,
     FinancialYear,
@@ -23,6 +25,165 @@ from .models import (
     BudgetLine,
     ConfigurationChange,
 )
+
+# AD-010: only records that are closed and fully paid may leave the active
+# workspace. Drafts, in-flight requests, disputes and approved-but-undelivered
+# records are still required by the procurement workflow.
+ARCHIVABLE_STATUSES = {
+    "REJECTED",
+    "RECEIVED",
+    "DELIVERED",
+    "VERIFIED",
+}
+CLOSED_WITHOUT_PAYMENT_STATUSES = {"REJECTED"}
+
+
+def active_retention_policy(record_type=RetentionPolicy.RecordType.REQUISITION):
+    return RetentionPolicy.objects.filter(
+        record_type=record_type, is_active=True
+    ).first()
+
+
+def evaluate_requisition_archive(requisition, policy=None, today=None):
+    """Return the AD-010 eligibility decision for one requisition."""
+
+    today = today or timezone.localdate()
+    policy = policy if policy is not None else active_retention_policy()
+    reasons = []
+
+    if requisition.archived_at is not None:
+        reasons.append("already archived")
+    if requisition.is_legal_hold:
+        reasons.append("legal hold")
+    if requisition.status not in ARCHIVABLE_STATUSES:
+        reasons.append("still required by workflow")
+    if (
+        requisition.status not in CLOSED_WITHOUT_PAYMENT_STATUSES
+        and requisition.payment_status != "PAID"
+    ):
+        reasons.append("outstanding payment")
+    if requisition.specification_delegations.filter(status="PENDING").exists():
+        reasons.append("specification delegation pending")
+
+    retention_days = policy.retention_days if policy else None
+    last_activity_at = requisition.updated_at
+    age_days = None
+    eligible_on = None
+    if last_activity_at is not None:
+        last_activity_date = timezone.localtime(last_activity_at).date()
+        age_days = max((today - last_activity_date).days, 0)
+        if retention_days is not None:
+            eligible_on = last_activity_date + timedelta(days=retention_days)
+            if eligible_on > today:
+                reasons.append("retention period not reached")
+
+    if policy is None:
+        reasons.append("no active retention policy")
+    elif not policy.is_active:
+        reasons.append("retention policy is inactive")
+
+    return {
+        "eligible": not reasons,
+        "reasons": reasons,
+        "retention_days": retention_days,
+        "age_days": age_days,
+        "last_activity_at": last_activity_at,
+        "eligible_on": eligible_on,
+    }
+
+
+def attach_archive_evaluation(requisition, evaluation):
+    for key, value in evaluation.items():
+        setattr(requisition, key, value)
+    return requisition
+
+
+@transaction.atomic
+def archive_requisition(requisition_id, request, reason=""):
+    """Soft-archive one eligible requisition without deleting its history."""
+
+    from audit.models import AuditLog
+    from audit.services import diff, record_audit, snapshot
+
+    policy = active_retention_policy()
+    if policy is None:
+        raise ValidationError(
+            {"detail": "No active requisition retention policy is configured."}
+        )
+
+    from requisitions.models import Requisition
+
+    requisition = (
+        Requisition.objects.select_for_update().filter(pk=requisition_id).first()
+    )
+    if requisition is None:
+        from rest_framework.exceptions import NotFound
+
+        raise NotFound("Requisition not found.")
+    evaluation = evaluate_requisition_archive(requisition, policy=policy)
+    if not evaluation["eligible"]:
+        raise ValidationError(
+            {
+                "detail": "This requisition cannot be archived: "
+                + "; ".join(evaluation["reasons"])
+                + "."
+            }
+        )
+
+    before = snapshot(requisition)
+    requisition.archived_at = timezone.now()
+    requisition.archived_by = request.user
+    requisition.archive_reason = reason
+    requisition.save(
+        update_fields=["archived_at", "archived_by", "archive_reason", "updated_at"]
+    )
+    record_audit(
+        action=AuditLog.Action.OTHER,
+        module="configuration",
+        request=request,
+        instance=requisition,
+        details=(
+            f"Archived requisition under a {policy.retention_days}-day "
+            "retention policy; linked records were preserved."
+        ),
+        changes=diff(before, snapshot(requisition)),
+    )
+    return requisition
+
+
+@transaction.atomic
+def restore_requisition(requisition_id, request):
+    """Restore a soft-archived requisition; the audit trail is never removed."""
+
+    from audit.models import AuditLog
+    from audit.services import diff, record_audit, snapshot
+    from rest_framework.exceptions import NotFound
+    from requisitions.models import Requisition
+
+    requisition = (
+        Requisition.objects.select_for_update().filter(pk=requisition_id).first()
+    )
+    if requisition is None:
+        raise NotFound("Requisition not found.")
+    if requisition.archived_at is None:
+        raise ValidationError({"detail": "This requisition is not archived."})
+
+    before = snapshot(requisition)
+    requisition.archived_at = None
+    requisition.archived_by = None
+    requisition.archive_reason = ""
+    requisition.save(
+        update_fields=["archived_at", "archived_by", "archive_reason", "updated_at"]
+    )
+    record_audit(
+        action=AuditLog.Action.OTHER,
+        module="configuration",
+        request=request,
+        instance=requisition,
+        details="Restored an archived requisition and its linked records.",
+        changes=diff(before, snapshot(requisition)),
+    )
+    return requisition
 
 
 def get_setting(key, default=None, cast=True):
@@ -283,6 +444,7 @@ def workspace_data(financial_year_id=None, user=None):
             details={
                 "requisition_type": route.requisition_type,
                 "is_emergency_path": route.is_emergency_path,
+                "is_exception_path": route.is_exception_path,
                 "stages": [
                     {
                         "name": stage.name,
@@ -636,6 +798,7 @@ def _payload(tab, record, target):
             "description": record["value"],
             "requisition_type": details.get("requisition_type", "any"),
             "is_emergency_path": details.get("is_emergency_path", False),
+            "is_exception_path": details.get("is_exception_path", False),
         }
     if prefix == "delegation":
         return {
@@ -1018,7 +1181,7 @@ def simulate_route(data):
     rule = rules[0]
     routes = (
         WorkflowRoute.objects.filter(
-            is_active=True, is_emergency_path=data["emergency"]
+            is_active=True, is_emergency_path=data["emergency"], is_exception_path=False
         )
         .filter(requisition_type__in=[data["requisition_type"], "any"])
         .prefetch_related("stages__approval_level")

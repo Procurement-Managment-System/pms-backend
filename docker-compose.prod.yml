@@ -10,6 +10,11 @@ services:
     env_file:
       - .env            # lives only on the server, in /srv/backend/.env
     restart: unless-stopped
+    environment:
+      PRIVATE_MEDIA_ROOT: /app/private_media
+    volumes:
+      # Payment evidence stays private and survives container rebuilds.
+      - payment_evidence:/app/private_media
     expose:
       - "8000"          # reachable by Caddy on the shared network, not by the internet
     networks:
@@ -17,6 +22,20 @@ services:
         aliases:
           - pms-backend
 
+  finance-notifications:
+    build: .
+    env_file:
+      - .env
+    restart: unless-stopped
+    depends_on:
+      - backend
+    command: ["python", "manage.py", "process_finance_notifications", "--watch"]
+    networks:
+      - pms_net
+
 networks:
   pms_net:
     external: true
+
+volumes:
+  payment_evidence:

@@ -1,3 +1,4 @@
+from core.permissions import CanAccessFinance as CanViewFinanceBudget
 from rest_framework.permissions import BasePermission
 
 

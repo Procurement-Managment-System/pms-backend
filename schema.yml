@@ -1165,7 +1165,8 @@ paths:
       description: Session authentication is required even in open-access mode. Heads
         default to their assigned department; staff/superusers may select any department.
         Admins without an assigned department must supply department. Pending means
-        SUBMITTED at the first active approval level, with an active department head,
+        SUBMITTED at the first stage of an active standard route (or the first active
+        global level for a request without a route), with an active department head,
         excluding that head's own requests. Lists are newest first and bounded by
         limit; counts cover all department requests. Recent Activity comes from audit
         records targeting this department or its requisitions, regardless of actor.
@@ -1543,6 +1544,293 @@ paths:
       responses:
         '204':
           description: No response body
+  /api/finance/notifications/:
+    get:
+      operationId: finance_notifications_list
+      summary: List my notifications
+      parameters:
+      - in: query
+        name: department
+        schema:
+          type: integer
+          maximum: 9223372036854775807
+          minimum: 1
+          format: int64
+      - in: query
+        name: event
+        schema:
+          enum:
+          - approval_request
+          - approval_overdue
+          - rfq_closing
+          - budget_exhaustion
+          - po_issued
+          - delivery_expected
+          - delivery_delayed
+          - delivered
+          - contract_expiry
+          - supplier_performance
+          - procurement_config_changed
+          - specification_assigned
+          - specification_returned
+          - general
+          type: string
+          minLength: 1
+        description: |-
+          * `approval_request` - Approval Request
+          * `approval_overdue` - Approval Overdue
+          * `rfq_closing` - RFQ Closing
+          * `budget_exhaustion` - Budget Exhaustion
+          * `po_issued` - PO Issued
+          * `delivery_expected` - Delivery Expected
+          * `delivery_delayed` - Delivery Delayed
+          * `delivered` - Delivered
+          * `contract_expiry` - Contract Expiry
+          * `supplier_performance` - Supplier Performance
+          * `procurement_config_changed` - Procurement Configuration Changed
+          * `specification_assigned` - Specification Assigned
+          * `specification_returned` - Specification Returned
+          * `general` - General
+      - in: query
+        name: is_read
+        schema:
+          type: boolean
+      - in: query
+        name: max_age_days
+        schema:
+          type: integer
+          maximum: 36500
+          minimum: 0
+      - in: query
+        name: min_age_days
+        schema:
+          type: integer
+          maximum: 36500
+          minimum: 0
+      - in: query
+        name: overdue
+        schema:
+          type: boolean
+      - name: page
+        required: false
+        in: query
+        description: A page number within the paginated result set.
+        schema:
+          type: integer
+      - in: query
+        name: status
+        schema:
+          enum:
+          - DRAFT
+          - SUBMITTED
+          - RETURNED_FOR_REVISION
+          - REJECTED
+          - APPROVED
+          - RECEIVED
+          - DELIVERED
+          - VERIFIED
+          - DISPUTED
+          type: string
+          minLength: 1
+        description: |-
+          * `DRAFT` - Draft
+          * `SUBMITTED` - Submitted
+          * `RETURNED_FOR_REVISION` - Returned for Revision
+          * `REJECTED` - Rejected
+          * `APPROVED` - Approved
+          * `RECEIVED` - Received
+          * `DELIVERED` - Delivered
+          * `VERIFIED` - Verified
+          * `DISPUTED` - Disputed
+      - in: query
+        name: unread
+        schema:
+          type: boolean
+      - in: query
+        name: urgency
+        schema:
+          enum:
+          - normal
+          - high
+          type: string
+          minLength: 1
+        description: |-
+          * `normal` - normal
+          * `high` - high
+      tags:
+      - FINANCE
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedNotificationList'
+          description: ''
+  /api/finance/notifications/read-all/:
+    post:
+      operationId: finance_notifications_read_all
+      summary: Mark my matching notifications as read
+      tags:
+      - FINANCE
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  updated:
+                    type: integer
+          description: ''
+  /api/finance/notifications/{id}/:
+    get:
+      operationId: finance_notifications_retrieve
+      summary: Retrieve one of my notifications
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - FINANCE
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Notification'
+          description: ''
+  /api/finance/notifications/{id}/open/:
+    post:
+      operationId: finance_notifications_open
+      description: Marks the alert read, audits the click and returns request_url. The
+        request endpoint enforces its own access rules.
+      summary: Record opening a notification's request
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - FINANCE
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Notification'
+          description: ''
+  /api/finance/notifications/{id}/read/:
+    post:
+      operationId: finance_notifications_read
+      summary: Mark a notification as read
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - FINANCE
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Notification'
+          description: ''
+  /api/finance/review/:
+    get:
+      operationId: finance_review_list
+      description: Paginated Finance work queue, with title search. Includes the pending
+        Finance branch of parallel Finance/Budget Holder steps and sequential Finance
+        stages. Own requests and completed Finance decisions are excluded. Active
+        Finance users or administrators are required, including in open-access mode.
+        Use the existing requisition approve/reject endpoints to record decisions.
+      summary: List requests pending Finance approval
+      parameters:
+      - in: query
+        name: page
+        schema:
+          type: integer
+        description: Page number.
+      - in: query
+        name: page_size
+        schema:
+          type: integer
+        description: Number of results per page.
+      - in: query
+        name: search
+        schema:
+          type: string
+        description: Search the title.
+      tags:
+      - FINANCE
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RequisitionPage'
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+  /api/finance/review/{id}/:
+    get:
+      operationId: finance_review_retrieve
+      description: Returns requester, department, estimated costs, supporting documents,
+        budget impact and independent stage decisions. Parallel stage states remain
+        separate. Successful review access is audited. Drafts and returned requests
+        remain private.
+      summary: Review a request routed to Finance
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - FINANCE
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RequisitionReviewDetail'
+          description: ''
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RequisitionError'
+          description: ''
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RequisitionError'
+          description: ''
   /api/financial-periods/:
     get:
       operationId: api_financial_periods_list
@@ -2290,14 +2578,70 @@ paths:
   /api/notifications/:
     get:
       operationId: api_notifications_list
-      description: A user's own notifications.
       summary: List my notifications
       parameters:
       - in: query
+        name: department
+        schema:
+          type: integer
+          maximum: 9223372036854775807
+          minimum: 1
+          format: int64
+      - in: query
         name: event
         schema:
+          enum:
+          - approval_request
+          - approval_overdue
+          - rfq_closing
+          - budget_exhaustion
+          - po_issued
+          - delivery_expected
+          - delivery_delayed
+          - delivered
+          - contract_expiry
+          - supplier_performance
+          - procurement_config_changed
+          - specification_assigned
+          - specification_returned
+          - general
           type: string
-        description: Filter by event (e.g. delivered)
+          minLength: 1
+        description: |-
+          * `approval_request` - Approval Request
+          * `approval_overdue` - Approval Overdue
+          * `rfq_closing` - RFQ Closing
+          * `budget_exhaustion` - Budget Exhaustion
+          * `po_issued` - PO Issued
+          * `delivery_expected` - Delivery Expected
+          * `delivery_delayed` - Delivery Delayed
+          * `delivered` - Delivered
+          * `contract_expiry` - Contract Expiry
+          * `supplier_performance` - Supplier Performance
+          * `procurement_config_changed` - Procurement Configuration Changed
+          * `specification_assigned` - Specification Assigned
+          * `specification_returned` - Specification Returned
+          * `general` - General
+      - in: query
+        name: is_read
+        schema:
+          type: boolean
+      - in: query
+        name: max_age_days
+        schema:
+          type: integer
+          maximum: 36500
+          minimum: 0
+      - in: query
+        name: min_age_days
+        schema:
+          type: integer
+          maximum: 36500
+          minimum: 0
+      - in: query
+        name: overdue
+        schema:
+          type: boolean
       - name: page
         required: false
         in: query
@@ -2305,14 +2649,49 @@ paths:
         schema:
           type: integer
       - in: query
+        name: status
+        schema:
+          enum:
+          - DRAFT
+          - SUBMITTED
+          - RETURNED_FOR_REVISION
+          - REJECTED
+          - APPROVED
+          - RECEIVED
+          - DELIVERED
+          - VERIFIED
+          - DISPUTED
+          type: string
+          minLength: 1
+        description: |-
+          * `DRAFT` - Draft
+          * `SUBMITTED` - Submitted
+          * `RETURNED_FOR_REVISION` - Returned for Revision
+          * `REJECTED` - Rejected
+          * `APPROVED` - Approved
+          * `RECEIVED` - Received
+          * `DELIVERED` - Delivered
+          * `VERIFIED` - Verified
+          * `DISPUTED` - Disputed
+      - in: query
         name: unread
         schema:
           type: boolean
-        description: Only unread
+      - in: query
+        name: urgency
+        schema:
+          enum:
+          - normal
+          - high
+          type: string
+          minLength: 1
+        description: |-
+          * `normal` - normal
+          * `high` - high
       tags:
       - NOTIFICATIONS
       security:
-      - {}
+      - cookieAuth: []
       responses:
         '200':
           content:
@@ -2333,7 +2712,30 @@ paths:
       tags:
       - NOTIFICATIONS
       security:
-      - {}
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Notification'
+          description: ''
+  /api/notifications/{id}/open/:
+    post:
+      operationId: api_notifications_open_create
+      description: Marks the alert read, audits the click and returns request_url. The
+        request endpoint enforces its own access rules.
+      summary: Record opening a notification's request
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - NOTIFICATIONS
+      security:
+      - cookieAuth: []
       responses:
         '200':
           content:
@@ -2354,7 +2756,7 @@ paths:
       tags:
       - NOTIFICATIONS
       security:
-      - {}
+      - cookieAuth: []
       responses:
         '200':
           content:
@@ -2365,11 +2767,11 @@ paths:
   /api/notifications/read-all/:
     post:
       operationId: api_notifications_read_all_create
-      summary: Mark all notifications as read
+      summary: Mark my matching notifications as read
       tags:
       - NOTIFICATIONS
       security:
-      - {}
+      - cookieAuth: []
       responses:
         '200':
           content:
@@ -2506,6 +2908,126 @@ paths:
       responses:
         '204':
           description: No response body
+  /api/procurement/purchase-orders/:
+    get:
+      operationId: api_procurement_purchase_orders_list
+      summary: List Purchase Orders
+      parameters:
+      - name: page
+        required: false
+        in: query
+        description: A page number within the paginated result set.
+        schema:
+          type: integer
+      tags:
+      - PURCHASE ORDERS
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedPurchaseOrderList'
+          description: ''
+    post:
+      operationId: api_procurement_purchase_orders_create
+      description: Snapshot approved goods and supplier details. Prices default to approved
+        estimates; optional line_prices can adjust them within the approved total. Closed
+        competitive sourcing requires a matching supplier quote and recorded award recommendation.
+        A request can have only one PO. Requesters and officers with declared conflicts
+        cannot place orders.
+      summary: Generate an immutable Purchase Order for approved goods
+      tags:
+      - PURCHASE ORDERS
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PurchaseOrder'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/PurchaseOrder'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/PurchaseOrder'
+        required: true
+      security:
+      - cookieAuth: []
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PurchaseOrder'
+          description: ''
+  /api/procurement/purchase-orders/{id}/:
+    get:
+      operationId: api_procurement_purchase_orders_retrieve
+      summary: Review a Purchase Order and dispatch status
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - PURCHASE ORDERS
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PurchaseOrder'
+          description: ''
+  /api/procurement/purchase-orders/{id}/dispatch/:
+    post:
+      operationId: api_procurement_purchase_orders_dispatch_create
+      description: Send the immutable order document to the recorded supplier email
+        after commit. Sent orders are not resent. Delivery status, attempts and failures
+        are recorded; the requester is notified after successful dispatch. SMTP must
+        be configured for real supplier delivery.
+      summary: Dispatch a PO or retry a failed supplier delivery
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - PURCHASE ORDERS
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PurchaseOrder'
+          description: ''
+  /api/procurement/purchase-orders/{id}/document/:
+    get:
+      operationId: api_procurement_purchase_orders_document_retrieve
+      summary: Download a printable Purchase Order
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - PURCHASE ORDERS
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            text/html:
+              schema:
+                type: string
+          description: ''
   /api/reports/:
     get:
       operationId: reports_list
@@ -2682,7 +3204,7 @@ paths:
       tags:
       - REQUISITIONS
       security:
-      - {}
+      - cookieAuth: []
       responses:
         '200':
           content:
@@ -2699,10 +3221,11 @@ paths:
           description: ''
     post:
       operationId: requisition_create
-      description: 'Saves a draft requisition for the authenticated user. Partial
-        data is allowed: only the title is required, and the department, the request
-        type and the items can be completed before it is submitted. Flagging it as
-        an emergency request requires a justification.'
+      description: 'Requires a signed-in, active Department Head. A selected department
+        must be their own active department, including for administrators. Saves a
+        draft. Partial data is allowed: only the title is required, and the department,
+        the request type and the items can be completed before it is submitted. Flagging
+        it as an emergency request requires a justification.'
       summary: Create a requisition
       tags:
       - REQUISITIONS
@@ -2719,7 +3242,7 @@ paths:
               $ref: '#/components/schemas/Requisition'
         required: true
       security:
-      - {}
+      - cookieAuth: []
       responses:
         '201':
           content:
@@ -2733,6 +3256,364 @@ paths:
               schema:
                 type: object
                 additionalProperties: {}
+          description: ''
+        '403':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+  /api/requisitions/single-source/:
+    get:
+      operationId: api_requisitions_single_source_list
+      description: |-
+        List sourcing records or record an approved request's direct purchase.
+
+        Existing requisition attachments and approval history remain authoritative.
+        Sourcing records are immutable; this endpoint never starts an open tender.
+      summary: List single-source purchases
+      parameters:
+      - name: page
+        required: false
+        in: query
+        description: A page number within the paginated result set.
+        schema:
+          type: integer
+      tags:
+      - SINGLE SOURCE
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedSingleSourcePurchaseList'
+          description: ''
+    post:
+      operationId: api_requisitions_single_source_create
+      description: Procurement officers, procurement managers and administrators may
+        record one immutable sourcing decision per approved requisition. An active supplier
+        and nonblank justification are required. Requesters cannot process their own
+        requests. Existing requisition approvals and supporting documents are reused;
+        no tender is created. The requester is notified and the action is audited atomically.
+      summary: Record a single-source purchase
+      tags:
+      - SINGLE SOURCE
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SingleSourcePurchase'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/SingleSourcePurchase'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/SingleSourcePurchase'
+        required: true
+      security:
+      - cookieAuth: []
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SingleSourcePurchase'
+          description: ''
+  /api/requisitions/single-source/{id}/:
+    get:
+      operationId: api_requisitions_single_source_retrieve
+      summary: Review a single-source purchase
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - SINGLE SOURCE
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SingleSourcePurchase'
+          description: ''
+  /api/requisitions/solicitations/:
+    get:
+      operationId: api_requisitions_solicitations_list
+      summary: List RFQs and RFPs
+      parameters:
+      - name: page
+        required: false
+        in: query
+        description: A page number within the paginated result set.
+        schema:
+          type: integer
+      tags:
+      - RFQ / RFP
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedSolicitationList'
+          description: ''
+    post:
+      operationId: api_requisitions_solicitations_create
+      summary: Create an RFQ/RFP draft for an approved requisition
+      tags:
+      - RFQ / RFP
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Solicitation'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/Solicitation'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/Solicitation'
+        required: true
+      security:
+      - cookieAuth: []
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Solicitation'
+          description: ''
+  /api/requisitions/solicitations/{id}/:
+    get:
+      operationId: api_requisitions_solicitations_retrieve
+      summary: Review an RFQ/RFP and supplier delivery status
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - RFQ / RFP
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Solicitation'
+          description: ''
+    put:
+      operationId: api_requisitions_solicitations_update
+      summary: Replace an RFQ/RFP draft
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - RFQ / RFP
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Solicitation'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/Solicitation'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/Solicitation'
+        required: true
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Solicitation'
+          description: ''
+    patch:
+      operationId: api_requisitions_solicitations_partial_update
+      summary: Edit an RFQ/RFP draft
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - RFQ / RFP
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PatchedSolicitation'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/PatchedSolicitation'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/PatchedSolicitation'
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Solicitation'
+          description: ''
+  /api/requisitions/solicitations/{id}/publish/:
+    post:
+      operationId: api_requisitions_solicitations_publish_create
+      description: Requires an approved request, future closing date and the configured
+        minimum active suppliers. Publication is idempotent. Supplier emails are sent
+        after commit; failed invitations can be retried independently.
+      summary: Publish an RFQ/RFP to selected suppliers
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - RFQ / RFP
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SolicitationPublish'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/SolicitationPublish'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/SolicitationPublish'
+        required: true
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Solicitation'
+          description: ''
+  /api/requisitions/solicitations/{id}/quotes/:
+    get:
+      operationId: api_requisitions_solicitations_quotes_list
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      - name: page
+        required: false
+        in: query
+        description: A page number within the paginated result set.
+        schema:
+          type: integer
+      tags:
+      - api
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedSupplierQuoteList'
+          description: ''
+  /api/requisitions/solicitations/{id}/retry-invitations/:
+    post:
+      operationId: api_requisitions_solicitations_retry_invitations_create
+      summary: Retry pending or failed supplier invitations
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - RFQ / RFP
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Solicitation'
+          description: ''
+  /api/requisitions/supplier-invitations/{token}/:
+    get:
+      operationId: api_requisitions_supplier_invitations_retrieve
+      description: A private, unguessable invitation grants access only to its own response.
+      summary: View an invited supplier's RFQ/RFP
+      parameters:
+      - in: path
+        name: token
+        schema:
+          type: string
+          format: uuid
+        required: true
+      tags:
+      - RFQ / RFP
+      security:
+      - {}
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SupplierSolicitation'
+          description: ''
+    post:
+      operationId: api_requisitions_supplier_invitations_create
+      description: A private, unguessable invitation grants access only to its own response.
+      summary: Submit one electronic quote before closing
+      parameters:
+      - in: path
+        name: token
+        schema:
+          type: string
+          format: uuid
+        required: true
+      tags:
+      - RFQ / RFP
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SupplierQuote'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/SupplierQuote'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/SupplierQuote'
+        required: true
+      security:
+      - {}
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SupplierQuote'
           description: ''
   /api/requisitions/{id}/:
     get:
@@ -2757,7 +3638,7 @@ paths:
       tags:
       - REQUISITIONS
       security:
-      - {}
+      - cookieAuth: []
       responses:
         '200':
           content:
@@ -2795,7 +3676,7 @@ paths:
             schema:
               $ref: '#/components/schemas/PatchedRequisition'
       security:
-      - {}
+      - cookieAuth: []
       responses:
         '200':
           content:
@@ -2829,7 +3710,7 @@ paths:
       tags:
       - REQUISITIONS
       security:
-      - {}
+      - cookieAuth: []
       responses:
         '204':
           description: No response body
@@ -2861,7 +3742,7 @@ paths:
       tags:
       - REQUISITIONS
       security:
-      - {}
+      - cookieAuth: []
       responses:
         '200':
           content:
@@ -2879,8 +3760,17 @@ paths:
     post:
       operationId: requisition_approve
       description: Records an approval from the current approver (or an administrator).
-        While approval levels remain, the requisition moves to the next one and its
-        approvers are notified; once the last level signs off the status becomes APPROVED.
+        Requesters cannot approve their own requests, including administrators. While
+        approval levels remain, the requisition stays SUBMITTED and advances in configured
+        route stage order. Only the assigned department head may approve the department
+        stage; later stages use their configured role holders. Administrators are
+        fallback approvers only when no eligible stage approver exists. The sum of
+        quantity times estimated unit cost must be within the current level's approval_limit,
+        including for administrators. A null limit imposes no amount cap. Missing
+        costs, inactive levels and invalid routes block approval. The requester and
+        next approver are notified. The final stage sets APPROVED. Decisions, notifications
+        and audits are recorded atomically; repeated confirmations cannot repeat a
+        stage.
       summary: Approve a requisition
       parameters:
       - in: path
@@ -2891,7 +3781,7 @@ paths:
       tags:
       - REQUISITIONS
       security:
-      - {}
+      - cookieAuth: []
       responses:
         '200':
           content:
@@ -2912,6 +3802,56 @@ paths:
               schema:
                 type: object
                 additionalProperties: {}
+          description: ''
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RequisitionError'
+          description: ''
+  /api/requisitions/{id}/finance-budget-validation/:
+    post:
+      operationId: requisition_finance_budget_validation
+      description: A Finance approver validates available department budget at a Finance
+        approval stage. Successful validation reserves the request amount. Insufficient
+        validation is recorded without advancing the request, and Finance may retry
+        after the allocation is corrected. A successful validation is required before
+        the Finance approval action can proceed.
+      summary: Validate funds for a requisition
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - FINANCE
+      security:
+      - cookieAuth: []
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FinanceBudgetValidation'
+          description: ''
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FinanceBudgetValidation'
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RequisitionError'
+          description: ''
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RequisitionError'
           description: ''
         '404':
           content:
@@ -2947,7 +3887,7 @@ paths:
               $ref: '#/components/schemas/SpecificationDelegation'
         required: true
       security:
-      - {}
+      - cookieAuth: []
       responses:
         '201':
           content:
@@ -3013,7 +3953,7 @@ paths:
       tags:
       - DELIVERIES
       security:
-      - {}
+      - cookieAuth: []
       responses:
         '200':
           content:
@@ -3068,6 +4008,7 @@ paths:
             schema:
               $ref: '#/components/schemas/DeliveryRecord'
       security:
+      - cookieAuth: []
       - {}
       responses:
         '201':
@@ -3123,7 +4064,7 @@ paths:
               $ref: '#/components/schemas/DeliveryProblem'
         required: true
       security:
-      - {}
+      - cookieAuth: []
       responses:
         '200':
           content:
@@ -3167,7 +4108,7 @@ paths:
       tags:
       - REQUISITIONS
       security:
-      - {}
+      - cookieAuth: []
       responses:
         '200':
           content:
@@ -3198,8 +4139,13 @@ paths:
   /api/requisitions/{id}/reject/:
     post:
       operationId: requisition_reject
-      description: Returns a submitted requisition to draft with the approver's reason.
-        The requisition leaves the approval pool and the requester is notified.
+      description: Rejects a submitted requisition at its current approval stage.
+        An assigned Budget Holder may use this action when the requested expenditure
+        cannot be supported by the department-wide budget; individual request items
+        are not mapped to budget lines. A nonblank reason is required. The request
+        is marked REJECTED, the decision and reason are recorded in its review history
+        and audit log, any budget reservation is released, and the requester is notified.
+        These changes are committed atomically.
       summary: Reject a requisition
       parameters:
       - in: path
@@ -3222,7 +4168,7 @@ paths:
               $ref: '#/components/schemas/RequisitionReject'
         required: true
       security:
-      - {}
+      - cookieAuth: []
       responses:
         '200':
           content:
@@ -3280,7 +4226,7 @@ paths:
               $ref: '#/components/schemas/RequisitionReturnForRevision'
         required: true
       security:
-      - {}
+      - cookieAuth: []
       responses:
         '200':
           content:
@@ -3336,7 +4282,7 @@ paths:
               $ref: '#/components/schemas/TechnicalSpecification'
         required: true
       security:
-      - {}
+      - cookieAuth: []
       responses:
         '200':
           content:
@@ -3367,9 +4313,9 @@ paths:
     post:
       operationId: requisition_submit
       description: 'Submits a draft requisition. The draft must be complete: a department,
-        a request type and at least one matching item are required, and an emergency
-        requisition needs its justification. Emergency requisitions are routed to
-        the expedited approval path; approvers are notified immediately.'
+        a request type and at least one matching item with an estimated cost are required,
+        and an emergency requisition needs its justification. Emergency requisitions
+        are routed to the expedited approval path; approvers are notified immediately.'
       summary: Submit a requisition
       parameters:
       - in: path
@@ -3380,7 +4326,7 @@ paths:
       tags:
       - REQUISITIONS
       security:
-      - {}
+      - cookieAuth: []
       responses:
         '200':
           content:
@@ -3417,7 +4363,7 @@ paths:
       tags:
       - REQUISITIONS
       security:
-      - {}
+      - cookieAuth: []
       responses:
         '200':
           content:
@@ -3471,7 +4417,7 @@ paths:
       tags:
       - REQUISITIONS
       security:
-      - {}
+      - cookieAuth: []
       responses:
         '200':
           content:
@@ -3488,9 +4434,11 @@ paths:
           description: ''
     post:
       operationId: my_requisition_create_draft
-      description: 'Saves a draft requisition for the authenticated user. Partial
-        data is allowed: only the title is required to save a draft, and the department,
-        the request type and the items can be completed before it is submitted.'
+      description: 'Requires a signed-in, active Department Head. A selected department
+        must be their own active department, including for administrators. Saves a
+        draft. Partial data is allowed: only the title is required to save a draft,
+        and the department, the request type, the items and their estimated costs
+        can be completed before it is submitted.'
       summary: Save a requisition draft
       tags:
       - REQUISITIONS
@@ -3507,7 +4455,7 @@ paths:
               $ref: '#/components/schemas/Requisition'
         required: true
       security:
-      - {}
+      - cookieAuth: []
       responses:
         '201':
           content:
@@ -3516,6 +4464,13 @@ paths:
                 $ref: '#/components/schemas/Requisition'
           description: ''
         '400':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+        '403':
           content:
             application/json:
               schema:
@@ -3540,7 +4495,7 @@ paths:
       tags:
       - REQUISITIONS
       security:
-      - {}
+      - cookieAuth: []
       responses:
         '200':
           content:
@@ -3579,7 +4534,7 @@ paths:
             schema:
               $ref: '#/components/schemas/PatchedRequisition'
       security:
-      - {}
+      - cookieAuth: []
       responses:
         '200':
           content:
@@ -3604,9 +4559,9 @@ paths:
     post:
       operationId: my_requisition_submit
       description: 'Submits a draft requisition for approval. The draft must be complete:
-        a department, a request type and at least one item are required, and an emergency
-        request needs its justification. Submitted requisitions are locked and the
-        requester is notified.'
+        a department, a request type and at least one item with an estimated cost
+        are required, and an emergency request needs its justification. Submitted
+        requisitions are locked and the requester is notified.'
       summary: Submit a requisition draft
       parameters:
       - in: path
@@ -3617,7 +4572,7 @@ paths:
       tags:
       - REQUISITIONS
       security:
-      - {}
+      - cookieAuth: []
       responses:
         '200':
           content:
@@ -3663,7 +4618,7 @@ paths:
       tags:
       - REQUISITIONS
       security:
-      - {}
+      - cookieAuth: []
       responses:
         '200':
           content:
@@ -4115,6 +5070,198 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/SupplierError'
+          description: ''
+  /api/retention-policies/:
+    get:
+      operationId: retention_policy_list
+      summary: List retention policies
+      tags:
+      - ARCHIVING
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/RetentionPolicy'
+          description: ''
+        '403':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+    post:
+      operationId: retention_policy_create
+      description: Creates the retention period for requisitions and their linked
+        approval and delivery records. Only System Admins can manage this policy.
+      summary: Create the requisition retention policy
+      tags:
+      - ARCHIVING
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RetentionPolicy'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/RetentionPolicy'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/RetentionPolicy'
+        required: true
+      security:
+      - cookieAuth: []
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RetentionPolicy'
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+        '403':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+        '409':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+  /api/retention-policies/{id}/:
+    get:
+      operationId: retention_policy_retrieve
+      summary: Retrieve a retention policy
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - ARCHIVING
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RetentionPolicy'
+          description: ''
+        '403':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+        '404':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+    patch:
+      operationId: retention_policy_update
+      summary: Update a retention policy
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - ARCHIVING
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PatchedRetentionPolicy'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/PatchedRetentionPolicy'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/PatchedRetentionPolicy'
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RetentionPolicy'
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+        '403':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+        '404':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+    delete:
+      operationId: retention_policy_destroy
+      description: Deleting a policy stops future eligibility checks for its record
+        type.
+      summary: Delete a retention policy
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - ARCHIVING
+      security:
+      - cookieAuth: []
+      responses:
+        '204':
+          description: No response body
+        '403':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+        '404':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
           description: ''
   /api/system-settings/:
     get:
@@ -4731,6 +5878,226 @@ paths:
               schema:
                 $ref: '#/components/schemas/Session'
           description: ''
+  /api/archive/requisitions/:
+    get:
+      operationId: archive_requisition_list
+      summary: List archived requisitions
+      parameters:
+      - in: query
+        name: is_legal_hold
+        schema:
+          type: boolean
+        description: Filter legally held records (true or false).
+      - name: page
+        required: false
+        in: query
+        description: A page number within the paginated result set.
+        schema:
+          type: integer
+      - in: query
+        name: search
+        schema:
+          type: string
+        description: Search in the title.
+      - in: query
+        name: status
+        schema:
+          type: string
+        description: Filter by requisition status.
+      tags:
+      - ARCHIVING
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedArchivedRequisitionList'
+          description: ''
+  /api/archive/requisitions/{id}/:
+    get:
+      operationId: archive_requisition_retrieve
+      summary: Inspect a requisition's archive eligibility
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - ARCHIVING
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RequisitionArchiveEligibility'
+          description: ''
+        '403':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+        '404':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+  /api/archive/requisitions/{id}/archive/:
+    post:
+      operationId: archive_requisition
+      description: Soft-archives a closed, fully paid requisition when its retention
+        period has passed. Linked approval, delivery, attachment and payment records
+        are preserved and the action is audit-logged.
+      summary: Archive an eligible requisition
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - ARCHIVING
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RequisitionArchiveRequest'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/RequisitionArchiveRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/RequisitionArchiveRequest'
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ArchivedRequisition'
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+        '403':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+        '404':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+  /api/archive/requisitions/{id}/restore/:
+    post:
+      operationId: restore_requisition
+      summary: Restore an archived requisition
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - ARCHIVING
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ArchivedRequisition'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/ArchivedRequisition'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/ArchivedRequisition'
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ArchivedRequisition'
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+        '403':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+        '404':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+  /api/archive/requisitions/eligible/:
+    get:
+      operationId: archive_requisition_eligible_list
+      description: Applies the active retention policy, legal-hold flag, workflow
+        status and payment state to show which records may be archived.
+      summary: List requisitions that can be archived
+      parameters:
+      - in: query
+        name: include_ineligible
+        schema:
+          type: boolean
+        description: Include records with the reasons they are blocked.
+      - name: page
+        required: false
+        in: query
+        description: A page number within the paginated result set.
+        schema:
+          type: integer
+      - in: query
+        name: search
+        schema:
+          type: string
+        description: Search in the title.
+      - in: query
+        name: status
+        schema:
+          type: string
+        description: Filter by requisition status.
+      tags:
+      - ARCHIVING
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedRequisitionArchiveEligibilityList'
+          description: ''
 components:
   schemas:
     ActionEnum:
@@ -4866,9 +6233,8 @@ components:
           maxLength: 150
         order:
           type: integer
-          maximum: 9223372036854775807
+          maximum: 2147483647
           minimum: 0
-          format: int64
           default: 0
         role:
           type: string
@@ -4876,6 +6242,13 @@ components:
           maxLength: 100
         description:
           type: string
+        approval_limit:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,12}(?:\.\d{0,2})?$
+          nullable: true
+          description: Maximum request total this level may approve. Null means no
+            amount cap. Approval still advances through all configured route stages.
         is_active:
           type: boolean
         created_at:
@@ -4947,6 +6320,46 @@ components:
       - name
       - procurement_method_display
       - updated_at
+    ApprovalStage:
+      type: object
+      description: One stage of the approval workflow and where the request stands
+        (DH-009).
+      properties:
+        id:
+          type: integer
+        name:
+          type: string
+        order:
+          type: integer
+        is_parallel:
+          type: boolean
+        role:
+          type: string
+        state:
+          $ref: '#/components/schemas/StateEnum'
+        approver:
+          type: string
+          nullable: true
+        approver_id:
+          type: integer
+          nullable: true
+        acted_at:
+          type: string
+          format: date-time
+          nullable: true
+        comment:
+          type: string
+      required:
+      - acted_at
+      - approver
+      - approver_id
+      - comment
+      - id
+      - is_parallel
+      - name
+      - order
+      - role
+      - state
     AuditLog:
       type: object
       properties:
@@ -5037,6 +6450,27 @@ components:
     BlankEnum:
       enum:
       - ''
+    BudgetFinancialYear:
+      type: object
+      properties:
+        id:
+          type: integer
+        name:
+          type: string
+        start_date:
+          type: string
+          format: date
+        end_date:
+          type: string
+          format: date
+        is_closed:
+          type: boolean
+      required:
+      - end_date
+      - id
+      - is_closed
+      - name
+      - start_date
     Campus:
       type: object
       properties:
@@ -5473,6 +6907,26 @@ components:
           format: date-time
         notes:
           type: string
+    DeliveryStatus239Enum:
+      enum:
+      - PENDING
+      - SENT
+      - FAILED
+      type: string
+      description: |-
+        * `PENDING` - Pending
+        * `SENT` - Sent
+        * `FAILED` - Failed
+    DeliveryStatusEnum:
+      enum:
+      - pending
+      - delivered
+      - failed
+      type: string
+      description: |-
+        * `pending` - Pending
+        * `delivered` - Delivered
+        * `failed` - Failed
     Department:
       type: object
       properties:
@@ -5808,6 +7262,7 @@ components:
     EventEnum:
       enum:
       - approval_request
+      - approval_overdue
       - rfq_closing
       - budget_exhaustion
       - po_issued
@@ -5823,6 +7278,7 @@ components:
       type: string
       description: |-
         * `approval_request` - Approval Request
+        * `approval_overdue` - Approval Overdue
         * `rfq_closing` - RFQ Closing
         * `budget_exhaustion` - Budget Exhaustion
         * `po_issued` - PO Issued
@@ -6224,6 +7680,14 @@ components:
         * `notifications` - Notifications
         * `finance` - Finance
         * `security` - Security
+    Kind9aeEnum:
+      enum:
+      - RFQ
+      - RFP
+      type: string
+      description: |-
+        * `RFQ` - Request for quotation
+        * `RFP` - Request for proposal
     KindEnum:
       enum:
       - financial_year
@@ -6373,17 +7837,83 @@ components:
           type: string
           format: date-time
           readOnly: true
+        approval_level:
+          type: integer
+          readOnly: true
+          nullable: true
+        submission_at:
+          type: string
+          format: date-time
+          readOnly: true
+          nullable: true
+        due_at:
+          type: string
+          format: date-time
+          readOnly: true
+          nullable: true
+        resolved_at:
+          type: string
+          format: date-time
+          readOnly: true
+          nullable: true
+        delivery_status:
+          allOf:
+          - $ref: '#/components/schemas/DeliveryStatusEnum'
+          readOnly: true
+        delivery_attempts:
+          type: integer
+          readOnly: true
+        last_attempt_at:
+          type: string
+          format: date-time
+          readOnly: true
+          nullable: true
+        delivered_at:
+          type: string
+          format: date-time
+          readOnly: true
+          nullable: true
+        last_error:
+          type: string
+          readOnly: true
+        request_url:
+          type: string
+          nullable: true
+          readOnly: true
+        action_required:
+          type: boolean
+          readOnly: true
+        is_overdue:
+          type: boolean
+          readOnly: true
+        urgency:
+          allOf:
+          - $ref: '#/components/schemas/UrgencyEnum'
+          readOnly: true
       required:
+      - action_required
+      - approval_level
       - channel
       - created_at
+      - delivered_at
+      - delivery_attempts
+      - delivery_status
+      - due_at
       - event
       - id
+      - is_overdue
       - is_read
+      - last_attempt_at
+      - last_error
       - message
       - read_at
       - related_id
       - related_type
+      - request_url
+      - resolved_at
+      - submission_at
       - title
+      - urgency
     NotificationRule:
       type: object
       properties:
@@ -6768,6 +8298,29 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/ProcurementRule'
+    PaginatedPurchaseOrderList:
+      type: object
+      required:
+      - count
+      - results
+      properties:
+        count:
+          type: integer
+          example: 123
+        next:
+          type: string
+          nullable: true
+          format: uri
+          example: http://api.example.org/accounts/?page=4
+        previous:
+          type: string
+          nullable: true
+          format: uri
+          example: http://api.example.org/accounts/?page=2
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/PurchaseOrder'
     PaginatedRoleList:
       type: object
       required:
@@ -6791,6 +8344,75 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/Role'
+    PaginatedSingleSourcePurchaseList:
+      type: object
+      required:
+      - count
+      - results
+      properties:
+        count:
+          type: integer
+          example: 123
+        next:
+          type: string
+          nullable: true
+          format: uri
+          example: http://api.example.org/accounts/?page=4
+        previous:
+          type: string
+          nullable: true
+          format: uri
+          example: http://api.example.org/accounts/?page=2
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/SingleSourcePurchase'
+    PaginatedSolicitationList:
+      type: object
+      required:
+      - count
+      - results
+      properties:
+        count:
+          type: integer
+          example: 123
+        next:
+          type: string
+          nullable: true
+          format: uri
+          example: http://api.example.org/accounts/?page=4
+        previous:
+          type: string
+          nullable: true
+          format: uri
+          example: http://api.example.org/accounts/?page=2
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/Solicitation'
+    PaginatedSupplierQuoteList:
+      type: object
+      required:
+      - count
+      - results
+      properties:
+        count:
+          type: integer
+          example: 123
+        next:
+          type: string
+          nullable: true
+          format: uri
+          example: http://api.example.org/accounts/?page=4
+        previous:
+          type: string
+          nullable: true
+          format: uri
+          example: http://api.example.org/accounts/?page=2
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/SupplierQuote'
     PaginatedSystemSettingList:
       type: object
       required:
@@ -6894,9 +8516,8 @@ components:
           maxLength: 150
         order:
           type: integer
-          maximum: 9223372036854775807
+          maximum: 2147483647
           minimum: 0
-          format: int64
           default: 0
         role:
           type: string
@@ -6904,6 +8525,13 @@ components:
           maxLength: 100
         description:
           type: string
+        approval_limit:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,12}(?:\.\d{0,2})?$
+          nullable: true
+          description: Maximum request total this level may approve. Null means no
+            amount cap. Approval still advances through all configured route stages.
         is_active:
           type: boolean
         created_at:
@@ -7512,6 +9140,10 @@ components:
           type: string
           format: date-time
           readOnly: true
+        single_source_purchase:
+          allOf:
+          - $ref: '#/components/schemas/SingleSourcePurchase'
+          readOnly: true
     PatchedRole:
       type: object
       properties:
@@ -7532,6 +9164,52 @@ components:
           type: integer
         workspaceId:
           type: string
+    PatchedSolicitation:
+      type: object
+      properties:
+        id:
+          type: integer
+          readOnly: true
+        requisition:
+          type: integer
+        requisition_title:
+          type: string
+          readOnly: true
+        kind:
+          $ref: '#/components/schemas/Kind9aeEnum'
+        instructions:
+          type: string
+        closing_at:
+          type: string
+          format: date-time
+        status:
+          allOf:
+          - $ref: '#/components/schemas/SolicitationStatusEnum'
+          readOnly: true
+        effective_status:
+          type: string
+          readOnly: true
+        created_by:
+          type: integer
+          readOnly: true
+        created_at:
+          type: string
+          format: date-time
+          readOnly: true
+        published_by:
+          type: integer
+          readOnly: true
+          nullable: true
+        published_at:
+          type: string
+          format: date-time
+          readOnly: true
+          nullable: true
+        invitations:
+          type: array
+          items:
+            $ref: '#/components/schemas/SolicitationInvitation'
+          readOnly: true
     PatchedSupplier:
       type: object
       properties:
@@ -7748,6 +9426,16 @@ components:
           type: string
           format: date-time
           readOnly: true
+    PaymentStatusEnum:
+      enum:
+      - UNPAID
+      - PARTIALLY_PAID
+      - PAID
+      type: string
+      description: |-
+        * `UNPAID` - Unpaid
+        * `PARTIALLY_PAID` - Partially paid
+        * `PAID` - Paid
     PendingApprover:
       type: object
       properties:
@@ -7782,6 +9470,27 @@ components:
         * `rfq` - Request for Quotation
         * `single_source` - Single Source
         * `direct` - Direct Procurement
+    ProcurementPaymentTotals:
+      type: object
+      properties:
+        approved_amount:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,16}(?:\.\d{0,2})?$
+          nullable: true
+        paid_amount:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,16}(?:\.\d{0,2})?$
+        outstanding_amount:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,16}(?:\.\d{0,2})?$
+          nullable: true
+      required:
+      - approved_amount
+      - outstanding_amount
+      - paid_amount
     ProcurementRule:
       type: object
       properties:
@@ -7835,6 +9544,126 @@ components:
       - procurement_method
       - procurement_method_display
       - updated_at
+    PurchaseOrder:
+      type: object
+      properties:
+        id:
+          type: integer
+          readOnly: true
+        reference:
+          type: string
+          readOnly: true
+        status:
+          type: string
+          readOnly: true
+        requisition:
+          type: integer
+        supplier:
+          type: integer
+        quote:
+          type: integer
+          nullable: true
+        supplier_name:
+          type: string
+          readOnly: true
+        supplier_email:
+          type: string
+          format: email
+          readOnly: true
+        supplier_address:
+          type: string
+          readOnly: true
+        requisition_title:
+          type: string
+          readOnly: true
+        department_name:
+          type: string
+          readOnly: true
+        lines:
+          readOnly: true
+        line_prices:
+          type: array
+          items:
+            $ref: '#/components/schemas/PurchaseOrderPrice'
+          writeOnly: true
+        total:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,16}(?:\.\d{0,2})?$
+          readOnly: true
+        currency:
+          type: string
+          readOnly: true
+        delivery_address:
+          type: string
+        expected_delivery_date:
+          type: string
+          format: date
+          nullable: true
+        terms:
+          type: string
+        generated_by:
+          type: integer
+          readOnly: true
+        generated_at:
+          type: string
+          format: date-time
+          readOnly: true
+        delivery_status:
+          allOf:
+          - $ref: '#/components/schemas/DeliveryStatus239Enum'
+          readOnly: true
+        delivery_attempts:
+          type: integer
+          readOnly: true
+        last_error:
+          type: string
+          readOnly: true
+        dispatched_at:
+          type: string
+          format: date-time
+          readOnly: true
+          nullable: true
+        dispatched_by:
+          type: integer
+          readOnly: true
+          nullable: true
+      required:
+      - currency
+      - delivery_address
+      - delivery_attempts
+      - delivery_status
+      - department_name
+      - dispatched_at
+      - dispatched_by
+      - generated_at
+      - generated_by
+      - id
+      - last_error
+      - lines
+      - reference
+      - requisition
+      - requisition_title
+      - status
+      - supplier
+      - supplier_address
+      - supplier_email
+      - supplier_name
+      - terms
+      - total
+    PurchaseOrderPrice:
+      type: object
+      properties:
+        requisition_item:
+          type: integer
+          minimum: 1
+        unit_price:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,12}(?:\.\d{0,2})?$
+      required:
+      - requisition_item
+      - unit_price
     RecentAdminActivity:
       type: object
       properties:
@@ -7851,6 +9680,12 @@ components:
       - available
       - items
       - list_url
+    RecordTypeEnum:
+      enum:
+      - requisitions.requisition
+      type: string
+      description: '* `requisitions.requisition` - Requisitions and linked approval/delivery
+        records'
     ReportGenerate:
       type: object
       properties:
@@ -8032,6 +9867,58 @@ components:
         * `departments` - Departments
         * `user_accounts` - User accounts
         * `system_configuration` - System configuration
+    RequestBudget:
+      type: object
+      description: What one purchase request means for its department's budget (DH-008
+        AC 2).
+      properties:
+        financial_year:
+          allOf:
+          - $ref: '#/components/schemas/BudgetFinancialYear'
+          nullable: true
+        has_budget:
+          type: boolean
+        allocated:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,16}(?:\.\d{0,2})?$
+        pending:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,16}(?:\.\d{0,2})?$
+        committed:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,16}(?:\.\d{0,2})?$
+        spent:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,16}(?:\.\d{0,2})?$
+        available:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,16}(?:\.\d{0,2})?$
+        request_total:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,16}(?:\.\d{0,2})?$
+        available_after_request:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,16}(?:\.\d{0,2})?$
+        exceeds_available:
+          type: boolean
+      required:
+      - allocated
+      - available
+      - available_after_request
+      - committed
+      - exceeds_available
+      - financial_year
+      - has_budget
+      - pending
+      - request_total
+      - spent
     RequestStats:
       type: object
       properties:
@@ -8057,6 +9944,62 @@ components:
       description: |-
         * `goods` - Goods
         * `services` - Services
+    FinanceBudgetValidation:
+      type: object
+      properties:
+        id:
+          type: integer
+          readOnly: true
+        requisition:
+          type: integer
+          readOnly: true
+        submission_at:
+          type: string
+          format: date-time
+          nullable: true
+          readOnly: true
+        financial_year:
+          type: integer
+          nullable: true
+          readOnly: true
+        financial_year_name:
+          type: string
+          nullable: true
+          readOnly: true
+        requested_amount:
+          type: string
+          format: decimal
+          readOnly: true
+        available_amount:
+          type: string
+          format: decimal
+          nullable: true
+          readOnly: true
+        is_sufficient:
+          type: boolean
+          readOnly: true
+        message:
+          type: string
+          readOnly: true
+        validated_by:
+          type: integer
+          nullable: true
+          readOnly: true
+        validator_name:
+          type: string
+          nullable: true
+          readOnly: true
+        validated_at:
+          type: string
+          format: date-time
+          readOnly: true
+      required:
+      - id
+      - requisition
+      - requested_amount
+      - is_sufficient
+      - message
+      - validated_at
     Requisition:
       type: object
       description: |-
@@ -8090,7 +10033,7 @@ components:
           readOnly: true
         status:
           allOf:
-          - $ref: '#/components/schemas/Status2eeEnum'
+          - $ref: '#/components/schemas/Status9c3Enum'
           readOnly: true
         status_display:
           type: string
@@ -8111,12 +10054,57 @@ components:
           items:
             $ref: '#/components/schemas/PendingApprover'
           readOnly: true
+        can_review:
+          type: boolean
+          readOnly: true
+        budget_reserved_amount:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,16}(?:\.\d{0,2})?$
+          readOnly: true
+          nullable: true
+        payment_status:
+          allOf:
+          - $ref: '#/components/schemas/PaymentStatusEnum'
+          readOnly: true
+        payment_status_display:
+          type: string
+          readOnly: true
+        payment_totals:
+          allOf:
+          - $ref: '#/components/schemas/ProcurementPaymentTotals'
+          readOnly: true
         workflow_route:
           type: integer
           readOnly: true
           nullable: true
         workflow_route_name:
           type: string
+          readOnly: true
+        workflow_route_is_exception:
+          type: boolean
+          readOnly: true
+          default: false
+        exception_authorized_by:
+          type: integer
+          readOnly: true
+          nullable: true
+        exception_authorized_at:
+          type: string
+          format: date-time
+          readOnly: true
+          nullable: true
+        exception_reason:
+          type: string
+          readOnly: true
+        exception_authorized_amount:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,16}(?:\.\d{0,2})?$
+          readOnly: true
+          nullable: true
+        exception_authorization_valid:
+          type: boolean
           readOnly: true
         items:
           type: array
@@ -8129,6 +10117,14 @@ components:
           type: string
           readOnly: true
         returned_at:
+          type: string
+          format: date-time
+          readOnly: true
+          nullable: true
+        rejection_reason:
+          type: string
+          readOnly: true
+        rejected_at:
           type: string
           format: date-time
           readOnly: true
@@ -8146,13 +10142,29 @@ components:
           type: string
           format: date-time
           readOnly: true
+        single_source_purchase:
+          allOf:
+          - $ref: '#/components/schemas/SingleSourcePurchase'
+          readOnly: true
       required:
+      - budget_reserved_amount
+      - can_review
       - created_at
       - current_level
       - current_level_name
       - department_name
+      - exception_authorization_valid
+      - exception_authorized_amount
+      - exception_authorized_at
+      - exception_authorized_by
+      - exception_reason
       - id
+      - payment_status
+      - payment_status_display
+      - payment_totals
       - pending_approvers
+      - rejected_at
+      - rejection_reason
       - request_type_display
       - requester
       - return_reason
@@ -8164,7 +10176,36 @@ components:
       - title
       - updated_at
       - workflow_route
+      - workflow_route_is_exception
       - workflow_route_name
+    RequisitionAttachment:
+      type: object
+      properties:
+        id:
+          type: integer
+          readOnly: true
+        file:
+          type: string
+          format: uri
+          nullable: true
+          readOnly: true
+        original_name:
+          type: string
+          readOnly: true
+        uploaded_by:
+          type: integer
+          readOnly: true
+          nullable: true
+        uploaded_at:
+          type: string
+          format: date-time
+          readOnly: true
+      required:
+      - file
+      - id
+      - original_name
+      - uploaded_at
+      - uploaded_by
     RequisitionError:
       type: object
       properties:
@@ -8218,9 +10259,13 @@ components:
       - results
     RequisitionReject:
       type: object
+      description: Required explanation retained in the rejection review and audit
+        history.
       properties:
         reason:
           type: string
+          description: Required reason for rejecting the request. For a budget rejection,
+            explain why the department-wide budget cannot support the expenditure.
       required:
       - reason
     RequisitionReturnForRevision:
@@ -8278,6 +10323,304 @@ components:
       - level_name
       - reviewer
       - reviewer_name
+    RequisitionReviewDetail:
+      type: object
+      description: |-
+        A purchase request as the Department Head reviews it (DH-004).
+
+        Everything in RequisitionSerializer, plus estimated costs and the
+        supporting documents. Read only.
+      properties:
+        id:
+          type: integer
+          readOnly: true
+        requester:
+          type: integer
+          readOnly: true
+        title:
+          type: string
+          maxLength: 255
+        department:
+          type: integer
+          nullable: true
+        department_name:
+          type: string
+          readOnly: true
+        request_type:
+          oneOf:
+          - $ref: '#/components/schemas/RequestTypeEnum'
+          - $ref: '#/components/schemas/BlankEnum'
+        request_type_display:
+          type: string
+          readOnly: true
+        status:
+          allOf:
+          - $ref: '#/components/schemas/Status9c3Enum'
+          readOnly: true
+        status_display:
+          type: string
+          readOnly: true
+        is_emergency:
+          type: boolean
+        emergency_justification:
+          type: string
+        current_level:
+          type: integer
+          readOnly: true
+          nullable: true
+        current_level_name:
+          type: string
+          readOnly: true
+        pending_approvers:
+          type: array
+          items:
+            $ref: '#/components/schemas/PendingApprover'
+          readOnly: true
+        can_review:
+          type: boolean
+          readOnly: true
+        budget_reserved_amount:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,16}(?:\.\d{0,2})?$
+          readOnly: true
+          nullable: true
+        payment_status:
+          allOf:
+          - $ref: '#/components/schemas/PaymentStatusEnum'
+          readOnly: true
+        payment_status_display:
+          type: string
+          readOnly: true
+        payment_totals:
+          allOf:
+          - $ref: '#/components/schemas/ProcurementPaymentTotals'
+          readOnly: true
+        workflow_route:
+          type: integer
+          readOnly: true
+          nullable: true
+        workflow_route_name:
+          type: string
+          readOnly: true
+        workflow_route_is_exception:
+          type: boolean
+          readOnly: true
+          default: false
+        exception_authorized_by:
+          type: integer
+          readOnly: true
+          nullable: true
+        exception_authorized_at:
+          type: string
+          format: date-time
+          readOnly: true
+          nullable: true
+        exception_reason:
+          type: string
+          readOnly: true
+        exception_authorized_amount:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,16}(?:\.\d{0,2})?$
+          readOnly: true
+          nullable: true
+        exception_authorization_valid:
+          type: boolean
+          readOnly: true
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/RequisitionReviewItem'
+          readOnly: true
+        technical_specifications:
+          type: string
+          readOnly: true
+        return_reason:
+          type: string
+          readOnly: true
+        returned_at:
+          type: string
+          format: date-time
+          readOnly: true
+          nullable: true
+        rejection_reason:
+          type: string
+          readOnly: true
+        rejected_at:
+          type: string
+          format: date-time
+          readOnly: true
+          nullable: true
+        submitted_at:
+          type: string
+          format: date-time
+          readOnly: true
+          nullable: true
+        created_at:
+          type: string
+          format: date-time
+          readOnly: true
+        updated_at:
+          type: string
+          format: date-time
+          readOnly: true
+        requester_name:
+          type: string
+          readOnly: true
+        estimated_total:
+          type: number
+          format: double
+          readOnly: true
+        attachments:
+          type: array
+          items:
+            $ref: '#/components/schemas/RequisitionAttachment'
+          readOnly: true
+        can_approve:
+          type: boolean
+          description: Whether the viewer may approve now (set by the view, DH-005).
+          readOnly: true
+        can_reject:
+          type: boolean
+          description: Whether the viewer may reject now (set by the view).
+          readOnly: true
+        can_return:
+          type: boolean
+          description: Whether the viewer may return the request for revision (set by
+            the view).
+          readOnly: true
+        available_actions:
+          type: array
+          items:
+            type: string
+          readOnly: true
+        can_validate_budget:
+          type: boolean
+          description: Whether Finance may run the separate budget-validation action.
+          readOnly: true
+        approval_completes_workflow:
+          type: boolean
+          description: |-
+            True when approving at the current level finishes the workflow,
+            because the total is within the limit an admin configured (DH-005).
+          readOnly: true
+        department_budget:
+          allOf:
+          - $ref: '#/components/schemas/RequestBudget'
+          nullable: true
+          readOnly: true
+        approval_stages:
+          type: array
+          items:
+            $ref: '#/components/schemas/ApprovalStage'
+          readOnly: true
+        finance_budget_validation:
+          allOf:
+          - $ref: '#/components/schemas/FinanceBudgetValidation'
+          nullable: true
+          readOnly: true
+        single_source_purchase:
+          allOf:
+          - $ref: '#/components/schemas/SingleSourcePurchase'
+          readOnly: true
+      required:
+      - approval_completes_workflow
+      - approval_stages
+      - attachments
+      - available_actions
+      - budget_reserved_amount
+      - can_approve
+      - can_reject
+      - can_return
+      - can_review
+      - can_validate_budget
+      - created_at
+      - current_level
+      - current_level_name
+      - department_budget
+      - department_name
+      - estimated_total
+      - exception_authorization_valid
+      - exception_authorized_amount
+      - exception_authorized_at
+      - exception_authorized_by
+      - exception_reason
+      - finance_budget_validation
+      - id
+      - items
+      - payment_status
+      - payment_status_display
+      - payment_totals
+      - pending_approvers
+      - rejected_at
+      - rejection_reason
+      - request_type_display
+      - requester
+      - requester_name
+      - return_reason
+      - returned_at
+      - status
+      - status_display
+      - submitted_at
+      - technical_specifications
+      - title
+      - updated_at
+      - workflow_route
+      - workflow_route_is_exception
+      - workflow_route_name
+    RequisitionReviewItem:
+      type: object
+      description: An item with its estimated cost, as the Department Head reviews
+        it (DH-004).
+      properties:
+        id:
+          type: integer
+          readOnly: true
+        catalogue_item:
+          type: integer
+          nullable: true
+        catalogue_item_name:
+          type: string
+          readOnly: true
+        item_name:
+          type: string
+          readOnly: true
+        custom_name:
+          type: string
+          nullable: true
+          maxLength: 255
+        custom_details:
+          type: string
+          nullable: true
+        unit:
+          type: string
+          nullable: true
+          maxLength: 50
+        quantity:
+          type: integer
+          maximum: 9223372036854775807
+          minimum: 0
+          format: int64
+        estimated_unit_cost:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,12}(?:\.\d{0,2})?$
+          readOnly: true
+          nullable: true
+        notes:
+          type: string
+          nullable: true
+        line_total:
+          type: number
+          format: double
+          readOnly: true
+      required:
+      - catalogue_item_name
+      - estimated_unit_cost
+      - id
+      - item_name
+      - line_total
     RequisitionTracking:
       type: object
       properties:
@@ -8414,6 +10757,191 @@ components:
       - email
       - id
       - name
+    SingleSourcePurchase:
+      type: object
+      properties:
+        id:
+          type: integer
+          readOnly: true
+        requisition:
+          type: integer
+        requisition_title:
+          type: string
+          readOnly: true
+        supplier:
+          type: integer
+        supplier_name:
+          type: string
+          readOnly: true
+        justification:
+          type: string
+        procurement_method:
+          type: string
+          readOnly: true
+          default: single_source
+        recorded_by:
+          type: integer
+          readOnly: true
+        recorded_at:
+          type: string
+          format: date-time
+          readOnly: true
+      required:
+      - id
+      - justification
+      - procurement_method
+      - recorded_at
+      - recorded_by
+      - requisition
+      - requisition_title
+      - supplier
+      - supplier_name
+    Solicitation:
+      type: object
+      properties:
+        id:
+          type: integer
+          readOnly: true
+        requisition:
+          type: integer
+        requisition_title:
+          type: string
+          readOnly: true
+        kind:
+          $ref: '#/components/schemas/Kind9aeEnum'
+        instructions:
+          type: string
+        closing_at:
+          type: string
+          format: date-time
+        status:
+          allOf:
+          - $ref: '#/components/schemas/SolicitationStatusEnum'
+          readOnly: true
+        effective_status:
+          type: string
+          readOnly: true
+        created_by:
+          type: integer
+          readOnly: true
+        created_at:
+          type: string
+          format: date-time
+          readOnly: true
+        published_by:
+          type: integer
+          readOnly: true
+          nullable: true
+        published_at:
+          type: string
+          format: date-time
+          readOnly: true
+          nullable: true
+        invitations:
+          type: array
+          items:
+            $ref: '#/components/schemas/SolicitationInvitation'
+          readOnly: true
+      required:
+      - closing_at
+      - created_at
+      - created_by
+      - effective_status
+      - id
+      - instructions
+      - invitations
+      - kind
+      - published_at
+      - published_by
+      - requisition
+      - requisition_title
+      - status
+    SolicitationInvitation:
+      type: object
+      properties:
+        id:
+          type: integer
+          readOnly: true
+        supplier:
+          type: integer
+          readOnly: true
+        supplier_name:
+          type: string
+          readOnly: true
+        email:
+          type: string
+          format: email
+          readOnly: true
+        delivery_status:
+          allOf:
+          - $ref: '#/components/schemas/SolicitationInvitationDeliveryStatusEnum'
+          readOnly: true
+        delivery_attempts:
+          type: integer
+          readOnly: true
+        last_error:
+          type: string
+          readOnly: true
+        sent_at:
+          type: string
+          format: date-time
+          readOnly: true
+          nullable: true
+      required:
+      - delivery_attempts
+      - delivery_status
+      - email
+      - id
+      - last_error
+      - sent_at
+      - supplier
+      - supplier_name
+    SolicitationInvitationDeliveryStatusEnum:
+      enum:
+      - PENDING
+      - SENT
+      - FAILED
+      type: string
+      description: |-
+        * `PENDING` - Pending
+        * `SENT` - Sent
+        * `FAILED` - Failed
+    SolicitationItem:
+      type: object
+      properties:
+        name:
+          type: string
+          readOnly: true
+        details:
+          type: string
+          readOnly: true
+        quantity:
+          type: integer
+          maximum: 2147483647
+          minimum: 0
+        unit:
+          type: string
+          maxLength: 50
+      required:
+      - details
+      - name
+    SolicitationPublish:
+      type: object
+      properties:
+        suppliers:
+          type: array
+          items:
+            type: integer
+      required:
+      - suppliers
+    SolicitationStatusEnum:
+      enum:
+      - DRAFT
+      - PUBLISHED
+      type: string
+      description: |-
+        * `DRAFT` - Draft
+        * `PUBLISHED` - Published
     SpecificationDelegation:
       type: object
       properties:
@@ -8496,6 +11024,22 @@ components:
       description: |-
         * `PENDING` - Pending
         * `RETURNED` - Returned
+    StateEnum:
+      enum:
+      - completed
+      - current
+      - rejected
+      - upcoming
+      - not_required
+      - not_reached
+      type: string
+      description: |-
+        * `completed` - completed
+        * `current` - current
+        * `rejected` - rejected
+        * `upcoming` - upcoming
+        * `not_required` - not_required
+        * `not_reached` - not_reached
     Stats:
       type: object
       properties:
@@ -8544,6 +11088,28 @@ components:
         * `DRAFT` - Draft
         * `SUBMITTED` - Submitted
         * `RETURNED_FOR_REVISION` - Returned for Revision
+        * `APPROVED` - Approved
+        * `RECEIVED` - Received
+        * `DELIVERED` - Delivered
+        * `VERIFIED` - Verified
+        * `DISPUTED` - Disputed
+    Status9c3Enum:
+      enum:
+      - DRAFT
+      - SUBMITTED
+      - RETURNED_FOR_REVISION
+      - REJECTED
+      - APPROVED
+      - RECEIVED
+      - DELIVERED
+      - VERIFIED
+      - DISPUTED
+      type: string
+      description: |-
+        * `DRAFT` - Draft
+        * `SUBMITTED` - Submitted
+        * `RETURNED_FOR_REVISION` - Returned for Revision
+        * `REJECTED` - Rejected
         * `APPROVED` - Approved
         * `RECEIVED` - Received
         * `DELIVERED` - Delivered
@@ -8628,6 +11194,71 @@ components:
       - next
       - previous
       - results
+    SupplierQuote:
+      type: object
+      properties:
+        id:
+          type: integer
+          readOnly: true
+        supplier_name:
+          type: string
+          readOnly: true
+        amount:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,16}(?:\.\d{0,2})?$
+        currency:
+          type: string
+          readOnly: true
+        response:
+          type: string
+        submitted_at:
+          type: string
+          format: date-time
+          readOnly: true
+      required:
+      - amount
+      - currency
+      - id
+      - response
+      - submitted_at
+      - supplier_name
+    SupplierSolicitation:
+      type: object
+      properties:
+        id:
+          type: integer
+          readOnly: true
+        kind:
+          $ref: '#/components/schemas/Kind9aeEnum'
+        title:
+          type: string
+          readOnly: true
+        instructions:
+          type: string
+        technical_specifications:
+          type: string
+          readOnly: true
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/SolicitationItem'
+          readOnly: true
+        closing_at:
+          type: string
+          format: date-time
+        effective_status:
+          type: string
+          readOnly: true
+      required:
+      - closing_at
+      - effective_status
+      - id
+      - instructions
+      - items
+      - kind
+      - technical_specifications
+      - title
     SupplierStatusEnum:
       enum:
       - ACTIVE
@@ -8691,6 +11322,91 @@ components:
       - approval_matrix_enabled
       - campuses
       - system_version
+    RetentionPolicy:
+      type: object
+      properties:
+        id:
+          type: integer
+          readOnly: true
+        record_type:
+          allOf:
+          - $ref: '#/components/schemas/RecordTypeEnum'
+          readOnly: true
+        record_type_display:
+          type: string
+          readOnly: true
+        retention_days:
+          type: integer
+          maximum: 9223372036854775807
+          minimum: 1
+          format: int64
+        is_active:
+          type: boolean
+        description:
+          type: string
+        created_by:
+          type: integer
+          readOnly: true
+          nullable: true
+        updated_by:
+          type: integer
+          readOnly: true
+          nullable: true
+        created_at:
+          type: string
+          format: date-time
+          readOnly: true
+        updated_at:
+          type: string
+          format: date-time
+          readOnly: true
+      required:
+      - created_at
+      - created_by
+      - id
+      - record_type
+      - record_type_display
+      - retention_days
+      - updated_at
+      - updated_by
+    PatchedRetentionPolicy:
+      type: object
+      properties:
+        id:
+          type: integer
+          readOnly: true
+        record_type:
+          allOf:
+          - $ref: '#/components/schemas/RecordTypeEnum'
+          readOnly: true
+        record_type_display:
+          type: string
+          readOnly: true
+        retention_days:
+          type: integer
+          maximum: 9223372036854775807
+          minimum: 1
+          format: int64
+        is_active:
+          type: boolean
+        description:
+          type: string
+        created_by:
+          type: integer
+          readOnly: true
+          nullable: true
+        updated_by:
+          type: integer
+          readOnly: true
+          nullable: true
+        created_at:
+          type: string
+          format: date-time
+          readOnly: true
+        updated_at:
+          type: string
+          format: date-time
+          readOnly: true
     SystemSetting:
       type: object
       properties:
@@ -8790,6 +11506,14 @@ components:
       description: |-
         * `goods` - Goods
         * `services` - Services
+    UrgencyEnum:
+      enum:
+      - normal
+      - high
+      type: string
+      description: |-
+        * `normal` - normal
+        * `high` - high
     User:
       type: object
       properties:
@@ -9020,6 +11744,252 @@ components:
       - name
       - route
       - updated_at
+    ArchivedRequisition:
+      type: object
+      properties:
+        id:
+          type: integer
+          readOnly: true
+        title:
+          type: string
+          readOnly: true
+        request_type:
+          type: string
+          readOnly: true
+        status:
+          type: string
+          readOnly: true
+        status_display:
+          type: string
+          readOnly: true
+        requester_name:
+          type: string
+          readOnly: true
+        department_name:
+          type: string
+          readOnly: true
+        payment_status:
+          type: string
+          readOnly: true
+        payment_status_display:
+          type: string
+          readOnly: true
+        is_legal_hold:
+          type: boolean
+          readOnly: true
+        legal_hold_reason:
+          type: string
+          readOnly: true
+        archive_reason:
+          type: string
+          readOnly: true
+        archived_at:
+          type: string
+          format: date-time
+          readOnly: true
+          nullable: true
+        archived_by:
+          type: integer
+          readOnly: true
+          nullable: true
+        archived_by_name:
+          type: string
+          readOnly: true
+        is_archived:
+          type: boolean
+          readOnly: true
+        created_at:
+          type: string
+          format: date-time
+          readOnly: true
+        updated_at:
+          type: string
+          format: date-time
+          readOnly: true
+      required:
+      - archive_reason
+      - archived_at
+      - archived_by
+      - archived_by_name
+      - created_at
+      - department_name
+      - id
+      - is_archived
+      - is_legal_hold
+      - legal_hold_reason
+      - payment_status
+      - payment_status_display
+      - request_type
+      - requester_name
+      - status
+      - status_display
+      - title
+      - updated_at
+    RequisitionArchiveEligibility:
+      type: object
+      properties:
+        id:
+          type: integer
+          readOnly: true
+        title:
+          type: string
+          readOnly: true
+        request_type:
+          type: string
+          readOnly: true
+        status:
+          type: string
+          readOnly: true
+        status_display:
+          type: string
+          readOnly: true
+        requester_name:
+          type: string
+          readOnly: true
+        department_name:
+          type: string
+          readOnly: true
+        payment_status:
+          type: string
+          readOnly: true
+        payment_status_display:
+          type: string
+          readOnly: true
+        is_legal_hold:
+          type: boolean
+          readOnly: true
+        legal_hold_reason:
+          type: string
+          readOnly: true
+        archive_reason:
+          type: string
+          readOnly: true
+        archived_at:
+          type: string
+          format: date-time
+          readOnly: true
+          nullable: true
+        archived_by:
+          type: integer
+          readOnly: true
+          nullable: true
+        archived_by_name:
+          type: string
+          readOnly: true
+        is_archived:
+          type: boolean
+          readOnly: true
+        created_at:
+          type: string
+          format: date-time
+          readOnly: true
+        updated_at:
+          type: string
+          format: date-time
+          readOnly: true
+        eligible:
+          type: boolean
+          readOnly: true
+        reasons:
+          type: array
+          items:
+            type: string
+          readOnly: true
+        retention_days:
+          type: integer
+          readOnly: true
+          nullable: true
+        age_days:
+          type: integer
+          readOnly: true
+          nullable: true
+        last_activity_at:
+          type: string
+          format: date-time
+          readOnly: true
+          nullable: true
+        eligible_on:
+          type: string
+          format: date
+          readOnly: true
+          nullable: true
+      required:
+      - age_days
+      - archive_reason
+      - archived_at
+      - archived_by
+      - archived_by_name
+      - created_at
+      - department_name
+      - eligible
+      - eligible_on
+      - id
+      - is_archived
+      - is_legal_hold
+      - last_activity_at
+      - legal_hold_reason
+      - payment_status
+      - payment_status_display
+      - reasons
+      - request_type
+      - requester_name
+      - retention_days
+      - status
+      - status_display
+      - title
+      - updated_at
+    RequisitionArchiveRequest:
+      type: object
+      properties:
+        reason:
+          type: string
+          maxLength: 2000
+    PaginatedArchivedRequisitionList:
+      type: object
+      required:
+      - count
+      - results
+      properties:
+        count:
+          type: integer
+          example: 123
+        next:
+          type: string
+          nullable: true
+          format: uri
+          example: http://api.example.org/accounts/?page=4
+        previous:
+          type: string
+          nullable: true
+          format: uri
+          example: http://api.example.org/accounts/?page=2
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/ArchivedRequisition'
+    PaginatedRequisitionArchiveEligibilityList:
+      type: object
+      required:
+      - count
+      - results
+      properties:
+        count:
+          type: integer
+          example: 123
+        next:
+          type: string
+          nullable: true
+          format: uri
+          example: http://api.example.org/accounts/?page=4
+        previous:
+          type: string
+          nullable: true
+          format: uri
+          example: http://api.example.org/accounts/?page=2
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/RequisitionArchiveEligibility'
   securitySchemes:
     cookieAuth:
       type: apiKey

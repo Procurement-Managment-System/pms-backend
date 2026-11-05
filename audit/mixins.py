@@ -1,5 +1,5 @@
 from .models import AuditLog
-from .services import diff, record_audit, snapshot
+from .services import diff, notify_config_change, record_audit, snapshot
 
 
 class AuditedViewSetMixin:
@@ -18,17 +18,7 @@ class AuditedViewSetMixin:
         return {}
 
     def _notify(self, instance, verb):
-        # Imported lazily to avoid a circular import between audit and
-        # notifications at module load time.
-        from notifications.services import notify_staff
-
-        notify_staff(
-            event="procurement_config_changed",
-            title="Procurement configuration updated",
-            message=f"{instance._meta.verbose_name.title()} "
-            f"'{instance}' was {verb}.",
-            related=instance,
-        )
+        notify_config_change(instance, verb)
 
     def perform_create(self, serializer):
         instance = serializer.save(**self.audit_save_kwargs())

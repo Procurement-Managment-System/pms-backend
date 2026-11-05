@@ -11,6 +11,7 @@ from django.db.models import (
     DurationField,
     ExpressionWrapper,
     F,
+    OuterRef,
     Q,
     Sum,
 )
@@ -21,6 +22,7 @@ from django.utils import timezone
 from audit.models import AuditLog
 from audit.services import record_audit
 from departments.models import Department
+from configuration.models import WorkflowRouteStage
 from requisitions.models import Requisition
 from requisitions.services import get_first_level
 
@@ -497,9 +499,21 @@ def build_department_dashboard(*, department, limit, request):
     requests = Requisition.objects.filter(department=department)
     first = get_first_level()
     pending = requests.none()
-    if first and department.head_id and department.head.is_active:
-        pending = requests.filter(
-            status=Requisition.Status.SUBMITTED, current_level=first,
+    if department.is_active and department.head_id and department.head.is_active:
+        first_route_level = WorkflowRouteStage.objects.filter(
+            route_id=OuterRef("workflow_route_id"),
+        ).order_by("order", "pk").values("approval_level_id")[:1]
+        legacy_stage = Q(workflow_route__isnull=True, current_level=first) if first else Q(pk__in=[])
+        pending = requests.annotate(
+            first_route_level=Subquery(first_route_level),
+        ).filter(
+            legacy_stage | Q(
+                workflow_route__is_active=True,
+                workflow_route__is_emergency_path=False,
+                current_level=F("first_route_level"),
+            ),
+            status=Requisition.Status.SUBMITTED,
+            current_level__is_active=True,
         ).exclude(requester_id=department.head_id)
     counts = dict.fromkeys(Requisition.Status.values, 0)
     counts.update({

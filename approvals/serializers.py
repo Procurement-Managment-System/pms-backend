@@ -18,6 +18,14 @@ class ApprovalLevelSerializer(serializers.ModelSerializer):
             "updated_at",
         ]
         read_only_fields = ["created_at", "updated_at"]
+        extra_kwargs = {
+            "approval_limit": {
+                "help_text": (
+                    "Maximum request total this level may approve. Null means no amount cap. "
+                    "Approval still advances through all configured route stages."
+                ),
+            },
+        }
 
     def validate_approval_limit(self, value):
         if value is not None and value < 0:

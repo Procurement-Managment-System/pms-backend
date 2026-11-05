@@ -6,3 +6,4 @@ __pycache__/
 *.py[cod]
 staticfiles/
 test-local.sqlite3
+private_media/

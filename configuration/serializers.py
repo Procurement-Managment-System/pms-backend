@@ -2,6 +2,7 @@ from decimal import Decimal
 
 from rest_framework import serializers
 from approvals.models import ApprovalLevel
+from requisitions.models import Requisition
 
 from .models import (
     EscalationRule,
@@ -14,6 +15,7 @@ from .models import (
     BudgetAllocation,
     BudgetLine,
     ConfigurationChange,
+    RetentionPolicy,
 )
 
 
@@ -141,6 +143,7 @@ class SystemSettingSerializer(serializers.ModelSerializer):
             self._validate_value(value, value_type)
         return attrs
 
+
     @staticmethod
     def _validate_value(value, value_type):
         import json
@@ -177,6 +180,112 @@ class SystemSettingSerializer(serializers.ModelSerializer):
                 json.loads(value or "null")
             except (TypeError, ValueError):
                 raise serializers.ValidationError({"value": "Valid JSON is required."})
+
+
+class RetentionPolicySerializer(serializers.ModelSerializer):
+    record_type_display = serializers.CharField(
+        source="get_record_type_display", read_only=True
+    )
+
+    class Meta:
+        model = RetentionPolicy
+        fields = [
+            "id",
+            "record_type",
+            "record_type_display",
+            "retention_days",
+            "is_active",
+            "description",
+            "created_by",
+            "updated_by",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = [
+            "id",
+            "record_type",
+            "record_type_display",
+            "created_by",
+            "updated_by",
+            "created_at",
+            "updated_at",
+        ]
+
+
+class RequisitionArchiveRequestSerializer(serializers.Serializer):
+    reason = serializers.CharField(required=False, allow_blank=True, max_length=2000)
+
+
+class ArchivedRequisitionSerializer(serializers.ModelSerializer):
+    request_type = serializers.CharField(read_only=True)
+    status = serializers.CharField(read_only=True)
+    payment_status = serializers.CharField(read_only=True)
+    requester_name = serializers.SerializerMethodField()
+    department_name = serializers.CharField(
+        source="department.name", read_only=True, default=None
+    )
+    archived_by_name = serializers.SerializerMethodField()
+    status_display = serializers.CharField(
+        source="get_status_display", read_only=True
+    )
+    payment_status_display = serializers.CharField(
+        source="get_payment_status_display", read_only=True
+    )
+    is_archived = serializers.BooleanField(read_only=True)
+
+    class Meta:
+        model = Requisition
+        fields = [
+            "id",
+            "title",
+            "request_type",
+            "status",
+            "status_display",
+            "requester_name",
+            "department_name",
+            "payment_status",
+            "payment_status_display",
+            "is_legal_hold",
+            "legal_hold_reason",
+            "archive_reason",
+            "archived_at",
+            "archived_by",
+            "archived_by_name",
+            "is_archived",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = fields
+
+    def get_requester_name(self, obj) -> str:
+        if obj.requester is None:
+            return None
+        return obj.requester.get_full_name().strip() or obj.requester.get_username()
+
+    def get_archived_by_name(self, obj) -> str:
+        if obj.archived_by is None:
+            return None
+        return obj.archived_by.get_full_name().strip() or obj.archived_by.get_username()
+
+
+class RequisitionArchiveEligibilitySerializer(ArchivedRequisitionSerializer):
+    eligible = serializers.BooleanField(read_only=True)
+    reasons = serializers.ListField(child=serializers.CharField(), read_only=True)
+    retention_days = serializers.IntegerField(read_only=True, allow_null=True)
+    age_days = serializers.IntegerField(read_only=True, allow_null=True)
+    last_activity_at = serializers.DateTimeField(read_only=True, allow_null=True)
+    eligible_on = serializers.DateField(read_only=True, allow_null=True)
+
+    class Meta(ArchivedRequisitionSerializer.Meta):
+        fields = ArchivedRequisitionSerializer.Meta.fields + [
+            "eligible",
+            "reasons",
+            "retention_days",
+            "age_days",
+            "last_activity_at",
+            "eligible_on",
+        ]
+        read_only_fields = fields
 
 
 class ProcurementRuleSerializer(serializers.ModelSerializer):
@@ -253,12 +362,20 @@ class WorkflowRouteSerializer(serializers.ModelSerializer):
             "requisition_type_display",
             "description",
             "is_emergency_path",
+            "is_exception_path",
             "is_active",
             "stages",
             "created_at",
             "updated_at",
         ]
         read_only_fields = ["created_at", "updated_at"]
+
+    def validate(self, attrs):
+        emergency = attrs.get("is_emergency_path", getattr(self.instance, "is_emergency_path", False))
+        exception = attrs.get("is_exception_path", getattr(self.instance, "is_exception_path", False))
+        if emergency and exception:
+            raise serializers.ValidationError({"is_exception_path": "A route cannot be both emergency and exception-only."})
+        return attrs
 
 
 class EscalationRuleSerializer(serializers.ModelSerializer):

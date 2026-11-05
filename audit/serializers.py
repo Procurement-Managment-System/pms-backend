@@ -12,6 +12,7 @@ class AuditLogSerializer(serializers.ModelSerializer):
             "id",
             "actor",
             "actor_name",
+            "actor_name_snapshot",
             "action",
             "module",
             "object_type",
@@ -27,6 +28,6 @@ class AuditLogSerializer(serializers.ModelSerializer):
         read_only_fields = fields
 
     def get_actor_name(self, obj):
-        if obj.actor is None:
-            return None
-        return obj.actor.get_full_name() or obj.actor.get_username()
+        if obj.actor is not None:
+            return obj.actor.get_full_name() or obj.actor.get_username()
+        return obj.actor_name_snapshot or None
