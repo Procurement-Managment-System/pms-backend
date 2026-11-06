@@ -11,11 +11,25 @@ from rest_framework.response import Response
 
 from approvals.models import ApprovalLevel
 from audit.services import audited_create, audited_delete, audited_update, snapshot
-from core.permissions import IsSystemAdmin
+from core.permissions import IsSystemAdmin, IsActiveUser
 
-from .serializers import RoleSerializer, UserSerializer
+from .serializers import RoleSerializer, UserSerializer, PersonalProfileSerializer
 
 User = get_user_model()
+
+
+class PersonalProfileView(GenericAPIView):
+    permission_classes = [IsActiveUser]
+    serializer_class = PersonalProfileSerializer
+
+    def get(self, request):
+        return Response(self.get_serializer(request.user).data)
+
+    def patch(self, request):
+        serializer = self.get_serializer(request.user, data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        serializer.save()
+        return Response(serializer.data)
 
 
 class UserBase:
