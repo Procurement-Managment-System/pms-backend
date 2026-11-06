@@ -1,4 +1,5 @@
-from datetime import timedelta
+from datetime import datetime, time, timedelta
+from zoneinfo import ZoneInfo
 
 from django.apps import apps
 from django.conf import settings
@@ -142,7 +143,11 @@ def stats_summary():
     }
 
 
-def system_activity(days=ACTIVITY_DAYS):
+def system_activity(days=ACTIVITY_DAYS, start=None, end=None, actor_ids=None, module=None, status=None):
+    activity_zone = ZoneInfo('Africa/Kampala')
+    end = end or timezone.localdate(timezone=activity_zone)
+    start = start or end - timedelta(days=days - 1)
+    days = (end - start).days + 1
     model = _get_model(AUDIT_MODEL)
     if model is None:
         return {
@@ -155,17 +160,24 @@ def system_activity(days=ACTIVITY_DAYS):
             "list_url": _url("auditlog-list"),
         }
 
-    today = timezone.localdate()
-    start = today - timedelta(days=days - 1)
     previous_start = start - timedelta(days=days)
-
-    current = model.objects.filter(created_at__date__gte=start, created_at__date__lte=today)
-    previous_total = model.objects.filter(
-        created_at__date__gte=previous_start, created_at__date__lt=start
+    logs = model.objects.all()
+    if actor_ids is not None:
+        logs = logs.filter(actor_id__in=actor_ids)
+    if module:
+        logs = logs.filter(module=module)
+    if status:
+        logs = logs.filter(status=status)
+    lower = datetime.combine(start, time.min, tzinfo=activity_zone)
+    upper = datetime.combine(end + timedelta(days=1), time.min, tzinfo=activity_zone)
+    current = logs.filter(created_at__gte=lower, created_at__lt=upper)
+    previous_total = logs.filter(
+        created_at__gte=datetime.combine(previous_start, time.min, tzinfo=activity_zone),
+        created_at__lt=lower,
     ).count()
 
     rows = (
-        current.annotate(day=TruncDate("created_at"))
+        current.annotate(day=TruncDate("created_at", tzinfo=activity_zone))
         .values("day")
         .annotate(total=Count("id"))
         .order_by("day")
@@ -448,12 +460,12 @@ def average_time(filters):
     return {"available": True, "items": items}
 
 
-def build_dashboard(days=ACTIVITY_DAYS, filters=None, procurement=True):
+def build_dashboard(days=ACTIVITY_DAYS, filters=None, procurement=True, activity_options=None):
     # procurement=False skips the procurement sections (the frontend-format
     # endpoint doesn't use them, so it doesn't pay for their queries).
     data = {
         "stats": stats_summary(),
-        "system_activity": system_activity(days=days),
+        "system_activity": system_activity(days=days, **(activity_options or {})),
         "user_activity": user_activity(),
         "system_configuration": system_configuration(),
         "recent_admin_activity": recent_admin_activity(),
