@@ -469,6 +469,16 @@ class RequisitionPageSerializer(serializers.Serializer):
     results = RequisitionSerializer(many=True)
 
 
+class RequisitionApproveSerializer(serializers.Serializer):
+    """Optional comment retained in the approval review and audit history."""
+
+    comment = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        trim_whitespace=True,
+        max_length=2000,
+    )
+    
 class RequisitionRejectSerializer(serializers.Serializer):
     """Required explanation retained in the rejection review and audit history."""
 
@@ -747,6 +757,60 @@ class RequisitionAttachmentUploadSerializer(serializers.ModelSerializer):
         if value.size > MAX_ATTACHMENT_SIZE:
             raise serializers.ValidationError("Files can be at most 5 MB.")
         return value
+    
+class FinanceDocumentVerificationSerializer(serializers.ModelSerializer):
+    requisition_title = serializers.CharField(
+        source="requisition.title",
+        read_only=True,
+    )
+    reviewer_name = serializers.SerializerMethodField()
+
+    class Meta:
+        model = RequisitionAttachment
+        fields = [
+            "id",
+            "requisition",
+            "requisition_title",
+            "file",
+            "original_name",
+            "uploaded_by",
+            "uploaded_at",
+            "verification_status",
+            "reviewed_by",
+            "reviewer_name",
+            "reviewed_at",
+            "verification_comment",
+        ]
+        read_only_fields = fields
+
+    def get_reviewer_name(self, obj):
+        if obj.reviewed_by:
+            return obj.reviewed_by.get_full_name() or obj.reviewed_by.username
+        return None
+
+
+class FinanceDocumentDecisionSerializer(serializers.Serializer):
+    decision = serializers.ChoiceField(
+        choices=[
+            RequisitionAttachment.VerificationStatus.VERIFIED,
+            RequisitionAttachment.VerificationStatus.REJECTED,
+        ]
+    )
+    comment = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        max_length=2000,
+    )
+
+    def validate(self, attrs):
+        if (
+            attrs["decision"] == RequisitionAttachment.VerificationStatus.REJECTED
+            and not attrs.get("comment", "").strip()
+        ):
+            raise serializers.ValidationError({
+                "comment": "A reason is required when rejecting a document."
+            })
+        return attrs
 
 
 # Department budget (DH-008)

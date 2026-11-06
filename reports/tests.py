@@ -7,6 +7,9 @@ import json
 from datetime import timedelta
 from decimal import Decimal
 
+from requisitions.models import FinanceBudgetValidation
+from .services import build_report_summary
+
 from django.contrib.auth import get_user_model
 from django.utils import timezone
 from rest_framework import status
@@ -81,6 +84,74 @@ class ReportsAPITests(APITestCase):
         self.assertEqual(response.status_code, status.HTTP_201_CREATED, response.data)
         self.assertEqual(response.data["filters"]["date_from"], "2000-01-01")
         self.assertEqual(response.data["record_count"], 1)
+
+    def test_procurement_activity_report_is_listed_in_catalog(self):
+        self.client.force_authenticate(self.admin)
+        response = self.client.get("/api/reports/types/")
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        by_type = {item["report_type"]: item for item in response.data}
+        self.assertIn("procurement_activity", by_type)
+        self.assertEqual(by_type["procurement_activity"]["audience"], "administrator")
+        self.assertIn("module", by_type["procurement_activity"]["filters"])
+        self.assertIn("action", by_type["procurement_activity"]["filters"])
+
+    def test_admin_can_generate_procurement_activity_report(self):
+        from audit.models import AuditLog
+
+        AuditLog.objects.create(
+            actor=self.admin, module="requisitions", action="approve", details="approved requisition"
+        )
+        AuditLog.objects.create(
+            actor=self.admin, module="configuration", action="create", details="non-procurement"
+        )
+        self.client.force_authenticate(self.admin)
+        response = self.client.post(
+            "/api/reports/", {"report_type": "procurement_activity"}, format="json"
+        )
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED, response.data)
+        modules = {row["module"] for row in response.data["results"]}
+        self.assertIn("requisitions", modules)
+        self.assertNotIn("configuration", modules)
+        self.assertTrue(AuditLog.objects.filter(module="reports").exists())
+
+    def test_procurement_activity_report_can_filter_by_module_and_action(self):
+        from audit.models import AuditLog
+
+        AuditLog.objects.create(
+            actor=self.admin, module="suppliers", action="create", details="created supplier"
+        )
+        AuditLog.objects.create(
+            actor=self.admin, module="deliveries", action="update", details="updated delivery"
+        )
+        self.client.force_authenticate(self.admin)
+        response = self.client.post(
+            "/api/reports/",
+            {
+                "report_type": "procurement_activity",
+                "module": "suppliers",
+                "action": "create",
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED, response.data)
+        self.assertEqual(response.data["record_count"], 1)
+        self.assertEqual(response.data["results"][0]["module"], "suppliers")
+        self.assertEqual(response.data["results"][0]["action"], "create")
+
+    def test_non_procurement_module_is_rejected_for_procurement_activity(self):
+        from audit.models import AuditLog
+
+        AuditLog.objects.create(
+            actor=self.admin, module="configuration", action="create", details="non-procurement"
+        )
+        self.client.force_authenticate(self.admin)
+        response = self.client.post(
+            "/api/reports/",
+            {"report_type": "procurement_activity", "module": "configuration"},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED, response.data)
+        self.assertEqual(response.data["record_count"], 0)
 
     def test_admin_can_export_generated_snapshot_as_csv_and_json(self):
         Department.objects.create(name="Finance", code="FIN")
@@ -184,6 +255,38 @@ class DepartmentReportsAPITests(APITestCase):
             estimated_unit_cost=None if cost is None else Decimal(cost),
         )
         return requisition
+    
+    
+    def test_finance_budget_validation_summary_aggregates_all_records(self):
+        requisition = self.make_request()
+
+        FinanceBudgetValidation.objects.create(
+            requisition=requisition,
+            submission_at=timezone.now(),
+            requested_amount=Decimal("100.00"),
+            available_amount=Decimal("150.00"),
+            is_sufficient=True,
+            message="Sufficient budget",
+        )
+        FinanceBudgetValidation.objects.create(
+            requisition=requisition,
+            submission_at=timezone.now(),
+            requested_amount=Decimal("200.00"),
+            available_amount=Decimal("150.00"),
+            is_sufficient=False,
+            message="Insufficient budget",
+        )
+
+        summary = build_report_summary(
+            "finance_budget_validations",
+            {},
+        )
+
+        self.assertEqual(summary["total_validations"], 2)
+        self.assertEqual(summary["sufficient"], 1)
+        self.assertEqual(summary["insufficient"], 1)
+        self.assertEqual(Decimal(summary["requested_amount"]), Decimal("300.00"))
+        self.assertEqual(Decimal(summary["available_amount"]), Decimal("300.00"))
 
     def generate(self, report_type="department_requests", **filters):
         return self.client.post(

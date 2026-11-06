@@ -14,12 +14,13 @@ from audit.models import AuditLog
 from audit.services import diff, record_audit, snapshot
 from core.permissions import IsSystemAdmin
 
-from .models import Campus, CostCenter, Department
+from .models import Campus, CostCenter, Department, DepartmentMembership
 from .serializers import (
     CampusSerializer,
     CostCenterSerializer,
     DepartmentHeadCandidatePageSerializer,
     DepartmentHeadSerializer,
+    DepartmentMembershipSerializer,
     DepartmentPageSerializer,
     DepartmentSerializer,
 )
@@ -374,6 +375,133 @@ class CampusListCreateView(APIView):
         return Response(CampusSerializer(campus).data, status=status.HTTP_201_CREATED)
 
 
+class DepartmentMembershipListCreateView(APIView):
+    """List department memberships or assign a user to a department."""
+
+    permission_classes = [AllowAny]  # NOTE: Change before wider deployment.
+
+    @extend_schema(
+        tags=["Departments"],
+        summary="List department memberships",
+        responses=DepartmentMembershipSerializer(many=True),
+    )
+    def get(self, request):
+        memberships = DepartmentMembership.objects.select_related(
+            "user", "department"
+        ).all()
+
+        paginator = PageNumberPagination()
+        page = paginator.paginate_queryset(memberships, request, view=self)
+
+        serializer = DepartmentMembershipSerializer(page, many=True)
+        return paginator.get_paginated_response(serializer.data)
+
+    @extend_schema(
+        tags=["Departments"],
+        summary="Assign a user to a department",
+        request=DepartmentMembershipSerializer,
+        responses={201: DepartmentMembershipSerializer},
+    )
+    def post(self, request):
+        serializer = DepartmentMembershipSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        membership = serializer.save()
+
+        record_audit(
+            action=AuditLog.Action.CREATE,
+            module="departments",
+            request=request,
+            instance=membership,
+            details="Assigned user to department.",
+        )
+
+        return Response(
+            DepartmentMembershipSerializer(membership).data,
+            status=status.HTTP_201_CREATED,
+        )
+
+
+class DepartmentMembershipDetailView(APIView):
+    """Retrieve, update, or deactivate a department membership."""
+
+    permission_classes = [AllowAny]  # NOTE: Change before wider deployment.
+
+    def get_membership(self, pk):
+        return get_object_or_404(
+            DepartmentMembership.objects.select_related(
+                "user", "department"
+            ),
+            pk=pk,
+        )
+
+    @extend_schema(
+        tags=["Departments"],
+        summary="Get a department membership",
+        responses=DepartmentMembershipSerializer,
+    )
+    def get(self, request, pk):
+        membership = self.get_membership(pk)
+        serializer = DepartmentMembershipSerializer(membership)
+        return Response(serializer.data)
+
+    @extend_schema(
+        tags=["Departments"],
+        summary="Update a department membership",
+        request=DepartmentMembershipSerializer,
+        responses=DepartmentMembershipSerializer,
+    )
+    def patch(self, request, pk):
+        membership = self.get_membership(pk)
+        before = snapshot(membership)
+
+        serializer = DepartmentMembershipSerializer(
+            membership,
+            data=request.data,
+            partial=True,
+        )
+        serializer.is_valid(raise_exception=True)
+        membership = serializer.save()
+
+        record_audit(
+            action=AuditLog.Action.UPDATE,
+            module="departments",
+            request=request,
+            instance=membership,
+            details="Updated department membership.",
+            changes=diff(before, snapshot(membership)),
+        )
+
+        return Response(
+            DepartmentMembershipSerializer(membership).data,
+            status=status.HTTP_200_OK,
+        )
+
+    @extend_schema(
+        tags=["Departments"],
+        summary="Deactivate a department membership",
+        responses={204: None},
+    )
+    def delete(self, request, pk):
+        membership = self.get_membership(pk)
+        before = snapshot(membership)
+
+        membership.is_active = False
+        membership.save(update_fields=["is_active"])
+
+        record_audit(
+            action=AuditLog.Action.UPDATE,
+            module="departments",
+            request=request,
+            instance=membership,
+            details="Deactivated department membership.",
+            changes=diff(before, snapshot(membership)),
+        )
+
+        return Response(status=status.HTTP_204_NO_CONTENT)
+    
+    
+    
 class CampusDetailView(APIView):
     permission_classes = [AllowAny]  # NOTE: Change to IsSystemAdmin before wider deployment.
 

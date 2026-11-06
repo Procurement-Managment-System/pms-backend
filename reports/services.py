@@ -4,7 +4,7 @@ from django.contrib.auth import get_user_model
 from rest_framework.exceptions import ValidationError
 
 from approvals.models import ApprovalLevel, ApprovalRule, Delegation
-from audit.models import AuditLog
+from audit.models import AuditLog, PROCUREMENT_MODULES
 from configuration.models import (
     EscalationRule,
     FinancialYear,
@@ -15,18 +15,38 @@ from configuration.models import (
 )
 from departments.models import Department
 from requisitions.budget import default_financial_year, department_budget
-from requisitions.models import Requisition, RequisitionItem
+from requisitions.models import (
+    FinanceBudgetValidation,
+    PurchaseOrder,
+    Requisition,
+    RequisitionAttachment,
+    RequisitionItem,
+    RequisitionPayment,
+)
 from requisitions.services import requisition_total
+from django.db.models import Sum
 
 from .models import DEPARTMENT_REPORT_TYPES, ReportType
 
 MAX_REPORT_ROWS = 10_000
+
+
 
 REPORT_CATALOG = [
     {
         "report_type": ReportType.SYSTEM_ACTIVITY,
         "name": "System activity",
         "description": "Audit trail activity recorded across the system.",
+        "audience": "administrator",
+        "filters": ["date_from", "date_to", "module", "action"],
+    },
+    {
+        "report_type": ReportType.PROCUREMENT_ACTIVITY,
+        "name": "Procurement activity",
+        "description": (
+            "Audit events for procurement work: requisitions, suppliers, "
+            "deliveries, and report exports, filterable by module and action."
+        ),
         "audience": "administrator",
         "filters": ["date_from", "date_to", "module", "action"],
     },
@@ -96,6 +116,35 @@ REPORT_CATALOG = [
         "audience": "department_head",
         "filters": ["department", "date_from", "date_to", "status"],
     },
+    
+    {
+        "report_type": ReportType.FINANCE_BUDGET_VALIDATIONS,
+        "name": "Finance budget validations",
+        "description": "Budget validation decisions, requested amounts, available funds and Finance reviewers.",
+        "audience": "finance",
+        "filters": ["date_from", "date_to"],
+    },
+    {
+        "report_type": ReportType.FINANCE_PAYMENTS,
+        "name": "Finance payments",
+        "description": "Confirmed payments, suppliers, transaction references and payment dates.",
+        "audience": "finance",
+        "filters": ["date_from", "date_to"],
+    },
+    {
+        "report_type": ReportType.FINANCE_PURCHASE_ORDERS,
+        "name": "Finance purchase orders",
+        "description": "Purchase order values, suppliers and dispatch information.",
+        "audience": "finance",
+        "filters": ["date_from", "date_to"],
+    },
+    {
+        "report_type": ReportType.FINANCE_DOCUMENT_VERIFICATIONS,
+        "name": "Finance document verifications",
+        "description": "Document verification decisions, reviewers and review timestamps.",
+        "audience": "finance",
+        "filters": ["date_from", "date_to"],
+    },
 ]
 
 
@@ -117,6 +166,33 @@ def _plain(value):
 
 def _build_system_activity(filters):
     records = AuditLog.objects.select_related("actor").all()
+    records = _date_filter(records, filters)
+    if filters.get("module"):
+        records = records.filter(module__iexact=filters["module"])
+    if filters.get("action"):
+        records = records.filter(action__iexact=filters["action"])
+    columns = ["id", "created_at", "actor", "action", "module", "object_type", "object_id", "object_repr", "details", "status"]
+    rows = [
+        {
+            "id": row.pk,
+            "created_at": row.created_at.isoformat(),
+            "actor": row.actor.get_username() if row.actor_id else None,
+            "action": row.action,
+            "module": row.module,
+            "object_type": row.object_type,
+            "object_id": row.object_id,
+            "object_repr": row.object_repr,
+            "details": row.details,
+            "status": row.status,
+        }
+        for row in records.order_by("-created_at", "-id")[: MAX_REPORT_ROWS + 1]
+    ]
+    return columns, rows
+
+
+def _build_procurement_activity(filters):
+    """Audit events scoped to procurement modules."""
+    records = AuditLog.objects.select_related("actor").filter(module__in=PROCUREMENT_MODULES)
     records = _date_filter(records, filters)
     if filters.get("module"):
         records = records.filter(module__iexact=filters["module"])
@@ -331,8 +407,165 @@ def _build_department_procurement(filters, department):
     return columns, rows
 
 
+def _build_finance_budget_validations(filters):
+    records = FinanceBudgetValidation.objects.select_related(
+        "requisition", "financial_year", "validated_by"
+    )
+    records = _date_filter(records, filters, "validated_at")
+
+    columns = [
+        "requisition_id",
+        "requisition_title",
+        "financial_year",
+        "requested_amount",
+        "available_amount",
+        "is_sufficient",
+        "message",
+        "validated_by",
+        "validated_at",
+    ]
+
+    rows = [
+        {
+            "requisition_id": row.requisition_id,
+            "requisition_title": row.requisition.title,
+            "financial_year": str(row.financial_year) if row.financial_year_id else None,
+            "requested_amount": _plain(row.requested_amount),
+            "available_amount": _plain(row.available_amount),
+            "is_sufficient": row.is_sufficient,
+            "message": row.message,
+            "validated_by": row.validated_by.get_username() if row.validated_by_id else None,
+            "validated_at": _plain(row.validated_at),
+        }
+        for row in records.order_by("-validated_at", "-pk")[:MAX_REPORT_ROWS + 1]
+    ]
+
+    return columns, rows
+
+
+def _build_finance_payments(filters):
+    records = RequisitionPayment.objects.select_related(
+        "requisition", "confirmed_by"
+    )
+
+    if filters.get("date_from"):
+        records = records.filter(payment_date__gte=filters["date_from"])
+    if filters.get("date_to"):
+        records = records.filter(payment_date__lte=filters["date_to"])
+
+    columns = [
+        "requisition_id",
+        "requisition_title",
+        "supplier_name",
+        "amount",
+        "currency",
+        "payment_date",
+        "payment_method",
+        "transaction_reference",
+        "status",
+        "confirmed_by",
+        "confirmed_at",
+    ]
+
+    rows = [
+        {
+            "requisition_id": row.requisition_id,
+            "requisition_title": row.requisition.title,
+            "supplier_name": row.supplier_name,
+            "amount": _plain(row.amount),
+            "currency": row.currency,
+            "payment_date": _plain(row.payment_date),
+            "payment_method": row.payment_method,
+            "transaction_reference": row.transaction_reference,
+            "status": row.get_status_display(),
+            "confirmed_by": row.confirmed_by.get_username() if row.confirmed_by_id else None,
+            "confirmed_at": _plain(row.confirmed_at),
+        }
+        for row in records.order_by("-payment_date", "-pk")[:MAX_REPORT_ROWS + 1]
+    ]
+
+    return columns, rows
+
+
+def _build_finance_purchase_orders(filters):
+    records = PurchaseOrder.objects.select_related(
+        "requisition", "generated_by", "dispatched_by"
+    )
+    records = _date_filter(records, filters, "generated_at")
+
+    columns = [
+        "requisition_id",
+        "requisition_title",
+        "supplier_name",
+        "total",
+        "currency",
+        "delivery_status",
+        "generated_by",
+        "generated_at",
+        "dispatched_by",
+        "dispatched_at",
+        "expected_delivery_date",
+    ]
+
+    rows = [
+        {
+            "requisition_id": row.requisition_id,
+            "requisition_title": row.requisition_title,
+            "supplier_name": row.supplier_name,
+            "total": _plain(row.total),
+            "currency": row.currency,
+            "delivery_status": row.get_delivery_status_display(),
+            "generated_by": row.generated_by.get_username() if row.generated_by_id else None,
+            "generated_at": _plain(row.generated_at),
+            "dispatched_by": row.dispatched_by.get_username() if row.dispatched_by_id else None,
+            "dispatched_at": _plain(row.dispatched_at),
+            "expected_delivery_date": _plain(row.expected_delivery_date),
+        }
+        for row in records.order_by("-generated_at", "-pk")[:MAX_REPORT_ROWS + 1]
+    ]
+
+    return columns, rows
+
+
+def _build_finance_document_verifications(filters):
+    records = RequisitionAttachment.objects.select_related(
+        "requisition", "uploaded_by", "reviewed_by"
+    )
+    records = _date_filter(records, filters, "uploaded_at")
+
+    columns = [
+        "requisition_id",
+        "requisition_title",
+        "document_name",
+        "verification_status",
+        "uploaded_by",
+        "uploaded_at",
+        "reviewed_by",
+        "reviewed_at",
+        "verification_comment",
+    ]
+
+    rows = [
+        {
+            "requisition_id": row.requisition_id,
+            "requisition_title": row.requisition.title,
+            "document_name": row.original_name,
+            "verification_status": row.get_verification_status_display(),
+            "uploaded_by": row.uploaded_by.get_username() if row.uploaded_by_id else None,
+            "uploaded_at": _plain(row.uploaded_at),
+            "reviewed_by": row.reviewed_by.get_username() if row.reviewed_by_id else None,
+            "reviewed_at": _plain(row.reviewed_at),
+            "verification_comment": row.verification_comment,
+        }
+        for row in records.order_by("-uploaded_at", "-pk")[:MAX_REPORT_ROWS + 1]
+    ]
+
+    return columns, rows
+
+
 BUILDERS = {
     ReportType.SYSTEM_ACTIVITY: _build_system_activity,
+    ReportType.PROCUREMENT_ACTIVITY: _build_procurement_activity,
     ReportType.PROCUREMENT_RULES: _build_procurement_rules,
     ReportType.APPROVAL_WORKFLOWS: _build_approval_workflows,
     ReportType.DEPARTMENTS: _build_departments,
@@ -341,6 +574,11 @@ BUILDERS = {
     ReportType.DEPARTMENT_REQUESTS: _build_department_requests,
     ReportType.DEPARTMENT_SPENDING: _build_department_spending,
     ReportType.DEPARTMENT_PROCUREMENT: _build_department_procurement,
+    
+    ReportType.FINANCE_BUDGET_VALIDATIONS: _build_finance_budget_validations,
+    ReportType.FINANCE_PAYMENTS: _build_finance_payments,
+    ReportType.FINANCE_PURCHASE_ORDERS: _build_finance_purchase_orders,
+    ReportType.FINANCE_DOCUMENT_VERIFICATIONS: _build_finance_document_verifications,
 }
 
 
@@ -356,3 +594,55 @@ def build_report(report_type, filters, department=None):
         columns, rows = BUILDERS[report_type](filters)
     is_truncated = len(rows) > MAX_REPORT_ROWS
     return columns, rows[:MAX_REPORT_ROWS], is_truncated
+
+def build_report_summary(report_type, filters):
+    """Calculate financial report aggregates from the complete filtered dataset."""
+
+    if report_type == ReportType.FINANCE_BUDGET_VALIDATIONS:
+        records = FinanceBudgetValidation.objects.all()
+        records = _date_filter(records, filters, "validated_at")
+        totals = records.aggregate(
+            requested_amount=Sum("requested_amount"),
+            available_amount=Sum("available_amount"),
+        )
+        return {
+            "total_validations": records.count(),
+            "sufficient": records.filter(is_sufficient=True).count(),
+            "insufficient": records.filter(is_sufficient=False).count(),
+            "requested_amount": _plain(totals["requested_amount"]),
+            "available_amount": _plain(totals["available_amount"]),
+        }
+
+    if report_type == ReportType.FINANCE_PAYMENTS:
+        records = RequisitionPayment.objects.all()
+        if filters.get("date_from"):
+            records = records.filter(payment_date__gte=filters["date_from"])
+        if filters.get("date_to"):
+            records = records.filter(payment_date__lte=filters["date_to"])
+
+        totals = records.aggregate(total_amount=Sum("amount"))
+        return {
+            "total_payments": records.count(),
+            "total_amount": _plain(totals["total_amount"]),
+        }
+
+    if report_type == ReportType.FINANCE_PURCHASE_ORDERS:
+        records = PurchaseOrder.objects.all()
+        records = _date_filter(records, filters, "generated_at")
+        totals = records.aggregate(total_value=Sum("total"))
+        return {
+            "total_purchase_orders": records.count(),
+            "total_value": _plain(totals["total_value"]),
+        }
+
+    if report_type == ReportType.FINANCE_DOCUMENT_VERIFICATIONS:
+        records = RequisitionAttachment.objects.all()
+        records = _date_filter(records, filters, "uploaded_at")
+        return {
+            "total_documents": records.count(),
+            "pending": records.filter(verification_status="pending").count(),
+            "verified": records.filter(verification_status="verified").count(),
+            "rejected": records.filter(verification_status="rejected").count(),
+        }
+
+    return {}

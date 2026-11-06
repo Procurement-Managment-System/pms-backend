@@ -1,3 +1,4 @@
+
 from django.urls import path
 
 from .views import (
@@ -5,6 +6,8 @@ from .views import (
     AssignDepartmentHeadView,
     DepartmentDetailView,
     DepartmentListCreateView,
+    DepartmentMembershipDetailView,
+    DepartmentMembershipListCreateView,
     CampusDetailView,
     CampusListCreateView,
     CostCenterDetailView,
@@ -15,10 +18,13 @@ from .views import (
 urlpatterns = [
     path("campuses/", CampusListCreateView.as_view(), name="campus-list"),
     path("campuses/<int:pk>/", CampusDetailView.as_view(), name="campus-detail"),
+
     path("cost-centers/", CostCenterListCreateView.as_view(), name="cost-center-list"),
     path("cost-centers/<int:pk>/", CostCenterDetailView.as_view(), name="cost-center-detail"),
+
     path("departments/", DepartmentListCreateView.as_view(), name="department-list"),
     path("departments/<int:pk>/", DepartmentDetailView.as_view(), name="department-detail"),
+
     path(
         "departments/<int:pk>/assign-head/",
         AssignDepartmentHeadView.as_view(),
@@ -29,6 +35,18 @@ urlpatterns = [
         RemoveDepartmentHeadView.as_view(),
         name="department-remove-head",
     ),
+
+    path(
+        "department-memberships/",
+        DepartmentMembershipListCreateView.as_view(),
+        name="department-membership-list",
+    ),
+    path(
+        "department-memberships/<int:pk>/",
+        DepartmentMembershipDetailView.as_view(),
+        name="department-membership-detail",
+    ),
+
     path(
         "department-head-candidates/",
         AssignableUserListView.as_view(),

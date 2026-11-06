@@ -31,7 +31,9 @@ from .views import (
     SpecificationDelegateView,
     SpecificationDelegationListView,
     TechnicalSpecificationView,
+    
 )
+
 
 urlpatterns = [
     path("solicitations/", SolicitationListCreateView.as_view(), name="solicitation-list"),

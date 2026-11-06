@@ -1,3 +1,4 @@
+
 from datetime import date, datetime
 from decimal import Decimal
 
@@ -59,18 +60,23 @@ def record_audit(
     """Create an :class:`AuditLog` entry and return it."""
 
     actor = None
+    actor_name_snapshot = ""
     ip_address = None
     user_agent = ""
+
     if request is not None:
         user = getattr(request, "user", None)
         if user is not None and user.is_authenticated:
             actor = user
+            actor_name_snapshot = user.get_username()
+
         ip_address = _client_ip(request)
         user_agent = request.META.get("HTTP_USER_AGENT", "")[:255]
 
     object_type = ""
     object_id = ""
     object_repr = ""
+
     if instance is not None:
         object_type = instance._meta.label
         object_id = str(instance.pk)
@@ -78,6 +84,7 @@ def record_audit(
 
     return AuditLog.objects.create(
         actor=actor,
+        actor_name_snapshot=actor_name_snapshot,
         action=action,
         module=module,
         object_type=object_type,
