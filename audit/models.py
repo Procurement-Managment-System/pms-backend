@@ -2,6 +2,10 @@ from django.conf import settings
 from django.db import models
 
 
+# Modules a Procurement Officer is authorized to review in the audit trail.
+PROCUREMENT_MODULES = {"requisitions", "suppliers", "deliveries", "reports"}
+
+
 class AuditLog(models.Model):
     """Immutable record of an action performed in the system."""
 
@@ -25,6 +29,7 @@ class AuditLog(models.Model):
         on_delete=models.SET_NULL,
         related_name="audit_logs",
     )
+    actor_name_snapshot = models.CharField(max_length=150, blank=True)
     action = models.CharField(
         max_length=32, choices=Action.choices, default=Action.OTHER
     )

@@ -374,6 +374,26 @@ class RequisitionAttachment(models.Model):
         related_name="requisition_attachments",
     )
     uploaded_at = models.DateTimeField(auto_now_add=True)
+    
+    class VerificationStatus(models.TextChoices):
+        PENDING = "pending", "Pending"
+        VERIFIED = "verified", "Verified"
+        REJECTED = "rejected", "Rejected"
+
+    verification_status = models.CharField(
+        max_length=20,
+        choices=VerificationStatus.choices,
+        default=VerificationStatus.PENDING,
+    )
+    reviewed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="requisition_attachments_reviewed",
+    )
+    reviewed_at = models.DateTimeField(null=True, blank=True)
+    verification_comment = models.TextField(blank=True)
 
     class Meta:
         ordering = ["uploaded_at", "id"]
