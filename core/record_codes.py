@@ -21,7 +21,10 @@ CODE_MODELS = {
 
 
 @transaction.atomic
-def reserve_record_code(kind):
+def reserve_record_code(kind, *, for_proposal=False):
+    # Proposal callers hold this lock until the proposal is saved in the same
+    # transaction. Use saved records as their sequence; cancelled form previews
+    # and rejected, unsaved identifiers must not consume proposal numbers.
     from configuration.models import ConfigurationChange, RecordCodeSequence
 
     model_label, prefix = CODE_MODELS[kind]
@@ -38,7 +41,7 @@ def reserve_record_code(kind):
         .values_list("record__code", flat=True)
     )
     highest = max(
-        [counter.value]
+        [0 if for_proposal else counter.value]
         + [int(match[1]) for code in codes if (match := pattern.match(code or ""))]
     )
     counter.value = highest + 1

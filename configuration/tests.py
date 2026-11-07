@@ -187,10 +187,12 @@ class ConfigurationWorkspaceTests(APITestCase):
         self.reviewer = User.objects.create_user(
             username="workspace-reviewer", is_staff=True
         )
+        from django.contrib.auth.models import Group
+        self.reviewer.groups.add(Group.objects.get_or_create(name="Chief Financial Officer")[0])
         self.clerk = User.objects.create_user(username="workspace-clerk")
         self.client.force_authenticate(self.admin)
         self.campus = Campus.objects.create(
-            name="Actual campus", code="ACT", owner=self.admin
+            name="Actual campus", code="ACT", owner=self.reviewer
         )
         self.department = Department.objects.create(
             name="Actual department", code="ACT-D", campus=self.campus.name
@@ -234,6 +236,8 @@ class ConfigurationWorkspaceTests(APITestCase):
 
     def submit(self, proposal):
         self.assertEqual(proposal.status_code, 201, proposal.data)
+        if proposal.data["status"] == "Pending review":
+            return proposal.data["id"]
         response = self.client.post(
             f"/api/configuration/changes/{proposal.data['id']}/review/",
             {"action": "submit"},
@@ -253,7 +257,7 @@ class ConfigurationWorkspaceTests(APITestCase):
     def test_shared_department_assignments_are_approved_and_appear_under_each_school(self):
         from departments.models import Campus
 
-        second = Campus.objects.create(name="Second school", code="SECOND")
+        second = Campus.objects.create(name="Second school", code="SECOND", owner=self.reviewer)
         proposal = self.proposal(record={
             "id": f"department:{self.department.pk}", "name": self.department.name,
             "kind": "Department", "scope": self.campus.name, "owner": "Unassigned",
@@ -301,7 +305,7 @@ class ConfigurationWorkspaceTests(APITestCase):
         self.assertEqual(ConfigurationChange.objects.get().proposed_by, self.admin)
         self.assertEqual(
             self.client.get("/api/configuration/workspace/").data["summary"]["drafts"],
-            1,
+            0,
         )
 
     def test_independent_approval_applies_existing_model_and_audits(self):
@@ -369,7 +373,7 @@ class ConfigurationWorkspaceTests(APITestCase):
         self.assertEqual(response.status_code, 400, response.data)
         self.assertIn('reason', response.data)
 
-    def test_future_proposal_cannot_be_activated_early(self):
+    def test_approved_school_activates_with_effective_date_retained(self):
         from datetime import timedelta
         from django.utils import timezone
 
@@ -380,15 +384,9 @@ class ConfigurationWorkspaceTests(APITestCase):
         response = self.approve(change_id)
         self.assertEqual(response.status_code, 200, response.data)
         self.campus.refresh_from_db()
-        self.assertFalse(self.campus.is_active)
-        self.assertTrue(self.campus.activation_pending)
-        from .services import activate_due_organisations
-        self.assertEqual(activate_due_organisations(today=timezone.localdate()), 0)
-        self.assertEqual(activate_due_organisations(today=timezone.localdate() + timedelta(days=1)), 1)
-        self.campus.refresh_from_db()
         self.assertTrue(self.campus.is_active)
         self.assertFalse(self.campus.activation_pending)
-        self.assertEqual(activate_due_organisations(today=timezone.localdate() + timedelta(days=2)), 0)
+        self.assertEqual(self.campus.effective_from, timezone.localdate() + timedelta(days=1))
 
     def test_read_only_identity_area_cannot_create_proposals(self):
         response = self.proposal(tab="User references")
@@ -861,6 +859,79 @@ class ConfigurationWorkspaceTests(APITestCase):
             },
         )
         self.assertEqual(response.status_code, 400, response.data)
+
+
+    def test_school_is_sent_directly_to_cfo_without_creating_school(self):
+        response = self.proposal(record={"id": "new-school", "kind": "School", "name": "Pending school", "scope": "All schools", "owner": "Unassigned", "value": "Delivery address"})
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertEqual(response.data["status"], "Pending review")
+        self.assertTrue(response.data["record"]["code"].startswith("SCH-"))
+        change = ConfigurationChange.objects.get(pk=response.data['id'])
+        self.assertEqual(list(change.required_reviewers.all()), [self.reviewer])
+        from departments.models import School
+        self.assertFalse(School.objects.filter(name='Pending school').exists())
+        from notifications.models import Notification
+        self.assertTrue(Notification.objects.filter(recipient=self.reviewer, related_type='configuration.ConfigurationChange', related_id=str(change.pk)).exists())
+        self.client.force_authenticate(self.reviewer)
+        queue = self.client.get('/api/configuration/changes/', {'assigned':'true', 'status':'Pending review'})
+        self.assertEqual(queue.status_code, 200, queue.data)
+        self.assertTrue(queue.data['results'][0]['can_review'])
+
+    def test_submission_ignores_abandoned_form_reservations(self):
+        from .models import RecordCodeSequence
+        RecordCodeSequence.objects.create(prefix='SCH', value=25)
+        response = self.proposal(record={"id":"new-school", "kind":"School", "name":"First saved school", "scope":"All schools", "owner":"Unassigned", "value":"Address"})
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertEqual(response.data['record']['code'], 'SCH-0001')
+
+    @override_settings(PMS_OPEN_ACCESS=False)
+    def test_only_assigned_cfo_can_review_school_even_without_staff_access(self):
+        response = self.proposal()
+        change_id = response.data['id']
+        self.client.force_authenticate(self.clerk)
+        self.assertEqual(self.client.post(f'/api/configuration/changes/{change_id}/review/', {'action':'approve'}, format='json').status_code, 403)
+        self.reviewer.is_staff = False
+        self.reviewer.save(update_fields=['is_staff'])
+        approved = self.approve(change_id)
+        self.assertEqual(approved.status_code, 200, approved.data)
+
+    def test_missing_approver_rolls_back_submission_and_code_counter(self):
+        from .models import RecordCodeSequence
+        self.reviewer.groups.clear()
+        before = list(RecordCodeSequence.objects.values_list('prefix', 'value'))
+        response = self.proposal(record={"id":"new-school", "kind":"School", "name":"Cannot send", "scope":"All schools", "owner":"Unassigned", "value":"Address"})
+        self.assertEqual(response.status_code, 400, response.data)
+        self.assertFalse(ConfigurationChange.objects.exists())
+        self.assertEqual(list(RecordCodeSequence.objects.values_list('prefix', 'value')), before)
+
+    def test_rejecting_new_school_clears_code_without_creating_school(self):
+        response = self.proposal(record={"id":"new-school", "kind":"School", "name":"Rejected school", "scope":"All schools", "owner":"Unassigned", "value":"Address"})
+        self.assertEqual(response.status_code, 201, response.data)
+        self.client.force_authenticate(self.reviewer)
+        rejected = self.client.post(f"/api/configuration/changes/{response.data['id']}/review/", {'action':'reject', 'note':'School is not ready'}, format='json')
+        self.assertEqual(rejected.status_code, 200, rejected.data)
+        self.assertEqual(rejected.data['record']['code'], '')
+        from departments.models import School
+        self.assertFalse(School.objects.filter(name='Rejected school').exists())
+
+    def test_shared_department_requires_each_assigned_school_head(self):
+        from departments.models import School, Department
+        second_head = User.objects.create_user(username='second-school-head')
+        second = School.objects.create(name='Second school', code='SECOND', owner=second_head)
+        response = self.proposal(record={"id":"new-department", "kind":"Department", "name":"New shared department", "scope":self.campus.name, "owner":"Unassigned", "value":"Description", "details":{"campus_ids":[self.campus.pk,second.pk]}})
+        self.assertEqual(response.status_code, 201, response.data)
+        change_id = response.data['id']
+        self.assertEqual(self.approve(change_id).status_code, 200)
+        self.assertEqual(ConfigurationChange.objects.get(pk=change_id).status, 'Pending review')
+        self.assertFalse(Department.objects.filter(name='New shared department').exists())
+        self.client.force_authenticate(self.clerk)
+        denied = self.client.post(f'/api/configuration/changes/{change_id}/review/', {'action':'approve'}, format='json')
+        self.assertEqual(denied.status_code, 403)
+        self.client.force_authenticate(second_head)
+        approved = self.client.post(f'/api/configuration/changes/{change_id}/review/', {'action':'approve'}, format='json')
+        self.assertEqual(approved.status_code, 200, approved.data)
+        self.assertEqual(approved.data['status'], 'Approved')
+        self.assertTrue(Department.objects.get(name='New shared department').is_active)
 
 
 class FinancialPeriodTests(APITestCase):
