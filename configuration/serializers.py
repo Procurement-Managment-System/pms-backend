@@ -627,6 +627,11 @@ class ConfigurationChangeSerializer(serializers.ModelSerializer):
         from core.record_codes import CODE_MODELS, reserve_record_code
         prefix, _ = _binding(tab, record)
         code_kind = "school" if prefix == "campus" else prefix
+        import re
+        if not self.instance and code_kind in CODE_MODELS and ":" not in record.get("id", "") and record.get("code") and re.fullmatch(rf"{CODE_MODELS[code_kind][1]}-\d+", record["code"]):
+            assigned = reserve_record_code(code_kind, for_proposal=True)
+            if assigned != record["code"]:
+                raise serializers.ValidationError({"code": "This code is no longer available. Review the refreshed code and send again."})
         if code_kind in CODE_MODELS and not record.get("code"):
             record["code"] = reserve_record_code(code_kind, for_proposal=True)
         if tab in {"Schools & departments", "Cost centres"}:

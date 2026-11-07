@@ -960,6 +960,12 @@ class ConfigurationActorMixin:
 class ConfigurationCodeView(APIView):
     permission_classes = [AllowAny]
 
+    def get(self, request):
+        from rest_framework import serializers
+        from core.record_codes import CODE_MODELS, preview_record_code
+        kind = serializers.ChoiceField(choices=list(CODE_MODELS)).run_validation(request.query_params.get("kind"))
+        return Response({"code": preview_record_code(kind)}, headers={"Cache-Control": "no-store"})
+
     def post(self, request):
         from rest_framework import serializers
         from core.record_codes import CODE_MODELS, reserve_record_code

@@ -877,6 +877,30 @@ class ConfigurationWorkspaceTests(APITestCase):
         self.assertEqual(queue.status_code, 200, queue.data)
         self.assertTrue(queue.data['results'][0]['can_review'])
 
+    def test_code_preview_is_stable_until_submission_and_released_after_rejection(self):
+        from .models import RecordCodeSequence
+        path = '/api/configuration/codes/?kind=school'
+        first = self.client.get(path)
+        self.assertEqual(first.status_code, 200, first.data)
+        self.assertEqual(first.data['code'], 'SCH-0001')
+        self.assertEqual(self.client.get(path).data, first.data)
+        self.assertFalse(RecordCodeSequence.objects.exists())
+        payload = {"id":"preview-school", "kind":"School", "name":"Preview school", "scope":"All schools", "owner":"Unassigned", "value":"Address", "code":first.data['code']}
+        sent = self.proposal(record=payload)
+        self.assertEqual(sent.status_code, 201, sent.data)
+        self.assertEqual(sent.data['record']['code'], first.data['code'])
+        self.assertEqual(self.client.get(path).data['code'], 'SCH-0002')
+        other = self.proposal(record={**payload, 'id':'second-school', 'name':'Second submitted school', 'code':'SCH-0002'})
+        self.assertEqual(other.status_code, 201, other.data)
+        stale = self.proposal(record={**payload, 'id':'stale-school', 'name':'Stale form school'})
+        self.assertEqual(stale.status_code, 400, stale.data)
+        self.assertEqual(ConfigurationChange.objects.count(), 2)
+        self.client.force_authenticate(self.reviewer)
+        rejected = self.client.post(f"/api/configuration/changes/{sent.data['id']}/review/", {'action':'reject','note':'Not ready'}, format='json')
+        self.assertEqual(rejected.status_code, 200, rejected.data)
+        self.assertEqual(self.client.get(path).data['code'], 'SCH-0001')
+        self.assertEqual(ConfigurationChange.objects.get(pk=other.data['id']).record['code'], 'SCH-0002')
+
     def test_submission_ignores_abandoned_form_reservations(self):
         from .models import RecordCodeSequence
         RecordCodeSequence.objects.create(prefix='SCH', value=25)
