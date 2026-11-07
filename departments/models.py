@@ -7,8 +7,10 @@ class Department(models.Model):
 
     name = models.CharField(max_length=120, unique=True)
     code = models.CharField(max_length=20, unique=True)
-    # The current frontend records a campus name on each department.
+    # Keep the legacy primary name for older clients; campuses is the
+    # authoritative multi-school assignment for the organisation workspace.
     campus = models.CharField(max_length=120, blank=True)
+    campuses = models.ManyToManyField("Campus", related_name="departments", blank=True)
     description = models.TextField(blank=True)
     head = models.OneToOneField(
         settings.AUTH_USER_MODEL,

@@ -308,7 +308,7 @@ def workspace_data(financial_year_id=None, user=None):
             start_date__lte=today, end_date__gte=today, is_closed=False
         ).first()
     campuses = list(Campus.objects.select_related("owner"))
-    departments = list(Department.objects.select_related("head"))
+    departments = list(Department.objects.select_related("head").prefetch_related("campuses"))
     centres = list(CostCenter.objects.select_related("owner", "department"))
     allocations = (
         {
@@ -345,7 +345,7 @@ def workspace_data(financial_year_id=None, user=None):
             value=d.description,
             kind="Department",
             code=d.code,
-            details={"head_id": d.head_id},
+            details={"head_id": d.head_id, "campus_ids": [campus.pk for campus in d.campuses.all()]},
         )
         for d in departments
     ]
@@ -587,11 +587,11 @@ def workspace_data(financial_year_id=None, user=None):
                         "centres": [
                             centre.code
                             for centre in centres
-                            if centre.department_id == d.pk
+                            if centre.department_id == d.pk and (not centre.campus or centre.campus == c.name)
                         ],
                     }
                     for d in departments
-                    if d.campus == c.name
+                    if d.campus == c.name or any(campus.pk == c.pk for campus in d.campuses.all())
                 ],
             }
             for c in campuses
@@ -717,6 +717,8 @@ def _baseline(instance):
     if instance is None:
         return {}
     result = snapshot(instance)
+    if instance._meta.model_name == "department":
+        result["campus_ids"] = sorted(instance.campuses.values_list("pk", flat=True))
     if instance._meta.model_name == "costcenter":
         result["allocations"] = [
             snapshot(a) for a in instance.budget_allocations.order_by("pk")
@@ -747,6 +749,7 @@ def _payload(tab, record, target):
             "campus": scope,
             "head_id": details.get("head_id"),
             "description": record["value"],
+            **({"campus_ids": details["campus_ids"]} if details.get("campus_ids") is not None else {}),
         }
     if prefix == "costcenter":
         return {
@@ -1049,7 +1052,20 @@ def review_configuration_change(change_id, action, request, note=""):
             # Serialize all workspace releases before checking cross-record financial limits.
             list(FinancialYear.objects.select_for_update().values_list("pk", flat=True))
             target = _target(change.tab, change.record, lock=True)
-            if _baseline(target) != change.before:
+            current_baseline = _baseline(target)
+            if (
+                target and target._meta.model_name == "department"
+                and "campus_ids" not in change.before
+            ):
+                # Existing proposals predate the relation; accept only the
+                # single-school assignment inferred by the data migration.
+                inferred = sorted(
+                    target.campuses.filter(name=change.before.get("campus", ""))
+                    .values_list("pk", flat=True)
+                )
+                if current_baseline.get("campus_ids") == inferred:
+                    current_baseline.pop("campus_ids", None)
+            if current_baseline != change.before:
                 raise ValidationError(
                     "The underlying record changed. Create a new proposal from the current record."
                 )
