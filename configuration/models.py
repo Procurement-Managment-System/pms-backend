@@ -396,6 +396,12 @@ class ConfigurationChange(models.Model):
         on_delete=models.SET_NULL,
         related_name="configuration_reviews",
     )
+    required_reviewers = models.ManyToManyField(
+        settings.AUTH_USER_MODEL, blank=True, related_name="assigned_configuration_reviews"
+    )
+    approvals = models.ManyToManyField(
+        settings.AUTH_USER_MODEL, blank=True, related_name="approved_configuration_changes"
+    )
     review_note = models.TextField(blank=True)
     reviewed_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)

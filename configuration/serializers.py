@@ -550,6 +550,8 @@ class WorkspaceStageSerializer(serializers.Serializer):
 
 class ConfigurationChangeSerializer(serializers.ModelSerializer):
     reason = serializers.CharField(required=False, allow_blank=True)
+    can_review = serializers.SerializerMethodField()
+    approval_route = serializers.SerializerMethodField()
     id = serializers.CharField(read_only=True)
     record = WorkspaceRecordSerializer()
     proposed_by_name = serializers.SerializerMethodField()
@@ -569,6 +571,8 @@ class ConfigurationChangeSerializer(serializers.ModelSerializer):
             "reviewed_by",
             "reviewed_by_name",
             "review_note",
+            "can_review",
+            "approval_route",
             "created_at",
             "updated_at",
         ]
@@ -583,6 +587,16 @@ class ConfigurationChangeSerializer(serializers.ModelSerializer):
             "created_at",
             "updated_at",
         ]
+
+    def get_can_review(self, obj):
+        from .services import can_review_configuration
+        request = self.context.get("request")
+        return can_review_configuration(obj, request.user if request else self.context.get("user"))
+
+    def get_approval_route(self, obj):
+        if obj.tab == "Schools & departments":
+            return "Chief Financial Officer" if obj.record.get("kind") == "School" else "Head of school"
+        return "Independent administrator"
 
     def get_proposed_by_name(self, obj):
         return (
@@ -614,7 +628,7 @@ class ConfigurationChangeSerializer(serializers.ModelSerializer):
         prefix, _ = _binding(tab, record)
         code_kind = "school" if prefix == "campus" else prefix
         if code_kind in CODE_MODELS and not record.get("code"):
-            record["code"] = reserve_record_code(code_kind)
+            record["code"] = reserve_record_code(code_kind, for_proposal=True)
         if tab in {"Schools & departments", "Cost centres"}:
             effective = attrs.get("effective", getattr(self.instance, "effective", None))
             if effective:
