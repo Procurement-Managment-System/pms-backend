@@ -11,6 +11,75 @@ from .models import Campus, CostCenter, Department
 User = get_user_model()
 
 
+class DepartmentSchoolAssignmentTests(APITestCase):
+    def setUp(self):
+        self.client.force_authenticate(User.objects.create_user(username="school-admin", is_staff=True))
+        self.first = Campus.objects.create(name="First school", code="FIRST")
+        self.second = Campus.objects.create(name="Second school", code="SECOND")
+        self.department = Department.objects.create(name="Shared department", code="SHARED", campus=self.first.name)
+        self.department.campuses.set([self.first, self.second])
+
+    def test_department_can_be_assigned_to_multiple_existing_schools(self):
+        response = self.client.post("/api/departments/", {
+            "name": "New department", "code": "NEW",
+            "campus_ids": [self.first.pk, self.second.pk],
+        }, format="json")
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertCountEqual(response.data["campus_ids"], [self.first.pk, self.second.pk])
+        self.assertEqual(Campus.objects.count(), 2)
+
+    def test_cost_centre_must_belong_to_a_school_assigned_to_its_department(self):
+        third = Campus.objects.create(name="Other school", code="OTHER")
+        response = self.client.post("/api/cost-centers/", {
+            "name": "Centre", "code": "WRONG", "department_id": self.department.pk, "campus": third.name,
+        }, format="json")
+        self.assertEqual(response.status_code, 400, response.data)
+        self.assertFalse(CostCenter.objects.exists())
+
+    def test_cost_centre_school_cannot_be_removed_from_department(self):
+        CostCenter.objects.create(name="Centre", code="CENTRE", department=self.department, campus=self.second.name)
+        response = self.client.patch(f"/api/departments/{self.department.pk}/", {
+            "campus_ids": [self.first.pk],
+        }, format="json")
+        self.assertEqual(response.status_code, 400, response.data)
+        self.assertEqual(self.department.campuses.count(), 2)
+
+    def test_same_cost_centre_name_can_have_separate_department_records(self):
+        other = Department.objects.create(name="Other department", code="OTHER-D", campus=self.first.name)
+        for department, code in [(self.department, "CENTRE-A"), (other, "CENTRE-B")]:
+            response = self.client.post("/api/cost-centers/", {
+                "name": "Supplies", "code": code, "department_id": department.pk, "campus": self.first.name,
+            }, format="json")
+            self.assertEqual(response.status_code, 201, response.data)
+        self.assertEqual(CostCenter.objects.filter(name="Supplies").count(), 2)
+
+    def test_backfill_preserves_records_without_inventing_schools(self):
+        from importlib import import_module
+        from types import SimpleNamespace
+        from django.apps import apps
+        from django.db import connection
+
+        self.department.campuses.clear()
+        centre = CostCenter.objects.create(name="Existing centre", code="EXISTING", department=self.department)
+        Department.objects.create(name="Legacy department", code="LEGACY", campus="Undocumented school")
+        migration = import_module("departments.migrations.0005_department_campuses")
+        migration.link_existing_schools(apps, SimpleNamespace(connection=connection))
+        centre.refresh_from_db()
+        self.assertEqual(centre.campus, self.first.name)
+        self.assertEqual(list(self.department.campuses.all()), [self.first])
+        self.assertEqual(Campus.objects.count(), 2)
+
+    def test_renaming_school_preserves_department_and_cost_centre_links(self):
+        centre = CostCenter.objects.create(name="Existing centre", code="EXISTING", department=self.department, campus=self.first.name)
+        response = self.client.patch(f"/api/campuses/{self.first.pk}/", {"name": "Renamed school"}, format="json")
+        self.assertEqual(response.status_code, 200, response.data)
+        centre.refresh_from_db()
+        self.department.refresh_from_db()
+        self.assertEqual(centre.campus, "Renamed school")
+        self.assertEqual(self.department.campus, "Renamed school")
+        self.assertTrue(self.department.campuses.filter(pk=self.first.pk).exists())
+
+
 class DepartmentAPITests(APITestCase):
     def setUp(self):
         self.admin = User.objects.create_user(

@@ -250,6 +250,41 @@ class ConfigurationWorkspaceTests(APITestCase):
             format="json",
         )
 
+    def test_shared_department_assignments_are_approved_and_appear_under_each_school(self):
+        from departments.models import Campus
+
+        second = Campus.objects.create(name="Second school", code="SECOND")
+        proposal = self.proposal(record={
+            "id": f"department:{self.department.pk}", "name": self.department.name,
+            "kind": "Department", "scope": self.campus.name, "owner": "Unassigned",
+            "value": "Shared department", "code": self.department.code,
+            "details": {"campus_ids": [self.campus.pk, second.pk]},
+        })
+        change_id = self.submit(proposal)
+        self.assertFalse(self.department.campuses.exists())
+        response = self.approve(change_id)
+        self.assertEqual(response.status_code, 200, response.data)
+        workspace = self.client.get("/api/configuration/workspace/")
+        self.assertEqual(workspace.status_code, 200, workspace.data)
+        for school in workspace.data["schools"]:
+            self.assertEqual(school["departments"][0]["id"], f"department:{self.department.pk}")
+        second_tree = next(school for school in workspace.data["schools"] if school["name"] == second.name)
+        self.assertEqual(second_tree["departments"][0]["centres"], [])
+
+    def test_preexisting_department_proposals_survive_school_assignment_backfill(self):
+        proposal = self.proposal(record={
+            "id": f"department:{self.department.pk}", "name": self.department.name,
+            "kind": "Department", "scope": self.campus.name, "owner": "Unassigned",
+            "value": "Updated description", "code": self.department.code, "details": {},
+        })
+        self.assertEqual(proposal.status_code, 201, proposal.data)
+        change = ConfigurationChange.objects.get(pk=proposal.data["id"])
+        change.before.pop("campus_ids")
+        change.save(update_fields=["before"])
+        self.department.campuses.add(self.campus)
+        response = self.approve(self.submit(proposal))
+        self.assertEqual(response.status_code, 200, response.data)
+
     def test_workspace_reads_existing_records_and_no_sample_financial_balances(self):
         response = self.client.get("/api/configuration/workspace/")
         self.assertEqual(response.status_code, 200, response.data)
