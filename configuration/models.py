@@ -360,6 +360,12 @@ class BudgetLine(models.Model):
         return f"{self.code} / {self.name}"
 
 
+class RecordCodeSequence(models.Model):
+    """Server-owned identifier counters, locked when reserving a code."""
+    prefix = models.CharField(max_length=12, unique=True)
+    value = models.PositiveBigIntegerField(default=0)
+
+
 class ConfigurationChange(models.Model):
     """Versioned proposal; existing business records change only on approval."""
 

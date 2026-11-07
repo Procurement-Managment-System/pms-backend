@@ -319,7 +319,7 @@ class ConfigurationWorkspaceTests(APITestCase):
         self.assertTrue(
             AuditLog.objects.filter(
                 module="configuration",
-                object_type="departments.Campus",
+                object_type="departments.School",
                 action="update",
             ).exists()
         )
@@ -343,6 +343,32 @@ class ConfigurationWorkspaceTests(APITestCase):
         self.campus.refresh_from_db()
         self.assertEqual(self.campus.address, "Another team's update")
 
+    def test_school_creation_does_not_require_reason_and_keeps_creator_separate_from_head(self):
+        from departments.models import School as Campus
+        response = self.client.post('/api/configuration/changes/', {
+            'tab': 'Schools & departments', 'effective': self.today,
+            'record': {'id': 'new-school', 'kind': 'School', 'name': 'Created school', 'scope': 'All schools', 'owner': 'Unassigned', 'value': 'Delivery point', 'details': {'owner_id': self.reviewer.pk}},
+        }, format='json')
+        self.assertEqual(response.status_code, 201, response.data)
+        result = self.approve(self.submit(response))
+        self.assertEqual(result.status_code, 200, result.data)
+        school = Campus.objects.get(name='Created school')
+        self.assertEqual(school.created_by, self.admin)
+        self.assertEqual(school.owner, self.reviewer)
+        self.assertTrue(school.code.startswith('SCH-'))
+        workspace = self.client.get('/api/configuration/workspace/').data
+        row = next(row for row in workspace['records']['Schools & departments'] if row['name'] == school.name)
+        self.assertEqual(row['details']['added_by'], self.admin.get_full_name() or self.admin.username)
+        self.assertEqual(row['details']['effective_from'], self.today)
+
+    def test_school_edit_requires_reason(self):
+        response = self.client.post('/api/configuration/changes/', {
+            'tab': 'Schools & departments', 'effective': self.today,
+            'record': {'id': f'campus:{self.campus.pk}', 'kind': 'School', 'name': self.campus.name, 'scope': self.campus.name, 'owner': 'Unassigned', 'value': '', 'code': self.campus.code},
+        }, format='json')
+        self.assertEqual(response.status_code, 400, response.data)
+        self.assertIn('reason', response.data)
+
     def test_future_proposal_cannot_be_activated_early(self):
         from datetime import timedelta
         from django.utils import timezone
@@ -351,7 +377,18 @@ class ConfigurationWorkspaceTests(APITestCase):
         ConfigurationChange.objects.filter(pk=change_id).update(
             effective=timezone.localdate() + timedelta(days=1)
         )
-        self.assertEqual(self.approve(change_id).status_code, 400)
+        response = self.approve(change_id)
+        self.assertEqual(response.status_code, 200, response.data)
+        self.campus.refresh_from_db()
+        self.assertFalse(self.campus.is_active)
+        self.assertTrue(self.campus.activation_pending)
+        from .services import activate_due_organisations
+        self.assertEqual(activate_due_organisations(today=timezone.localdate()), 0)
+        self.assertEqual(activate_due_organisations(today=timezone.localdate() + timedelta(days=1)), 1)
+        self.campus.refresh_from_db()
+        self.assertTrue(self.campus.is_active)
+        self.assertFalse(self.campus.activation_pending)
+        self.assertEqual(activate_due_organisations(today=timezone.localdate() + timedelta(days=2)), 0)
 
     def test_read_only_identity_area_cannot_create_proposals(self):
         response = self.proposal(tab="User references")

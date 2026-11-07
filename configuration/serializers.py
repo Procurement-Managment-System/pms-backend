@@ -1,6 +1,7 @@
 from decimal import Decimal
 
 from rest_framework import serializers
+from core.record_codes import AutomaticCodeMixin
 from approvals.models import ApprovalLevel
 from requisitions.models import Requisition
 
@@ -19,7 +20,8 @@ from .models import (
 )
 
 
-class FinancialPeriodSerializer(serializers.ModelSerializer):
+class FinancialPeriodSerializer(AutomaticCodeMixin, serializers.ModelSerializer):
+    code_kind = "period"
     status = serializers.SerializerMethodField(read_only=True)
     term_count = serializers.SerializerMethodField(read_only=True)
 
@@ -288,7 +290,8 @@ class RequisitionArchiveEligibilitySerializer(ArchivedRequisitionSerializer):
         read_only_fields = fields
 
 
-class ProcurementRuleSerializer(serializers.ModelSerializer):
+class ProcurementRuleSerializer(AutomaticCodeMixin, serializers.ModelSerializer):
+    code_kind = "procurement"
     procurement_method_display = serializers.CharField(
         source="get_procurement_method_display", read_only=True
     )
@@ -346,7 +349,8 @@ class WorkflowRouteStageSerializer(serializers.ModelSerializer):
         read_only_fields = ["created_at", "updated_at"]
 
 
-class WorkflowRouteSerializer(serializers.ModelSerializer):
+class WorkflowRouteSerializer(AutomaticCodeMixin, serializers.ModelSerializer):
+    code_kind = "route"
     stages = WorkflowRouteStageSerializer(many=True, read_only=True)
     requisition_type_display = serializers.CharField(
         source="get_requisition_type_display", read_only=True
@@ -450,7 +454,8 @@ class BudgetAllocationSerializer(serializers.ModelSerializer):
         return attrs
 
 
-class BudgetLineSerializer(serializers.ModelSerializer):
+class BudgetLineSerializer(AutomaticCodeMixin, serializers.ModelSerializer):
+    code_kind = "budgetline"
     amount = serializers.DecimalField(max_digits=16, decimal_places=2, min_value=0)
 
     class Meta:
@@ -544,6 +549,7 @@ class WorkspaceStageSerializer(serializers.Serializer):
 
 
 class ConfigurationChangeSerializer(serializers.ModelSerializer):
+    reason = serializers.CharField(required=False, allow_blank=True)
     id = serializers.CharField(read_only=True)
     record = WorkspaceRecordSerializer()
     proposed_by_name = serializers.SerializerMethodField()
@@ -603,7 +609,22 @@ class ConfigurationChangeSerializer(serializers.ModelSerializer):
         record = attrs.get("record", getattr(self.instance, "record", {}))
         # DecimalField returns Decimal; store the same exact value as a JSON string.
         record = json.loads(json.dumps(record, cls=DjangoJSONEncoder))
+        from .services import _binding, organisation_today
+        from core.record_codes import CODE_MODELS, reserve_record_code
+        prefix, _ = _binding(tab, record)
+        code_kind = "school" if prefix == "campus" else prefix
+        if code_kind in CODE_MODELS and not record.get("code"):
+            record["code"] = reserve_record_code(code_kind)
+        if tab in {"Schools & departments", "Cost centres"}:
+            effective = attrs.get("effective", getattr(self.instance, "effective", None))
+            if effective:
+                record.setdefault("details", {})["effective_from"] = effective.isoformat()
+                record["status"] = "Active" if effective <= organisation_today() else "Inactive"
         before = prepare_workspace_change(tab, record)
+        if before and not attrs.get("reason", getattr(self.instance, "reason", "")).strip():
+            raise serializers.ValidationError({"reason": "Explain why this record is being changed."})
+        if not before and not attrs.get("reason"):
+            attrs["reason"] = f"Created {record.get('kind', tab).lower()}."
         attrs.update(record=record, before=before)
         return attrs
 
