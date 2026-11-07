@@ -16,6 +16,7 @@ from .views import (
     WorkflowRouteStageDetailView,
     WorkflowRouteStageListCreateView,
     ConfigurationWorkspaceView,
+    ConfigurationCodeView,
     ConfigurationChangeListView,
     ConfigurationChangeDetailView,
     ConfigurationChangeReviewView,
@@ -31,6 +32,7 @@ from .views import (
 )
 
 urlpatterns = [
+    path("configuration/codes/", ConfigurationCodeView.as_view(), name="configuration-code"),
     path(
         "financial-periods/",
         FinancialPeriodListCreateView.as_view(),

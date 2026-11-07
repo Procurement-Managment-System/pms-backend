@@ -957,6 +957,18 @@ class ConfigurationActorMixin:
         return user
 
 
+class ConfigurationCodeView(APIView):
+    permission_classes = [AllowAny]
+
+    def post(self, request):
+        from rest_framework import serializers
+        from core.record_codes import CODE_MODELS, reserve_record_code
+        if not isinstance(request.data, dict):
+            raise serializers.ValidationError({"kind": "Choose a record type."})
+        kind = serializers.ChoiceField(choices=list(CODE_MODELS)).run_validation(request.data.get("kind"))
+        return Response({"code": reserve_record_code(kind)}, status=status.HTTP_201_CREATED)
+
+
 class ConfigurationWorkspaceView(APIView):
     permission_classes = [IsSystemAdmin]
 

@@ -109,7 +109,7 @@ class DepartmentListCreateView(APIView):
         serializer.is_valid(raise_exception=True)
 
         # 3. Save the validated data to the Department table.
-        department = serializer.save()
+        department = serializer.save(created_by=request.user if request.user.is_authenticated else None)
 
         # 4. Record who created the department and which object was created.
         record_audit(
@@ -219,7 +219,8 @@ class DepartmentDetailView(APIView):
         department = self.get_department(pk)
         before = snapshot(department)
         department.is_active = False
-        department.save(update_fields=["is_active", "updated_at"])
+        department.activation_pending = False
+        department.save(update_fields=["is_active", "activation_pending", "updated_at"])
         record_audit(
             action=AuditLog.Action.UPDATE,
             module="departments",
@@ -370,8 +371,8 @@ class CampusListCreateView(APIView):
     def post(self, request):
         serializer = CampusSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        campus = serializer.save()
-        record_audit(action=AuditLog.Action.CREATE, module="departments", request=request, instance=campus, details="Created campus.")
+        campus = serializer.save(created_by=request.user if request.user.is_authenticated else None)
+        record_audit(action=AuditLog.Action.CREATE, module="departments", request=request, instance=campus, details="Created school.")
         return Response(CampusSerializer(campus).data, status=status.HTTP_201_CREATED)
 
 
@@ -525,8 +526,9 @@ class CampusDetailView(APIView):
         campus = get_object_or_404(Campus, pk=pk)
         before = snapshot(campus)
         campus.is_active = False
-        campus.save(update_fields=["is_active", "updated_at"])
-        record_audit(action=AuditLog.Action.UPDATE, module="departments", request=request, instance=campus, details="Deactivated campus.", changes=diff(before, snapshot(campus)))
+        campus.activation_pending = False
+        campus.save(update_fields=["is_active", "activation_pending", "updated_at"])
+        record_audit(action=AuditLog.Action.UPDATE, module="departments", request=request, instance=campus, details="Deactivated school.", changes=diff(before, snapshot(campus)))
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
@@ -544,7 +546,7 @@ class CostCenterListCreateView(APIView):
     def post(self, request):
         serializer = CostCenterSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        item = serializer.save()
+        item = serializer.save(created_by=request.user if request.user.is_authenticated else None)
         record_audit(action=AuditLog.Action.CREATE, module="departments", request=request, instance=item, details="Created cost centre.")
         return Response(CostCenterSerializer(item).data, status=status.HTTP_201_CREATED)
 
@@ -574,6 +576,7 @@ class CostCenterDetailView(APIView):
         item = self.get_item(pk)
         before = snapshot(item)
         item.is_active = False
-        item.save(update_fields=["is_active", "updated_at"])
+        item.activation_pending = False
+        item.save(update_fields=["is_active", "activation_pending", "updated_at"])
         record_audit(action=AuditLog.Action.UPDATE, module="departments", request=request, instance=item, details="Deactivated cost centre.", changes=diff(before, snapshot(item)))
         return Response(status=status.HTTP_204_NO_CONTENT)

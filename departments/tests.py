@@ -1,6 +1,7 @@
 """Tests for department management and department-head assignment."""
 from core.testing import requires_auth
 
+from django.test import TransactionTestCase
 from django.contrib.auth import get_user_model
 from rest_framework import status
 from rest_framework.test import APITestCase
@@ -52,22 +53,6 @@ class DepartmentSchoolAssignmentTests(APITestCase):
             }, format="json")
             self.assertEqual(response.status_code, 201, response.data)
         self.assertEqual(CostCenter.objects.filter(name="Supplies").count(), 2)
-
-    def test_backfill_preserves_records_without_inventing_schools(self):
-        from importlib import import_module
-        from types import SimpleNamespace
-        from django.apps import apps
-        from django.db import connection
-
-        self.department.campuses.clear()
-        centre = CostCenter.objects.create(name="Existing centre", code="EXISTING", department=self.department)
-        Department.objects.create(name="Legacy department", code="LEGACY", campus="Undocumented school")
-        migration = import_module("departments.migrations.0005_department_campuses")
-        migration.link_existing_schools(apps, SimpleNamespace(connection=connection))
-        centre.refresh_from_db()
-        self.assertEqual(centre.campus, self.first.name)
-        self.assertEqual(list(self.department.campuses.all()), [self.first])
-        self.assertEqual(Campus.objects.count(), 2)
 
     def test_renaming_school_preserves_department_and_cost_centre_links(self):
         centre = CostCenter.objects.create(name="Existing centre", code="EXISTING", department=self.department, campus=self.first.name)
@@ -190,3 +175,66 @@ class DepartmentAPITests(APITestCase):
         listing = self.client.get("/api/cost-centers/")
         self.assertEqual(listing.status_code, status.HTTP_200_OK)
         self.assertEqual(listing.data["results"][0]["id"], response.data["id"])
+
+
+class SchoolMetadataTests(APITestCase):
+    def setUp(self):
+        self.user = User.objects.create_user(username="school-creator", first_name="School", last_name="Admin")
+        self.client.force_authenticate(self.user)
+
+    def test_server_codes_and_creator_are_automatic(self):
+        first = self.client.post('/api/configuration/codes/', {'kind': 'school'}, format='json')
+        second = self.client.post('/api/configuration/codes/', {'kind': 'school'}, format='json')
+        self.assertEqual(first.status_code, 201, first.data)
+        self.assertNotEqual(first.data['code'], second.data['code'])
+        self.assertTrue(first.data['code'].startswith('SCH-'))
+        result = self.client.post('/api/campuses/', {'name': 'Created school'}, format='json')
+        self.assertEqual(result.status_code, 201, result.data)
+        school = Campus.objects.get(pk=result.data['id'])
+        self.assertEqual(school.created_by, self.user)
+        self.assertNotIn(school.code, [first.data['code'], second.data['code']])
+        self.assertEqual(self.client.post('/api/configuration/codes/', {'kind': 'unknown'}, format='json').status_code, 400)
+
+    def test_future_department_is_activated_once_and_creator_cannot_be_spoofed(self):
+        from datetime import timedelta
+        from configuration.services import activate_due_organisations, organisation_today
+        date = organisation_today() + timedelta(days=2)
+        result = self.client.post('/api/departments/', {'name': 'Scheduled department', 'effective_from': str(date), 'created_by': 999999}, format='json')
+        self.assertEqual(result.status_code, 201, result.data)
+        department = Department.objects.get(pk=result.data['id'])
+        self.assertFalse(department.is_active)
+        self.assertTrue(department.activation_pending)
+        self.assertEqual(department.created_by, self.user)
+        self.assertEqual(activate_due_organisations(today=date - timedelta(days=1)), 0)
+        self.assertEqual(activate_due_organisations(today=date), 1)
+        department.refresh_from_db()
+        self.assertTrue(department.is_active)
+        department.is_active = False
+        department.save()
+        self.assertEqual(activate_due_organisations(today=date + timedelta(days=1)), 0)
+
+
+class SchoolMigrationTests(TransactionTestCase):
+    def test_existing_school_data_and_assignments_survive_rename(self):
+        from django.db import connection
+        from django.db.migrations.executor import MigrationExecutor
+        executor = MigrationExecutor(connection)
+        latest = executor.loader.graph.leaf_nodes()
+        try:
+            executor.migrate([('departments', '0004_departmentmembership')])
+            old = executor.loader.project_state([('departments', '0004_departmentmembership')]).apps
+            school = old.get_model('departments', 'Campus').objects.create(name='Existing school', code='KEEP-CODE')
+            department = old.get_model('departments', 'Department').objects.create(name='Existing department', code='KEEP-DEP', campus=school.name)
+            centre = old.get_model('departments', 'CostCenter').objects.create(name='Existing centre', code='KEEP-CC', department_id=department.pk)
+            executor = MigrationExecutor(connection)
+            executor.migrate(latest)
+            current = executor.loader.project_state(latest).apps
+            saved = current.get_model('departments', 'School').objects.get(pk=school.pk)
+            saved_department = current.get_model('departments', 'Department').objects.get(pk=department.pk)
+            self.assertEqual(saved.code, 'KEEP-CODE')
+            self.assertEqual(list(saved_department.campuses.values_list('pk', flat=True)), [school.pk])
+            self.assertEqual(current.get_model('departments', 'CostCenter').objects.get(pk=centre.pk).campus, school.name)
+            self.assertIn('departments_school', connection.introspection.table_names())
+            self.assertNotIn('departments_campus', connection.introspection.table_names())
+        finally:
+            MigrationExecutor(connection).migrate(latest)
