@@ -16,7 +16,6 @@ from rest_framework.views import APIView
 
 from audit.services import audited_create, audited_delete, audited_update
 from core.permissions import IsAdminOrReadOnly, IsStrictSystemAdmin, IsSystemAdmin
-from core.temp_auth import current_user
 from requisitions.models import Requisition
 
 from .models import (
@@ -945,13 +944,13 @@ class ConfigurationOverviewView(APIView):
 
 
 class ConfigurationActorMixin:
-    """Use the project's existing temporary-user convention while auth is deferred."""
+    """Attribute configuration changes only to the actual authenticated account."""
 
     def actor(self, request):
-        user = current_user(request) if settings.PMS_OPEN_ACCESS else request.user
+        user = request.user
         if not user or not user.is_authenticated or not user.is_active:
             raise ValidationError(
-                "An active PMS user is required to record configuration changes."
+                "Sign in to record who added or edited this configuration."
             )
         request.user = user
         return user
@@ -985,7 +984,7 @@ class ConfigurationWorkspaceView(APIView):
             raise ValidationError(
                 {"financial_year": "Use a financial year identifier."}
             )
-        actor = current_user(request) if settings.PMS_OPEN_ACCESS else request.user
+        actor = request.user
         return Response(workspace_data(int(year_id) if year_id else None, actor))
 
 

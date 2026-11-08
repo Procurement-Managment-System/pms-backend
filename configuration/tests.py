@@ -365,6 +365,19 @@ class ConfigurationWorkspaceTests(APITestCase):
         self.assertEqual(row['details']['added_by'], self.admin.get_full_name() or self.admin.username)
         self.assertEqual(row['details']['effective_from'], self.today)
 
+    def test_workspace_identity_is_current_account_not_record_owner(self):
+        self.admin.first_name = 'Current'
+        self.admin.last_name = 'Editor'
+        self.admin.save(update_fields=['first_name', 'last_name'])
+        self.client.force_authenticate(self.admin)
+        response = self.client.get('/api/configuration/workspace/')
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data['current_user_name'], 'Current Editor')
+        change = self.proposal()
+        self.assertEqual(change.status_code, 201, change.data)
+        self.assertEqual(change.data['proposed_by'], self.admin.pk)
+        self.assertEqual(change.data['proposed_by_name'], 'Current Editor')
+
     def test_school_edit_requires_reason(self):
         response = self.client.post('/api/configuration/changes/', {
             'tab': 'Schools & departments', 'effective': self.today,
@@ -514,11 +527,14 @@ class ConfigurationWorkspaceTests(APITestCase):
         self.assertIn("Actual financial review", response.data["steps"])
 
     @override_settings(PMS_OPEN_ACCESS=True)
-    def test_temporary_access_uses_the_projects_existing_user_fallback(self):
-        self.client.force_authenticate(None)
-        response = self.proposal()
-        self.assertEqual(response.status_code, 201, response.data)
-        self.assertEqual(ConfigurationChange.objects.get().proposed_by, self.admin)
+    def test_anonymous_configuration_never_uses_first_active_person(self):
+        self.client.force_authenticate(user=None)
+        workspace = self.client.get('/api/configuration/workspace/')
+        self.assertEqual(workspace.status_code, 200, workspace.data)
+        self.assertEqual(workspace.data['current_user_name'], '')
+        self.assertIsNone(workspace.data['current_user_id'])
+        self.assertEqual(self.proposal().status_code, 400)
+        self.assertFalse(ConfigurationChange.objects.exists())
 
     def test_non_admin_is_blocked_when_auth_enforced(self):
         from django.test import override_settings
