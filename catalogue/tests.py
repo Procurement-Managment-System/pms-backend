@@ -27,6 +27,16 @@ class CataloguePublicationTests(APITestCase):
             {"category": "Office supplies", "name": "Blue pens", "type": "goods"}
         ]
 
+    def test_django_admin_cannot_bypass_finance_publication(self):
+        from django.contrib import admin
+        from django.test import RequestFactory
+        catalogue_admin = admin.site._registry[CatalogueItem]
+        request = RequestFactory().get("/admin/catalogue/catalogueitem/")
+        request.user = self.admin
+        self.assertFalse(catalogue_admin.has_add_permission(request))
+        self.assertFalse(catalogue_admin.has_change_permission(request))
+        self.assertFalse(catalogue_admin.has_delete_permission(request))
+
     def submit(self):
         response = self.client.post(self.url, {"rows": self.rows}, format="json")
         self.assertEqual(response.status_code, 201, response.data)
