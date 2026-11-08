@@ -107,8 +107,9 @@ def submittable_errors(requisition):
         errors["items"] = ["Add at least one item before submitting."]
 
     # A draft can sit for days; an item may have been retired meanwhile.
-    if requisition.items.filter(catalogue_item__is_active=False).exists():
-        errors["detail"] = "Remove inactive catalogue items before submitting."
+    from catalogue.services import published_items
+    if requisition.items.filter(catalogue_item__isnull=False).exclude(catalogue_item__in=published_items()).exists():
+        errors["detail"] = "Remove inactive or unpublished catalogue items before submitting."
 
     if requisition.is_emergency and not requisition.emergency_justification.strip():
         errors["emergency_justification"] = [

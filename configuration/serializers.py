@@ -594,6 +594,8 @@ class ConfigurationChangeSerializer(serializers.ModelSerializer):
         return can_review_configuration(obj, request.user if request else self.context.get("user"))
 
     def get_approval_route(self, obj):
+        if obj.tab == "Catalogue & categories":
+            return "Finance"
         if obj.tab == "Schools & departments":
             return "Chief Financial Officer" if obj.record.get("kind") == "School" else "Head of school"
         return "Independent administrator"

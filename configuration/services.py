@@ -1229,6 +1229,9 @@ def _validate_policy(tab, details):
 def configuration_reviewers(change):
     """Resolve real recipients from the proposal's school assignments."""
     User = get_user_model()
+    if change.tab == "Catalogue & categories":
+        from catalogue.services import finance_users
+        return finance_users().exclude(pk=change.proposed_by_id)
     if change.tab != "Schools & departments":
         return User.objects.filter(is_active=True, is_staff=True).exclude(pk=change.proposed_by_id)
     if change.record.get("kind") == "School":
@@ -1251,6 +1254,9 @@ def can_review_configuration(change, user):
         return False
     if change.proposed_by_id == user.pk or change.approvals.filter(pk=user.pk).exists():
         return False
+    if change.tab == "Catalogue & categories":
+        from catalogue.services import is_finance
+        return is_finance(user)
     if change.required_reviewers.exists():
         return change.required_reviewers.filter(pk=user.pk).exists()
     # Compatibility for proposals submitted before reviewer routing existed.
