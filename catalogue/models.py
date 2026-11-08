@@ -1,4 +1,16 @@
 from django.db import models
+from django.conf import settings
+from django.core.files.storage import FileSystemStorage
+from pathlib import Path
+from uuid import uuid4
+
+
+def catalogue_source_storage():
+    return FileSystemStorage(location=settings.PRIVATE_MEDIA_ROOT)
+
+
+def catalogue_source_path(instance, filename):
+    return f"catalogue_submissions/{uuid4().hex}{Path(filename).suffix.lower()}"
 
 
 class CatalogueItem(models.Model):
@@ -10,9 +22,15 @@ class CatalogueItem(models.Model):
     code = models.CharField(max_length=100, blank=True)
     review_status = models.CharField(
         max_length=30,
-        choices=[(value, value) for value in (
-            "Approved", "Submitted to Finance", "Under review", "Rejected",
-        )],
+        choices=[
+            (value, value)
+            for value in (
+                "Approved",
+                "Submitted to Finance",
+                "Under review",
+                "Rejected",
+            )
+        ],
         default="Approved",
     )
     rejection_reason = models.TextField(blank=True)
@@ -23,6 +41,13 @@ class CatalogueItem(models.Model):
         default=ItemType.GOODS,
     )
     category = models.CharField(max_length=100, blank=True)
+    category_record = models.ForeignKey(
+        "CatalogueCategory",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="items",
+    )
     is_active = models.BooleanField(default=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -46,3 +71,36 @@ class CatalogueCategory(models.Model):
 
     def __str__(self):
         return self.name
+
+
+class CatalogueSubmission(models.Model):
+    """A complete catalogue proposal, published atomically after Finance review."""
+
+    submitted_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="catalogue_submissions",
+    )
+    reviewed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="catalogue_reviews",
+    )
+    status = models.CharField(
+        max_length=16,
+        choices=[(s, s) for s in ("Pending", "Approved", "Rejected")],
+        default="Pending",
+    )
+    rows = models.JSONField(default=list)
+    source_name = models.CharField(max_length=255, blank=True)
+    source_file = models.FileField(
+        upload_to=catalogue_source_path, storage=catalogue_source_storage, blank=True
+    )
+    review_note = models.TextField(blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    reviewed_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["-created_at", "-pk"]

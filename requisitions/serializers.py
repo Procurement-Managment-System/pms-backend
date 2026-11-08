@@ -204,8 +204,9 @@ class RequisitionItemSerializer(serializers.ModelSerializer):
         return obj.display_name
 
     def validate_catalogue_item(self, item):
-        if item is not None and not item.is_active:
-            raise serializers.ValidationError("This catalogue item is not active.")
+        from catalogue.services import published_items
+        if item is not None and not published_items().filter(pk=item.pk).exists():
+            raise serializers.ValidationError("Choose an active catalogue item approved by Finance.")
         return item
 
     def validate_quantity(self, value):
