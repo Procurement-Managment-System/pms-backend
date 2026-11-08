@@ -2,6 +2,9 @@ from django.urls import path
 
 
 from .views import (
+    DocumentTemplateUploadView,
+    DocumentTemplateDownloadView,
+    DocumentTemplateGenerateView,
     ConfigurationOverviewView,
     EscalationRuleDetailView,
     EscalationRuleListCreateView,
@@ -32,6 +35,9 @@ from .views import (
 )
 
 urlpatterns = [
+    path("configuration/document-templates/", DocumentTemplateUploadView.as_view(), name="document-template-upload"),
+    path("configuration/document-templates/<int:pk>/download/", DocumentTemplateDownloadView.as_view(), name="document-template-download"),
+    path("configuration/document-templates/generate/", DocumentTemplateGenerateView.as_view(), name="document-template-generate"),
     path("configuration/codes/", ConfigurationCodeView.as_view(), name="configuration-code"),
     path(
         "financial-periods/",

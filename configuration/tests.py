@@ -31,6 +31,342 @@ from .models import (
 User = get_user_model()
 
 
+class DocumentTemplateTests(APITestCase):
+    def setUp(self):
+        import tempfile
+        from unittest.mock import patch
+        from django.core.files.storage import FileSystemStorage
+        from .models import DocumentTemplateFile
+        from departments.models import Department
+        from requisitions.models import PurchaseOrder
+        from suppliers.models import Supplier
+
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.enterContext(
+            patch.object(
+                DocumentTemplateFile._meta.get_field("file"),
+                "storage",
+                FileSystemStorage(location=directory.name),
+            )
+        )
+        self.admin = User.objects.create_user(
+            username="template-author",
+            first_name="Actual",
+            last_name="Author",
+            is_staff=True,
+        )
+        self.reviewer = User.objects.create_user(
+            username="template-reviewer", is_staff=True
+        )
+        self.client.force_authenticate(self.admin)
+        department = Department.objects.create(
+            name="Saved department", code="TPL", campus="Saved school"
+        )
+        req = Requisition.objects.create(
+            title="Saved purchase",
+            requester=self.reviewer,
+            department=department,
+            request_type="goods",
+            status="APPROVED",
+        )
+        supplier = Supplier.objects.create(
+            name="Saved supplier", email="supplier@example.com"
+        )
+        self.order = PurchaseOrder.objects.create(
+            requisition=req,
+            supplier=supplier,
+            supplier_name="Saved & supplier",
+            supplier_email=supplier.email,
+            requisition_title=req.title,
+            department_name=department.name,
+            total="100.00",
+            lines=[
+                {
+                    "name": "Saved goods",
+                    "details": "",
+                    "quantity": 2,
+                    "unit": "each",
+                    "unit_price": "50.00",
+                    "total": "100.00",
+                }
+            ],
+            delivery_address="Saved address",
+            terms="Saved terms",
+            generated_by=self.admin,
+        )
+
+    def word(self, text="{{reference}} {{supplier_name}} {{items}}"):
+        from io import BytesIO
+        from zipfile import ZipFile
+        from django.core.files.uploadedfile import SimpleUploadedFile
+
+        output = BytesIO()
+        with ZipFile(output, "w") as archive:
+            archive.writestr(
+                "[Content_Types].xml",
+                '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>',
+            )
+            archive.writestr(
+                "word/document.xml",
+                f'<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>{text}</w:t></w:r></w:p></w:body></w:document>',
+            )
+        return SimpleUploadedFile("school-template.docx", output.getvalue())
+
+    def upload(self, file=None, kind="purchase_order", **extra):
+        import json
+        from uuid import uuid4
+
+        payload = {
+            "record": {
+                "id": str(uuid4()),
+                "name": "Approved layout",
+                "scope": "All schools",
+                "owner": "Unassigned",
+                "value": "Saved document template",
+                "status": "Active",
+                "details": {"document_type": kind},
+            },
+            "effective": str(timezone.localdate()),
+            "reason": "",
+        }
+        payload.update(extra)
+        return self.client.post(
+            "/api/configuration/document-templates/",
+            {"proposal": json.dumps(payload), "file": file or self.word()},
+            format="multipart",
+        )
+
+    def approve(self, response):
+        self.assertEqual(response.status_code, 201, response.data)
+        self.client.force_authenticate(self.reviewer)
+        approved = self.client.post(
+            f"/api/configuration/changes/{response.data['id']}/review/",
+            {"action": "approve"},
+            format="json",
+        )
+        self.assertEqual(approved.status_code, 200, approved.data)
+        self.client.force_authenticate(self.admin)
+
+    def generate(self, kind="purchase_order"):
+        return self.client.post(
+            "/api/configuration/document-templates/generate/",
+            {
+                "order": self.order.pk,
+                "document_type": kind,
+                "supplier_name": "Client cannot override",
+            },
+            format="json",
+        )
+
+    def test_word_approval_then_fills_saved_values_across_runs(self):
+        from io import BytesIO
+        from zipfile import ZipFile
+        from xml.dom.minidom import parseString
+
+        response = self.upload(
+            self.word("{{ref</w:t></w:r><w:r><w:t>erence}} {{supplier_name}} {{items}}")
+        )
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertEqual(response.data["proposed_by_name"], "Actual Author")
+        self.assertEqual(self.generate().status_code, 400)
+        self.approve(response)
+        rendered = self.generate()
+        self.assertEqual(rendered.status_code, 200)
+        with ZipFile(BytesIO(rendered.content)) as archive:
+            xml = archive.read("word/document.xml")
+            document = parseString(xml)
+            text = "".join(
+                node.firstChild.data
+                for node in document.getElementsByTagName("w:t")
+                if node.firstChild
+            )
+        self.assertIn(self.order.reference, text)
+        self.assertIn("Saved & supplier", text)
+        self.assertIn("Saved goods", text)
+        self.assertNotIn("{{", text)
+        self.assertNotIn("Client cannot override", text)
+        records = self.client.get("/api/configuration/workspace/").data["records"][
+            "Document templates"
+        ]
+        self.assertEqual(len(records), 1)
+
+    def test_invalid_or_unknown_fields_are_not_saved(self):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        from .models import DocumentTemplateFile
+
+        for upload in [
+            self.word("{{invented_field}}"),
+            self.word("No fields"),
+            SimpleUploadedFile("fake.pdf", b"not a PDF"),
+        ]:
+            response = self.upload(upload)
+            self.assertEqual(response.status_code, 400, response.data)
+        self.assertFalse(DocumentTemplateFile.objects.exists())
+        self.assertFalse(ConfigurationChange.objects.exists())
+
+    def test_failed_proposal_removes_uploaded_file(self):
+        from .models import DocumentTemplateFile
+
+        response = self.upload(effective="not-a-date")
+        self.assertEqual(response.status_code, 400)
+        self.assertFalse(DocumentTemplateFile.objects.exists())
+        storage = DocumentTemplateFile._meta.get_field("file").storage
+        self.assertEqual(storage.listdir("document_templates")[1], [])
+
+    def test_receipt_uses_delivery_and_requires_it(self):
+        from deliveries.models import Delivery
+        from io import BytesIO
+        from zipfile import ZipFile
+
+        self.approve(
+            self.upload(
+                self.word("{{reference}} {{received_by}} {{receipt_notes}}"),
+                kind="receipt",
+            )
+        )
+        self.assertEqual(self.generate("receipt").status_code, 400)
+        Delivery.objects.create(
+            requisition=self.order.requisition,
+            recorded_by=self.admin,
+            notes="Saved receiving note",
+        )
+        response = self.generate("receipt")
+        self.assertEqual(response.status_code, 200)
+        with ZipFile(BytesIO(response.content)) as archive:
+            text = archive.read("word/document.xml").decode()
+        self.assertIn("Saved receiving note", text)
+        self.assertIn("Actual Author", text)
+
+    def test_pdf_form_is_filled_and_flattened(self):
+        from io import BytesIO
+        from pypdf import PdfWriter, PdfReader
+        from pypdf.generic import (
+            DictionaryObject,
+            NameObject,
+            TextStringObject,
+            ArrayObject,
+            NumberObject,
+        )
+        from django.core.files.uploadedfile import SimpleUploadedFile
+
+        writer = PdfWriter()
+        page = writer.add_blank_page(width=400, height=200)
+        font = writer._add_object(
+            DictionaryObject(
+                {
+                    NameObject("/Type"): NameObject("/Font"),
+                    NameObject("/Subtype"): NameObject("/Type1"),
+                    NameObject("/BaseFont"): NameObject("/Helvetica"),
+                    NameObject("/Encoding"): NameObject("/WinAnsiEncoding"),
+                }
+            )
+        )
+        field = writer._add_object(
+            DictionaryObject(
+                {
+                    NameObject("/Type"): NameObject("/Annot"),
+                    NameObject("/Subtype"): NameObject("/Widget"),
+                    NameObject("/FT"): NameObject("/Tx"),
+                    NameObject("/T"): TextStringObject("reference"),
+                    NameObject("/Rect"): ArrayObject(
+                        [NumberObject(n) for n in [10, 10, 350, 40]]
+                    ),
+                    NameObject("/DA"): TextStringObject("/Helv 12 Tf 0 g"),
+                }
+            )
+        )
+        page[NameObject("/Annots")] = ArrayObject([field])
+        writer._root_object[NameObject("/AcroForm")] = writer._add_object(
+            DictionaryObject(
+                {
+                    NameObject("/Fields"): ArrayObject([field]),
+                    NameObject("/DR"): DictionaryObject(
+                        {
+                            NameObject("/Font"): DictionaryObject(
+                                {NameObject("/Helv"): font}
+                            )
+                        }
+                    ),
+                }
+            )
+        )
+        output = BytesIO()
+        writer.write(output)
+        self.approve(self.upload(SimpleUploadedFile("approved.pdf", output.getvalue())))
+        response = self.generate()
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response["Content-Type"], "application/pdf")
+        reader = PdfReader(BytesIO(response.content))
+        self.assertIn(self.order.reference, reader.pages[0].extract_text())
+        self.assertFalse(reader.pages[0].get("/Annots"))
+
+    def test_unapproved_and_rejected_templates_never_generate(self):
+        response = self.upload()
+        self.client.force_authenticate(self.reviewer)
+        result = self.client.post(
+            f"/api/configuration/changes/{response.data['id']}/review/",
+            {"action": "reject", "note": "Needs revision"},
+            format="json",
+        )
+        self.assertEqual(result.status_code, 200)
+        self.assertEqual(self.generate().status_code, 400)
+
+    def test_generation_requires_procurement_access(self):
+        self.client.force_authenticate(
+            User.objects.create_user(username="template-general")
+        )
+        self.assertEqual(self.generate().status_code, 403)
+
+    @override_settings(EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend")
+    def test_purchase_order_email_uses_approved_word_template(self):
+        from django.core import mail
+        from rest_framework.test import APIRequestFactory
+        from requisitions.orders import deliver_purchase_order
+
+        self.approve(self.upload())
+        request = APIRequestFactory().post("/orders/dispatch/")
+        request.user = self.admin
+        deliver_purchase_order(self.order.pk, request)
+        self.order.refresh_from_db()
+        self.assertEqual(self.order.delivery_status, "SENT")
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertTrue(mail.outbox[0].attachments[0].filename.endswith(".docx"))
+
+    def test_contract_document_uses_order_without_inventing_contract_data(self):
+        self.approve(self.upload(self.word("{{reference}} {{terms}}"), kind="contract"))
+        self.assertEqual(self.generate("contract").status_code, 200)
+        self.assertEqual(self.generate("purchase_order").status_code, 400)
+
+    def test_existing_rules_reappear_in_new_groups_without_copying(self):
+        import json
+
+        for tab in ["Requisition controls", "Purchasing policies", "Catalogue rules"]:
+            SystemSetting.objects.create(
+                key=f"workspace.test.{tab}",
+                label=tab,
+                value_type="json",
+                value=json.dumps(
+                    {
+                        "tab": tab,
+                        "record": {
+                            "name": "Saved rule",
+                            "scope": "All schools",
+                            "owner": "Original author",
+                            "value": "Original requirement",
+                            "status": "Active",
+                        },
+                    }
+                ),
+            )
+        response = self.client.get("/api/configuration/workspace/")
+        for tab in ["Requisition controls", "Purchasing policies", "Catalogue rules"]:
+            self.assertEqual(
+                response.data["records"][tab][0]["value"], "Original requirement"
+            )
+        self.assertEqual(SystemSetting.objects.count(), 3)
+
+
 class ProcurementConfigurationAPITests(APITestCase):
     def setUp(self):
         self.admin = User.objects.create_user(

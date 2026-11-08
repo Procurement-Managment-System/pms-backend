@@ -640,6 +640,10 @@ class ConfigurationChangeSerializer(serializers.ModelSerializer):
                 record.setdefault("details", {})["effective_from"] = effective.isoformat()
                 record["status"] = "Active" if effective <= organisation_today() else "Inactive"
         before = prepare_workspace_change(tab, record)
+        if tab == "Document templates":
+            record.setdefault("details", {})["effective_from"] = attrs.get(
+                "effective", getattr(self.instance, "effective", organisation_today())
+            ).isoformat()
         if before and not attrs.get("reason", getattr(self.instance, "reason", "")).strip():
             raise serializers.ValidationError({"reason": "Explain why this record is being changed."})
         if not before and not attrs.get("reason"):

@@ -232,6 +232,8 @@ def configuration_overview():
 
 # The workspace adapts existing domain models; it does not maintain copies of them.
 SETTING_TABS = {
+    "Catalogue rules",
+    "Document templates",
     "Purchasing policies",
     "Budget controls",
     "Requisition controls",
@@ -958,6 +960,30 @@ def prepare_workspace_change(tab, record, lock=False):
 
 
 def _validate_policy(tab, details):
+    if tab == "Document templates":
+        from .models import DocumentTemplateFile
+
+        serializers.ChoiceField(
+            choices=["purchase_order", "receipt", "contract"]
+        ).run_validation(details.get("document_type"))
+        asset_id = serializers.IntegerField(min_value=1).run_validation(
+            details.get("file_id")
+        )
+        asset = DocumentTemplateFile.objects.filter(pk=asset_id).first()
+        if not asset:
+            raise ValidationError({"file": "Upload a Word or PDF template."})
+        from .document_templates import FIELDS, RECEIPT_FIELDS
+
+        allowed = (
+            set(FIELDS)
+            if details["document_type"] == "receipt"
+            else set(FIELDS) - RECEIPT_FIELDS
+        )
+        if set(asset.fields) - allowed:
+            raise ValidationError(
+                {"file": "This file contains fields for a different document type."}
+            )
+        details.update(filename=asset.original_name, fields=asset.fields)
     if tab == "Evaluation criteria" or "weights" in details:
         weights = serializers.ListField(
             child=serializers.DictField(), allow_empty=False

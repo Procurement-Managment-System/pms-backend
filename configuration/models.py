@@ -5,6 +5,8 @@ from django.core.exceptions import ValidationError
 from django.core.validators import MinValueValidator
 from django.db import models
 from django.db.models import F, Q
+from django.core.files.storage import FileSystemStorage
+from uuid import uuid4
 
 from approvals.models import ApprovalLevel, ProcurementMethod
 
@@ -413,6 +415,28 @@ class ConfigurationChange(models.Model):
 
     def __str__(self):
         return f"{self.tab}: {self.record.get('name', self.pk)}"
+
+
+def document_template_storage():
+    return FileSystemStorage(location=settings.PRIVATE_MEDIA_ROOT)
+
+
+def document_template_path(instance, filename):
+    from pathlib import Path
+
+    return f"document_templates/{uuid4().hex}{Path(filename).suffix.lower()}"
+
+
+class DocumentTemplateFile(models.Model):
+    """Immutable uploaded file; approval and metadata belong to ConfigurationChange."""
+
+    file = models.FileField(
+        upload_to=document_template_path, storage=document_template_storage
+    )
+    original_name = models.CharField(max_length=255)
+    fields = models.JSONField(default=list)
+    uploaded_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    created_at = models.DateTimeField(auto_now_add=True)
 
 
 class RetentionPolicy(models.Model):
