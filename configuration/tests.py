@@ -590,6 +590,81 @@ class ConfigurationWorkspaceTests(APITestCase):
             format="json",
         )
 
+    def test_added_by_is_original_submitter_and_survives_edits(self):
+        self.admin.first_name, self.admin.last_name = "Grace", "Author"
+        self.admin.save()
+        created = self.proposal(
+            tab="Requisition controls",
+            record={
+                "id": "creator-test",
+                "name": "Evidence rule",
+                "scope": "All schools",
+                "owner": "Procurement group",
+                "value": "Original rule",
+                "status": "Active",
+                "details": {"added_by": "Untrusted supplied name"},
+            },
+        )
+        self.assertEqual(self.approve(self.submit(created)).status_code, 200)
+        row = self.client.get("/api/configuration/workspace/").data["records"][
+            "Requisition controls"
+        ][0]
+        self.assertEqual(row["added_by"], "Grace Author")
+        # Another person edits the record and the original author reviews it.
+        edited = self.proposal(
+            tab="Requisition controls", record={**row, "value": "Revised rule"}
+        )
+        edit_id = self.submit(edited)
+        self.client.force_authenticate(self.admin)
+        approved = self.client.post(
+            f"/api/configuration/changes/{edit_id}/review/",
+            {"action": "approve"},
+            format="json",
+        )
+        self.assertEqual(approved.status_code, 200, approved.data)
+        row = self.client.get("/api/configuration/workspace/").data["records"][
+            "Requisition controls"
+        ][0]
+        self.assertEqual(row["value"], "Revised rule")
+        self.assertEqual(row["added_by"], "Grace Author")
+
+    def test_legacy_setting_creation_uses_original_proposal(self):
+        created = self.proposal(
+            tab="Contracts",
+            record={
+                "id": "legacy-creator",
+                "name": "Contract requirement",
+                "scope": "All schools",
+                "owner": "Contract owner",
+                "value": "Saved requirement",
+                "status": "Active",
+            },
+        )
+        change_id = self.submit(created)
+        self.assertEqual(self.approve(change_id).status_code, 200)
+        change = ConfigurationChange.objects.get(pk=change_id)
+        change.record.pop("_created_record_id")
+        change.record.pop("_added_by")
+        change.save()
+        row = self.client.get("/api/configuration/workspace/").data["records"][
+            "Contracts"
+        ][0]
+        self.assertEqual(row["added_by"], self.admin.username)
+
+    def test_organisation_creator_is_distinct_from_head_and_missing_is_empty(self):
+        self.campus.created_by = self.admin
+        self.campus.save()
+        rows = self.client.get("/api/configuration/workspace/").data["records"][
+            "Schools & departments"
+        ]
+        school = next(row for row in rows if row["id"] == f"campus:{self.campus.pk}")
+        department = next(
+            row for row in rows if row["id"] == f"department:{self.department.pk}"
+        )
+        self.assertEqual(school["added_by"], self.admin.username)
+        self.assertEqual(school["owner"], self.reviewer.username)
+        self.assertEqual(department["added_by"], "")
+
     def test_shared_department_assignments_are_approved_and_appear_under_each_school(self):
         from departments.models import Campus
 

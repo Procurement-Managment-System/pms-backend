@@ -284,10 +284,55 @@ def _row(
         "name": instance.name,
         "scope": scope,
         "owner": owner,
+        "added_by": (
+            _name(instance.created_by) if getattr(instance, "created_by_id", None) else ""
+        ),
         "value": value,
         "status": "Active" if getattr(instance, "is_active", True) else "Inactive",
         **extra,
     }
+
+
+def _add_configuration_creators(records):
+    # Creation proposals identify the author, independently of the approving user.
+    # Existing model creator fields take precedence; legacy proposals can be linked
+    # by their unique record code or the immutable workspace setting key.
+    codes = {
+        (tab, row.get("kind"), row["code"]): row["id"]
+        for tab, rows in records.items()
+        for row in rows
+        if row.get("code")
+    }
+    setting_ids = {
+        setting.key: f"setting:{setting.pk}"
+        for setting in SystemSetting.objects.filter(
+            key__startswith="workspace.", is_secret=False
+        ).only("pk", "key")
+    }
+    creators = {}
+    for creation in (
+        ConfigurationChange.objects.filter(
+            status=ConfigurationChange.Status.APPROVED, before={}
+        )
+        .select_related("proposed_by")
+        .order_by("reviewed_at", "pk")
+    ):
+        record = creation.record
+        record_id = record.get("_created_record_id")
+        if not record_id and creation.tab in SETTING_TABS:
+            record_id = setting_ids.get(
+                f"workspace.{slugify(creation.tab)}.{slugify(record.get('id', ''))}"
+            )
+        if not record_id and record.get("code"):
+            record_id = codes.get((creation.tab, record.get("kind"), record["code"]))
+        name = record.get("_added_by") or (
+            _name(creation.proposed_by) if creation.proposed_by else ""
+        )
+        if record_id and name:
+            creators.setdefault((creation.tab, record_id), name)
+    for tab, rows in records.items():
+        for row in rows:
+            row["added_by"] = row.get("added_by") or creators.get((tab, row["id"]), "")
 
 
 def organisation_today():
@@ -598,6 +643,7 @@ def workspace_data(financial_year_id=None, user=None):
         for u in users
     ]
     records["Permissions"] = records["Role references"]
+    _add_configuration_creators(records)
     changes = ConfigurationChange.objects.select_related("proposed_by", "reviewed_by")
     from .serializers import ConfigurationChangeSerializer
 
@@ -1250,6 +1296,12 @@ def review_configuration_change(change_id, action, request, note=""):
                     campus=instance.name
                 )
             notify_config_change(instance, "updated" if target else "created")
+            if not target:
+                prefix, _ = _binding(change.tab, change.record)
+                change.record["_created_record_id"] = f"{prefix}:{instance.pk}"
+                change.record["_added_by"] = (
+                    _name(change.proposed_by) if change.proposed_by else ""
+                )
             change.status = ConfigurationChange.Status.APPROVED
         else:
             change.status = ConfigurationChange.Status.REJECTED
