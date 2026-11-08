@@ -1,9 +1,11 @@
 from rest_framework import serializers
+from core.record_codes import AutomaticCodeMixin
 
 from .models import CatalogueCategory, CatalogueItem
 
 
-class CatalogueItemSerializer(serializers.ModelSerializer):
+class CatalogueItemSerializer(AutomaticCodeMixin, serializers.ModelSerializer):
+    code_kind = "item"
     type_display = serializers.CharField(source="get_type_display", read_only=True)
 
     class Meta:
@@ -90,7 +92,8 @@ class CategoryStatusField(serializers.ChoiceField):
         return "Active" if value else "Inactive"
 
 
-class CatalogueCategorySerializer(serializers.ModelSerializer):
+class CatalogueCategorySerializer(AutomaticCodeMixin, serializers.ModelSerializer):
+    code_kind = "category"
     id = serializers.CharField(read_only=True)
     type = serializers.ChoiceField(choices=["Goods", "Services"])
     status = CategoryStatusField(source="is_active")

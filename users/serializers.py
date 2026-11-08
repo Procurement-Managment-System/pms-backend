@@ -2,8 +2,36 @@ from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group
 from django.contrib.auth.password_validation import validate_password
 from rest_framework import serializers
+import base64
+import binascii
 
 User = get_user_model()
+
+
+class PersonalProfileSerializer(serializers.ModelSerializer):
+    full_name = serializers.SerializerMethodField()
+    photo_url = serializers.CharField(required=False, allow_blank=True, max_length=300000)
+
+    class Meta:
+        model = User
+        fields = ('username', 'email', 'first_name', 'last_name', 'full_name', 'phone', 'photo_url')
+
+    def get_full_name(self, user):
+        return user.get_full_name() or user.get_username()
+
+    def validate_photo_url(self, value):
+        if not value:
+            return ''
+        prefix = 'data:image/jpeg;base64,'
+        if not value.startswith(prefix):
+            raise serializers.ValidationError('Upload a prepared JPEG profile photo.')
+        try:
+            image = base64.b64decode(value[len(prefix):], validate=True)
+        except (ValueError, binascii.Error):
+            raise serializers.ValidationError('Invalid profile photo.')
+        if not image.startswith(b'\xff\xd8\xff') or not image.endswith(b'\xff\xd9'):
+            raise serializers.ValidationError('Invalid JPEG profile photo.')
+        return value
 
 
 class RoleField(serializers.Field):
