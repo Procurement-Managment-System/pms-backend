@@ -957,6 +957,24 @@ class ConfigurationActorMixin:
         return user
 
 
+class ConfigurationCodeView(APIView):
+    permission_classes = [AllowAny]
+
+    def get(self, request):
+        from rest_framework import serializers
+        from core.record_codes import CODE_MODELS, preview_record_code
+        kind = serializers.ChoiceField(choices=list(CODE_MODELS)).run_validation(request.query_params.get("kind"))
+        return Response({"code": preview_record_code(kind)}, headers={"Cache-Control": "no-store"})
+
+    def post(self, request):
+        from rest_framework import serializers
+        from core.record_codes import CODE_MODELS, reserve_record_code
+        if not isinstance(request.data, dict):
+            raise serializers.ValidationError({"kind": "Choose a record type."})
+        kind = serializers.ChoiceField(choices=list(CODE_MODELS)).run_validation(request.data.get("kind"))
+        return Response({"code": reserve_record_code(kind)}, status=status.HTTP_201_CREATED)
+
+
 class ConfigurationWorkspaceView(APIView):
     permission_classes = [IsSystemAdmin]
 
@@ -972,16 +990,22 @@ class ConfigurationWorkspaceView(APIView):
 
 
 class ConfigurationChangeListView(ConfigurationActorMixin, GenericAPIView):
-    permission_classes = [IsSystemAdmin]
+    permission_classes = [AllowAny]
     serializer_class = ConfigurationChangeSerializer
     queryset = ConfigurationChange.objects.select_related("proposed_by", "reviewed_by")
+
+    def get_permissions(self):
+        return [IsSystemAdmin()] if self.request.method == "POST" else [AllowAny()]
 
     @extend_schema(
         tags=["PROCUREMENT CONFIGURATION"],
         responses=ConfigurationChangeSerializer(many=True),
     )
     def get(self, request):
+        actor = self.actor(request)
         queryset = self.get_queryset()
+        if request.query_params.get("assigned") == "true" or not (actor.is_staff or actor.is_superuser):
+            queryset = queryset.filter(required_reviewers=actor).exclude(approvals=actor).distinct()
         if request.query_params.get("status"):
             queryset = queryset.filter(status=request.query_params["status"])
         page = self.paginate_queryset(queryset)
@@ -993,10 +1017,11 @@ class ConfigurationChangeListView(ConfigurationActorMixin, GenericAPIView):
     )
     def post(self, request):
         actor = self.actor(request)
-        serializer = self.get_serializer(data=request.data)
-        serializer.is_valid(raise_exception=True)
         with transaction.atomic():
-            audited_create(serializer, request, MODULE, proposed_by=actor)
+            serializer = self.get_serializer(data=request.data)
+            serializer.is_valid(raise_exception=True)
+            change = audited_create(serializer, request, MODULE, proposed_by=actor)
+            serializer.instance = review_configuration_change(change.pk, "submit", request)
         return Response(serializer.data, status=status.HTTP_201_CREATED)
 
 
@@ -1014,7 +1039,8 @@ class ConfigurationChangeDetailView(ConfigurationActorMixin, GenericAPIView):
                 raise PermissionDenied("Only the proposer can edit a draft.")
             serializer = self.get_serializer(instance, data=request.data, partial=True)
             serializer.is_valid(raise_exception=True)
-            audited_update(serializer, request, MODULE)
+            change = audited_update(serializer, request, MODULE)
+            serializer.instance = review_configuration_change(change.pk, "submit", request)
         return Response(serializer.data)
 
     @extend_schema(tags=["PROCUREMENT CONFIGURATION"], responses={204: None})
@@ -1032,7 +1058,7 @@ class ConfigurationChangeDetailView(ConfigurationActorMixin, GenericAPIView):
 
 
 class ConfigurationChangeReviewView(ConfigurationActorMixin, GenericAPIView):
-    permission_classes = [IsSystemAdmin]
+    permission_classes = [AllowAny]
     serializer_class = ConfigurationReviewSerializer
 
     @extend_schema(
@@ -1053,7 +1079,7 @@ class ConfigurationChangeReviewView(ConfigurationActorMixin, GenericAPIView):
             raise ValidationError(
                 "Another change conflicts with this proposal. Reload the workspace before retrying."
             )
-        return Response(ConfigurationChangeSerializer(change).data)
+        return Response(ConfigurationChangeSerializer(change, context={"request": request}).data)
 
 
 class ConfigurationRouteSimulationView(GenericAPIView):

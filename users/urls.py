@@ -1,6 +1,7 @@
 from django.urls import path
 
 from .views import (
+    PersonalProfileView,
     RoleDetailView,
     RoleListCreateView,
     UserDetailView,
@@ -8,6 +9,7 @@ from .views import (
 )
 
 urlpatterns = [
+    path("users/me/", PersonalProfileView.as_view(), name="personal-profile"),
     path("roles/", RoleListCreateView.as_view(), name="role-list"),
     path("roles/<int:pk>/", RoleDetailView.as_view(), name="role-detail"),
     path("users/", UserListCreateView.as_view(), name="user-list"),

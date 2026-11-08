@@ -9,6 +9,7 @@ from django.db import transaction
 from django.db.models import Q, Sum
 from django.utils import timezone
 from django.utils.text import slugify
+from zoneinfo import ZoneInfo
 from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework import serializers
 
@@ -287,6 +288,28 @@ def _row(
     }
 
 
+def organisation_today():
+    return timezone.localdate(timezone=ZoneInfo("Africa/Kampala"))
+
+
+@transaction.atomic
+def activate_due_organisations(today=None):
+    from departments.models import School, Department, CostCenter
+    from audit.models import AuditLog
+    from audit.services import record_audit
+
+    today = today or organisation_today()
+    count = 0
+    for model in (School, Department, CostCenter):
+        for record in model.objects.select_for_update().filter(activation_pending=True, effective_from__lte=today):
+            record.is_active = True
+            record.activation_pending = False
+            record.save(update_fields=["is_active", "activation_pending", "updated_at"])
+            record_audit(action=AuditLog.Action.UPDATE, module="departments", instance=record, details="Activated on its effective date.", changes={"is_active": {"from": False, "to": True}})
+            count += 1
+    return count
+
+
 def workspace_data(financial_year_id=None, user=None):
     from audit.models import AuditLog
     from catalogue.models import CatalogueCategory
@@ -307,9 +330,10 @@ def workspace_data(financial_year_id=None, user=None):
         year = years.filter(
             start_date__lte=today, end_date__gte=today, is_closed=False
         ).first()
-    campuses = list(Campus.objects.select_related("owner"))
-    departments = list(Department.objects.select_related("head"))
-    centres = list(CostCenter.objects.select_related("owner", "department"))
+    activate_due_organisations()
+    campuses = list(Campus.objects.select_related("owner", "created_by"))
+    departments = list(Department.objects.select_related("head", "created_by").prefetch_related("campuses"))
+    centres = list(CostCenter.objects.select_related("owner", "department", "created_by"))
     allocations = (
         {
             allocation.cost_center_id: allocation
@@ -333,6 +357,9 @@ def workspace_data(financial_year_id=None, user=None):
                 "address": c.address,
                 "phone": c.phone,
                 "region": c.region,
+                "added_by": _name(c.created_by) if c.created_by else "",
+                "effective_from": str(c.effective_from) if c.effective_from else "",
+                "created_at": c.created_at.isoformat(),
             },
         )
         for c in campuses
@@ -345,7 +372,7 @@ def workspace_data(financial_year_id=None, user=None):
             value=d.description,
             kind="Department",
             code=d.code,
-            details={"head_id": d.head_id},
+            details={"head_id": d.head_id, "campus_ids": [campus.pk for campus in d.campuses.all()], "added_by": _name(d.created_by) if d.created_by else "", "effective_from": str(d.effective_from) if d.effective_from else ""},
         )
         for d in departments
     ]
@@ -365,6 +392,8 @@ def workspace_data(financial_year_id=None, user=None):
                 "owner_id": c.owner_id,
                 "financial_year_id": year.pk if year else None,
                 "allocation_id": allocations[c.pk].pk if c.pk in allocations else None,
+                "added_by": _name(c.created_by) if c.created_by else "",
+                "effective_from": str(c.effective_from) if c.effective_from else "",
             },
         )
         for c in centres
@@ -572,6 +601,8 @@ def workspace_data(financial_year_id=None, user=None):
 
     return {
         "records": records,
+        "today": str(organisation_today()),
+        "current_user_name": _name(user) if user and user.is_authenticated else "",
         "schools": [
             {
                 "id": c.name,
@@ -587,16 +618,16 @@ def workspace_data(financial_year_id=None, user=None):
                         "centres": [
                             centre.code
                             for centre in centres
-                            if centre.department_id == d.pk
+                            if centre.department_id == d.pk and (not centre.campus or centre.campus == c.name)
                         ],
                     }
                     for d in departments
-                    if d.campus == c.name
+                    if d.campus == c.name or any(campus.pk == c.pk for campus in d.campuses.all())
                 ],
             }
             for c in campuses
         ],
-        "changes": ConfigurationChangeSerializer(changes, many=True).data,
+        "changes": ConfigurationChangeSerializer(changes, many=True, context={"user": user}).data,
         "financial_year": (
             {"id": year.pk, "name": year.name, "is_closed": year.is_closed}
             if year
@@ -717,6 +748,8 @@ def _baseline(instance):
     if instance is None:
         return {}
     result = snapshot(instance)
+    if instance._meta.model_name == "department":
+        result["campus_ids"] = sorted(instance.campuses.values_list("pk", flat=True))
     if instance._meta.model_name == "costcenter":
         result["allocations"] = [
             snapshot(a) for a in instance.budget_allocations.order_by("pk")
@@ -731,6 +764,8 @@ def _payload(tab, record, target):
     base = {"name": record["name"], "is_active": record.get("status") != "Inactive"}
     scope = "" if record["scope"] == "All schools" else record["scope"]
     prefix, _ = _binding(tab, record)
+    if prefix in {"campus", "department", "costcenter"} and details.get("effective_from"):
+        base["effective_from"] = details["effective_from"]
     if prefix == "campus":
         return {
             **base,
@@ -747,6 +782,7 @@ def _payload(tab, record, target):
             "campus": scope,
             "head_id": details.get("head_id"),
             "description": record["value"],
+            **({"campus_ids": details["campus_ids"]} if details.get("campus_ids") is not None else {}),
         }
     if prefix == "costcenter":
         return {
@@ -1001,6 +1037,52 @@ def _validate_policy(tab, details):
             ).run_validation(details[key])
 
 
+def configuration_reviewers(change):
+    """Resolve real recipients from the proposal's school assignments."""
+    User = get_user_model()
+    if change.tab != "Schools & departments":
+        return User.objects.filter(is_active=True, is_staff=True).exclude(pk=change.proposed_by_id)
+    if change.record.get("kind") == "School":
+        return User.objects.filter(
+            is_active=True, groups__name__iregex=r"^(cfo|chief financial officer)$"
+        ).exclude(pk=change.proposed_by_id).distinct()
+    from departments.models import School
+    details = change.record.get("details", {})
+    school_ids = details.get("campus_ids", [])
+    schools = School.objects.filter(pk__in=school_ids) if school_ids else School.objects.filter(name=change.record.get("scope"))
+    if not schools.exists() or schools.filter(Q(owner__isnull=True) | Q(owner__is_active=False)).exists():
+        raise ValidationError({"school": "Assign a head to every selected school before sending its department for approval."})
+    if schools.filter(owner_id=change.proposed_by_id).exists():
+        raise ValidationError({"school": "A department must be sent by someone other than its approving head of school."})
+    return User.objects.filter(is_active=True, pk__in=schools.values_list("owner_id", flat=True))
+
+
+def can_review_configuration(change, user):
+    if not user or not user.is_authenticated or not user.is_active or change.status != ConfigurationChange.Status.PENDING:
+        return False
+    if change.proposed_by_id == user.pk or change.approvals.filter(pk=user.pk).exists():
+        return False
+    if change.required_reviewers.exists():
+        return change.required_reviewers.filter(pk=user.pk).exists()
+    # Compatibility for proposals submitted before reviewer routing existed.
+    return bool(change.tab != "Schools & departments" and (user.is_staff or user.is_superuser))
+
+
+def assign_configuration_reviewers(change):
+    from notifications.services import notify_user
+    from notifications.models import NotificationEvent
+    reviewers = list(configuration_reviewers(change))
+    if not reviewers:
+        route = "Chief Financial Officer" if change.record.get("kind") == "School" else "reviewer"
+        raise ValidationError({"approval": f"No active {route} is assigned. Configure the approver before sending."})
+    change.required_reviewers.set(reviewers)
+    for reviewer in reviewers:
+        notify_user(reviewer, event=NotificationEvent.APPROVAL_REQUEST,
+                    title=f"{change.record.get('kind', 'Configuration')} approval required",
+                    message=f"{change.record['name']} has been sent for your approval. Effective date: {change.effective}.",
+                    related=change, deduplication_key=f"configuration-review:{change.pk}")
+
+
 @transaction.atomic
 def review_configuration_change(change_id, action, request, note=""):
     from audit.models import AuditLog
@@ -1030,17 +1112,24 @@ def review_configuration_change(change_id, action, request, note=""):
             raise PermissionDenied("Only the proposer may submit this draft.")
         prepare_workspace_change(change.tab, change.record)
         change.status = ConfigurationChange.Status.PENDING
+        assign_configuration_reviewers(change)
     else:
         if change.status != ConfigurationChange.Status.PENDING:
             raise ValidationError("Only a pending change can be reviewed.")
-        if change.proposed_by_id == user.pk and not settings.PMS_OPEN_ACCESS:
-            raise PermissionDenied(
-                "An independent administrator must review this proposal."
-            )
+        if not can_review_configuration(change, user):
+            raise PermissionDenied("Only an assigned approver may review this proposal.")
         if action == "reject" and not note.strip():
             raise ValidationError({"note": "Explain why this proposal was rejected."})
         if action == "approve":
-            if change.effective > timezone.localdate():
+            change.approvals.add(user)
+            if (change.tab == "Schools & departments" and change.record.get("kind") == "Department"
+                    and change.required_reviewers.exclude(pk__in=change.approvals.values_list("pk", flat=True)).exists()):
+                from notifications.models import Notification
+                Notification.objects.filter(recipient=user, related_type=change._meta.label, related_id=str(change.pk), resolved_at__isnull=True).update(resolved_at=timezone.now())
+                record_audit(action=AuditLog.Action.CONFIGURE, module="configuration", request=request,
+                             instance=change, details=f"Head of school approved; awaiting the other assigned heads. {note}".strip())
+                return change
+            if change.effective > timezone.localdate() and change.tab not in {"Schools & departments", "Cost centres"}:
                 raise ValidationError(
                     {
                         "effective": "This proposal cannot be activated before its effective date."
@@ -1049,20 +1138,40 @@ def review_configuration_change(change_id, action, request, note=""):
             # Serialize all workspace releases before checking cross-record financial limits.
             list(FinancialYear.objects.select_for_update().values_list("pk", flat=True))
             target = _target(change.tab, change.record, lock=True)
-            if _baseline(target) != change.before:
+            current_baseline = _baseline(target)
+            for field in ("created_by", "effective_from", "activation_pending"):
+                if field not in change.before and not current_baseline.get(field):
+                    current_baseline.pop(field, None)
+            if (
+                target and target._meta.model_name == "department"
+                and "campus_ids" not in change.before
+            ):
+                # Existing proposals predate the relation; accept only the
+                # single-school assignment inferred by the data migration.
+                inferred = sorted(
+                    target.campuses.filter(name=change.before.get("campus", ""))
+                    .values_list("pk", flat=True)
+                )
+                if current_baseline.get("campus_ids") == inferred:
+                    current_baseline.pop("campus_ids", None)
+            if current_baseline != change.before:
                 raise ValidationError(
                     "The underlying record changed. Create a new proposal from the current record."
                 )
+            if change.tab in {"Schools & departments", "Cost centres"}:
+                change.record.setdefault("details", {})["effective_from"] = change.effective.isoformat()
             prepare_workspace_change(change.tab, change.record)
             _, serializer_class = _binding(change.tab, change.record)
             serializer = serializer_class(
                 target, data=_payload(change.tab, change.record, target)
             )
             serializer.is_valid(raise_exception=True)
+            if change.tab == "Schools & departments":
+                serializer.validated_data.update(is_active=True, activation_pending=False)
             instance = (
                 audited_update(serializer, request, "configuration")
                 if target
-                else audited_create(serializer, request, "configuration")
+                else audited_create(serializer, request, "configuration", **({"created_by": change.proposed_by} if change.tab in {"Schools & departments", "Cost centres"} else {}))
             )
             if change.tab == "Cost centres" and change.record.get("budget") is not None:
                 from .serializers import BudgetAllocationSerializer
@@ -1118,10 +1227,21 @@ def review_configuration_change(change_id, action, request, note=""):
             change.status = ConfigurationChange.Status.APPROVED
         else:
             change.status = ConfigurationChange.Status.REJECTED
+            if not change.before:
+                change.record["code"] = ""
+            change.approvals.clear()
         change.reviewed_by = user
         change.review_note = note
         change.reviewed_at = timezone.now()
     change.save()
+    if change.status in {ConfigurationChange.Status.APPROVED, ConfigurationChange.Status.REJECTED}:
+        from notifications.models import Notification, NotificationEvent
+        from notifications.services import notify_user
+        Notification.objects.filter(related_type=change._meta.label, related_id=str(change.pk), resolved_at__isnull=True).update(resolved_at=timezone.now())
+        if change.proposed_by:
+            notify_user(change.proposed_by, event=NotificationEvent.GENERAL,
+                        title=f"{change.record.get('kind', 'Configuration')} {change.status.lower()}",
+                        message=f"{change.record['name']} was {change.status.lower()}. {note}".strip(), related=change)
     record_audit(
         action=AuditLog.Action.CONFIGURE,
         module="configuration",

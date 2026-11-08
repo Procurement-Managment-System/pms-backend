@@ -360,6 +360,12 @@ class BudgetLine(models.Model):
         return f"{self.code} / {self.name}"
 
 
+class RecordCodeSequence(models.Model):
+    """Server-owned identifier counters, locked when reserving a code."""
+    prefix = models.CharField(max_length=12, unique=True)
+    value = models.PositiveBigIntegerField(default=0)
+
+
 class ConfigurationChange(models.Model):
     """Versioned proposal; existing business records change only on approval."""
 
@@ -389,6 +395,12 @@ class ConfigurationChange(models.Model):
         blank=True,
         on_delete=models.SET_NULL,
         related_name="configuration_reviews",
+    )
+    required_reviewers = models.ManyToManyField(
+        settings.AUTH_USER_MODEL, blank=True, related_name="assigned_configuration_reviews"
+    )
+    approvals = models.ManyToManyField(
+        settings.AUTH_USER_MODEL, blank=True, related_name="approved_configuration_changes"
     )
     review_note = models.TextField(blank=True)
     reviewed_at = models.DateTimeField(null=True, blank=True)
