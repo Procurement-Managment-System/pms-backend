@@ -193,10 +193,15 @@ class SupplierAPITests(APITestCase):
             self.supplier.refresh_from_db()
             self.assertEqual(self.supplier.status, supplier_status)
 
+
 class FrontendSupplierTests(APITestCase):
     def setUp(self):
-        self.supplier = Supplier.objects.create(name="Office supply", email="office@example.com", contact_person="Mary")
-        self.client.force_authenticate(User.objects.create_user(username="registry-admin", is_staff=True))
+        self.supplier = Supplier.objects.create(
+            name="Office supply", email="office@example.com", contact_person="Mary"
+        )
+        self.client.force_authenticate(
+            User.objects.create_user(username="registry-admin", is_staff=True)
+        )
 
     def test_registry_contract_and_suspend_restore(self):
         response = self.client.get("/api/frontend/suppliers/")
@@ -208,11 +213,252 @@ class FrontendSupplierTests(APITestCase):
         self.assertEqual(row["qualification"], "Not recorded")
         self.assertEqual(row["documents"], [])
         url = f"/api/frontend/suppliers/{self.supplier.pk}/"
-        response = self.client.patch(url, {"portalAccess": "Suspended", "suspensionReason": "Review required"}, format="json")
+        response = self.client.patch(
+            url,
+            {"portalAccess": "Suspended", "suspensionReason": "Review required"},
+            format="json",
+        )
         self.assertEqual(response.status_code, 200, response.data)
         self.supplier.refresh_from_db()
         self.assertEqual(self.supplier.status, "SUSPENDED")
         self.assertEqual(self.supplier.suspension_reason, "Review required")
-        response = self.client.patch(url, {"portalAccess": "Active", "suspensionReason": ""}, format="json")
+        response = self.client.patch(
+            url, {"portalAccess": "Active", "suspensionReason": ""}, format="json"
+        )
         self.assertEqual(response.status_code, 200, response.data)
         self.assertEqual(response.data["portalAccess"], "Active")
+
+
+class SupplierPerformanceTests(APITestCase):
+    def setUp(self):
+        self.admin = User.objects.create_user(
+            username="performance-admin",
+            first_name="Actual",
+            last_name="Creator",
+            is_staff=True,
+        )
+        self.client.force_authenticate(self.admin)
+        self.supplier = Supplier.objects.create(
+            name="Measured supplier", email="supplier@example.test"
+        )
+
+    def order(
+        self,
+        *,
+        due=None,
+        delivered=None,
+        verification="confirmed",
+        sent=True,
+        dispatched=None,
+    ):
+        from datetime import datetime, timezone as dt_timezone
+        from requisitions.models import Requisition, PurchaseOrder
+        from deliveries.models import Delivery
+        from django.utils import timezone
+
+        req = Requisition.objects.create(
+            requester=self.admin, title="Recorded purchase"
+        )
+        order = PurchaseOrder.objects.create(
+            requisition=req,
+            supplier=self.supplier,
+            supplier_name=self.supplier.name,
+            supplier_email=self.supplier.email,
+            requisition_title=req.title,
+            lines=[],
+            total="100",
+            delivery_address="School",
+            terms="Agreed terms",
+            generated_by=self.admin,
+            expected_delivery_date=due,
+            delivery_status="SENT" if sent else "PENDING",
+            dispatched_at=(dispatched or timezone.now()) if sent else None,
+            dispatched_by=self.admin if sent else None,
+        )
+        if delivered:
+            Delivery.objects.create(
+                requisition=req,
+                recorded_by=self.admin,
+                delivered_at=datetime.combine(
+                    delivered, datetime.min.time(), tzinfo=dt_timezone.utc
+                ),
+                verification=verification,
+            )
+        return order
+
+    def test_real_deliveries_drive_metrics_and_missing_dates_do_not_lower_rate(self):
+        from datetime import timedelta
+        from django.utils import timezone
+
+        end = timezone.localdate()
+        self.order(due=end - timedelta(days=2), delivered=end - timedelta(days=3))
+        self.order(
+            due=end - timedelta(days=3),
+            delivered=end - timedelta(days=1),
+            verification="disputed",
+        )
+        self.order(due=end - timedelta(days=1))
+        self.order(due=end + timedelta(days=2))
+        self.order(delivered=end)
+        self.order(sent=False)
+        response = self.client.get(reverse("supplier-performance"))
+        self.assertEqual(response.status_code, 200, response.data)
+        summary = response.data["summary"]
+        self.assertEqual(summary["orders"], 5)
+        self.assertEqual(summary["delivered"], 3)
+        self.assertEqual(summary["on_time_rate"], 50)
+        self.assertEqual(summary["overdue"], 1)
+        self.assertEqual(summary["disputed"], 1)
+        self.assertEqual(sum(row["value"] for row in response.data["outcomes"]), 5)
+        self.assertEqual(sum(row["on_time"] for row in response.data["monthly"]), 1)
+
+    def test_empty_data_has_no_invented_score(self):
+        response = self.client.get(reverse("supplier-performance"))
+        self.assertIsNone(response.data["summary"]["on_time_rate"])
+        self.assertEqual(response.data["summary"]["orders"], 0)
+        self.assertEqual(response.data["suppliers"], [])
+
+    def test_end_date_excludes_later_deliveries(self):
+        from datetime import timedelta
+        from django.utils import timezone
+
+        end = timezone.localdate() - timedelta(days=10)
+        self.order(
+            due=end - timedelta(days=1),
+            delivered=end + timedelta(days=2),
+            dispatched=timezone.now() - timedelta(days=15),
+        )
+        response = self.client.get(
+            reverse("supplier-performance"), {"to": end.isoformat()}
+        )
+        self.assertEqual(response.data["summary"]["delivered"], 0)
+        self.assertEqual(response.data["summary"]["overdue"], 1)
+
+    def test_filters_and_invalid_periods(self):
+        from datetime import timedelta
+        from django.utils import timezone
+
+        end = timezone.localdate()
+        self.order(due=end)
+        other = Supplier.objects.create(
+            name="Other measured supplier", email="other@example.test"
+        )
+        response = self.client.get(
+            reverse("supplier-performance"), {"supplier": other.pk}
+        )
+        self.assertEqual(response.data["summary"]["orders"], 0)
+        self.assertEqual(
+            self.client.get(
+                reverse("supplier-performance"), {"from": "invalid"}
+            ).status_code,
+            400,
+        )
+        self.assertEqual(
+            self.client.get(
+                reverse("supplier-performance"),
+                {"from": end.isoformat(), "to": (end - timedelta(days=1)).isoformat()},
+            ).status_code,
+            400,
+        )
+
+    def test_follow_up_is_saved_with_real_people_and_requires_resolution(self):
+        from django.utils import timezone
+        from .models import SupplierFollowUp
+
+        url = reverse("supplier-follow-ups")
+        response = self.client.post(
+            url,
+            {
+                "supplier": self.supplier.pk,
+                "action": "Confirm replacement delivery",
+                "due_date": timezone.localdate().isoformat(),
+                "added_by": "Invented person",
+            },
+        )
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertEqual(response.data["added_by"], "Actual Creator")
+        detail = reverse("supplier-follow-up-detail", args=[response.data["id"]])
+        self.assertEqual(
+            self.client.patch(detail, {"status": "RESOLVED"}).status_code, 400
+        )
+        editor = User.objects.create_user(
+            username="performance-editor",
+            first_name="Actual",
+            last_name="Editor",
+            is_staff=True,
+        )
+        self.client.force_authenticate(editor)
+        response = self.client.patch(
+            detail,
+            {"status": "RESOLVED", "notes": "Replacement received and confirmed."},
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data["added_by"], "Actual Creator")
+        self.assertEqual(response.data["edited_by"], "Actual Editor")
+        self.assertEqual(SupplierFollowUp.objects.get().status, "RESOLVED")
+        self.assertEqual(
+            self.client.get(reverse("supplier-performance")).data["summary"][
+                "open_follow_ups"
+            ],
+            0,
+        )
+
+    def test_performance_and_follow_ups_require_procurement_or_admin(self):
+        self.client.force_authenticate(
+            User.objects.create_user(username="performance-reader")
+        )
+        self.assertEqual(
+            self.client.get(reverse("supplier-performance")).status_code, 403
+        )
+        self.assertEqual(
+            self.client.get(reverse("supplier-follow-ups")).status_code, 403
+        )
+        self.client.force_authenticate(None)
+        self.assertIn(
+            self.client.get(reverse("supplier-performance")).status_code, (401, 403)
+        )
+
+    def test_uganda_midnight_boundaries_use_the_selected_calendar_day(self):
+        from datetime import datetime, date, timezone as dt_timezone
+        from deliveries.models import Delivery
+
+        day = date(2024, 2, 1)
+        order = self.order(
+            due=day, dispatched=datetime(2024, 1, 31, 22, 30, tzinfo=dt_timezone.utc)
+        )
+        Delivery.objects.create(
+            requisition=order.requisition,
+            recorded_by=self.admin,
+            delivered_at=datetime(2024, 1, 31, 23, 30, tzinfo=dt_timezone.utc),
+        )
+        response = self.client.get(
+            reverse("supplier-performance"),
+            {"from": day.isoformat(), "to": day.isoformat()},
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data["summary"]["orders"], 1)
+        self.assertEqual(response.data["summary"]["on_time_rate"], 100)
+
+    def test_school_filter_does_not_duplicate_multi_school_departments(self):
+        from departments.models import School, Department
+
+        first = School.objects.create(name="Performance school A", code="P-A")
+        second = School.objects.create(name="Performance school B", code="P-B")
+        department = Department.objects.create(
+            name="Shared performance department", code="P-D", campus=first.name
+        )
+        department.campuses.add(first, second)
+        order = self.order()
+        order.requisition.department = department
+        order.requisition.save()
+        for school in (first, second):
+            response = self.client.get(
+                reverse("supplier-performance"), {"school": school.name}
+            )
+            self.assertEqual(response.data["summary"]["orders"], 1)
+        self.assertEqual(
+            self.client.get(
+                reverse("supplier-performance"), {"school": "Another school"}
+            ).data["summary"]["orders"],
+            0,
+        )
