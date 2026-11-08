@@ -639,6 +639,14 @@ class ConfigurationChangeSerializer(serializers.ModelSerializer):
             if effective:
                 record.setdefault("details", {})["effective_from"] = effective.isoformat()
                 record["status"] = "Active" if effective <= organisation_today() else "Inactive"
+        from .services import _target, set_effective_state
+
+        set_effective_state(
+            tab,
+            record,
+            attrs.get("effective", getattr(self.instance, "effective", organisation_today())),
+            _target(tab, record) is not None,
+        )
         before = prepare_workspace_change(tab, record)
         if tab == "Document templates":
             record.setdefault("details", {})["effective_from"] = attrs.get(
