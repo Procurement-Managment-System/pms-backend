@@ -14,6 +14,7 @@ from pathlib import Path
 import sys
 
 import dj_database_url
+from corsheaders.defaults import default_headers
 from decouple import Csv, config
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
@@ -50,6 +51,12 @@ if not CSRF_TRUSTED_ORIGINS:
     # configured local/frontend origins for Django's CSRF Origin check.
     CSRF_TRUSTED_ORIGINS = CORS_ALLOWED_ORIGINS
 CORS_ALLOW_CREDENTIALS = True
+
+# Custom request headers the frontend sends. Without this, the browser's
+# preflight (OPTIONS) check fails and every API call is blocked by CORS.
+CORS_ALLOW_HEADERS = list(default_headers) + [
+    'x-pms-preview-user',
+]
 
 
 # Application definition
