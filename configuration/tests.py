@@ -548,7 +548,7 @@ class ConfigurationWorkspaceTests(APITestCase):
             end_date=today.replace(month=12, day=31),
         )
 
-    def proposal(self, tab="Schools & departments", record=None):
+    def proposal(self, tab="Schools & departments", record=None, effective=None):
         return self.client.post(
             "/api/configuration/changes/",
             {
@@ -565,7 +565,7 @@ class ConfigurationWorkspaceTests(APITestCase):
                     "details": {"owner_id": self.admin.pk},
                 },
                 "reason": "Keep the campus directory accurate",
-                "effective": self.today,
+                "effective": str(effective or self.today),
             },
             format="json",
         )
@@ -627,6 +627,168 @@ class ConfigurationWorkspaceTests(APITestCase):
         ][0]
         self.assertEqual(row["value"], "Revised rule")
         self.assertEqual(row["added_by"], "Grace Author")
+
+    def scheduled_rule(self):
+        self.client.force_authenticate(self.admin)
+        tomorrow = timezone.localdate() + timedelta(days=1)
+        proposal = self.proposal(
+            tab="Sourcing thresholds",
+            effective=tomorrow,
+            record={
+                "id": "scheduled-method",
+                "name": "Scheduled sourcing method",
+                "scope": "All schools",
+                "owner": "Unassigned",
+                "value": "Approved method",
+                "status": "Active",
+                "min": "0",
+                "max": "100",
+                "method": "direct",
+                "quotes": 1,
+            },
+        )
+        change_id = self.submit(proposal)
+        self.assertEqual(self.approve(change_id).status_code, 200)
+        return ProcurementRule.objects.get(name="Scheduled sourcing method"), tomorrow
+
+    def test_future_setting_activates_without_changing_creator(self):
+        from .services import activate_due_configurations
+
+        tomorrow = timezone.localdate() + timedelta(days=1)
+        proposal = self.proposal(
+            tab="Contracts",
+            effective=tomorrow,
+            record={
+                "id": "scheduled-contract-rule",
+                "name": "Future contract requirement",
+                "scope": "All schools",
+                "owner": "Unassigned",
+                "value": "Saved condition",
+            },
+        )
+        self.assertEqual(self.approve(self.submit(proposal)).status_code, 200)
+        setting = SystemSetting.objects.get(label="Future contract requirement")
+        self.assertEqual(setting.cast_value()["record"]["status"], "Inactive")
+        self.assertEqual(activate_due_configurations(today=tomorrow), 1)
+        setting.refresh_from_db()
+        self.assertEqual(setting.cast_value()["record"]["status"], "Active")
+        row = self.client.get("/api/configuration/workspace/").data["records"][
+            "Contracts"
+        ][0]
+        self.assertEqual(row["added_by"], self.admin.username)
+
+    def test_date_alone_does_not_activate_unapproved_rule(self):
+        from .services import activate_due_configurations
+
+        tomorrow = timezone.localdate() + timedelta(days=1)
+        proposal = self.proposal(
+            tab="Contracts",
+            effective=tomorrow,
+            record={
+                "id": "pending-contract-rule",
+                "name": "Unapproved requirement",
+                "scope": "All schools",
+                "owner": "Unassigned",
+                "value": "Pending condition",
+            },
+        )
+        self.assertEqual(proposal.status_code, 201)
+        self.assertEqual(activate_due_configurations(today=tomorrow), 0)
+        self.assertFalse(
+            SystemSetting.objects.filter(label="Unapproved requirement").exists()
+        )
+
+    def test_future_rule_is_approved_inactive_then_activates_once(self):
+        from .services import activate_due_configurations
+
+        rule, tomorrow = self.scheduled_rule()
+        self.assertFalse(rule.is_active)
+        row = self.client.get("/api/configuration/workspace/").data["records"][
+            "Sourcing thresholds"
+        ][0]
+        self.assertEqual(row["status"], "Inactive")
+        self.assertEqual(row["details"]["effective_from"], str(tomorrow))
+        self.assertEqual(
+            activate_due_configurations(today=tomorrow - timedelta(days=1)), 0
+        )
+        self.assertEqual(activate_due_configurations(today=tomorrow), 1)
+        self.assertEqual(activate_due_configurations(today=tomorrow), 0)
+        rule.refresh_from_db()
+        self.assertTrue(rule.is_active)
+
+    def test_edit_can_disable_future_rule_without_later_reactivation(self):
+        from .services import activate_due_configurations
+
+        rule, tomorrow = self.scheduled_rule()
+        self.client.force_authenticate(self.admin)
+        row = self.client.get("/api/configuration/workspace/").data["records"][
+            "Sourcing thresholds"
+        ][0]
+        row["details"]["manually_inactive"] = True
+        proposal = self.proposal(tab="Sourcing thresholds", record=row)
+        self.assertEqual(self.approve(self.submit(proposal)).status_code, 200)
+        self.assertEqual(activate_due_configurations(today=tomorrow), 0)
+        rule.refresh_from_db()
+        self.assertFalse(rule.is_active)
+
+    def test_new_rule_state_is_date_driven_not_supplied_status(self):
+        proposal = self.proposal(
+            tab="Contracts",
+            record={
+                "id": "date-driven",
+                "name": "Date controlled rule",
+                "scope": "All schools",
+                "owner": "Unassigned",
+                "value": "Saved rule",
+                "status": "Inactive",
+                "details": {"manually_inactive": True},
+            },
+        )
+        self.assertEqual(self.approve(self.submit(proposal)).status_code, 200)
+        row = self.client.get("/api/configuration/workspace/").data["records"][
+            "Contracts"
+        ][0]
+        self.assertEqual(row["status"], "Active")
+        self.assertFalse(row["details"]["manually_inactive"])
+
+    def test_activation_rechecks_overlapping_sourcing_bands(self):
+        from .services import activate_due_configurations
+
+        rule, tomorrow = self.scheduled_rule()
+        ProcurementRule.objects.create(
+            name="Current band",
+            code="CURRENT",
+            min_amount=0,
+            max_amount=100,
+            procurement_method="direct",
+        )
+        self.assertEqual(activate_due_configurations(today=tomorrow), 0)
+        rule.refresh_from_db()
+        self.assertFalse(rule.is_active)
+        row = next(
+            row
+            for row in self.client.get("/api/configuration/workspace/").data["records"][
+                "Sourcing thresholds"
+            ]
+            if row["id"] == f"procurement:{rule.pk}"
+        )
+        self.assertTrue(row["details"]["activation_error"])
+
+    def test_api_activates_due_approved_rules_before_reads(self):
+        from unittest.mock import patch
+
+        rule, tomorrow = self.scheduled_rule()
+        with patch("configuration.services.organisation_today", return_value=tomorrow):
+            self.client.get("/api/procurement-rules/")
+        rule.refresh_from_db()
+        self.assertTrue(rule.is_active)
+
+    def test_deleted_scheduled_rule_does_not_break_activation(self):
+        from .services import activate_due_configurations
+
+        rule, tomorrow = self.scheduled_rule()
+        rule.delete()
+        self.assertEqual(activate_due_configurations(today=tomorrow), 0)
 
     def test_legacy_setting_creation_uses_original_proposal(self):
         created = self.proposal(
