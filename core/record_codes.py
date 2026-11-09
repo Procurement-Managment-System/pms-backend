@@ -6,7 +6,6 @@ from collections.abc import Mapping
 from django.apps import apps
 from django.db import transaction
 
-
 CODE_MODELS = {
     "school": ("departments.School", "SCH"),
     "department": ("departments.Department", "DEP"),
@@ -26,8 +25,25 @@ def _used_numbers(kind):
     model_label, prefix = CODE_MODELS[kind]
     model = apps.get_model(model_label)
     pattern = re.compile(rf"^{re.escape(prefix)}-(\d+)$", re.I)
-    codes = list(model.objects.filter(code__istartswith=f"{prefix}-").values_list("code", flat=True))
-    codes += list(ConfigurationChange.objects.filter(record__code__istartswith=f"{prefix}-").values_list("record__code", flat=True))
+    codes = list(
+        model.objects.filter(code__istartswith=f"{prefix}-").values_list(
+            "code", flat=True
+        )
+    )
+    codes += list(
+        ConfigurationChange.objects.filter(
+            record__code__istartswith=f"{prefix}-"
+        ).values_list("record__code", flat=True)
+    )
+    if kind == "item":
+        Submission = apps.get_model("catalogue", "CatalogueSubmission")
+        codes += [
+            row.get("code", "")
+            for rows in Submission.objects.filter(status="Pending").values_list(
+                "rows", flat=True
+            )
+            for row in rows
+        ]
     return {int(match[1]) for code in codes if (match := pattern.match(code or ""))}
 
 
@@ -41,21 +57,33 @@ def preview_record_code(kind):
 
 
 @transaction.atomic
-def reserve_record_code(kind, *, for_proposal=False):
+def reserve_record_codes(kind, count, *, for_proposal=False):
+    """Allocate a batch under one lock without repeatedly reading proposals."""
     from configuration.models import RecordCodeSequence
 
+    if count < 1:
+        return []
     prefix = CODE_MODELS[kind][1]
     RecordCodeSequence.objects.get_or_create(prefix=prefix)
     counter = RecordCodeSequence.objects.select_for_update().get(prefix=prefix)
+    used = _used_numbers(kind)
+    numbers = []
     if for_proposal:
-        # The caller holds this lock until its proposal has been saved.
-        code = preview_record_code(kind)
-        counter.value = max(counter.value, int(code.rsplit("-", 1)[1]))
+        number = 1
+        while len(numbers) < count:
+            if number not in used:
+                numbers.append(number)
+            number += 1
     else:
-        counter.value = max({counter.value} | _used_numbers(kind)) + 1
-        code = f"{prefix}-{counter.value:04d}"
+        first = max({counter.value} | used) + 1
+        numbers = list(range(first, first + count))
+    counter.value = max(counter.value, numbers[-1])
     counter.save(update_fields=["value"])
-    return code
+    return [f"{prefix}-{number:04d}" for number in numbers]
+
+
+def reserve_record_code(kind, *, for_proposal=False):
+    return reserve_record_codes(kind, 1, for_proposal=for_proposal)[0]
 
 
 class AutomaticCodeMixin:

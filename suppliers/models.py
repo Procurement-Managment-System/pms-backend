@@ -42,3 +42,38 @@ class Supplier(models.Model):
 
     def __str__(self):
         return self.name
+
+
+class SupplierFollowUp(models.Model):
+    class Status(models.TextChoices):
+        OPEN = "OPEN", "Open"
+        IN_PROGRESS = "IN_PROGRESS", "In progress"
+        RESOLVED = "RESOLVED", "Resolved"
+
+    supplier = models.ForeignKey(
+        Supplier, on_delete=models.PROTECT, related_name="follow_ups"
+    )
+    action = models.CharField(max_length=500)
+    due_date = models.DateField()
+    status = models.CharField(
+        max_length=16, choices=Status.choices, default=Status.OPEN
+    )
+    notes = models.TextField(blank=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="supplier_follow_ups_added",
+    )
+    updated_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="supplier_follow_ups_updated",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["due_date", "pk"]
+
+    def __str__(self):
+        return f"{self.supplier.name}: {self.action}"

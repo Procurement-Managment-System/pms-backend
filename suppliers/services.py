@@ -1,0 +1,153 @@
+"""Observed supplier delivery performance; no invented ratings or sample data."""
+
+from collections import Counter
+from datetime import date, timedelta
+
+from django.db.models import Q
+from django.utils import timezone
+from rest_framework.exceptions import ValidationError
+
+from requisitions.models import PurchaseOrder
+from .models import Supplier, SupplierFollowUp
+
+
+@timezone.override("Africa/Kampala")
+def supplier_performance(params):
+    today = timezone.localdate()
+    try:
+        end = date.fromisoformat(params.get("to") or today.isoformat())
+        start = date.fromisoformat(
+            params.get("from") or (end - timedelta(days=365)).isoformat()
+        )
+        supplier_id = int(params["supplier"]) if params.get("supplier") else None
+    except (ValueError, TypeError):
+        raise ValidationError({"detail": "Use valid dates and a valid supplier."})
+    if start > end or end > today or (end - start).days > 731:
+        raise ValidationError(
+            {
+                "detail": "Choose a past or current period of at most two years, with the start before the end."
+            }
+        )
+    if supplier_id is not None and not Supplier.objects.filter(pk=supplier_id).exists():
+        raise ValidationError({"supplier": "Choose a registered supplier."})
+    orders = (
+        PurchaseOrder.objects.filter(
+            delivery_status="SENT",
+            dispatched_at__date__gte=start,
+            dispatched_at__date__lte=end,
+        )
+        .select_related("supplier", "requisition__delivery")
+        .order_by("-dispatched_at", "-pk")
+    )
+    if supplier_id:
+        orders = orders.filter(supplier_id=supplier_id)
+    school = params.get("school", "").strip()
+    if school and school != "All schools":
+        orders = orders.filter(
+            Q(requisition__department__campuses__name=school)
+            | Q(requisition__department__campus=school)
+        ).distinct()
+    outcomes = Counter()
+    verification = Counter()
+    suppliers, monthly, details = {}, {}, []
+    month = start.replace(day=1)
+    while month <= end:
+        key = month.strftime("%Y-%m")
+        monthly[key] = {"month": key, "on_time": 0, "late": 0, "overdue": 0}
+        month = date(month.year + (month.month == 12), month.month % 12 + 1, 1)
+    for order in orders:
+        delivered = getattr(order.requisition, "delivery", None)
+        delivered_date = (
+            timezone.localdate(delivered.delivered_at) if delivered else None
+        )
+        if delivered_date and delivered_date > end:
+            delivered_date = None
+        due = order.expected_delivery_date
+        outcome = (
+            "no_date"
+            if due is None
+            else (
+                ("on_time" if delivered_date <= due else "late")
+                if delivered_date
+                else "overdue" if due < end else "awaiting"
+            )
+        )
+        outcomes[outcome] += 1
+        dispatch_date = timezone.localdate(order.dispatched_at)
+        key = dispatch_date.strftime("%Y-%m")
+        if outcome in monthly[key]:
+            monthly[key][outcome] += 1
+        row = suppliers.setdefault(
+            order.supplier_id,
+            {
+                "id": order.supplier_id,
+                "name": order.supplier.name,
+                "orders": 0,
+                "delivered": 0,
+                "on_time": 0,
+                "late": 0,
+                "overdue": 0,
+                "disputed": 0,
+            },
+        )
+        row["orders"] += 1
+        if outcome in row:
+            row[outcome] += 1
+        if delivered_date:
+            row["delivered"] += 1
+            verification[delivered.verification] += 1
+            if delivered.verification == "disputed":
+                row["disputed"] += 1
+        if len(details) < 100:
+            details.append(
+                {
+                    "id": order.pk,
+                    "reference": order.reference,
+                    "supplier_id": order.supplier_id,
+                    "supplier": order.supplier.name,
+                    "dispatched": dispatch_date,
+                    "expected": due,
+                    "delivered": delivered_date,
+                    "outcome": outcome,
+                    "verification": delivered.verification if delivered_date else None,
+                    "problem": delivered.problem_report if delivered_date else "",
+                }
+            )
+    for row in suppliers.values():
+        timed = row["on_time"] + row["late"]
+        row["on_time_rate"] = round(100 * row["on_time"] / timed, 1) if timed else None
+    follow_ups = SupplierFollowUp.objects.exclude(status="RESOLVED")
+    # Actions are supplier-wide, independently of the selected dispatch cohort/school.
+    if supplier_id:
+        follow_ups = follow_ups.filter(supplier_id=supplier_id)
+    timed = outcomes["on_time"] + outcomes["late"]
+    return {
+        "from": start,
+        "to": end,
+        "timezone": "Africa/Kampala",
+        "summary": {
+            "orders": sum(outcomes.values()),
+            "suppliers": len(suppliers),
+            "delivered": sum(verification.values()),
+            "on_time_rate": (
+                round(100 * outcomes["on_time"] / timed, 1) if timed else None
+            ),
+            "overdue": outcomes["overdue"],
+            "disputed": verification["disputed"],
+            "open_follow_ups": follow_ups.count(),
+        },
+        "outcomes": [
+            {"key": key, "value": outcomes[key]}
+            for key in ("on_time", "late", "overdue", "awaiting", "no_date")
+        ],
+        "verification": [
+            {"key": key, "value": verification[key]}
+            for key in ("confirmed", "disputed", "pending")
+        ],
+        "monthly": list(monthly.values()),
+        "suppliers": sorted(
+            suppliers.values(),
+            key=lambda row: (-row["overdue"], -row["disputed"], row["name"]),
+        ),
+        "orders": details,
+    }

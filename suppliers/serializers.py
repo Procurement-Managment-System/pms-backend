@@ -2,12 +2,15 @@ import re
 
 from rest_framework import serializers
 
-from .models import Supplier
+from .models import Supplier, SupplierFollowUp
 
 
 class SupplierSerializer(serializers.ModelSerializer):
     registration_number = serializers.CharField(
-        required=False, allow_blank=True, allow_null=True, max_length=100,
+        required=False,
+        allow_blank=True,
+        allow_null=True,
+        max_length=100,
         validators=[],
     )
     status = serializers.ChoiceField(
@@ -93,6 +96,7 @@ class SupplierPageSerializer(serializers.Serializer):
 class SupplierErrorSerializer(serializers.Serializer):
     detail = serializers.CharField()
 
+
 class SupplierPortalAccessField(serializers.ChoiceField):
     labels = {"ACTIVE": "Active", "SUSPENDED": "Suspended", "INACTIVE": "Inactive"}
 
@@ -109,21 +113,43 @@ class SupplierPortalAccessField(serializers.ChoiceField):
 
 class FrontendSupplierSerializer(SupplierSerializer):
     id = serializers.CharField(read_only=True)
-    code = serializers.CharField(source="registration_number", read_only=True, allow_null=True)
+    code = serializers.CharField(
+        source="registration_number", read_only=True, allow_null=True
+    )
     location = serializers.CharField(source="address", required=False, allow_blank=True)
     contact = serializers.EmailField(source="email", required=False)
-    contactPerson = serializers.CharField(source="contact_person", required=False, allow_blank=True)
-    registration = serializers.CharField(source="registration_number", required=False, allow_blank=True, allow_null=True)
+    contactPerson = serializers.CharField(
+        source="contact_person", required=False, allow_blank=True
+    )
+    registration = serializers.CharField(
+        source="registration_number", required=False, allow_blank=True, allow_null=True
+    )
     taxId = serializers.CharField(source="tax_id", required=False, allow_blank=True)
     portalAccess = SupplierPortalAccessField(source="status", required=False)
     category = serializers.CharField(read_only=True, default="")
     qualification = serializers.CharField(read_only=True, default="Not recorded")
     documents = serializers.ListField(read_only=True, default=list)
-    suspensionReason = serializers.CharField(source="suspension_reason", required=False, allow_blank=True)
+    suspensionReason = serializers.CharField(
+        source="suspension_reason", required=False, allow_blank=True
+    )
 
     class Meta(SupplierSerializer.Meta):
-        fields = ["id", "name", "code", "location", "category", "contact", "qualification",
-                  "portalAccess", "contactPerson", "phone", "registration", "taxId", "documents", "suspensionReason"]
+        fields = [
+            "id",
+            "name",
+            "code",
+            "location",
+            "category",
+            "contact",
+            "qualification",
+            "portalAccess",
+            "contactPerson",
+            "phone",
+            "registration",
+            "taxId",
+            "documents",
+            "suspensionReason",
+        ]
         read_only_fields = ["id"]
 
     def validate_contact(self, value):
@@ -135,4 +161,49 @@ class FrontendSupplierSerializer(SupplierSerializer):
     def to_representation(self, instance):
         data = super().to_representation(instance)
         data["code"] = instance.registration_number or f"SUP-{instance.pk:04d}"
+        return data
+
+
+class SupplierFollowUpSerializer(serializers.ModelSerializer):
+    supplier_name = serializers.CharField(source="supplier.name", read_only=True)
+    added_by = serializers.SerializerMethodField()
+    edited_by = serializers.SerializerMethodField()
+
+    class Meta:
+        model = SupplierFollowUp
+        fields = [
+            "id",
+            "supplier",
+            "supplier_name",
+            "action",
+            "due_date",
+            "status",
+            "notes",
+            "added_by",
+            "edited_by",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = ["id", "added_by", "edited_by", "created_at", "updated_at"]
+
+    def get_added_by(self, obj) -> str:
+        return obj.created_by.get_full_name() or obj.created_by.get_username()
+
+    def get_edited_by(self, obj) -> str:
+        return obj.updated_by.get_full_name() or obj.updated_by.get_username()
+
+    def validate(self, data):
+        if (
+            self.instance
+            and data.get("supplier", self.instance.supplier) != self.instance.supplier
+        ):
+            raise serializers.ValidationError(
+                {"supplier": "A follow-up cannot be moved to another supplier."}
+            )
+        state = data.get("status", self.instance.status if self.instance else "OPEN")
+        notes = data.get("notes", self.instance.notes if self.instance else "")
+        if state == "RESOLVED" and not notes.strip():
+            raise serializers.ValidationError(
+                {"notes": "Record how the issue was resolved."}
+            )
         return data

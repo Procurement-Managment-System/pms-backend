@@ -2,16 +2,16 @@ from django.db.models import Q
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework import generics, status
-from rest_framework.exceptions import NotFound
+from rest_framework.exceptions import NotFound, ValidationError
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from audit.services import audited_create, audited_update
-from core.permissions import IsAdminOrReadOnly
+from core.permissions import IsAdminOrReadOnly, IsActiveUser
 
 from .models import CatalogueCategory, CatalogueItem
+from .services import published_items
 from .serializers import (
     CatalogueCategorySerializer,
     FrontendCatalogueItemSerializer,
@@ -38,7 +38,9 @@ def _parse_bool(value, default):
 class CatalogueItemListView(APIView):
     """List and search the approved catalogue of goods and services."""
 
-    permission_classes = [AllowAny]  # NOTE: Change to IsAdminOrReadOnly before wider deployment.
+    permission_classes = [
+        AllowAny
+    ]  # NOTE: Change to IsAdminOrReadOnly before wider deployment.
 
     @extend_schema(
         tags=["CATALOGUE"],
@@ -67,12 +69,14 @@ class CatalogueItemListView(APIView):
                 description="Filter by active status (default true, only the approved list).",
             ),
             OpenApiParameter("page", int, description="Page number."),
-            OpenApiParameter("page_size", int, description="Number of results per page."),
+            OpenApiParameter(
+                "page_size", int, description="Number of results per page."
+            ),
         ],
         responses={200: CatalogueItemPageSerializer, 400: OpenApiTypes.OBJECT},
     )
     def get(self, request):
-        items = CatalogueItem.objects.all()
+        items = published_items()
 
         search = request.query_params.get("search", "").strip()
         if search:
@@ -108,18 +112,21 @@ class CatalogueItemListView(APIView):
         responses={201: CatalogueItemSerializer, 400: OpenApiTypes.OBJECT},
     )
     def post(self, request):
-        serializer = CatalogueItemSerializer(data=request.data)
-        serializer.is_valid(raise_exception=True)
-        audited_create(serializer, request, "catalogue")
-        return Response(serializer.data, status=status.HTTP_201_CREATED)
+        raise ValidationError(
+            {
+                "detail": "Submit catalogue changes to Finance through catalogue submissions."
+            }
+        )
 
 
 class CatalogueItemDetailView(APIView):
-    permission_classes = [AllowAny]  # NOTE: Change to IsAdminOrReadOnly before wider deployment.
+    permission_classes = [
+        AllowAny
+    ]  # NOTE: Change to IsAdminOrReadOnly before wider deployment.
 
     def get_object(self, pk):
         try:
-            return CatalogueItem.objects.get(pk=pk)
+            return published_items().get(pk=pk)
         except CatalogueItem.DoesNotExist:
             raise NotFound()
 
@@ -150,56 +157,174 @@ class CatalogueItemDetailView(APIView):
         },
     )
     def patch(self, request, pk):
-        item = self.get_object(pk)
-        serializer = CatalogueItemSerializer(item, data=request.data, partial=True)
-        serializer.is_valid(raise_exception=True)
-        audited_update(serializer, request, "catalogue")
-        return Response(serializer.data, status=status.HTTP_200_OK)
+        raise ValidationError(
+            {
+                "detail": "Published catalogue items cannot be changed without Finance review."
+            }
+        )
 
-class FrontendCatalogueListView(generics.ListCreateAPIView):
+
+class FinancePublicationRequired:
+    def post(self, request, *args, **kwargs):
+        raise ValidationError(
+            {
+                "detail": "Submit catalogue changes to Finance through catalogue submissions."
+            }
+        )
+
+    patch = post
+    put = post
+    delete = post
+
+
+class FrontendCatalogueListView(FinancePublicationRequired, generics.ListAPIView):
     permission_classes = [IsAdminOrReadOnly]
     serializer_class = FrontendCatalogueItemSerializer
-    queryset = CatalogueItem.objects.filter(is_active=True).order_by("name", "pk")
-
-    def perform_create(self, serializer):
-        audited_create(serializer, self.request, "catalogue")
+    queryset = published_items().order_by("name", "pk")
 
 
-class FrontendCatalogueDetailView(generics.RetrieveUpdateDestroyAPIView):
+class FrontendCatalogueDetailView(FinancePublicationRequired, generics.RetrieveAPIView):
     permission_classes = [IsAdminOrReadOnly]
     serializer_class = FrontendCatalogueItemSerializer
-    queryset = CatalogueItem.objects.filter(is_active=True)
-    http_method_names = ["get", "patch", "delete", "head", "options"]
-
-    def perform_update(self, serializer):
-        audited_update(serializer, self.request, "catalogue")
-
-    def perform_destroy(self, instance):
-        serializer = CatalogueItemSerializer(instance, data={"is_active": False}, partial=True)
-        serializer.is_valid(raise_exception=True)
-        audited_update(serializer, self.request, "catalogue")
+    queryset = published_items()
 
 
-class CatalogueCategoryListView(generics.ListCreateAPIView):
+class CatalogueCategoryListView(FinancePublicationRequired, generics.ListAPIView):
     permission_classes = [IsAdminOrReadOnly]
     serializer_class = CatalogueCategorySerializer
     queryset = CatalogueCategory.objects.all()
 
-    def perform_create(self, serializer):
-        audited_create(serializer, self.request, "catalogue")
 
-
-class CatalogueCategoryDetailView(generics.RetrieveUpdateDestroyAPIView):
+class CatalogueCategoryDetailView(FinancePublicationRequired, generics.RetrieveAPIView):
     permission_classes = [IsAdminOrReadOnly]
     serializer_class = CatalogueCategorySerializer
     queryset = CatalogueCategory.objects.all()
-    http_method_names = ["get", "patch", "delete", "head", "options"]
 
-    def perform_update(self, serializer):
-        audited_update(serializer, self.request, "catalogue")
 
-    def perform_destroy(self, instance):
-        from rest_framework.exceptions import ValidationError
-        if CatalogueItem.objects.filter(category=instance.name, is_active=True).exists():
-            raise ValidationError({"detail": "Remove or reassign this category's catalogue items first."})
-        instance.delete()
+class CatalogueSubmissionView(APIView):
+    permission_classes = [IsActiveUser]
+
+    @staticmethod
+    def representation(submission, user):
+        from .services import is_finance
+
+        return {
+            "id": submission.pk,
+            "status": submission.status,
+            "rows": submission.rows,
+            "source_name": submission.source_name,
+            "created_at": submission.created_at,
+            "submitted_by": submission.submitted_by.get_full_name()
+            or submission.submitted_by.get_username(),
+            "reviewed_by": (
+                (
+                    submission.reviewed_by.get_full_name()
+                    or submission.reviewed_by.get_username()
+                )
+                if submission.reviewed_by
+                else None
+            ),
+            "review_note": submission.review_note,
+            "can_review": submission.status == "Pending"
+            and is_finance(user)
+            and submission.submitted_by_id != user.pk,
+            "has_file": bool(submission.source_file),
+        }
+
+    def get(self, request):
+        from .models import CatalogueSubmission
+        from .services import is_finance
+
+        submissions = CatalogueSubmission.objects.select_related(
+            "submitted_by", "reviewed_by"
+        )
+        if not is_finance(request.user) and not request.user.is_staff:
+            submissions = submissions.filter(submitted_by=request.user)
+        paginator = PageNumberPagination()
+        paginator.page_size = 10
+        page = paginator.paginate_queryset(submissions, request, view=self)
+        return paginator.get_paginated_response(
+            [self.representation(item, request.user) for item in page]
+        )
+
+    def post(self, request):
+        import json
+        from core.permissions import IsStrictSystemAdmin
+        from rest_framework.exceptions import PermissionDenied
+        from .services import extract_rows, normalize_rows, submit_catalogue
+
+        if not IsStrictSystemAdmin().has_permission(request, self):
+            raise PermissionDenied("System administrator access is required.")
+        upload = request.FILES.get("file")
+        rows = request.data.get("rows")
+        if isinstance(rows, str):
+            try:
+                rows = json.loads(rows)
+            except ValueError:
+                raise ValidationError(
+                    {"rows": "Provide a valid list of catalogue rows."}
+                )
+        if upload:
+            extracted = extract_rows(upload)
+            if rows is None:
+                rows = extracted
+        rows = normalize_rows(rows)
+        if request.data.get("action") == "preview":
+            return Response(
+                {"rows": rows, "source_name": upload.name if upload else "Manual entry"}
+            )
+        submission = submit_catalogue(request, rows, upload)
+        return Response(self.representation(submission, request.user), status=201)
+
+
+class CatalogueReviewView(CatalogueSubmissionView):
+    http_method_names = ["post", "options"]
+
+    def post(self, request, pk):
+        from django.db import IntegrityError
+        from django.shortcuts import get_object_or_404
+        from .models import CatalogueSubmission
+        from .services import review_catalogue
+
+        get_object_or_404(CatalogueSubmission, pk=pk)
+        decision = str(request.data.get("decision", ""))
+        note = str(request.data.get("note", ""))
+        if len(note) > 5000:
+            raise ValidationError({"note": "Use at most 5,000 characters."})
+        try:
+            submission = review_catalogue(request, pk, decision, note)
+        except IntegrityError as exc:
+            raise ValidationError(
+                {
+                    "detail": "The catalogue changed while this submission was being reviewed. Refresh and review it again."
+                }
+            ) from exc
+        return Response(self.representation(submission, request.user))
+
+
+class CatalogueSourceView(CatalogueSubmissionView):
+    http_method_names = ["get", "head", "options"]
+
+    def get(self, request, pk):
+        from django.http import FileResponse
+        from django.shortcuts import get_object_or_404
+        from rest_framework.exceptions import PermissionDenied
+        from .models import CatalogueSubmission
+        from .services import is_finance
+
+        submission = get_object_or_404(CatalogueSubmission, pk=pk)
+        if not (
+            is_finance(request.user)
+            or request.user.is_staff
+            or request.user.pk == submission.submitted_by_id
+        ):
+            raise PermissionDenied()
+        if not submission.source_file:
+            raise NotFound("This submission was entered manually.")
+        response = FileResponse(
+            submission.source_file.open("rb"),
+            as_attachment=True,
+            filename=submission.source_name,
+        )
+        response["X-Content-Type-Options"] = "nosniff"
+        return response
