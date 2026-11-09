@@ -1,6 +1,7 @@
 from core.testing import requires_auth
 
 from django.contrib.auth import get_user_model
+from django.test import override_settings
 from django.urls import reverse
 from rest_framework import status
 from rest_framework.test import APITestCase
@@ -408,6 +409,15 @@ class SupplierPerformanceTests(APITestCase):
             0,
         )
 
+    @override_settings(PMS_OPEN_ACCESS=True)
+    def test_performance_is_visible_without_login_in_open_access_mode(self):
+        self.client.force_authenticate(None)
+        response = self.client.get(reverse("supplier-performance"))
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("summary", response.data)
+        self.assertIn("outcomes", response.data)
+
+    @override_settings(PMS_OPEN_ACCESS=False)
     def test_performance_and_follow_ups_require_procurement_or_admin(self):
         self.client.force_authenticate(
             User.objects.create_user(username="performance-reader")
