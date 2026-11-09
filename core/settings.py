@@ -52,11 +52,8 @@ if not CSRF_TRUSTED_ORIGINS:
     CSRF_TRUSTED_ORIGINS = CORS_ALLOWED_ORIGINS
 CORS_ALLOW_CREDENTIALS = True
 
-# Custom request headers the frontend sends. Without this, the browser's
-# preflight (OPTIONS) check fails and every API call is blocked by CORS.
-CORS_ALLOW_HEADERS = list(default_headers) + [
-    'x-pms-preview-user',
-]
+# Use the standard headers supported by django-cors-headers.
+CORS_ALLOW_HEADERS = list(default_headers)
 
 
 # Application definition
