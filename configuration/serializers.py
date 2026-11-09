@@ -594,6 +594,8 @@ class ConfigurationChangeSerializer(serializers.ModelSerializer):
         return can_review_configuration(obj, request.user if request else self.context.get("user"))
 
     def get_approval_route(self, obj):
+        if obj.tab == "Catalogue & categories":
+            return "Finance"
         if obj.tab == "Schools & departments":
             return "Chief Financial Officer" if obj.record.get("kind") == "School" else "Head of school"
         return "Independent administrator"
@@ -639,7 +641,19 @@ class ConfigurationChangeSerializer(serializers.ModelSerializer):
             if effective:
                 record.setdefault("details", {})["effective_from"] = effective.isoformat()
                 record["status"] = "Active" if effective <= organisation_today() else "Inactive"
+        from .services import _target, set_effective_state
+
+        set_effective_state(
+            tab,
+            record,
+            attrs.get("effective", getattr(self.instance, "effective", organisation_today())),
+            _target(tab, record) is not None,
+        )
         before = prepare_workspace_change(tab, record)
+        if tab == "Document templates":
+            record.setdefault("details", {})["effective_from"] = attrs.get(
+                "effective", getattr(self.instance, "effective", organisation_today())
+            ).isoformat()
         if before and not attrs.get("reason", getattr(self.instance, "reason", "")).strip():
             raise serializers.ValidationError({"reason": "Explain why this record is being changed."})
         if not before and not attrs.get("reason"):

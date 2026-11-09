@@ -147,7 +147,13 @@ def deliver_purchase_order(order_id, request):
             f"Please fulfil the attached Purchase Order {order.reference} for {order.total} UGX according to its delivery terms.",
             settings.DEFAULT_FROM_EMAIL, [order.supplier_email],
         )
-        email.attach(f"{order.reference}.html", str(purchase_order_document(order)), "text/html")
+        from configuration.document_templates import approved_order_document
+        document = approved_order_document(order)
+        if document:
+            content, content_type, extension = document
+            email.attach(f"{order.reference}{extension}", content, content_type)
+        else:
+            email.attach(f"{order.reference}.html", str(purchase_order_document(order)), "text/html")
         if email.send(fail_silently=False) != 1:
             raise ValueError("Email backend did not accept the order.")
     except Exception:
