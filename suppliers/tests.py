@@ -13,6 +13,11 @@ User = get_user_model()
 
 
 class SupplierAPITests(APITestCase):
+    def test_supplier_routes_match_frontend_paths(self):
+        self.assertEqual(reverse("supplier-list"), "/api/suppliers/")
+        self.assertEqual(reverse("supplier-detail", args=[1]), "/api/suppliers/1/")
+        self.assertEqual(reverse("supplier-performance"), "/api/suppliers/performance/")
+
     def setUp(self):
         self.admin = User.objects.create_user(
             username="supplier-admin", password="pass12345", is_staff=True
