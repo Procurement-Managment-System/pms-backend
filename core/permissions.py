@@ -7,11 +7,13 @@ PROCUREMENT_ROLE_PATTERN = r"^(procurement|procurement officer|procurement manag
 
 
 class CanAccessProcurement(BasePermission):
-    """Procurement processing requires an active procurement account or admin."""
+    """Allow interim open-access reads; require procurement/admin for processing."""
 
     message = "Procurement access is required."
 
     def has_permission(self, request, view):
+        if settings.PMS_OPEN_ACCESS and request.method in SAFE_METHODS:
+            return True
         user = request.user
         return bool(
             user and user.is_authenticated and user.is_active
