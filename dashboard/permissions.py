@@ -15,5 +15,4 @@ class CanViewWorkspace(IsSystemAdmin):
     """Temporary workspace access; role mutation retains the admin check."""
 
     def has_permission(self, request, view):
-        from django.conf import settings
-        return settings.PMS_OPEN_ACCESS or super().has_permission(request, view)
+        return super().has_permission(request, view)
