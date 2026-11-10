@@ -15,6 +15,9 @@ def _user_data(user):
         "id": str(user.pk),
         "email": user.email,
         "name": user.get_full_name().strip() or user.username,
+        "roles": list(
+            user.groups.order_by("name").values_list("name", flat=True)
+        ),
     }
 
 
