@@ -9,6 +9,8 @@ class SessionUserSerializer(serializers.Serializer):
     id = serializers.CharField()
     email = serializers.EmailField()
     name = serializers.CharField()
+    roles = serializers.ListField(child=serializers.CharField())
+    permissions = serializers.ListField(child=serializers.CharField())
 
 
 class SessionSerializer(serializers.Serializer):
