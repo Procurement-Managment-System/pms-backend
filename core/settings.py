@@ -80,6 +80,7 @@ INSTALLED_APPS = [
     'users',
     'dashboard',
     'suppliers',
+    'contracts',
     'requisitions',
     'catalogue',
     'deliveries',
