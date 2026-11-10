@@ -1103,10 +1103,7 @@ class ConfigurationWorkspaceTests(APITestCase):
     def test_anonymous_configuration_never_uses_first_active_person(self):
         self.client.force_authenticate(user=None)
         workspace = self.client.get('/api/configuration/workspace/')
-        self.assertEqual(workspace.status_code, 200, workspace.data)
-        self.assertEqual(workspace.data['current_user_name'], '')
-        self.assertIsNone(workspace.data['current_user_id'])
-        self.assertEqual(self.proposal().status_code, 400)
+        self.assertIn(workspace.status_code, (401, 403), workspace.data)
         self.assertFalse(ConfigurationChange.objects.exists())
 
     def test_non_admin_is_blocked_when_auth_enforced(self):
@@ -1124,7 +1121,8 @@ class ConfigurationWorkspaceTests(APITestCase):
 
         self.client.force_authenticate(self.clerk)
         with override_settings(PMS_OPEN_ACCESS=True):
-            self.assertEqual(self.proposal().status_code, 201)
+            self.assertEqual(self.proposal().status_code, 403)
+            self.assertFalse(ConfigurationChange.objects.exists())
 
     def test_notification_preview_is_persisted_only_when_explicitly_sent(self):
         from notifications.models import Notification
@@ -1553,6 +1551,7 @@ class FinancialPeriodTests(APITestCase):
         self.admin = User.objects.create_user(
             username="financial-period-admin", password="test-pass", is_staff=True
         )
+        self.client.force_authenticate(self.admin)
 
     def year_payload(
         self, *, code="TEST-YEAR", start_date=None, end_date=None, parent=None
