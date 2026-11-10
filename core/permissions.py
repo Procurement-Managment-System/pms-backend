@@ -1,4 +1,3 @@
-from django.conf import settings
 from rest_framework.permissions import SAFE_METHODS, BasePermission
 
 
@@ -34,8 +33,6 @@ class IsSystemAdmin(BasePermission):
     message = "System administrator access is required."
 
     def has_permission(self, request, view):
-        if settings.PMS_OPEN_ACCESS:
-            return True
         user = request.user
         return bool(
             user
@@ -69,8 +66,6 @@ class IsAdminOrReadOnly(BasePermission):
     message = "Administrator access is required to change configuration."
 
     def has_permission(self, request, view):
-        if settings.PMS_OPEN_ACCESS:
-            return True
         user = request.user
         if not (user and user.is_authenticated):
             return False
