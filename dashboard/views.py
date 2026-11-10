@@ -11,7 +11,6 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from rest_framework.permissions import AllowAny
 
 from audit.models import AuditLog
 from audit.services import record_audit
@@ -49,7 +48,7 @@ def _workspace_activity(user_ids, days, **options):
 
 
 class AdminDashboardSummaryView(APIView):
-    permission_classes = [AllowAny]  # NOTE: Change to IsSystemAdmin before wider deployment.
+    permission_classes = [IsSystemAdmin]
 
     @extend_schema(
         tags=["ADMIN DASHBOARD"],
