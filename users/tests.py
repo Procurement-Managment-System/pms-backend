@@ -219,3 +219,45 @@ class UserAPITests(APITestCase):
         self.client.force_authenticate(self.admin)
         response = self.client.get(self.URL)
         self.assertIn(response.status_code, (200, 403))
+
+class AuthenticationSessionTests(APITestCase):
+    def setUp(self):
+        self.user = User.objects.create_user(
+            username="session-user",
+            email="session@example.com",
+            password="Pass12345!",
+        )
+        self.procurement = Group.objects.create(name="Procurement Officer")
+        self.finance = Group.objects.create(name="Finance")
+
+    def test_authenticated_session_returns_user_roles(self):
+        self.user.groups.add(self.procurement)
+        self.client.force_login(self.user)
+
+        response = self.client.get("/api/auth/session/")
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertTrue(response.json()["authenticated"])
+        self.assertEqual(response.json()["user"]["id"], str(self.user.pk))
+        self.assertEqual(
+            response.json()["user"]["roles"],
+            ["Procurement Officer"],
+        )
+
+    def test_authenticated_session_returns_all_assigned_roles(self):
+        self.user.groups.add(self.procurement, self.finance)
+        self.client.force_login(self.user)
+
+        response = self.client.get("/api/auth/session/")
+
+        self.assertEqual(
+            response.json()["user"]["roles"],
+            ["Finance", "Procurement Officer"],
+        )
+
+    def test_anonymous_session_returns_no_user(self):
+        response = self.client.get("/api/auth/session/")
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertFalse(response.json()["authenticated"])
+        self.assertIsNone(response.json()["user"])
