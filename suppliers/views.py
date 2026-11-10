@@ -4,12 +4,11 @@ from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework import generics, status
 from rest_framework.exceptions import NotFound
 from rest_framework.pagination import PageNumberPagination
-from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from audit.services import audited_create, audited_update
-from core.permissions import IsAdminOrReadOnly, CanAccessProcurement
+from core.permissions import IsAdminOrReadOnly, IsSystemAdmin, CanAccessProcurement
 
 from .models import Supplier, SupplierFollowUp
 from .serializers import (
@@ -22,9 +21,7 @@ from .serializers import (
 
 
 class SupplierListCreateView(APIView):
-    permission_classes = [
-        AllowAny
-    ]  # NOTE: Change to IsSystemAdmin before wider deployment.
+    permission_classes = [IsSystemAdmin]
 
     @extend_schema(
         tags=["SUPPLIERS"],
@@ -91,9 +88,7 @@ class SupplierListCreateView(APIView):
 
 
 class SupplierDetailView(APIView):
-    permission_classes = [
-        AllowAny
-    ]  # NOTE: Change to IsSystemAdmin before wider deployment.
+    permission_classes = [IsSystemAdmin]
 
     def get_object(self, pk):
         try:
