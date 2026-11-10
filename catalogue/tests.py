@@ -546,7 +546,8 @@ class CatalogueItemAPITests(APITestCase):
 
         self.assertEqual(response.data["count"], 2)
 
-    def test_public_list_does_not_expose_inactive_items(self):
+    def test_list_does_not_expose_inactive_items(self):
+        self.client.force_authenticate(self.user)
         response = self.client.get(self.list_url, {"is_active": "false"})
         self.assertEqual(response.data["count"], 0)
 
@@ -607,6 +608,13 @@ class CatalogueItemAPITests(APITestCase):
         self.assertTrue(self.paper.is_active)
 
     def test_direct_patch_cannot_change_published_item(self):
+        admin = User.objects.create_user(
+            username="catalogue-patch-admin",
+            password="test-pass",
+            is_staff=True,
+        )
+        self.client.force_authenticate(admin)
+
         response = self.client.patch(
             self.detail_url, {"name": "Toner Cartridge"}, format="json"
         )
