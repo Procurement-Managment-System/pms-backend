@@ -10,7 +10,7 @@ from rest_framework import status
 from rest_framework.generics import GenericAPIView
 from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.authentication import SessionAuthentication
-from rest_framework.permissions import AllowAny
+from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -67,8 +67,8 @@ class FinancialPeriodListCreateView(GenericAPIView):
     queryset = FinancialPeriod.objects.select_related("parent")
     serializer_class = FinancialPeriodSerializer
     permission_classes = [
-        AllowAny
-    ]  # NOTE: Change to IsAdminOrReadOnly before wider deployment.
+        IsAdminOrReadOnly
+    ]
 
     def get_queryset(self):
         queryset = self.queryset.order_by("start_date", "code")
@@ -145,8 +145,8 @@ class FinancialPeriodDetailView(GenericAPIView):
     queryset = FinancialPeriod.objects.select_related("parent")
     serializer_class = FinancialPeriodSerializer
     permission_classes = [
-        AllowAny
-    ]  # NOTE: Change to IsAdminOrReadOnly before wider deployment.
+        IsAdminOrReadOnly
+    ]
 
     @extend_schema(
         summary="Get a financial period",
@@ -195,8 +195,8 @@ class SystemSettingBase:
     queryset = SystemSetting.objects.select_related("updated_by")
     serializer_class = SystemSettingSerializer
     permission_classes = [
-        AllowAny
-    ]  # NOTE: Change to IsAdminOrReadOnly before wider deployment.
+        IsAdminOrReadOnly
+    ]
 
     def get_queryset(self):
         queryset = super().get_queryset()
@@ -589,8 +589,8 @@ class ProcurementRuleBase:
     queryset = ProcurementRule.objects.all()
     serializer_class = ProcurementRuleSerializer
     permission_classes = [
-        AllowAny
-    ]  # NOTE: Change to IsAdminOrReadOnly before wider deployment.
+        IsAdminOrReadOnly
+    ]
 
     def get_queryset(self):
         queryset = super().get_queryset()
@@ -678,8 +678,8 @@ class WorkflowRouteBase:
     queryset = WorkflowRoute.objects.prefetch_related("stages__approval_level")
     serializer_class = WorkflowRouteSerializer
     permission_classes = [
-        AllowAny
-    ]  # NOTE: Change to IsAdminOrReadOnly before wider deployment.
+        IsAdminOrReadOnly
+    ]
 
     def get_queryset(self):
         queryset = super().get_queryset()
@@ -767,8 +767,8 @@ class WorkflowRouteStageBase:
     queryset = WorkflowRouteStage.objects.select_related("route", "approval_level")
     serializer_class = WorkflowRouteStageSerializer
     permission_classes = [
-        AllowAny
-    ]  # NOTE: Change to IsAdminOrReadOnly before wider deployment.
+        IsAdminOrReadOnly
+    ]
 
     def get_queryset(self):
         queryset = super().get_queryset()
@@ -850,8 +850,8 @@ class EscalationRuleBase:
     queryset = EscalationRule.objects.select_related("route", "approval_level")
     serializer_class = EscalationRuleSerializer
     permission_classes = [
-        AllowAny
-    ]  # NOTE: Change to IsAdminOrReadOnly before wider deployment.
+        IsAdminOrReadOnly
+    ]
 
     def get_queryset(self):
         queryset = super().get_queryset()
@@ -931,8 +931,8 @@ class ConfigurationOverviewView(APIView):
     """Single read endpoint returning the configured procurement environment."""
 
     permission_classes = [
-        AllowAny
-    ]  # NOTE: Change to IsSystemAdmin before wider deployment.
+        IsSystemAdmin
+    ]
 
     @extend_schema(
         summary="Procurement configuration overview",
@@ -1114,7 +1114,7 @@ class DocumentTemplateGenerateView(ConfigurationActorMixin, APIView):
 
 
 class ConfigurationCodeView(APIView):
-    permission_classes = [AllowAny]
+    permission_classes = [IsAuthenticated]
 
     def get(self, request):
         from rest_framework import serializers
@@ -1146,12 +1146,12 @@ class ConfigurationWorkspaceView(APIView):
 
 
 class ConfigurationChangeListView(ConfigurationActorMixin, GenericAPIView):
-    permission_classes = [AllowAny]
+    permission_classes = [IsAuthenticated]
     serializer_class = ConfigurationChangeSerializer
     queryset = ConfigurationChange.objects.select_related("proposed_by", "reviewed_by")
 
     def get_permissions(self):
-        return [IsSystemAdmin()] if self.request.method == "POST" else [AllowAny()]
+        return [IsSystemAdmin()] if self.request.method == "POST" else [IsAuthenticated()]
 
     @extend_schema(
         tags=["PROCUREMENT CONFIGURATION"],
@@ -1214,7 +1214,7 @@ class ConfigurationChangeDetailView(ConfigurationActorMixin, GenericAPIView):
 
 
 class ConfigurationChangeReviewView(ConfigurationActorMixin, GenericAPIView):
-    permission_classes = [AllowAny]
+    permission_classes = [IsAuthenticated]
     serializer_class = ConfigurationReviewSerializer
 
     @extend_schema(
