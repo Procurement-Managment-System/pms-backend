@@ -19,6 +19,7 @@ def validate_document(value):
         raise serializers.ValidationError("Use a file smaller than 10 MB.")
     if Path(value.name).suffix.lower() not in {
         ".pdf",
+        ".txt",
         ".docx",
         ".xlsx",
         ".csv",
