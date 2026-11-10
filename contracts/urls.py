@@ -5,10 +5,12 @@ from .views import (
     ContractResourceView,
     ResourceActionView,
     ContractFileView,
+    ContractExtractView,
 )
 
 urlpatterns = [
     path("", ContractView.as_view(), name="contract-list"),
+    path("extract/", ContractExtractView.as_view(), name="contract-extract"),
     path("<int:pk>/", ContractView.as_view(), name="contract-detail"),
     path("<int:pk>/actions/", ContractActionView.as_view(), name="contract-action"),
     path(

@@ -25,6 +25,7 @@ from .serializers import (
     EvidenceSerializer,
     MilestoneSerializer,
 )
+from .services import extract_contract
 
 
 class ContractAccess(BasePermission):
@@ -106,6 +107,13 @@ def no_self_review(request, author_id):
         )
 
 
+class ContractExtractView(APIView):
+    permission_classes = [ContractAccess]
+
+    def post(self, request):
+        return Response(extract_contract(request.FILES.get("file")))
+
+
 class ContractView(APIView):
     permission_classes = [ContractAccess]
 
@@ -155,7 +163,16 @@ class ContractView(APIView):
     def post(self, request):
         serializer = ContractSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
+        upload = request.FILES.get("file")
+        document = None
+        if upload:
+            document = DocumentSerializer(
+                data={"title": "Original agreement", "file": upload}
+            )
+            document.is_valid(raise_exception=True)
         contract = serializer.save(created_by=actor(request))
+        if document:
+            document.save(contract=contract, uploaded_by=actor(request))
         event(contract, request, "CREATED")
         return Response(ContractSerializer(contract).data, status=201)
 

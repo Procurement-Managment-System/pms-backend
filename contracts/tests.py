@@ -337,3 +337,181 @@ class ContractWorkflowTests(APITestCase):
         )
         self.client.force_authenticate(reviewer)
         self.assertEqual(self.action(contract, "APPROVE").status_code, 200)
+
+    def extraction_text(self):
+        return (
+            "Contract title: School maintenance agreement\n"
+            "Supplier: Test supplier\nDepartment: Test department\n"
+            "Contract type: SERVICES\nContract value: UGX 2,500,000.50\n"
+            "Start date: 10 November 2026\nEnd date: 09/11/2027\n"
+            "Renewal notice: 45 days\nScope: Monthly maintenance visits\n"
+            "Supplier obligations: Provide signed service reports\n"
+        )
+
+    def test_document_extraction_suggests_reviewable_fields_without_saving(self):
+        response = self.client.post(
+            reverse("contract-extract"),
+            {
+                "file": SimpleUploadedFile(
+                    "agreement.txt", self.extraction_text().encode()
+                )
+            },
+            format="multipart",
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        fields = response.data["fields"]
+        self.assertEqual(fields["supplier"], self.supplier.pk)
+        self.assertEqual(fields["department"], self.department.pk)
+        self.assertEqual(fields["value"], "2500000.50")
+        self.assertEqual(fields["start_date"], "2026-11-10")
+        self.assertEqual(fields["end_date"], "2027-11-09")
+        self.assertEqual(fields["notice_days"], 45)
+        self.assertEqual(fields["description"], "Monthly maintenance visits")
+        self.assertTrue(response.data["warnings"])
+        self.assertEqual(Contract.objects.count(), 0)
+        self.assertEqual(ContractDocument.objects.count(), 0)
+
+    def test_word_and_text_pdf_agreements_are_read(self):
+        import io
+        from zipfile import ZipFile
+        from xml.sax.saxutils import escape
+        from pypdf import PdfWriter
+        from pypdf.generic import DictionaryObject, NameObject, DecodedStreamObject
+
+        output = io.BytesIO()
+        paragraphs = "".join(
+            "<w:p><w:r><w:t>" + escape(line) + "</w:t></w:r></w:p>"
+            for line in self.extraction_text().splitlines()
+        )
+        with ZipFile(output, "w") as archive:
+            archive.writestr(
+                "word/document.xml",
+                '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>'
+                + paragraphs
+                + "</w:body></w:document>",
+            )
+        response = self.client.post(
+            reverse("contract-extract"),
+            {"file": SimpleUploadedFile("agreement.docx", output.getvalue())},
+            format="multipart",
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(
+            response.data["fields"]["title"], "School maintenance agreement"
+        )
+        writer = PdfWriter()
+        page = writer.add_blank_page(width=600, height=800)
+        font = DictionaryObject(
+            {
+                NameObject("/Type"): NameObject("/Font"),
+                NameObject("/Subtype"): NameObject("/Type1"),
+                NameObject("/BaseFont"): NameObject("/Helvetica"),
+            }
+        )
+        page[NameObject("/Resources")] = DictionaryObject(
+            {
+                NameObject("/Font"): DictionaryObject(
+                    {NameObject("/F1"): writer._add_object(font)}
+                )
+            }
+        )
+        stream = DecodedStreamObject()
+        stream.set_data(
+            (
+                "BT /F1 12 Tf 30 750 Td "
+                + " 0 -18 Td ".join(
+                    "(" + line + ") Tj" for line in self.extraction_text().splitlines()
+                )
+                + " ET"
+            ).encode()
+        )
+        page[NameObject("/Contents")] = writer._add_object(stream)
+        output = io.BytesIO()
+        writer.write(output)
+        response = self.client.post(
+            reverse("contract-extract"),
+            {"file": SimpleUploadedFile("agreement.pdf", output.getvalue())},
+            format="multipart",
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data["fields"]["value"], "2500000.50")
+
+    def test_scans_corrupt_and_unsupported_documents_return_clear_errors(self):
+        import io
+        from pypdf import PdfWriter
+
+        output = io.BytesIO()
+        writer = PdfWriter()
+        writer.add_blank_page(width=600, height=800)
+        writer.write(output)
+        response = self.client.post(
+            reverse("contract-extract"),
+            {"file": SimpleUploadedFile("scan.pdf", output.getvalue())},
+            format="multipart",
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("OCR", str(response.data))
+        for name in ("broken.docx", "broken.pdf", "agreement.exe"):
+            response = self.client.post(
+                reverse("contract-extract"),
+                {"file": SimpleUploadedFile(name, b"invalid")},
+                format="multipart",
+            )
+            self.assertEqual(response.status_code, 400, response.data)
+        self.assertEqual(
+            self.client.post(
+                reverse("contract-extract"), {}, format="multipart"
+            ).status_code,
+            400,
+        )
+
+    def test_extraction_does_not_invent_unmatched_or_ambiguous_values(self):
+        text = b"Contract title: Services agreement\nSupplier: Unknown Company\nUGX 1000\nUGX 2000\nStart date: 2027-01-01\nEnd date: 2026-01-01"
+        response = self.client.post(
+            reverse("contract-extract"),
+            {"file": SimpleUploadedFile("agreement.txt", text)},
+            format="multipart",
+        )
+        self.assertEqual(response.status_code, 200)
+        for field in ("supplier", "value", "end_date"):
+            self.assertNotIn(field, response.data["fields"])
+        self.assertGreater(len(response.data["warnings"]), 1)
+
+    def test_registration_saves_reviewed_details_and_original_agreement_together(self):
+        data = {
+            **self.data,
+            "file": SimpleUploadedFile(
+                "agreement.txt", self.extraction_text().encode()
+            ),
+        }
+        response = self.client.post(reverse("contract-list"), data, format="multipart")
+        self.assertEqual(response.status_code, 201, response.data)
+        contract = Contract.objects.get(pk=response.data["id"])
+        document = contract.documents.get()
+        self.assertEqual(document.title, "Original agreement")
+        with document.file.open("rb") as saved:
+            self.assertEqual(saved.read(), self.extraction_text().encode())
+        self.assertEqual(contract.value, 250000)
+        self.assertEqual(contract.status, Contract.Status.DRAFT)
+
+    def test_invalid_attachment_does_not_create_a_contract(self):
+        response = self.client.post(
+            reverse("contract-list"),
+            {**self.data, "file": SimpleUploadedFile("bad.exe", b"invalid")},
+            format="multipart",
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(Contract.objects.count(), 0)
+
+    @override_settings(PMS_OPEN_ACCESS=False)
+    def test_document_extraction_uses_contract_permissions(self):
+        response = self.client.post(
+            reverse("contract-extract"),
+            {
+                "file": SimpleUploadedFile(
+                    "agreement.txt", b"Contract title: Restricted"
+                )
+            },
+            format="multipart",
+        )
+        self.assertIn(response.status_code, [401, 403])
