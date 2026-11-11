@@ -257,7 +257,14 @@ if not DEBUG:
 
 # PMS native session configuration
 
+# GreenHill Auth OIDC client settings remain server-side only.
+OIDC_ISSUER = config('OIDC_ISSUER', default='')
+OIDC_CLIENT_ID = config('OIDC_CLIENT_ID', default='')
+OIDC_CLIENT_SECRET = config('OIDC_CLIENT_SECRET', default='')
+OIDC_REDIRECT_URI = config('OIDC_REDIRECT_URI', default='')
+
 SESSION_COOKIE_NAME = 'greenhill_pms_sessionid'
+SESSION_COOKIE_HTTPONLY = True
 CSRF_COOKIE_NAME = 'greenhill_pms_csrftoken'
 
 FRONTEND_URL = config(
