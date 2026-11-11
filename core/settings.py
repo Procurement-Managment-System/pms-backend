@@ -92,6 +92,7 @@ MIDDLEWARE = [
     'django.middleware.common.CommonMiddleware',
     'django.middleware.csrf.CsrfViewMiddleware',
     'django.contrib.auth.middleware.AuthenticationMiddleware',
+    'shared_auth.middleware.BFFSessionLifetimeMiddleware',
     'django.contrib.messages.middleware.MessageMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
     'configuration.middleware.EffectiveDateMiddleware',
@@ -256,7 +257,14 @@ if not DEBUG:
 
 # PMS native session configuration
 
+# GreenHill Auth OIDC client settings remain server-side only.
+OIDC_ISSUER = config('OIDC_ISSUER', default='')
+OIDC_CLIENT_ID = config('OIDC_CLIENT_ID', default='')
+OIDC_CLIENT_SECRET = config('OIDC_CLIENT_SECRET', default='')
+OIDC_REDIRECT_URI = config('OIDC_REDIRECT_URI', default='')
+
 SESSION_COOKIE_NAME = 'greenhill_pms_sessionid'
+SESSION_COOKIE_HTTPONLY = True
 CSRF_COOKIE_NAME = 'greenhill_pms_csrftoken'
 
 FRONTEND_URL = config(
@@ -264,11 +272,19 @@ FRONTEND_URL = config(
     default='http://127.0.0.1:5173',
 )
 
-SESSION_COOKIE_SAMESITE = 'Lax' if DEBUG else 'None'
-CSRF_COOKIE_SAMESITE = 'Lax' if DEBUG else 'None'
-
-# Temporary compatibility setting.
-# Do not rely on this setting for administrative access control.
+SESSION_COOKIE_SAMESITE = 'Lax'
+CSRF_COOKIE_SAMESITE = 'Lax'
+# Keep the existing login behavior until SSO is explicitly enabled.
+PMS_BFF_SESSIONS = config('PMS_BFF_SESSIONS', cast=bool, default=False)
+TOKEN_ENCRYPTION_KEY = config('TOKEN_ENCRYPTION_KEY', default='')
+PMS_SESSION_IDLE_TIMEOUT = config('PMS_SESSION_IDLE_TIMEOUT', cast=int, default=7200)
+PMS_SESSION_MAX_AGE = config('PMS_SESSION_MAX_AGE', cast=int, default=28800)
+PMS_POST_LOGOUT_REDIRECT_URI = config(
+    'PMS_POST_LOGOUT_REDIRECT_URI',
+    default='https://167-99-103-237.sslip.io/',
+)
+# Temporary compatibility setting. Enforcement work will make this irrelevant
+# whenever PMS_AUTH_ENFORCED is enabled.
 PMS_OPEN_ACCESS = config(
     'PMS_OPEN_ACCESS',
     cast=bool,
