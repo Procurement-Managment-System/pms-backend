@@ -5,10 +5,18 @@ from .models import ApprovalLevel, ApprovalRule, Delegation
 
 @admin.register(ApprovalLevel)
 class ApprovalLevelAdmin(admin.ModelAdmin):
-    list_display = ("order", "name", "role", "is_active")
-    list_filter = ("is_active",)
-    search_fields = ("name", "role")
+    list_display = (
+        "order",
+        "name",
+        "role",
+        "approval_limit",
+        "is_active",
+        "updated_at",
+    )
+    list_filter = ("is_active", "role")
+    search_fields = ("name", "role", "description")
     ordering = ("order",)
+    readonly_fields = ("created_at", "updated_at")
 
 
 @admin.register(ApprovalRule)
@@ -22,12 +30,26 @@ class ApprovalRuleAdmin(admin.ModelAdmin):
         "required_approvals",
         "is_active",
     )
-    list_filter = ("procurement_method", "is_active")
-    search_fields = ("name",)
+    list_filter = ("procurement_method", "is_active", "level")
+    search_fields = ("name", "description")
+    readonly_fields = ("created_at", "updated_at")
 
 
 @admin.register(Delegation)
 class DelegationAdmin(admin.ModelAdmin):
-    list_display = ("delegator", "delegate", "scope", "start_date", "end_date", "is_active")
-    list_filter = ("is_active",)
-    search_fields = ("delegator__username", "delegate__username", "scope")
+    list_display = (
+        "delegator",
+        "delegate",
+        "scope",
+        "start_date",
+        "end_date",
+        "is_active",
+    )
+    list_filter = ("is_active", "start_date", "end_date")
+    search_fields = (
+        "delegator__username",
+        "delegate__username",
+        "scope",
+        "reason",
+    )
+    readonly_fields = ("created_at", "updated_at")

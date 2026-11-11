@@ -1,0 +1,120 @@
+import json
+
+from django.contrib.auth import authenticate, get_user_model, login, logout
+from django.http import JsonResponse
+from django.middleware.csrf import get_token
+from django.views.decorators.csrf import csrf_protect, ensure_csrf_cookie
+from django.views.decorators.http import require_GET, require_POST
+
+
+User = get_user_model()
+
+
+def _user_data(user):
+    return {
+        "id": str(user.pk),
+        "email": user.email,
+        "name": user.get_full_name().strip() or user.username,
+        "roles": list(
+            user.groups.order_by("name").values_list("name", flat=True)
+        ),
+    }
+
+
+def _session_data(request):
+    authenticated = request.user.is_authenticated
+
+    return {
+        "authenticated": authenticated,
+        "user": _user_data(request.user) if authenticated else None,
+        "csrfToken": get_token(request),
+    }
+
+
+def _json_body(request):
+    try:
+        data = json.loads(request.body or b"{}")
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return None
+
+    return data if isinstance(data, dict) else None
+
+
+@require_GET
+@ensure_csrf_cookie
+def session_view(request):
+    return JsonResponse(_session_data(request))
+
+
+@require_POST
+@csrf_protect
+def login_view(request):
+    data = _json_body(request)
+
+    if data is None:
+        return JsonResponse(
+            {"detail": "Invalid JSON request."},
+            status=400,
+        )
+
+    identifier = (
+        data.get("identifier")
+        or data.get("username")
+        or data.get("email")
+        or ""
+    )
+    password = data.get("password")
+
+    if not isinstance(identifier, str) or not isinstance(password, str):
+        return JsonResponse(
+            {"detail": "Username/email and password are required."},
+            status=400,
+        )
+
+    identifier = identifier.strip()
+
+    if not identifier or not password:
+        return JsonResponse(
+            {"detail": "Username/email and password are required."},
+            status=400,
+        )
+
+    login_username = identifier
+
+    if "@" in identifier:
+        matching_users = User.objects.filter(email__iexact=identifier)
+
+        if matching_users.count() > 1:
+            return JsonResponse(
+                {"detail": "Invalid username/email or password."},
+                status=401,
+            )
+
+        matching_user = matching_users.first()
+
+        if matching_user:
+            login_username = matching_user.username
+
+    user = authenticate(
+        request,
+        username=login_username,
+        password=password,
+    )
+
+    if user is None:
+        return JsonResponse(
+            {"detail": "Invalid username/email or password."},
+            status=401,
+        )
+
+    login(request, user)
+
+    return JsonResponse(_session_data(request))
+
+
+@require_POST
+@csrf_protect
+def logout_view(request):
+    logout(request)
+
+    return JsonResponse(_session_data(request))

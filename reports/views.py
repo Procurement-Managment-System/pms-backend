@@ -19,7 +19,7 @@ from django.core.serializers.json import DjangoJSONEncoder
 from drf_spectacular.utils import OpenApiParameter, OpenApiTypes, extend_schema
 from rest_framework import serializers, status
 from rest_framework.pagination import PageNumberPagination
-from rest_framework.permissions import AllowAny
+from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -137,7 +137,7 @@ def _storable_filters(filters):
 class ReportTypeListView(APIView):
     """List report options and the filters and export formats they support."""
 
-    permission_classes = [AllowAny]  # NOTE: Change to IsAuthenticated before wider deployment.
+    permission_classes = [IsAuthenticated]
 
     @extend_schema(
         tags=["Reports"],
@@ -178,7 +178,7 @@ class ReportTypeListView(APIView):
 class ReportListCreateView(APIView):
     """List generated reports or synchronously generate a new snapshot."""
 
-    permission_classes = [AllowAny]  # NOTE: Change to IsAuthenticated before wider deployment.
+    permission_classes = [IsAuthenticated]
 
     @extend_schema(
         tags=["Reports"],
@@ -281,7 +281,7 @@ class ReportListCreateView(APIView):
 class ReportDetailView(APIView):
     """Return one previously generated report snapshot."""
 
-    permission_classes = [AllowAny]  # NOTE: Change to IsAuthenticated before wider deployment.
+    permission_classes = [IsAuthenticated]
 
     def get_report(self, request, pk):
         return get_object_or_404(_visible_runs(request), pk=pk)
@@ -301,7 +301,7 @@ class ReportDetailView(APIView):
 class ReportExportView(APIView):
     """Download a generated report as CSV or JSON."""
 
-    permission_classes = [AllowAny]  # NOTE: Change to IsAuthenticated before wider deployment.
+    permission_classes = [IsAuthenticated]
 
     @extend_schema(
         tags=["Reports"],

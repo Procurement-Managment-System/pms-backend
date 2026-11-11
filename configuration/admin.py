@@ -7,9 +7,12 @@ from .models import (
     WorkflowRoute,
     WorkflowRouteStage,
     FinancialYear,
+    FinancialPeriod,
     BudgetAllocation,
     BudgetLine,
+    RecordCodeSequence,
     ConfigurationChange,
+    RetentionPolicy,
 )
 
 
@@ -91,6 +94,23 @@ class FinancialYearAdmin(admin.ModelAdmin):
     search_fields = ("name",)
 
 
+@admin.register(FinancialPeriod)
+class FinancialPeriodAdmin(admin.ModelAdmin):
+    list_display = (
+        "name",
+        "code",
+        "kind",
+        "parent",
+        "start_date",
+        "end_date",
+        "is_closed",
+        "status",
+    )
+    list_filter = ("kind", "is_closed")
+    search_fields = ("name", "code")
+    readonly_fields = ("created_at", "updated_at")
+
+
 @admin.register(BudgetAllocation)
 class BudgetAllocationAdmin(admin.ModelAdmin):
     list_display = ("cost_center", "financial_year", "amount")
@@ -102,6 +122,22 @@ class BudgetAllocationAdmin(admin.ModelAdmin):
 class BudgetLineAdmin(admin.ModelAdmin):
     list_display = ("code", "name", "allocation", "amount")
     search_fields = ("code", "name", "gl_code")
+
+
+@admin.register(RecordCodeSequence)
+class RecordCodeSequenceAdmin(admin.ModelAdmin):
+    list_display = ("prefix", "value")
+    search_fields = ("prefix",)
+    readonly_fields = ("prefix", "value")
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
 
 
 @admin.register(ConfigurationChange)
@@ -117,6 +153,8 @@ class ConfigurationChangeAdmin(admin.ModelAdmin):
         "status",
         "proposed_by",
         "reviewed_by",
+        "required_reviewers",
+        "approvals",
         "review_note",
         "reviewed_at",
         "created_at",
@@ -126,5 +164,28 @@ class ConfigurationChangeAdmin(admin.ModelAdmin):
     def has_add_permission(self, request):
         return False
 
+    def has_change_permission(self, request, obj=None):
+        return False
+
     def has_delete_permission(self, request, obj=None):
         return False
+
+
+@admin.register(RetentionPolicy)
+class RetentionPolicyAdmin(admin.ModelAdmin):
+    list_display = (
+        "record_type",
+        "retention_days",
+        "is_active",
+        "created_by",
+        "updated_by",
+        "updated_at",
+    )
+    list_filter = ("is_active",)
+    search_fields = ("record_type", "description")
+    readonly_fields = (
+        "created_by",
+        "updated_by",
+        "created_at",
+        "updated_at",
+    )

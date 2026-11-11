@@ -6,13 +6,13 @@ from django.shortcuts import get_object_or_404
 from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework import serializers, status
 from rest_framework.pagination import PageNumberPagination
-from rest_framework.permissions import AllowAny
+
 from rest_framework.response import Response
 from rest_framework.views import APIView
+from core.permissions import IsActiveUser, IsSystemAdmin
 
 from audit.models import AuditLog
 from audit.services import diff, record_audit, snapshot
-from core.permissions import IsSystemAdmin
 
 from .models import Campus, CostCenter, Department, DepartmentMembership
 from .serializers import (
@@ -41,7 +41,11 @@ class DepartmentHeadAssignmentSerializer(serializers.Serializer):
 class DepartmentListCreateView(APIView):
     """List departments or create one, with each HTTP step shown explicitly."""
 
-    permission_classes = [AllowAny]  # NOTE: Change to IsSystemAdmin before wider deployment.
+    permission_classes = [IsSystemAdmin]
+
+    def get_permissions(self):
+        permission = IsActiveUser if self.request.method == "POST" else IsSystemAdmin
+        return [permission()]
     ordering_fields = ("name", "code", "created_at", "updated_at")
 
     @extend_schema(
@@ -127,7 +131,7 @@ class DepartmentListCreateView(APIView):
 class DepartmentDetailView(APIView):
     """Retrieve, update, or deactivate one department."""
 
-    permission_classes = [AllowAny]  # NOTE: Change to IsSystemAdmin before wider deployment.
+    permission_classes = [IsSystemAdmin]
 
     def get_department(self, pk):
         """Look up one department or let Django REST Framework return HTTP 404."""
@@ -235,7 +239,7 @@ class DepartmentDetailView(APIView):
 class AssignDepartmentHeadView(APIView):
     """Assign an active user as the head of one department."""
 
-    permission_classes = [AllowAny]  # NOTE: Change to IsSystemAdmin before wider deployment.
+    permission_classes = [IsSystemAdmin]
 
     @extend_schema(
         tags=["Departments"],
@@ -282,7 +286,7 @@ class AssignDepartmentHeadView(APIView):
 class RemoveDepartmentHeadView(APIView):
     """Clear a department's head assignment without deleting the user."""
 
-    permission_classes = [AllowAny]  # NOTE: Change to IsSystemAdmin before wider deployment.
+    permission_classes = [IsSystemAdmin]
 
     @extend_schema(
         tags=["Departments"],
@@ -317,7 +321,7 @@ class RemoveDepartmentHeadView(APIView):
 class AssignableUserListView(APIView):
     """List active users available in the department-head picker."""
 
-    permission_classes = [AllowAny]  # NOTE: Change to IsSystemAdmin before wider deployment.
+    permission_classes = [IsSystemAdmin]
 
     @extend_schema(
         tags=["Departments"],
@@ -358,7 +362,11 @@ class AssignableUserListView(APIView):
 class CampusListCreateView(APIView):
     """List and create persistent campus directory records."""
 
-    permission_classes = [AllowAny]  # NOTE: Change to IsSystemAdmin before wider deployment.
+    permission_classes = [IsSystemAdmin]
+
+    def get_permissions(self):
+        permission = IsActiveUser if self.request.method == "POST" else IsSystemAdmin
+        return [permission()]
 
     @extend_schema(tags=["Organisations"], summary="List campuses", responses=CampusSerializer(many=True))
     def get(self, request):
@@ -379,7 +387,7 @@ class CampusListCreateView(APIView):
 class DepartmentMembershipListCreateView(APIView):
     """List department memberships or assign a user to a department."""
 
-    permission_classes = [AllowAny]  # NOTE: Change before wider deployment.
+    permission_classes = [IsSystemAdmin]
 
     @extend_schema(
         tags=["Departments"],
@@ -426,7 +434,7 @@ class DepartmentMembershipListCreateView(APIView):
 class DepartmentMembershipDetailView(APIView):
     """Retrieve, update, or deactivate a department membership."""
 
-    permission_classes = [AllowAny]  # NOTE: Change before wider deployment.
+    permission_classes = [IsSystemAdmin]
 
     def get_membership(self, pk):
         return get_object_or_404(
@@ -504,7 +512,7 @@ class DepartmentMembershipDetailView(APIView):
     
     
 class CampusDetailView(APIView):
-    permission_classes = [AllowAny]  # NOTE: Change to IsSystemAdmin before wider deployment.
+    permission_classes = [IsSystemAdmin]
 
     @extend_schema(tags=["Organisations"], summary="Get a campus", responses=CampusSerializer)
     def get(self, request, pk):
@@ -533,7 +541,7 @@ class CampusDetailView(APIView):
 
 
 class CostCenterListCreateView(APIView):
-    permission_classes = [AllowAny]  # NOTE: Change to IsSystemAdmin before wider deployment.
+    permission_classes = [IsSystemAdmin]
 
     @extend_schema(tags=["Organisations"], summary="List cost centres", responses=CostCenterSerializer(many=True))
     def get(self, request):
@@ -552,7 +560,7 @@ class CostCenterListCreateView(APIView):
 
 
 class CostCenterDetailView(APIView):
-    permission_classes = [AllowAny]  # NOTE: Change to IsSystemAdmin before wider deployment.
+    permission_classes = [IsSystemAdmin]
 
     def get_item(self, pk):
         return get_object_or_404(CostCenter.objects.select_related("department", "owner"), pk=pk)
