@@ -6,12 +6,11 @@ from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework import status
 from rest_framework.generics import GenericAPIView
-from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 
 from approvals.models import ApprovalLevel
 from audit.services import audited_create, audited_delete, audited_update, snapshot
-from core.permissions import IsSystemAdmin, IsActiveUser
+from core.permissions import IsActiveUser, IsStrictSystemAdmin
 
 from .serializers import RoleSerializer, UserSerializer, PersonalProfileSerializer
 
@@ -35,7 +34,7 @@ class PersonalProfileView(GenericAPIView):
 class UserBase:
     queryset = User.objects.prefetch_related("groups")
     serializer_class = UserSerializer
-    permission_classes = [AllowAny]  # NOTE: Change to IsSystemAdmin before wider deployment.
+    permission_classes = [IsStrictSystemAdmin]
 
     def get_queryset(self):
         queryset = super().get_queryset()
@@ -168,7 +167,7 @@ class UserDetailView(UserBase, GenericAPIView):
 class RoleListCreateView(GenericAPIView):
     queryset = Group.objects.order_by("name")
     serializer_class = RoleSerializer
-    permission_classes = [AllowAny]  # NOTE: Change to IsSystemAdmin before wider deployment.
+    permission_classes = [IsStrictSystemAdmin]
 
     @extend_schema(
         summary="List roles",
@@ -205,7 +204,7 @@ class RoleListCreateView(GenericAPIView):
 class RoleDetailView(GenericAPIView):
     queryset = Group.objects.all()
     serializer_class = RoleSerializer
-    permission_classes = [AllowAny]  # NOTE: Change to IsSystemAdmin before wider deployment.
+    permission_classes = [IsStrictSystemAdmin]
 
     @extend_schema(
         summary="Get a role",

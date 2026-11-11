@@ -10,7 +10,7 @@ from drf_spectacular.utils import OpenApiParameter, extend_schema, extend_schema
 from rest_framework import status
 from rest_framework.authentication import SessionAuthentication
 from rest_framework.generics import GenericAPIView
-from rest_framework.permissions import AllowAny, IsAuthenticated
+from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
 from audit.models import AuditLog
@@ -32,7 +32,7 @@ from .services import mark_notification_read, notification_action_required, noti
 class NotificationTemplateListView(GenericAPIView):
     queryset = NotificationTemplate.objects.all()
     serializer_class = NotificationTemplateSerializer
-    permission_classes = [AllowAny]  # NOTE: Change to IsAdminOrReadOnly before wider deployment.
+    permission_classes = [IsAdminOrReadOnly]
 
     def get_queryset(self):
         queryset = super().get_queryset()
@@ -71,7 +71,7 @@ class NotificationTemplateListView(GenericAPIView):
 class NotificationTemplateDetailView(GenericAPIView):
     queryset = NotificationTemplate.objects.all()
     serializer_class = NotificationTemplateSerializer
-    permission_classes = [AllowAny]  # NOTE: Change to IsAdminOrReadOnly before wider deployment.
+    permission_classes = [IsAdminOrReadOnly]
 
     @extend_schema(
         tags=["NOTIFICATION TEMPLATES"],
@@ -123,7 +123,7 @@ class NotificationTemplateDetailView(GenericAPIView):
 class NotificationRuleListView(GenericAPIView):
     queryset = NotificationRule.objects.select_related("template")
     serializer_class = NotificationRuleSerializer
-    permission_classes = [AllowAny]  # NOTE: Change to IsAdminOrReadOnly before wider deployment.
+    permission_classes = [IsAdminOrReadOnly]
 
     def get_queryset(self):
         queryset = super().get_queryset()
@@ -168,7 +168,7 @@ class NotificationRuleListView(GenericAPIView):
 class NotificationRuleDetailView(GenericAPIView):
     queryset = NotificationRule.objects.select_related("template")
     serializer_class = NotificationRuleSerializer
-    permission_classes = [AllowAny]  # NOTE: Change to IsAdminOrReadOnly before wider deployment.
+    permission_classes = [IsAdminOrReadOnly]
 
     @extend_schema(
         tags=["NOTIFICATION RULES"],

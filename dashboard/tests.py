@@ -668,11 +668,12 @@ class WorkspaceAccessTests(SimpleTestCase):
         self.request = SimpleNamespace(user=AnonymousUser(), method="GET")
 
     @override_settings(PMS_OPEN_ACCESS=True)
-    def test_workspace_and_configuration_open_but_role_assignment_protected(self):
-        self.assertTrue(CanViewWorkspace().has_permission(self.request, None))
-        self.assertTrue(ConfigurationAccess().has_permission(self.request, None))
+    def test_open_access_setting_never_bypasses_permissions(self):
+        self.assertFalse(CanViewWorkspace().has_permission(self.request, None))
+        self.assertFalse(ConfigurationAccess().has_permission(self.request, None))
+        self.assertFalse(IsAdminOrReadOnly().has_permission(self.request, None))
         self.request.method = "POST"
-        self.assertTrue(IsAdminOrReadOnly().has_permission(self.request, None))
+        self.assertFalse(IsAdminOrReadOnly().has_permission(self.request, None))
         self.assertFalse(IsSystemAdmin().has_permission(self.request, None))
 
     @override_settings(PMS_OPEN_ACCESS=False)

@@ -4,10 +4,9 @@ from django.shortcuts import get_object_or_404
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework.generics import GenericAPIView
-from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 
-from core.permissions import CanAccessFinance
+from core.permissions import CanAccessFinance, CanAccessProcurement
 
 from .models import AuditLog, PROCUREMENT_MODULES
 from .serializers import AuditLogSerializer
@@ -17,7 +16,7 @@ from .serializers import AuditLogSerializer
 class AuditLogBase:
     """Shared read-only audit trail browsing and filtering."""
 
-    permission_classes = [AllowAny]
+    permission_classes = [CanAccessProcurement]
     serializer_class = AuditLogSerializer
     queryset = AuditLog.objects.select_related("actor")
     module_scope = PROCUREMENT_MODULES
