@@ -21,3 +21,4 @@ class SessionSerializer(serializers.Serializer):
 
 class LogoutSerializer(serializers.Serializer):
     authenticated = serializers.BooleanField()
+    logoutUrl = serializers.CharField(required=False)

@@ -2,6 +2,7 @@
 
 from datetime import datetime, timezone as datetime_timezone
 import hashlib
+import logging
 
 from cryptography.fernet import Fernet, InvalidToken
 from django.conf import settings
@@ -10,6 +11,25 @@ from django.utils import timezone
 import requests
 
 from .models import OAuthTokenSession
+
+logger = logging.getLogger(__name__)
+SAFE_AUTH_ERROR_CODES = {
+    'access_denied',
+    'invalid_client',
+    'invalid_grant',
+    'invalid_request',
+    'invalid_scope',
+    'invalid_response',
+    'incomplete_token_response',
+    'network_error',
+    'unauthorized_client',
+    'unknown_error',
+    'unsupported_grant_type',
+}
+
+
+def safe_error_code(value):
+    return value if isinstance(value, str) and value in SAFE_AUTH_ERROR_CODES else 'provider_error'
 
 
 def _fernet():
@@ -76,29 +96,38 @@ def refresh_if_needed(record, *, margin_seconds=300):
     if (record.access_expires_at - now).total_seconds() > margin_seconds:
         return True
     old = token_dict(record)
-    response = requests.post(
-        f"{settings.OIDC_ISSUER.rstrip('/')}/token/",
-        data={
-            'grant_type': 'refresh_token',
-            'refresh_token': old['refresh_token'],
-            'scope': 'openid profile email procurement',
-        },
-        auth=(settings.OIDC_CLIENT_ID, settings.OIDC_CLIENT_SECRET),
-        timeout=10,
-    )
+    try:
+        response = requests.post(
+            f"{settings.OIDC_ISSUER.rstrip('/')}/token/",
+            data={
+                'grant_type': 'refresh_token',
+                'refresh_token': old['refresh_token'],
+                'scope': 'openid profile email procurement',
+            },
+            auth=(settings.OIDC_CLIENT_ID, settings.OIDC_CLIENT_SECRET),
+            timeout=10,
+        )
+    except requests.RequestException:
+        return False, 'network_error', 'Token endpoint could not be reached.'
     if not response.ok:
         try:
-            error_code = response.json().get('error', 'unknown_error')
+            error_body = response.json()
+            error_code = safe_error_code(error_body.get('error', 'unknown_error'))
+            error_description = error_body.get('error_description', '')
         except ValueError:
             error_code = 'invalid_response'
-        return False, error_code
-    refreshed = response.json()
+            error_description = ''
+        return False, error_code, error_description
+    try:
+        refreshed = response.json()
+    except ValueError:
+        return False, 'invalid_response', 'Token endpoint returned invalid JSON.'
     if not refreshed.get('access_token') or not refreshed.get('refresh_token'):
-        return False, 'incomplete_token_response'
+        return False, 'incomplete_token_response', ''
     refreshed.setdefault('id_token', old['id_token'])
     refreshed['expires_at'] = now.timestamp() + int(refreshed.get('expires_in', 7200))
     store_tokens(record.session_key_hash, record.user, refreshed, record=record)
-    return True, None
+    return True
 
 
 def revoke(record):
@@ -115,10 +144,10 @@ def revoke(record):
                 timeout=10,
             )
             if not response.ok:
-                logger_warning = 'OAuth token revocation returned HTTP %s'
-                import logging
-                logging.getLogger(__name__).warning(logger_warning, response.status_code)
+                logger.warning(
+                    'OAuth token revocation returned HTTP %s',
+                    response.status_code,
+                )
         except requests.RequestException:
-            import logging
-            logging.getLogger(__name__).warning('OAuth token revocation request failed')
+            logger.warning('OAuth token revocation request failed')
     return tokens

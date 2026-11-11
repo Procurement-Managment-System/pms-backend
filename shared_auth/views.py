@@ -25,7 +25,12 @@ from rest_framework.response import Response
 from .models import AuthIdentity
 from .models import OAuthTokenSession
 from .oauth import oauth
-from .token_store import revoke as revoke_tokens, session_hash, store_tokens
+from .token_store import (
+    revoke as revoke_tokens,
+    safe_error_code,
+    session_hash,
+    store_tokens,
+)
 from .serializers import (
     DetailSerializer,
     LogoutSerializer,
@@ -132,22 +137,23 @@ class CallbackView(GenericAPIView):
  
         except OAuthError as exc:
             logger.warning(
-                'Shared Auth rejected PMS callback (error=%s, description=%s)',
-                getattr(exc, 'error', 'oauth_error'),
-                getattr(exc, 'description', ''),
+                'Shared Auth rejected PMS callback (error=%s)',
+                safe_error_code(getattr(exc, 'error', 'unknown_error')),
             )
+            if getattr(exc, 'error', '') == 'access_denied':
+                return redirect(settings.FRONTEND_URL.rstrip('/') + '/no-access')
             return JsonResponse(
                 {'detail': 'Sign-in could not be verified. Start again.'},
                 status=400,
             )
-        except ValueError as exc:
-            logger.warning('Shared Auth callback validation failed: %s', exc)
+        except ValueError:
+            logger.warning('Shared Auth callback validation failed')
             return JsonResponse(
                 {'detail': 'Sign-in could not be verified. Start again.'},
                 status=400,
             )
         except Exception:
-            logger.exception('Shared Auth callback failed')
+            logger.error('Shared Auth callback failed')
             return JsonResponse(
                 {'detail': 'Authentication service unavailable.'},
                 status=502,
@@ -259,9 +265,10 @@ class LogoutView(GenericAPIView):
         tags=["AUTH"],
         summary="Sign out of PMS",
         description=(
-            "Clears the PMS session. Requires the CSRF token from the "
-            "session endpoint in the X-CSRFToken header. This does not sign "
-            "the user out of the shared Auth service."
+            "Requires the CSRF token from the session endpoint in the "
+            "X-CSRFToken header. With BFF sessions enabled, revokes the "
+            "stored OAuth tokens and returns the GreenHill Auth end-session "
+            "URL for the browser to follow."
         ),
         request=None,
         responses={
