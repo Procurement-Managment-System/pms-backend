@@ -1399,7 +1399,7 @@ class FinanceRequisitionReturnView(RequisitionAccessMixin, APIView):
 
 
 class RequisitionReceiveView(RequisitionAccessMixin, APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsSystemAdmin]
 
     @extend_schema(
         tags=["REQUISITIONS"],

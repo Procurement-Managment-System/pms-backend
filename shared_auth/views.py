@@ -1,5 +1,7 @@
 import logging
+import secrets
 from uuid import uuid4
+from urllib.parse import urlencode
 
 from authlib.integrations.base_client.errors import OAuthError
 from django.conf import settings
@@ -21,7 +23,14 @@ from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 
 from .models import AuthIdentity
+from .models import OAuthTokenSession
 from .oauth import oauth
+from .token_store import (
+    revoke as revoke_tokens,
+    safe_error_code,
+    session_hash,
+    store_tokens,
+)
 from .serializers import (
     DetailSerializer,
     LogoutSerializer,
@@ -120,18 +129,41 @@ class CallbackView(GenericAPIView):
  
             if claims.get('iss') != issuer:
                 raise ValueError('Unexpected identity issuer.')
+
+            userinfo = oauth.greenhill.userinfo(token=token)
+            if not userinfo or str(userinfo.get('sub')) != str(claims['sub']):
+                raise ValueError('UserInfo identity did not match the ID token.')
+            claims = {**dict(claims), **dict(userinfo)}
  
-        except (OAuthError, ValueError):
+        except OAuthError as exc:
+            logger.warning(
+                'Shared Auth rejected PMS callback (error=%s)',
+                safe_error_code(getattr(exc, 'error', 'unknown_error')),
+            )
+            if getattr(exc, 'error', '') == 'access_denied':
+                return redirect(settings.FRONTEND_URL.rstrip('/') + '/no-access')
+            return JsonResponse(
+                {'detail': 'Sign-in could not be verified. Start again.'},
+                status=400,
+            )
+        except ValueError:
+            logger.warning('Shared Auth callback validation failed')
             return JsonResponse(
                 {'detail': 'Sign-in could not be verified. Start again.'},
                 status=400,
             )
         except Exception:
-            logger.exception('Shared Auth callback failed')
+            logger.error('Shared Auth callback failed')
             return JsonResponse(
                 {'detail': 'Authentication service unavailable.'},
                 status=502,
             )
+
+        authorized_systems = claims.get('authorized_systems') or []
+        if isinstance(authorized_systems, str):
+            authorized_systems = authorized_systems.split()
+        if 'procurement' not in authorized_systems:
+            return redirect(settings.FRONTEND_URL.rstrip('/') + '/no-access')
  
         User = get_user_model()
  
@@ -145,14 +177,17 @@ class CallbackView(GenericAPIView):
             if identity:
                 user = identity.user
             else:
-                user = User(
-                    username=f'auth_{uuid4().hex}',
-                    email=claims.get('email', ''),
-                    first_name=claims.get('given_name', ''),
-                    last_name=claims.get('family_name', ''),
-                )
-                user.set_unusable_password()
-                user.save()
+                email = (claims.get('email') or '').strip()
+                user = User.objects.filter(email__iexact=email).first() if email else None
+                if user is None:
+                    user = User(
+                        username=f'auth_{uuid4().hex}',
+                        email=email,
+                        first_name=claims.get('given_name', ''),
+                        last_name=claims.get('family_name', ''),
+                    )
+                    user.set_unusable_password()
+                    user.save()
  
                 AuthIdentity.objects.create(
                     user=user,
@@ -171,6 +206,19 @@ class CallbackView(GenericAPIView):
             user,
             backend='django.contrib.auth.backends.ModelBackend',
         )
+
+        if settings.PMS_BFF_SESSIONS:
+            django_request.session.set_expiry(settings.PMS_SESSION_MAX_AGE)
+            django_request.session.save()
+            existing = OAuthTokenSession.objects.filter(
+                session_key_hash=session_hash(django_request.session.session_key),
+            ).first()
+            store_tokens(
+                django_request.session.session_key,
+                user,
+                token,
+                record=existing,
+            )
  
         return redirect(settings.FRONTEND_URL)
  
@@ -192,6 +240,7 @@ class SessionView(GenericAPIView):
     )
     def get(self, request):
         user = request.user
+        roles = list(user.groups.values_list('name', flat=True)) if user.is_authenticated else []
  
         return Response({
             'authenticated': user.is_authenticated,
@@ -200,6 +249,8 @@ class SessionView(GenericAPIView):
                 'id': str(user.pk),
                 'email': user.email,
                 'name': user.get_full_name() or user.email,
+                'roles': roles,
+                'permissions': list(user.get_all_permissions()),
             } if user.is_authenticated else None,
         })
  
@@ -214,9 +265,10 @@ class LogoutView(GenericAPIView):
         tags=["AUTH"],
         summary="Sign out of PMS",
         description=(
-            "Clears the PMS session. Requires the CSRF token from the "
-            "session endpoint in the X-CSRFToken header. This does not sign "
-            "the user out of the shared Auth service."
+            "Requires the CSRF token from the session endpoint in the "
+            "X-CSRFToken header. With BFF sessions enabled, revokes the "
+            "stored OAuth tokens and returns the GreenHill Auth end-session "
+            "URL for the browser to follow."
         ),
         request=None,
         responses={
@@ -225,6 +277,24 @@ class LogoutView(GenericAPIView):
         },
     )
     def post(self, request):
-        logout(request._request)
+        django_request = request._request
+        if settings.PMS_BFF_SESSIONS and django_request.session.session_key:
+            key_hash = session_hash(django_request.session.session_key)
+            record = OAuthTokenSession.objects.filter(session_key_hash=key_hash).first()
+            if record:
+                tokens = revoke_tokens(record)
+                record.delete()
+                query = urlencode({
+                    'id_token_hint': tokens['id_token'],
+                    'client_id': settings.OIDC_CLIENT_ID,
+                    'post_logout_redirect_uri': settings.PMS_POST_LOGOUT_REDIRECT_URI,
+                    'state': secrets.token_urlsafe(32),
+                })
+                logout(django_request)
+                return Response({
+                    'authenticated': False,
+                    'logoutUrl': f"{settings.OIDC_ISSUER.rstrip('/')}/logout/?{query}",
+                })
+        logout(django_request)
         return Response({'authenticated': False})
  

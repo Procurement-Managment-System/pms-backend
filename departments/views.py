@@ -6,13 +6,13 @@ from django.shortcuts import get_object_or_404
 from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework import serializers, status
 from rest_framework.pagination import PageNumberPagination
-from rest_framework.permissions import AllowAny
+
 from rest_framework.response import Response
 from rest_framework.views import APIView
+from core.permissions import IsActiveUser, IsSystemAdmin
 
 from audit.models import AuditLog
 from audit.services import diff, record_audit, snapshot
-from core.permissions import IsSystemAdmin
 
 from .models import Campus, CostCenter, Department, DepartmentMembership
 from .serializers import (
@@ -41,7 +41,11 @@ class DepartmentHeadAssignmentSerializer(serializers.Serializer):
 class DepartmentListCreateView(APIView):
     """List departments or create one, with each HTTP step shown explicitly."""
 
-    permission_classes = [AllowAny]  # NOTE: Change to IsSystemAdmin before wider deployment.
+    permission_classes = [IsSystemAdmin]
+
+    def get_permissions(self):
+        permission = IsActiveUser if self.request.method == "POST" else IsSystemAdmin
+        return [permission()]
     ordering_fields = ("name", "code", "created_at", "updated_at")
 
     @extend_schema(
@@ -109,7 +113,7 @@ class DepartmentListCreateView(APIView):
         serializer.is_valid(raise_exception=True)
 
         # 3. Save the validated data to the Department table.
-        department = serializer.save()
+        department = serializer.save(created_by=request.user if request.user.is_authenticated else None)
 
         # 4. Record who created the department and which object was created.
         record_audit(
@@ -127,7 +131,7 @@ class DepartmentListCreateView(APIView):
 class DepartmentDetailView(APIView):
     """Retrieve, update, or deactivate one department."""
 
-    permission_classes = [AllowAny]  # NOTE: Change to IsSystemAdmin before wider deployment.
+    permission_classes = [IsSystemAdmin]
 
     def get_department(self, pk):
         """Look up one department or let Django REST Framework return HTTP 404."""
@@ -219,7 +223,8 @@ class DepartmentDetailView(APIView):
         department = self.get_department(pk)
         before = snapshot(department)
         department.is_active = False
-        department.save(update_fields=["is_active", "updated_at"])
+        department.activation_pending = False
+        department.save(update_fields=["is_active", "activation_pending", "updated_at"])
         record_audit(
             action=AuditLog.Action.UPDATE,
             module="departments",
@@ -234,7 +239,7 @@ class DepartmentDetailView(APIView):
 class AssignDepartmentHeadView(APIView):
     """Assign an active user as the head of one department."""
 
-    permission_classes = [AllowAny]  # NOTE: Change to IsSystemAdmin before wider deployment.
+    permission_classes = [IsSystemAdmin]
 
     @extend_schema(
         tags=["Departments"],
@@ -281,7 +286,7 @@ class AssignDepartmentHeadView(APIView):
 class RemoveDepartmentHeadView(APIView):
     """Clear a department's head assignment without deleting the user."""
 
-    permission_classes = [AllowAny]  # NOTE: Change to IsSystemAdmin before wider deployment.
+    permission_classes = [IsSystemAdmin]
 
     @extend_schema(
         tags=["Departments"],
@@ -316,7 +321,7 @@ class RemoveDepartmentHeadView(APIView):
 class AssignableUserListView(APIView):
     """List active users available in the department-head picker."""
 
-    permission_classes = [AllowAny]  # NOTE: Change to IsSystemAdmin before wider deployment.
+    permission_classes = [IsSystemAdmin]
 
     @extend_schema(
         tags=["Departments"],
@@ -357,7 +362,11 @@ class AssignableUserListView(APIView):
 class CampusListCreateView(APIView):
     """List and create persistent campus directory records."""
 
-    permission_classes = [AllowAny]  # NOTE: Change to IsSystemAdmin before wider deployment.
+    permission_classes = [IsSystemAdmin]
+
+    def get_permissions(self):
+        permission = IsActiveUser if self.request.method == "POST" else IsSystemAdmin
+        return [permission()]
 
     @extend_schema(tags=["Organisations"], summary="List campuses", responses=CampusSerializer(many=True))
     def get(self, request):
@@ -370,15 +379,15 @@ class CampusListCreateView(APIView):
     def post(self, request):
         serializer = CampusSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        campus = serializer.save()
-        record_audit(action=AuditLog.Action.CREATE, module="departments", request=request, instance=campus, details="Created campus.")
+        campus = serializer.save(created_by=request.user if request.user.is_authenticated else None)
+        record_audit(action=AuditLog.Action.CREATE, module="departments", request=request, instance=campus, details="Created school.")
         return Response(CampusSerializer(campus).data, status=status.HTTP_201_CREATED)
 
 
 class DepartmentMembershipListCreateView(APIView):
     """List department memberships or assign a user to a department."""
 
-    permission_classes = [AllowAny]  # NOTE: Change before wider deployment.
+    permission_classes = [IsSystemAdmin]
 
     @extend_schema(
         tags=["Departments"],
@@ -425,7 +434,7 @@ class DepartmentMembershipListCreateView(APIView):
 class DepartmentMembershipDetailView(APIView):
     """Retrieve, update, or deactivate a department membership."""
 
-    permission_classes = [AllowAny]  # NOTE: Change before wider deployment.
+    permission_classes = [IsSystemAdmin]
 
     def get_membership(self, pk):
         return get_object_or_404(
@@ -503,7 +512,7 @@ class DepartmentMembershipDetailView(APIView):
     
     
 class CampusDetailView(APIView):
-    permission_classes = [AllowAny]  # NOTE: Change to IsSystemAdmin before wider deployment.
+    permission_classes = [IsSystemAdmin]
 
     @extend_schema(tags=["Organisations"], summary="Get a campus", responses=CampusSerializer)
     def get(self, request, pk):
@@ -525,13 +534,14 @@ class CampusDetailView(APIView):
         campus = get_object_or_404(Campus, pk=pk)
         before = snapshot(campus)
         campus.is_active = False
-        campus.save(update_fields=["is_active", "updated_at"])
-        record_audit(action=AuditLog.Action.UPDATE, module="departments", request=request, instance=campus, details="Deactivated campus.", changes=diff(before, snapshot(campus)))
+        campus.activation_pending = False
+        campus.save(update_fields=["is_active", "activation_pending", "updated_at"])
+        record_audit(action=AuditLog.Action.UPDATE, module="departments", request=request, instance=campus, details="Deactivated school.", changes=diff(before, snapshot(campus)))
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
 class CostCenterListCreateView(APIView):
-    permission_classes = [AllowAny]  # NOTE: Change to IsSystemAdmin before wider deployment.
+    permission_classes = [IsSystemAdmin]
 
     @extend_schema(tags=["Organisations"], summary="List cost centres", responses=CostCenterSerializer(many=True))
     def get(self, request):
@@ -544,13 +554,13 @@ class CostCenterListCreateView(APIView):
     def post(self, request):
         serializer = CostCenterSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        item = serializer.save()
+        item = serializer.save(created_by=request.user if request.user.is_authenticated else None)
         record_audit(action=AuditLog.Action.CREATE, module="departments", request=request, instance=item, details="Created cost centre.")
         return Response(CostCenterSerializer(item).data, status=status.HTTP_201_CREATED)
 
 
 class CostCenterDetailView(APIView):
-    permission_classes = [AllowAny]  # NOTE: Change to IsSystemAdmin before wider deployment.
+    permission_classes = [IsSystemAdmin]
 
     def get_item(self, pk):
         return get_object_or_404(CostCenter.objects.select_related("department", "owner"), pk=pk)
@@ -574,6 +584,7 @@ class CostCenterDetailView(APIView):
         item = self.get_item(pk)
         before = snapshot(item)
         item.is_active = False
-        item.save(update_fields=["is_active", "updated_at"])
+        item.activation_pending = False
+        item.save(update_fields=["is_active", "activation_pending", "updated_at"])
         record_audit(action=AuditLog.Action.UPDATE, module="departments", request=request, instance=item, details="Deactivated cost centre.", changes=diff(before, snapshot(item)))
         return Response(status=status.HTTP_204_NO_CONTENT)

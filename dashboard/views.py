@@ -1,9 +1,7 @@
-from datetime import timedelta
-
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group
 from django.db.models import Count, F, Q
-from django.db.models.functions import Coalesce, TruncDate
+from django.db.models.functions import Coalesce
 from django.shortcuts import get_object_or_404
 from drf_spectacular.utils import OpenApiParameter, OpenApiResponse, extend_schema
 from rest_framework import serializers, status
@@ -12,9 +10,7 @@ from rest_framework.exceptions import PermissionDenied
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
-from django.utils import timezone
 
-from rest_framework.permissions import AllowAny
 
 from audit.models import AuditLog
 from audit.services import record_audit
@@ -30,8 +26,9 @@ from .serializers import (
     DashboardFilterSerializer,
     DashboardSerializer,
     FrontendDashboardSerializer,
+    FrontendDashboardFilterSerializer,
 )
-from .services import build_dashboard, build_department_dashboard
+from .services import build_dashboard, build_department_dashboard, system_activity
 
 User = get_user_model()
 
@@ -45,43 +42,13 @@ def _workspace_users(campus_name):
     ).distinct()
 
 
-def _workspace_activity(user_ids, days):
+def _workspace_activity(user_ids, days, **options):
     """Build the dashboard activity series from actions by campus-linked users."""
-    today = timezone.localdate()
-    start = today - timedelta(days=days - 1)
-    previous_start = start - timedelta(days=days)
-    current = AuditLog.objects.filter(
-        actor_id__in=user_ids,
-        created_at__date__gte=start,
-        created_at__date__lte=today,
-    )
-    previous_total = AuditLog.objects.filter(
-        actor_id__in=user_ids,
-        created_at__date__gte=previous_start,
-        created_at__date__lt=start,
-    ).count()
-    per_day = {
-        row["day"]: row["total"]
-        for row in current.annotate(day=TruncDate("created_at"))
-        .values("day")
-        .annotate(total=Count("id"))
-        .order_by("day")
-    }
-    points = [
-        {"date": start + timedelta(days=offset), "count": per_day.get(start + timedelta(days=offset), 0)}
-        for offset in range(days)
-    ]
-    total = sum(point["count"] for point in points)
-    change_percent = round((total - previous_total) / previous_total * 100) if previous_total else None
-    return {
-        "total": total,
-        "change_percent": change_percent,
-        "series": points,
-    }
+    return system_activity(days=days, actor_ids=user_ids, **options)
 
 
 class AdminDashboardSummaryView(APIView):
-    permission_classes = [AllowAny]  # NOTE: Change to IsSystemAdmin before wider deployment.
+    permission_classes = [IsSystemAdmin]
 
     @extend_schema(
         tags=["ADMIN DASHBOARD"],
@@ -95,7 +62,7 @@ class AdminDashboardSummaryView(APIView):
         return Response(build_dashboard(filters=serializer.validated_data))
 
 
-def _frontend_dashboard_payload(data, user, requested_workspace_id=""):
+def _frontend_dashboard_payload(data, user, requested_workspace_id="", activity_options=None):
     """Adapt the established dashboard data to the frontend's camelCase contract."""
     status_names = {"active": "Active", "pending": "Pending", "inactive": "Inactive"}
     colors = {"active": "green", "pending": "yellow", "inactive": "purple"}
@@ -184,7 +151,7 @@ def _frontend_dashboard_payload(data, user, requested_workspace_id=""):
         }
         data["system_activity"] = {
             **data["system_activity"],
-            **_workspace_activity(workspace_user_ids, data["system_activity"]["days"]),
+            **_workspace_activity(workspace_user_ids, data["system_activity"]["days"], **(activity_options or {})),
         }
         data["recent_admin_activity"] = {
             **data["recent_admin_activity"],
@@ -234,7 +201,7 @@ def _frontend_dashboard_payload(data, user, requested_workspace_id=""):
             "total": activity["total"],
             "changePercent": activity["change_percent"],
             "points": [
-                {"label": point["date"].strftime("%b %d"), "value": point["count"]}
+                {"date": point["date"], "label": point["date"].strftime("%b %d"), "value": point["count"]}
                 for point in activity["series"]
             ],
             "records": [
@@ -286,22 +253,32 @@ class FrontendAdminDashboardView(APIView):
         ),
         parameters=[
             OpenApiParameter("days", int, description="Activity chart length (1 to 366 days)."),
+            OpenApiParameter("from", str, description="First included Kampala calendar date (YYYY-MM-DD). Supply with to."),
+            OpenApiParameter("to", str, description="Last included Kampala calendar date (YYYY-MM-DD)."),
+            OpenApiParameter("module", str, description="Audit module to include in activity totals."),
+            OpenApiParameter("status", str, description="Audit status to include in activity totals."),
             OpenApiParameter("workspaceId", str, required=False, description="Selected campus name; user and activity metrics are scoped to its assigned owners and department heads."),
         ],
         responses=FrontendDashboardSerializer,
     )
     def get(self, request):
-        try:
-            days = int(request.query_params.get("days", 30))
-        except (TypeError, ValueError):
-            return Response({"days": ["Must be a whole number from 1 to 366."]}, status=400)
-        if not 1 <= days <= 366:
-            return Response({"days": ["Must be between 1 and 366."]}, status=400)
-
+        query = {'days': request.query_params.get('days', 30)}
+        for external, internal in [('from', 'date_from'), ('to', 'date_to'), ('module', 'module'), ('status', 'status')]:
+            if external in request.query_params:
+                query[internal] = request.query_params[external]
+        filters = FrontendDashboardFilterSerializer(data=query)
+        filters.is_valid(raise_exception=True)
+        values = filters.validated_data
+        days = values['days']
+        activity_options = {
+            'start': values.get('date_from'), 'end': values.get('date_to'),
+            'module': values.get('module'), 'status': values.get('status'),
+        }
         payload = _frontend_dashboard_payload(
-            build_dashboard(days=days, procurement=False),
+            build_dashboard(days=days, procurement=False, activity_options=activity_options),
             request.user,
             request.query_params.get("workspaceId", ""),
+            activity_options=activity_options,
         )
         serializer = FrontendDashboardSerializer(data=payload)
         serializer.is_valid(raise_exception=True)

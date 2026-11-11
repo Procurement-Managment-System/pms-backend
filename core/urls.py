@@ -49,12 +49,11 @@ urlpatterns = [
     path("api/", include("catalogue.urls")),
     path("api/requisitions/", include("requisitions.urls")),
     path("api/", include("deliveries.urls")),
-
+    path("auth/", include("shared_auth.urls")),
     path("api/admin/dashboard/", include("dashboard.urls")),
-    path('auth/', include('shared_auth.urls')),
     path(
-    "api/frontend/dashboard/",
-    FrontendAdminDashboardView.as_view(),
-    name="shared-auth-frontend-dashboard",
-),
+        "api/frontend/dashboard/",
+        FrontendAdminDashboardView.as_view(),
+        name="shared-auth-frontend-dashboard",
+    ),
 ]

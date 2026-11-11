@@ -5,6 +5,8 @@ from django.core.exceptions import ValidationError
 from django.core.validators import MinValueValidator
 from django.db import models
 from django.db.models import F, Q
+from django.core.files.storage import FileSystemStorage
+from uuid import uuid4
 
 from approvals.models import ApprovalLevel, ProcurementMethod
 
@@ -360,6 +362,12 @@ class BudgetLine(models.Model):
         return f"{self.code} / {self.name}"
 
 
+class RecordCodeSequence(models.Model):
+    """Server-owned identifier counters, locked when reserving a code."""
+    prefix = models.CharField(max_length=12, unique=True)
+    value = models.PositiveBigIntegerField(default=0)
+
+
 class ConfigurationChange(models.Model):
     """Versioned proposal; existing business records change only on approval."""
 
@@ -390,6 +398,12 @@ class ConfigurationChange(models.Model):
         on_delete=models.SET_NULL,
         related_name="configuration_reviews",
     )
+    required_reviewers = models.ManyToManyField(
+        settings.AUTH_USER_MODEL, blank=True, related_name="assigned_configuration_reviews"
+    )
+    approvals = models.ManyToManyField(
+        settings.AUTH_USER_MODEL, blank=True, related_name="approved_configuration_changes"
+    )
     review_note = models.TextField(blank=True)
     reviewed_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
@@ -401,6 +415,28 @@ class ConfigurationChange(models.Model):
 
     def __str__(self):
         return f"{self.tab}: {self.record.get('name', self.pk)}"
+
+
+def document_template_storage():
+    return FileSystemStorage(location=settings.PRIVATE_MEDIA_ROOT)
+
+
+def document_template_path(instance, filename):
+    from pathlib import Path
+
+    return f"document_templates/{uuid4().hex}{Path(filename).suffix.lower()}"
+
+
+class DocumentTemplateFile(models.Model):
+    """Immutable uploaded file; approval and metadata belong to ConfigurationChange."""
+
+    file = models.FileField(
+        upload_to=document_template_path, storage=document_template_storage
+    )
+    original_name = models.CharField(max_length=255)
+    fields = models.JSONField(default=list)
+    uploaded_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    created_at = models.DateTimeField(auto_now_add=True)
 
 
 class RetentionPolicy(models.Model):

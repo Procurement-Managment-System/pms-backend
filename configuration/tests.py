@@ -31,6 +31,342 @@ from .models import (
 User = get_user_model()
 
 
+class DocumentTemplateTests(APITestCase):
+    def setUp(self):
+        import tempfile
+        from unittest.mock import patch
+        from django.core.files.storage import FileSystemStorage
+        from .models import DocumentTemplateFile
+        from departments.models import Department
+        from requisitions.models import PurchaseOrder
+        from suppliers.models import Supplier
+
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.enterContext(
+            patch.object(
+                DocumentTemplateFile._meta.get_field("file"),
+                "storage",
+                FileSystemStorage(location=directory.name),
+            )
+        )
+        self.admin = User.objects.create_user(
+            username="template-author",
+            first_name="Actual",
+            last_name="Author",
+            is_staff=True,
+        )
+        self.reviewer = User.objects.create_user(
+            username="template-reviewer", is_staff=True
+        )
+        self.client.force_authenticate(self.admin)
+        department = Department.objects.create(
+            name="Saved department", code="TPL", campus="Saved school"
+        )
+        req = Requisition.objects.create(
+            title="Saved purchase",
+            requester=self.reviewer,
+            department=department,
+            request_type="goods",
+            status="APPROVED",
+        )
+        supplier = Supplier.objects.create(
+            name="Saved supplier", email="supplier@example.com"
+        )
+        self.order = PurchaseOrder.objects.create(
+            requisition=req,
+            supplier=supplier,
+            supplier_name="Saved & supplier",
+            supplier_email=supplier.email,
+            requisition_title=req.title,
+            department_name=department.name,
+            total="100.00",
+            lines=[
+                {
+                    "name": "Saved goods",
+                    "details": "",
+                    "quantity": 2,
+                    "unit": "each",
+                    "unit_price": "50.00",
+                    "total": "100.00",
+                }
+            ],
+            delivery_address="Saved address",
+            terms="Saved terms",
+            generated_by=self.admin,
+        )
+
+    def word(self, text="{{reference}} {{supplier_name}} {{items}}"):
+        from io import BytesIO
+        from zipfile import ZipFile
+        from django.core.files.uploadedfile import SimpleUploadedFile
+
+        output = BytesIO()
+        with ZipFile(output, "w") as archive:
+            archive.writestr(
+                "[Content_Types].xml",
+                '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>',
+            )
+            archive.writestr(
+                "word/document.xml",
+                f'<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>{text}</w:t></w:r></w:p></w:body></w:document>',
+            )
+        return SimpleUploadedFile("school-template.docx", output.getvalue())
+
+    def upload(self, file=None, kind="purchase_order", **extra):
+        import json
+        from uuid import uuid4
+
+        payload = {
+            "record": {
+                "id": str(uuid4()),
+                "name": "Approved layout",
+                "scope": "All schools",
+                "owner": "Unassigned",
+                "value": "Saved document template",
+                "status": "Active",
+                "details": {"document_type": kind},
+            },
+            "effective": str(timezone.localdate()),
+            "reason": "",
+        }
+        payload.update(extra)
+        return self.client.post(
+            "/api/configuration/document-templates/",
+            {"proposal": json.dumps(payload), "file": file or self.word()},
+            format="multipart",
+        )
+
+    def approve(self, response):
+        self.assertEqual(response.status_code, 201, response.data)
+        self.client.force_authenticate(self.reviewer)
+        approved = self.client.post(
+            f"/api/configuration/changes/{response.data['id']}/review/",
+            {"action": "approve"},
+            format="json",
+        )
+        self.assertEqual(approved.status_code, 200, approved.data)
+        self.client.force_authenticate(self.admin)
+
+    def generate(self, kind="purchase_order"):
+        return self.client.post(
+            "/api/configuration/document-templates/generate/",
+            {
+                "order": self.order.pk,
+                "document_type": kind,
+                "supplier_name": "Client cannot override",
+            },
+            format="json",
+        )
+
+    def test_word_approval_then_fills_saved_values_across_runs(self):
+        from io import BytesIO
+        from zipfile import ZipFile
+        from xml.dom.minidom import parseString
+
+        response = self.upload(
+            self.word("{{ref</w:t></w:r><w:r><w:t>erence}} {{supplier_name}} {{items}}")
+        )
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertEqual(response.data["proposed_by_name"], "Actual Author")
+        self.assertEqual(self.generate().status_code, 400)
+        self.approve(response)
+        rendered = self.generate()
+        self.assertEqual(rendered.status_code, 200)
+        with ZipFile(BytesIO(rendered.content)) as archive:
+            xml = archive.read("word/document.xml")
+            document = parseString(xml)
+            text = "".join(
+                node.firstChild.data
+                for node in document.getElementsByTagName("w:t")
+                if node.firstChild
+            )
+        self.assertIn(self.order.reference, text)
+        self.assertIn("Saved & supplier", text)
+        self.assertIn("Saved goods", text)
+        self.assertNotIn("{{", text)
+        self.assertNotIn("Client cannot override", text)
+        records = self.client.get("/api/configuration/workspace/").data["records"][
+            "Document templates"
+        ]
+        self.assertEqual(len(records), 1)
+
+    def test_invalid_or_unknown_fields_are_not_saved(self):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        from .models import DocumentTemplateFile
+
+        for upload in [
+            self.word("{{invented_field}}"),
+            self.word("No fields"),
+            SimpleUploadedFile("fake.pdf", b"not a PDF"),
+        ]:
+            response = self.upload(upload)
+            self.assertEqual(response.status_code, 400, response.data)
+        self.assertFalse(DocumentTemplateFile.objects.exists())
+        self.assertFalse(ConfigurationChange.objects.exists())
+
+    def test_failed_proposal_removes_uploaded_file(self):
+        from .models import DocumentTemplateFile
+
+        response = self.upload(effective="not-a-date")
+        self.assertEqual(response.status_code, 400)
+        self.assertFalse(DocumentTemplateFile.objects.exists())
+        storage = DocumentTemplateFile._meta.get_field("file").storage
+        self.assertEqual(storage.listdir("document_templates")[1], [])
+
+    def test_receipt_uses_delivery_and_requires_it(self):
+        from deliveries.models import Delivery
+        from io import BytesIO
+        from zipfile import ZipFile
+
+        self.approve(
+            self.upload(
+                self.word("{{reference}} {{received_by}} {{receipt_notes}}"),
+                kind="receipt",
+            )
+        )
+        self.assertEqual(self.generate("receipt").status_code, 400)
+        Delivery.objects.create(
+            requisition=self.order.requisition,
+            recorded_by=self.admin,
+            notes="Saved receiving note",
+        )
+        response = self.generate("receipt")
+        self.assertEqual(response.status_code, 200)
+        with ZipFile(BytesIO(response.content)) as archive:
+            text = archive.read("word/document.xml").decode()
+        self.assertIn("Saved receiving note", text)
+        self.assertIn("Actual Author", text)
+
+    def test_pdf_form_is_filled_and_flattened(self):
+        from io import BytesIO
+        from pypdf import PdfWriter, PdfReader
+        from pypdf.generic import (
+            DictionaryObject,
+            NameObject,
+            TextStringObject,
+            ArrayObject,
+            NumberObject,
+        )
+        from django.core.files.uploadedfile import SimpleUploadedFile
+
+        writer = PdfWriter()
+        page = writer.add_blank_page(width=400, height=200)
+        font = writer._add_object(
+            DictionaryObject(
+                {
+                    NameObject("/Type"): NameObject("/Font"),
+                    NameObject("/Subtype"): NameObject("/Type1"),
+                    NameObject("/BaseFont"): NameObject("/Helvetica"),
+                    NameObject("/Encoding"): NameObject("/WinAnsiEncoding"),
+                }
+            )
+        )
+        field = writer._add_object(
+            DictionaryObject(
+                {
+                    NameObject("/Type"): NameObject("/Annot"),
+                    NameObject("/Subtype"): NameObject("/Widget"),
+                    NameObject("/FT"): NameObject("/Tx"),
+                    NameObject("/T"): TextStringObject("reference"),
+                    NameObject("/Rect"): ArrayObject(
+                        [NumberObject(n) for n in [10, 10, 350, 40]]
+                    ),
+                    NameObject("/DA"): TextStringObject("/Helv 12 Tf 0 g"),
+                }
+            )
+        )
+        page[NameObject("/Annots")] = ArrayObject([field])
+        writer._root_object[NameObject("/AcroForm")] = writer._add_object(
+            DictionaryObject(
+                {
+                    NameObject("/Fields"): ArrayObject([field]),
+                    NameObject("/DR"): DictionaryObject(
+                        {
+                            NameObject("/Font"): DictionaryObject(
+                                {NameObject("/Helv"): font}
+                            )
+                        }
+                    ),
+                }
+            )
+        )
+        output = BytesIO()
+        writer.write(output)
+        self.approve(self.upload(SimpleUploadedFile("approved.pdf", output.getvalue())))
+        response = self.generate()
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response["Content-Type"], "application/pdf")
+        reader = PdfReader(BytesIO(response.content))
+        self.assertIn(self.order.reference, reader.pages[0].extract_text())
+        self.assertFalse(reader.pages[0].get("/Annots"))
+
+    def test_unapproved_and_rejected_templates_never_generate(self):
+        response = self.upload()
+        self.client.force_authenticate(self.reviewer)
+        result = self.client.post(
+            f"/api/configuration/changes/{response.data['id']}/review/",
+            {"action": "reject", "note": "Needs revision"},
+            format="json",
+        )
+        self.assertEqual(result.status_code, 200)
+        self.assertEqual(self.generate().status_code, 400)
+
+    def test_generation_requires_procurement_access(self):
+        self.client.force_authenticate(
+            User.objects.create_user(username="template-general")
+        )
+        self.assertEqual(self.generate().status_code, 403)
+
+    @override_settings(EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend")
+    def test_purchase_order_email_uses_approved_word_template(self):
+        from django.core import mail
+        from rest_framework.test import APIRequestFactory
+        from requisitions.orders import deliver_purchase_order
+
+        self.approve(self.upload())
+        request = APIRequestFactory().post("/orders/dispatch/")
+        request.user = self.admin
+        deliver_purchase_order(self.order.pk, request)
+        self.order.refresh_from_db()
+        self.assertEqual(self.order.delivery_status, "SENT")
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertTrue(mail.outbox[0].attachments[0].filename.endswith(".docx"))
+
+    def test_contract_document_uses_order_without_inventing_contract_data(self):
+        self.approve(self.upload(self.word("{{reference}} {{terms}}"), kind="contract"))
+        self.assertEqual(self.generate("contract").status_code, 200)
+        self.assertEqual(self.generate("purchase_order").status_code, 400)
+
+    def test_existing_rules_reappear_in_new_groups_without_copying(self):
+        import json
+
+        for tab in ["Requisition controls", "Purchasing policies", "Catalogue rules"]:
+            SystemSetting.objects.create(
+                key=f"workspace.test.{tab}",
+                label=tab,
+                value_type="json",
+                value=json.dumps(
+                    {
+                        "tab": tab,
+                        "record": {
+                            "name": "Saved rule",
+                            "scope": "All schools",
+                            "owner": "Original author",
+                            "value": "Original requirement",
+                            "status": "Active",
+                        },
+                    }
+                ),
+            )
+        response = self.client.get("/api/configuration/workspace/")
+        for tab in ["Requisition controls", "Purchasing policies", "Catalogue rules"]:
+            self.assertEqual(
+                response.data["records"][tab][0]["value"], "Original requirement"
+            )
+        self.assertEqual(SystemSetting.objects.count(), 3)
+
+
 class ProcurementConfigurationAPITests(APITestCase):
     def setUp(self):
         self.admin = User.objects.create_user(
@@ -187,10 +523,12 @@ class ConfigurationWorkspaceTests(APITestCase):
         self.reviewer = User.objects.create_user(
             username="workspace-reviewer", is_staff=True
         )
+        from django.contrib.auth.models import Group
+        self.reviewer.groups.add(Group.objects.get_or_create(name="Chief Financial Officer")[0])
         self.clerk = User.objects.create_user(username="workspace-clerk")
         self.client.force_authenticate(self.admin)
         self.campus = Campus.objects.create(
-            name="Actual campus", code="ACT", owner=self.admin
+            name="Actual campus", code="ACT", owner=self.reviewer
         )
         self.department = Department.objects.create(
             name="Actual department", code="ACT-D", campus=self.campus.name
@@ -210,7 +548,7 @@ class ConfigurationWorkspaceTests(APITestCase):
             end_date=today.replace(month=12, day=31),
         )
 
-    def proposal(self, tab="Schools & departments", record=None):
+    def proposal(self, tab="Schools & departments", record=None, effective=None):
         return self.client.post(
             "/api/configuration/changes/",
             {
@@ -227,13 +565,15 @@ class ConfigurationWorkspaceTests(APITestCase):
                     "details": {"owner_id": self.admin.pk},
                 },
                 "reason": "Keep the campus directory accurate",
-                "effective": self.today,
+                "effective": str(effective or self.today),
             },
             format="json",
         )
 
     def submit(self, proposal):
         self.assertEqual(proposal.status_code, 201, proposal.data)
+        if proposal.data["status"] == "Pending review":
+            return proposal.data["id"]
         response = self.client.post(
             f"/api/configuration/changes/{proposal.data['id']}/review/",
             {"action": "submit"},
@@ -249,6 +589,278 @@ class ConfigurationWorkspaceTests(APITestCase):
             {"action": "approve"},
             format="json",
         )
+
+    def test_added_by_is_original_submitter_and_survives_edits(self):
+        self.admin.first_name, self.admin.last_name = "Grace", "Author"
+        self.admin.save()
+        created = self.proposal(
+            tab="Requisition controls",
+            record={
+                "id": "creator-test",
+                "name": "Evidence rule",
+                "scope": "All schools",
+                "owner": "Procurement group",
+                "value": "Original rule",
+                "status": "Active",
+                "details": {"added_by": "Untrusted supplied name"},
+            },
+        )
+        self.assertEqual(self.approve(self.submit(created)).status_code, 200)
+        row = self.client.get("/api/configuration/workspace/").data["records"][
+            "Requisition controls"
+        ][0]
+        self.assertEqual(row["added_by"], "Grace Author")
+        # Another person edits the record and the original author reviews it.
+        edited = self.proposal(
+            tab="Requisition controls", record={**row, "value": "Revised rule"}
+        )
+        edit_id = self.submit(edited)
+        self.client.force_authenticate(self.admin)
+        approved = self.client.post(
+            f"/api/configuration/changes/{edit_id}/review/",
+            {"action": "approve"},
+            format="json",
+        )
+        self.assertEqual(approved.status_code, 200, approved.data)
+        row = self.client.get("/api/configuration/workspace/").data["records"][
+            "Requisition controls"
+        ][0]
+        self.assertEqual(row["value"], "Revised rule")
+        self.assertEqual(row["added_by"], "Grace Author")
+
+    def scheduled_rule(self):
+        self.client.force_authenticate(self.admin)
+        tomorrow = timezone.localdate() + timedelta(days=1)
+        proposal = self.proposal(
+            tab="Sourcing thresholds",
+            effective=tomorrow,
+            record={
+                "id": "scheduled-method",
+                "name": "Scheduled sourcing method",
+                "scope": "All schools",
+                "owner": "Unassigned",
+                "value": "Approved method",
+                "status": "Active",
+                "min": "0",
+                "max": "100",
+                "method": "direct",
+                "quotes": 1,
+            },
+        )
+        change_id = self.submit(proposal)
+        self.assertEqual(self.approve(change_id).status_code, 200)
+        return ProcurementRule.objects.get(name="Scheduled sourcing method"), tomorrow
+
+    def test_future_setting_activates_without_changing_creator(self):
+        from .services import activate_due_configurations
+
+        tomorrow = timezone.localdate() + timedelta(days=1)
+        proposal = self.proposal(
+            tab="Contracts",
+            effective=tomorrow,
+            record={
+                "id": "scheduled-contract-rule",
+                "name": "Future contract requirement",
+                "scope": "All schools",
+                "owner": "Unassigned",
+                "value": "Saved condition",
+            },
+        )
+        self.assertEqual(self.approve(self.submit(proposal)).status_code, 200)
+        setting = SystemSetting.objects.get(label="Future contract requirement")
+        self.assertEqual(setting.cast_value()["record"]["status"], "Inactive")
+        self.assertEqual(activate_due_configurations(today=tomorrow), 1)
+        setting.refresh_from_db()
+        self.assertEqual(setting.cast_value()["record"]["status"], "Active")
+        row = self.client.get("/api/configuration/workspace/").data["records"][
+            "Contracts"
+        ][0]
+        self.assertEqual(row["added_by"], self.admin.username)
+
+    def test_date_alone_does_not_activate_unapproved_rule(self):
+        from .services import activate_due_configurations
+
+        tomorrow = timezone.localdate() + timedelta(days=1)
+        proposal = self.proposal(
+            tab="Contracts",
+            effective=tomorrow,
+            record={
+                "id": "pending-contract-rule",
+                "name": "Unapproved requirement",
+                "scope": "All schools",
+                "owner": "Unassigned",
+                "value": "Pending condition",
+            },
+        )
+        self.assertEqual(proposal.status_code, 201)
+        self.assertEqual(activate_due_configurations(today=tomorrow), 0)
+        self.assertFalse(
+            SystemSetting.objects.filter(label="Unapproved requirement").exists()
+        )
+
+    def test_future_rule_is_approved_inactive_then_activates_once(self):
+        from .services import activate_due_configurations
+
+        rule, tomorrow = self.scheduled_rule()
+        self.assertFalse(rule.is_active)
+        row = self.client.get("/api/configuration/workspace/").data["records"][
+            "Sourcing thresholds"
+        ][0]
+        self.assertEqual(row["status"], "Inactive")
+        self.assertEqual(row["details"]["effective_from"], str(tomorrow))
+        self.assertEqual(
+            activate_due_configurations(today=tomorrow - timedelta(days=1)), 0
+        )
+        self.assertEqual(activate_due_configurations(today=tomorrow), 1)
+        self.assertEqual(activate_due_configurations(today=tomorrow), 0)
+        rule.refresh_from_db()
+        self.assertTrue(rule.is_active)
+
+    def test_edit_can_disable_future_rule_without_later_reactivation(self):
+        from .services import activate_due_configurations
+
+        rule, tomorrow = self.scheduled_rule()
+        self.client.force_authenticate(self.admin)
+        row = self.client.get("/api/configuration/workspace/").data["records"][
+            "Sourcing thresholds"
+        ][0]
+        row["details"]["manually_inactive"] = True
+        proposal = self.proposal(tab="Sourcing thresholds", record=row)
+        self.assertEqual(self.approve(self.submit(proposal)).status_code, 200)
+        self.assertEqual(activate_due_configurations(today=tomorrow), 0)
+        rule.refresh_from_db()
+        self.assertFalse(rule.is_active)
+
+    def test_new_rule_state_is_date_driven_not_supplied_status(self):
+        proposal = self.proposal(
+            tab="Contracts",
+            record={
+                "id": "date-driven",
+                "name": "Date controlled rule",
+                "scope": "All schools",
+                "owner": "Unassigned",
+                "value": "Saved rule",
+                "status": "Inactive",
+                "details": {"manually_inactive": True},
+            },
+        )
+        self.assertEqual(self.approve(self.submit(proposal)).status_code, 200)
+        row = self.client.get("/api/configuration/workspace/").data["records"][
+            "Contracts"
+        ][0]
+        self.assertEqual(row["status"], "Active")
+        self.assertFalse(row["details"]["manually_inactive"])
+
+    def test_activation_rechecks_overlapping_sourcing_bands(self):
+        from .services import activate_due_configurations
+
+        rule, tomorrow = self.scheduled_rule()
+        ProcurementRule.objects.create(
+            name="Current band",
+            code="CURRENT",
+            min_amount=0,
+            max_amount=100,
+            procurement_method="direct",
+        )
+        self.assertEqual(activate_due_configurations(today=tomorrow), 0)
+        rule.refresh_from_db()
+        self.assertFalse(rule.is_active)
+        row = next(
+            row
+            for row in self.client.get("/api/configuration/workspace/").data["records"][
+                "Sourcing thresholds"
+            ]
+            if row["id"] == f"procurement:{rule.pk}"
+        )
+        self.assertTrue(row["details"]["activation_error"])
+
+    def test_api_activates_due_approved_rules_before_reads(self):
+        from unittest.mock import patch
+
+        rule, tomorrow = self.scheduled_rule()
+        with patch("configuration.services.organisation_today", return_value=tomorrow):
+            self.client.get("/api/procurement-rules/")
+        rule.refresh_from_db()
+        self.assertTrue(rule.is_active)
+
+    def test_deleted_scheduled_rule_does_not_break_activation(self):
+        from .services import activate_due_configurations
+
+        rule, tomorrow = self.scheduled_rule()
+        rule.delete()
+        self.assertEqual(activate_due_configurations(today=tomorrow), 0)
+
+    def test_legacy_setting_creation_uses_original_proposal(self):
+        created = self.proposal(
+            tab="Contracts",
+            record={
+                "id": "legacy-creator",
+                "name": "Contract requirement",
+                "scope": "All schools",
+                "owner": "Contract owner",
+                "value": "Saved requirement",
+                "status": "Active",
+            },
+        )
+        change_id = self.submit(created)
+        self.assertEqual(self.approve(change_id).status_code, 200)
+        change = ConfigurationChange.objects.get(pk=change_id)
+        change.record.pop("_created_record_id")
+        change.record.pop("_added_by")
+        change.save()
+        row = self.client.get("/api/configuration/workspace/").data["records"][
+            "Contracts"
+        ][0]
+        self.assertEqual(row["added_by"], self.admin.username)
+
+    def test_organisation_creator_is_distinct_from_head_and_missing_is_empty(self):
+        self.campus.created_by = self.admin
+        self.campus.save()
+        rows = self.client.get("/api/configuration/workspace/").data["records"][
+            "Schools & departments"
+        ]
+        school = next(row for row in rows if row["id"] == f"campus:{self.campus.pk}")
+        department = next(
+            row for row in rows if row["id"] == f"department:{self.department.pk}"
+        )
+        self.assertEqual(school["added_by"], self.admin.username)
+        self.assertEqual(school["owner"], self.reviewer.username)
+        self.assertEqual(department["added_by"], "")
+
+    def test_shared_department_assignments_are_approved_and_appear_under_each_school(self):
+        from departments.models import Campus
+
+        second = Campus.objects.create(name="Second school", code="SECOND", owner=self.reviewer)
+        proposal = self.proposal(record={
+            "id": f"department:{self.department.pk}", "name": self.department.name,
+            "kind": "Department", "scope": self.campus.name, "owner": "Unassigned",
+            "value": "Shared department", "code": self.department.code,
+            "details": {"campus_ids": [self.campus.pk, second.pk]},
+        })
+        change_id = self.submit(proposal)
+        self.assertFalse(self.department.campuses.exists())
+        response = self.approve(change_id)
+        self.assertEqual(response.status_code, 200, response.data)
+        workspace = self.client.get("/api/configuration/workspace/")
+        self.assertEqual(workspace.status_code, 200, workspace.data)
+        for school in workspace.data["schools"]:
+            self.assertEqual(school["departments"][0]["id"], f"department:{self.department.pk}")
+        second_tree = next(school for school in workspace.data["schools"] if school["name"] == second.name)
+        self.assertEqual(second_tree["departments"][0]["centres"], [])
+
+    def test_preexisting_department_proposals_survive_school_assignment_backfill(self):
+        proposal = self.proposal(record={
+            "id": f"department:{self.department.pk}", "name": self.department.name,
+            "kind": "Department", "scope": self.campus.name, "owner": "Unassigned",
+            "value": "Updated description", "code": self.department.code, "details": {},
+        })
+        self.assertEqual(proposal.status_code, 201, proposal.data)
+        change = ConfigurationChange.objects.get(pk=proposal.data["id"])
+        change.before.pop("campus_ids")
+        change.save(update_fields=["before"])
+        self.department.campuses.add(self.campus)
+        response = self.approve(self.submit(proposal))
+        self.assertEqual(response.status_code, 200, response.data)
 
     def test_workspace_reads_existing_records_and_no_sample_financial_balances(self):
         response = self.client.get("/api/configuration/workspace/")
@@ -266,7 +878,7 @@ class ConfigurationWorkspaceTests(APITestCase):
         self.assertEqual(ConfigurationChange.objects.get().proposed_by, self.admin)
         self.assertEqual(
             self.client.get("/api/configuration/workspace/").data["summary"]["drafts"],
-            1,
+            0,
         )
 
     def test_independent_approval_applies_existing_model_and_audits(self):
@@ -284,7 +896,7 @@ class ConfigurationWorkspaceTests(APITestCase):
         self.assertTrue(
             AuditLog.objects.filter(
                 module="configuration",
-                object_type="departments.Campus",
+                object_type="departments.School",
                 action="update",
             ).exists()
         )
@@ -308,7 +920,46 @@ class ConfigurationWorkspaceTests(APITestCase):
         self.campus.refresh_from_db()
         self.assertEqual(self.campus.address, "Another team's update")
 
-    def test_future_proposal_cannot_be_activated_early(self):
+    def test_school_creation_does_not_require_reason_and_keeps_creator_separate_from_head(self):
+        from departments.models import School as Campus
+        response = self.client.post('/api/configuration/changes/', {
+            'tab': 'Schools & departments', 'effective': self.today,
+            'record': {'id': 'new-school', 'kind': 'School', 'name': 'Created school', 'scope': 'All schools', 'owner': 'Unassigned', 'value': 'Delivery point', 'details': {'owner_id': self.reviewer.pk}},
+        }, format='json')
+        self.assertEqual(response.status_code, 201, response.data)
+        result = self.approve(self.submit(response))
+        self.assertEqual(result.status_code, 200, result.data)
+        school = Campus.objects.get(name='Created school')
+        self.assertEqual(school.created_by, self.admin)
+        self.assertEqual(school.owner, self.reviewer)
+        self.assertTrue(school.code.startswith('SCH-'))
+        workspace = self.client.get('/api/configuration/workspace/').data
+        row = next(row for row in workspace['records']['Schools & departments'] if row['name'] == school.name)
+        self.assertEqual(row['details']['added_by'], self.admin.get_full_name() or self.admin.username)
+        self.assertEqual(row['details']['effective_from'], self.today)
+
+    def test_workspace_identity_is_current_account_not_record_owner(self):
+        self.admin.first_name = 'Current'
+        self.admin.last_name = 'Editor'
+        self.admin.save(update_fields=['first_name', 'last_name'])
+        self.client.force_authenticate(self.admin)
+        response = self.client.get('/api/configuration/workspace/')
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data['current_user_name'], 'Current Editor')
+        change = self.proposal()
+        self.assertEqual(change.status_code, 201, change.data)
+        self.assertEqual(change.data['proposed_by'], self.admin.pk)
+        self.assertEqual(change.data['proposed_by_name'], 'Current Editor')
+
+    def test_school_edit_requires_reason(self):
+        response = self.client.post('/api/configuration/changes/', {
+            'tab': 'Schools & departments', 'effective': self.today,
+            'record': {'id': f'campus:{self.campus.pk}', 'kind': 'School', 'name': self.campus.name, 'scope': self.campus.name, 'owner': 'Unassigned', 'value': '', 'code': self.campus.code},
+        }, format='json')
+        self.assertEqual(response.status_code, 400, response.data)
+        self.assertIn('reason', response.data)
+
+    def test_approved_school_activates_with_effective_date_retained(self):
         from datetime import timedelta
         from django.utils import timezone
 
@@ -316,7 +967,12 @@ class ConfigurationWorkspaceTests(APITestCase):
         ConfigurationChange.objects.filter(pk=change_id).update(
             effective=timezone.localdate() + timedelta(days=1)
         )
-        self.assertEqual(self.approve(change_id).status_code, 400)
+        response = self.approve(change_id)
+        self.assertEqual(response.status_code, 200, response.data)
+        self.campus.refresh_from_db()
+        self.assertTrue(self.campus.is_active)
+        self.assertFalse(self.campus.activation_pending)
+        self.assertEqual(self.campus.effective_from, timezone.localdate() + timedelta(days=1))
 
     def test_read_only_identity_area_cannot_create_proposals(self):
         response = self.proposal(tab="User references")
@@ -444,11 +1100,11 @@ class ConfigurationWorkspaceTests(APITestCase):
         self.assertIn("Actual financial review", response.data["steps"])
 
     @override_settings(PMS_OPEN_ACCESS=True)
-    def test_temporary_access_uses_the_projects_existing_user_fallback(self):
-        self.client.force_authenticate(None)
-        response = self.proposal()
-        self.assertEqual(response.status_code, 201, response.data)
-        self.assertEqual(ConfigurationChange.objects.get().proposed_by, self.admin)
+    def test_anonymous_configuration_never_uses_first_active_person(self):
+        self.client.force_authenticate(user=None)
+        workspace = self.client.get('/api/configuration/workspace/')
+        self.assertIn(workspace.status_code, (401, 403), workspace.data)
+        self.assertFalse(ConfigurationChange.objects.exists())
 
     def test_non_admin_is_blocked_when_auth_enforced(self):
         from django.test import override_settings
@@ -465,7 +1121,8 @@ class ConfigurationWorkspaceTests(APITestCase):
 
         self.client.force_authenticate(self.clerk)
         with override_settings(PMS_OPEN_ACCESS=True):
-            self.assertEqual(self.proposal().status_code, 201)
+            self.assertEqual(self.proposal().status_code, 403)
+            self.assertFalse(ConfigurationChange.objects.exists())
 
     def test_notification_preview_is_persisted_only_when_explicitly_sent(self):
         from notifications.models import Notification
@@ -791,12 +1448,110 @@ class ConfigurationWorkspaceTests(APITestCase):
         self.assertEqual(response.status_code, 400, response.data)
 
 
+    def test_school_is_sent_directly_to_cfo_without_creating_school(self):
+        response = self.proposal(record={"id": "new-school", "kind": "School", "name": "Pending school", "scope": "All schools", "owner": "Unassigned", "value": "Delivery address"})
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertEqual(response.data["status"], "Pending review")
+        self.assertTrue(response.data["record"]["code"].startswith("SCH-"))
+        change = ConfigurationChange.objects.get(pk=response.data['id'])
+        self.assertEqual(list(change.required_reviewers.all()), [self.reviewer])
+        from departments.models import School
+        self.assertFalse(School.objects.filter(name='Pending school').exists())
+        from notifications.models import Notification
+        self.assertTrue(Notification.objects.filter(recipient=self.reviewer, related_type='configuration.ConfigurationChange', related_id=str(change.pk)).exists())
+        self.client.force_authenticate(self.reviewer)
+        queue = self.client.get('/api/configuration/changes/', {'assigned':'true', 'status':'Pending review'})
+        self.assertEqual(queue.status_code, 200, queue.data)
+        self.assertTrue(queue.data['results'][0]['can_review'])
+
+    def test_code_preview_is_stable_until_submission_and_released_after_rejection(self):
+        from .models import RecordCodeSequence
+        path = '/api/configuration/codes/?kind=school'
+        first = self.client.get(path)
+        self.assertEqual(first.status_code, 200, first.data)
+        self.assertEqual(first.data['code'], 'SCH-0001')
+        self.assertEqual(self.client.get(path).data, first.data)
+        self.assertFalse(RecordCodeSequence.objects.exists())
+        payload = {"id":"preview-school", "kind":"School", "name":"Preview school", "scope":"All schools", "owner":"Unassigned", "value":"Address", "code":first.data['code']}
+        sent = self.proposal(record=payload)
+        self.assertEqual(sent.status_code, 201, sent.data)
+        self.assertEqual(sent.data['record']['code'], first.data['code'])
+        self.assertEqual(self.client.get(path).data['code'], 'SCH-0002')
+        other = self.proposal(record={**payload, 'id':'second-school', 'name':'Second submitted school', 'code':'SCH-0002'})
+        self.assertEqual(other.status_code, 201, other.data)
+        stale = self.proposal(record={**payload, 'id':'stale-school', 'name':'Stale form school'})
+        self.assertEqual(stale.status_code, 400, stale.data)
+        self.assertEqual(ConfigurationChange.objects.count(), 2)
+        self.client.force_authenticate(self.reviewer)
+        rejected = self.client.post(f"/api/configuration/changes/{sent.data['id']}/review/", {'action':'reject','note':'Not ready'}, format='json')
+        self.assertEqual(rejected.status_code, 200, rejected.data)
+        self.assertEqual(self.client.get(path).data['code'], 'SCH-0001')
+        self.assertEqual(ConfigurationChange.objects.get(pk=other.data['id']).record['code'], 'SCH-0002')
+
+    def test_submission_ignores_abandoned_form_reservations(self):
+        from .models import RecordCodeSequence
+        RecordCodeSequence.objects.create(prefix='SCH', value=25)
+        response = self.proposal(record={"id":"new-school", "kind":"School", "name":"First saved school", "scope":"All schools", "owner":"Unassigned", "value":"Address"})
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertEqual(response.data['record']['code'], 'SCH-0001')
+
+    @override_settings(PMS_OPEN_ACCESS=False)
+    def test_only_assigned_cfo_can_review_school_even_without_staff_access(self):
+        response = self.proposal()
+        change_id = response.data['id']
+        self.client.force_authenticate(self.clerk)
+        self.assertEqual(self.client.post(f'/api/configuration/changes/{change_id}/review/', {'action':'approve'}, format='json').status_code, 403)
+        self.reviewer.is_staff = False
+        self.reviewer.save(update_fields=['is_staff'])
+        approved = self.approve(change_id)
+        self.assertEqual(approved.status_code, 200, approved.data)
+
+    def test_missing_approver_rolls_back_submission_and_code_counter(self):
+        from .models import RecordCodeSequence
+        self.reviewer.groups.clear()
+        before = list(RecordCodeSequence.objects.values_list('prefix', 'value'))
+        response = self.proposal(record={"id":"new-school", "kind":"School", "name":"Cannot send", "scope":"All schools", "owner":"Unassigned", "value":"Address"})
+        self.assertEqual(response.status_code, 400, response.data)
+        self.assertFalse(ConfigurationChange.objects.exists())
+        self.assertEqual(list(RecordCodeSequence.objects.values_list('prefix', 'value')), before)
+
+    def test_rejecting_new_school_clears_code_without_creating_school(self):
+        response = self.proposal(record={"id":"new-school", "kind":"School", "name":"Rejected school", "scope":"All schools", "owner":"Unassigned", "value":"Address"})
+        self.assertEqual(response.status_code, 201, response.data)
+        self.client.force_authenticate(self.reviewer)
+        rejected = self.client.post(f"/api/configuration/changes/{response.data['id']}/review/", {'action':'reject', 'note':'School is not ready'}, format='json')
+        self.assertEqual(rejected.status_code, 200, rejected.data)
+        self.assertEqual(rejected.data['record']['code'], '')
+        from departments.models import School
+        self.assertFalse(School.objects.filter(name='Rejected school').exists())
+
+    def test_shared_department_requires_each_assigned_school_head(self):
+        from departments.models import School, Department
+        second_head = User.objects.create_user(username='second-school-head')
+        second = School.objects.create(name='Second school', code='SECOND', owner=second_head)
+        response = self.proposal(record={"id":"new-department", "kind":"Department", "name":"New shared department", "scope":self.campus.name, "owner":"Unassigned", "value":"Description", "details":{"campus_ids":[self.campus.pk,second.pk]}})
+        self.assertEqual(response.status_code, 201, response.data)
+        change_id = response.data['id']
+        self.assertEqual(self.approve(change_id).status_code, 200)
+        self.assertEqual(ConfigurationChange.objects.get(pk=change_id).status, 'Pending review')
+        self.assertFalse(Department.objects.filter(name='New shared department').exists())
+        self.client.force_authenticate(self.clerk)
+        denied = self.client.post(f'/api/configuration/changes/{change_id}/review/', {'action':'approve'}, format='json')
+        self.assertEqual(denied.status_code, 403)
+        self.client.force_authenticate(second_head)
+        approved = self.client.post(f'/api/configuration/changes/{change_id}/review/', {'action':'approve'}, format='json')
+        self.assertEqual(approved.status_code, 200, approved.data)
+        self.assertEqual(approved.data['status'], 'Approved')
+        self.assertTrue(Department.objects.get(name='New shared department').is_active)
+
+
 class FinancialPeriodTests(APITestCase):
     def setUp(self):
         self.today = date.today()
         self.admin = User.objects.create_user(
             username="financial-period-admin", password="test-pass", is_staff=True
         )
+        self.client.force_authenticate(self.admin)
 
     def year_payload(
         self, *, code="TEST-YEAR", start_date=None, end_date=None, parent=None

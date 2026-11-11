@@ -4,24 +4,24 @@ from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework import generics, status
 from rest_framework.exceptions import NotFound
 from rest_framework.pagination import PageNumberPagination
-from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from audit.services import audited_create, audited_update
-from core.permissions import IsAdminOrReadOnly
+from core.permissions import IsAdminOrReadOnly, IsSystemAdmin, CanAccessProcurement
 
-from .models import Supplier
+from .models import Supplier, SupplierFollowUp
 from .serializers import (
     FrontendSupplierSerializer,
     SupplierErrorSerializer,
     SupplierPageSerializer,
     SupplierSerializer,
+    SupplierFollowUpSerializer,
 )
 
 
 class SupplierListCreateView(APIView):
-    permission_classes = [AllowAny]  # NOTE: Change to IsSystemAdmin before wider deployment.
+    permission_classes = [IsSystemAdmin]
 
     @extend_schema(
         tags=["SUPPLIERS"],
@@ -30,13 +30,17 @@ class SupplierListCreateView(APIView):
         request=None,
         parameters=[
             OpenApiParameter(
-                "search", str, description="Search name, registration number, email, or contact person."
+                "search",
+                str,
+                description="Search name, registration number, email, or contact person.",
             ),
             OpenApiParameter(
                 "status", str, description="Filter by ACTIVE, INACTIVE, or SUSPENDED."
             ),
             OpenApiParameter("page", int, description="Page number."),
-            OpenApiParameter("page_size", int, description="Number of results per page."),
+            OpenApiParameter(
+                "page_size", int, description="Number of results per page."
+            ),
         ],
         responses={200: SupplierPageSerializer, 400: OpenApiTypes.OBJECT},
     )
@@ -84,7 +88,7 @@ class SupplierListCreateView(APIView):
 
 
 class SupplierDetailView(APIView):
-    permission_classes = [AllowAny]  # NOTE: Change to IsSystemAdmin before wider deployment.
+    permission_classes = [IsSystemAdmin]
 
     def get_object(self, pk):
         try:
@@ -129,6 +133,7 @@ class SupplierDetailView(APIView):
         )
         return Response(serializer.data, status=status.HTTP_200_OK)
 
+
 class FrontendSupplierListView(generics.ListAPIView):
     permission_classes = [IsAdminOrReadOnly]
     serializer_class = FrontendSupplierSerializer
@@ -143,4 +148,66 @@ class FrontendSupplierDetailView(generics.RetrieveUpdateAPIView):
 
     def perform_update(self, serializer):
         user = self.request.user if self.request.user.is_authenticated else None
-        audited_update(serializer, self.request, "suppliers", notify=False, updated_by=user)
+        audited_update(
+            serializer, self.request, "suppliers", notify=False, updated_by=user
+        )
+
+
+class SupplierPerformanceView(APIView):
+    permission_classes = [CanAccessProcurement]
+
+    @extend_schema(
+        tags=["SUPPLIERS"],
+        summary="Observed supplier performance",
+        responses={200: OpenApiTypes.OBJECT},
+    )
+    def get(self, request):
+        from .services import supplier_performance
+
+        return Response(supplier_performance(request.query_params))
+
+
+class SupplierFollowUpListView(generics.ListCreateAPIView):
+    permission_classes = [CanAccessProcurement]
+    serializer_class = SupplierFollowUpSerializer
+
+    def get_queryset(self):
+        from rest_framework.exceptions import ValidationError
+
+        items = SupplierFollowUp.objects.select_related(
+            "supplier", "created_by", "updated_by"
+        )
+        supplier = self.request.query_params.get("supplier")
+        if supplier:
+            if not supplier.isdecimal() or len(supplier) > 18:
+                raise ValidationError({"supplier": "Choose a valid supplier."})
+            items = items.filter(supplier_id=int(supplier))
+        return items
+
+    def perform_create(self, serializer):
+        audited_create(
+            serializer,
+            self.request,
+            "suppliers",
+            notify=False,
+            created_by=self.request.user,
+            updated_by=self.request.user,
+        )
+
+
+class SupplierFollowUpDetailView(generics.RetrieveUpdateAPIView):
+    permission_classes = [CanAccessProcurement]
+    serializer_class = SupplierFollowUpSerializer
+    queryset = SupplierFollowUp.objects.select_related(
+        "supplier", "created_by", "updated_by"
+    )
+    http_method_names = ["get", "patch", "head", "options"]
+
+    def perform_update(self, serializer):
+        audited_update(
+            serializer,
+            self.request,
+            "suppliers",
+            notify=False,
+            updated_by=self.request.user,
+        )

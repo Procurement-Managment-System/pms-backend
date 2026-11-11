@@ -208,8 +208,25 @@ class FrontendDashboardRoleSerializer(serializers.Serializer):
 
 
 class FrontendDashboardPointSerializer(serializers.Serializer):
+    date = serializers.DateField()
     label = serializers.CharField()
     value = serializers.IntegerField()
+
+
+class FrontendDashboardFilterSerializer(serializers.Serializer):
+    days = serializers.IntegerField(default=30, min_value=1, max_value=366)
+    date_from = serializers.DateField(required=False)
+    date_to = serializers.DateField(required=False)
+    module = serializers.CharField(required=False, allow_blank=True)
+    status = serializers.CharField(required=False, allow_blank=True)
+
+    def validate(self, attrs):
+        start, end = attrs.get('date_from'), attrs.get('date_to')
+        if bool(start) != bool(end):
+            raise serializers.ValidationError('Provide both From and To dates.')
+        if start and (start > end or (end - start).days >= 366):
+            raise serializers.ValidationError('Select an ordered date range of at most 366 days.')
+        return attrs
 
 
 class FrontendDashboardRecordSerializer(serializers.Serializer):

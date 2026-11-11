@@ -9,6 +9,7 @@ from django.db import transaction
 from django.db.models import Q, Sum
 from django.utils import timezone
 from django.utils.text import slugify
+from zoneinfo import ZoneInfo
 from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework import serializers
 
@@ -231,6 +232,8 @@ def configuration_overview():
 
 # The workspace adapts existing domain models; it does not maintain copies of them.
 SETTING_TABS = {
+    "Catalogue rules",
+    "Document templates",
     "Purchasing policies",
     "Budget controls",
     "Requisition controls",
@@ -261,6 +264,29 @@ WORKSPACE_TABS = SETTING_TABS | {
     "Approval levels",
     "Notification delivery",
 }
+EFFECTIVE_STATE_TABS = WORKSPACE_TABS - {
+    "Schools & departments", "Cost centres", "Financial years", "Budget lines",
+}
+
+
+def set_effective_state(tab, record, effective, existing, today=None):
+    """Creation follows its date; only edits may explicitly disable a record."""
+    if tab not in EFFECTIVE_STATE_TABS:
+        return
+    details = record.setdefault("details", {})
+    disabled = (
+        serializers.BooleanField().run_validation(
+            details.get("manually_inactive", record.get("status") == "Inactive")
+        )
+        if existing
+        else False
+    )
+    details.update(effective_from=effective.isoformat(), manually_inactive=disabled)
+    record["status"] = (
+        "Inactive"
+        if disabled or effective > (today or organisation_today())
+        else "Active"
+    )
 
 
 def _name(user):
@@ -281,10 +307,170 @@ def _row(
         "name": instance.name,
         "scope": scope,
         "owner": owner,
+        "added_by": (
+            _name(instance.created_by)
+            if getattr(instance, "created_by_id", None)
+            else ""
+        ),
         "value": value,
-        "status": "Active" if getattr(instance, "is_active", True) else "Inactive",
+        "status": (
+            "Active"
+            if getattr(
+                instance, "is_active", getattr(instance, "status", "Active") == "Active"
+            )
+            else "Inactive"
+        ),
         **extra,
     }
+
+
+def _add_configuration_creators(records):
+    # Creation proposals identify the author, independently of the approving user.
+    # Existing model creator fields take precedence; legacy proposals can be linked
+    # by their unique record code or the immutable workspace setting key.
+    codes = {
+        (tab, row.get("kind"), row["code"]): row["id"]
+        for tab, rows in records.items()
+        for row in rows
+        if row.get("code")
+    }
+    setting_ids = {
+        setting.key: f"setting:{setting.pk}"
+        for setting in SystemSetting.objects.filter(
+            key__startswith="workspace.", is_secret=False
+        ).only("pk", "key")
+    }
+    creators = {}
+    states = {}
+    for creation in (
+        ConfigurationChange.objects.filter(status=ConfigurationChange.Status.APPROVED)
+        .select_related("proposed_by")
+        .order_by("reviewed_at", "pk")
+    ):
+        record = creation.record
+        applied_id = record.get("_applied_record_id")
+        if applied_id and creation.tab in EFFECTIVE_STATE_TABS:
+            states[(creation.tab, applied_id)] = {
+                "effective_from": creation.effective.isoformat(),
+                "manually_inactive": bool(
+                    record.get("details", {}).get("manually_inactive")
+                ),
+                "activation_error": record.get("_activation_error", ""),
+            }
+        if creation.before:
+            continue
+        record_id = record.get("_created_record_id")
+        if not record_id and creation.tab in SETTING_TABS:
+            record_id = setting_ids.get(
+                f"workspace.{slugify(creation.tab)}.{slugify(record.get('id', ''))}"
+            )
+        if not record_id and record.get("code"):
+            record_id = codes.get((creation.tab, record.get("kind"), record["code"]))
+        name = record.get("_added_by") or (
+            _name(creation.proposed_by) if creation.proposed_by else ""
+        )
+        if record_id and name:
+            creators.setdefault((creation.tab, record_id), name)
+    for tab, rows in records.items():
+        for row in rows:
+            row["added_by"] = row.get("added_by") or creators.get((tab, row["id"]), "")
+            if (tab, row["id"]) in states:
+                row.setdefault("details", {}).update(states[(tab, row["id"])])
+
+
+@transaction.atomic
+def activate_due_configurations(today=None):
+    """Activate approved rules before they are used by an API request."""
+    from audit.models import AuditLog
+    from audit.services import record_audit
+
+    today = today or organisation_today()
+    count = 0
+    pending = (
+        ConfigurationChange.objects.select_for_update()
+        .filter(
+            status=ConfigurationChange.Status.APPROVED,
+            effective__lte=today,
+            record__contains={"_activation_pending": True},
+        )
+        .order_by("pk")
+    )
+    for change in pending:
+        list(FinancialYear.objects.select_for_update().values_list("pk", flat=True))
+        identifier = change.record["_applied_record_id"]
+        newer = ConfigurationChange.objects.filter(
+            status=ConfigurationChange.Status.APPROVED,
+            tab=change.tab,
+            reviewed_at__gt=change.reviewed_at,
+            record__contains={"_applied_record_id": identifier},
+        ).exists()
+        change.record["_activation_pending"] = False
+        record = {
+            key: value
+            for key, value in change.record.items()
+            if not key.startswith("_")
+        }
+        record["id"] = identifier
+        try:
+            target = _target(change.tab, record, lock=True)
+        except ValidationError as error:
+            change.record["_activation_error"] = str(error.detail)
+            change.save(update_fields=["record", "updated_at"])
+            continue
+        if newer or _baseline(target) != change.record.get("_activation_baseline"):
+            change.save(update_fields=["record", "updated_at"])
+            continue
+        record["status"] = "Active"
+        try:
+            prepare_workspace_change(change.tab, record)
+            _, serializer_class = _binding(change.tab, record)
+            serializer = serializer_class(
+                target, data=_payload(change.tab, record, target)
+            )
+            serializer.is_valid(raise_exception=True)
+            instance = serializer.save()
+        except ValidationError as error:
+            change.record["_activation_error"] = str(error.detail)
+            record_audit(
+                action=AuditLog.Action.CONFIGURE,
+                module="configuration",
+                instance=change,
+                details=f"Activation blocked: {error.detail}",
+                status="failed",
+            )
+        else:
+            count += 1
+            change.record["status"] = "Active"
+            record_audit(
+                action=AuditLog.Action.UPDATE,
+                module="configuration",
+                instance=instance,
+                details="Activated on its approved effective date.",
+            )
+        change.save(update_fields=["record", "updated_at"])
+    return count
+
+
+def organisation_today():
+    return timezone.localdate(timezone=ZoneInfo("Africa/Kampala"))
+
+
+@transaction.atomic
+def activate_due_organisations(today=None):
+    from departments.models import School, Department, CostCenter
+    from audit.models import AuditLog
+    from audit.services import record_audit
+
+    today = today or organisation_today()
+    count = 0
+    for model in (School, Department, CostCenter):
+        for record in model.objects.select_for_update().filter(activation_pending=True, effective_from__lte=today):
+            record.is_active = True
+            record.activation_pending = False
+            record.save(update_fields=["is_active", "activation_pending", "updated_at"])
+            record_audit(action=AuditLog.Action.UPDATE, module="departments", instance=record, details="Activated on its effective date.", changes={"is_active": {"from": False, "to": True}})
+            count += 1
+    return count
 
 
 def workspace_data(financial_year_id=None, user=None):
@@ -307,9 +493,11 @@ def workspace_data(financial_year_id=None, user=None):
         year = years.filter(
             start_date__lte=today, end_date__gte=today, is_closed=False
         ).first()
-    campuses = list(Campus.objects.select_related("owner"))
-    departments = list(Department.objects.select_related("head"))
-    centres = list(CostCenter.objects.select_related("owner", "department"))
+    activate_due_organisations()
+    activate_due_configurations()
+    campuses = list(Campus.objects.select_related("owner", "created_by"))
+    departments = list(Department.objects.select_related("head", "created_by").prefetch_related("campuses"))
+    centres = list(CostCenter.objects.select_related("owner", "department", "created_by"))
     allocations = (
         {
             allocation.cost_center_id: allocation
@@ -333,6 +521,9 @@ def workspace_data(financial_year_id=None, user=None):
                 "address": c.address,
                 "phone": c.phone,
                 "region": c.region,
+                "added_by": _name(c.created_by) if c.created_by else "",
+                "effective_from": str(c.effective_from) if c.effective_from else "",
+                "created_at": c.created_at.isoformat(),
             },
         )
         for c in campuses
@@ -345,7 +536,7 @@ def workspace_data(financial_year_id=None, user=None):
             value=d.description,
             kind="Department",
             code=d.code,
-            details={"head_id": d.head_id},
+            details={"head_id": d.head_id, "campus_ids": [campus.pk for campus in d.campuses.all()], "added_by": _name(d.created_by) if d.created_by else "", "effective_from": str(d.effective_from) if d.effective_from else ""},
         )
         for d in departments
     ]
@@ -365,6 +556,8 @@ def workspace_data(financial_year_id=None, user=None):
                 "owner_id": c.owner_id,
                 "financial_year_id": year.pk if year else None,
                 "allocation_id": allocations[c.pk].pk if c.pk in allocations else None,
+                "added_by": _name(c.created_by) if c.created_by else "",
+                "effective_from": str(c.effective_from) if c.effective_from else "",
             },
         )
         for c in centres
@@ -567,11 +760,14 @@ def workspace_data(financial_year_id=None, user=None):
         for u in users
     ]
     records["Permissions"] = records["Role references"]
+    _add_configuration_creators(records)
     changes = ConfigurationChange.objects.select_related("proposed_by", "reviewed_by")
     from .serializers import ConfigurationChangeSerializer
 
     return {
         "records": records,
+        "today": str(organisation_today()),
+        "current_user_name": _name(user) if user and user.is_authenticated else "",
         "schools": [
             {
                 "id": c.name,
@@ -587,16 +783,16 @@ def workspace_data(financial_year_id=None, user=None):
                         "centres": [
                             centre.code
                             for centre in centres
-                            if centre.department_id == d.pk
+                            if centre.department_id == d.pk and (not centre.campus or centre.campus == c.name)
                         ],
                     }
                     for d in departments
-                    if d.campus == c.name
+                    if d.campus == c.name or any(campus.pk == c.pk for campus in d.campuses.all())
                 ],
             }
             for c in campuses
         ],
-        "changes": ConfigurationChangeSerializer(changes, many=True).data,
+        "changes": ConfigurationChangeSerializer(changes, many=True, context={"user": user}).data,
         "financial_year": (
             {"id": year.pk, "name": year.name, "is_closed": year.is_closed}
             if year
@@ -717,6 +913,8 @@ def _baseline(instance):
     if instance is None:
         return {}
     result = snapshot(instance)
+    if instance._meta.model_name == "department":
+        result["campus_ids"] = sorted(instance.campuses.values_list("pk", flat=True))
     if instance._meta.model_name == "costcenter":
         result["allocations"] = [
             snapshot(a) for a in instance.budget_allocations.order_by("pk")
@@ -731,6 +929,8 @@ def _payload(tab, record, target):
     base = {"name": record["name"], "is_active": record.get("status") != "Inactive"}
     scope = "" if record["scope"] == "All schools" else record["scope"]
     prefix, _ = _binding(tab, record)
+    if prefix in {"campus", "department", "costcenter"} and details.get("effective_from"):
+        base["effective_from"] = details["effective_from"]
     if prefix == "campus":
         return {
             **base,
@@ -747,6 +947,7 @@ def _payload(tab, record, target):
             "campus": scope,
             "head_id": details.get("head_id"),
             "description": record["value"],
+            **({"campus_ids": details["campus_ids"]} if details.get("campus_ids") is not None else {}),
         }
     if prefix == "costcenter":
         return {
@@ -922,6 +1123,30 @@ def prepare_workspace_change(tab, record, lock=False):
 
 
 def _validate_policy(tab, details):
+    if tab == "Document templates":
+        from .models import DocumentTemplateFile
+
+        serializers.ChoiceField(
+            choices=["purchase_order", "receipt", "contract"]
+        ).run_validation(details.get("document_type"))
+        asset_id = serializers.IntegerField(min_value=1).run_validation(
+            details.get("file_id")
+        )
+        asset = DocumentTemplateFile.objects.filter(pk=asset_id).first()
+        if not asset:
+            raise ValidationError({"file": "Upload a Word or PDF template."})
+        from .document_templates import FIELDS, RECEIPT_FIELDS
+
+        allowed = (
+            set(FIELDS)
+            if details["document_type"] == "receipt"
+            else set(FIELDS) - RECEIPT_FIELDS
+        )
+        if set(asset.fields) - allowed:
+            raise ValidationError(
+                {"file": "This file contains fields for a different document type."}
+            )
+        details.update(filename=asset.original_name, fields=asset.fields)
     if tab == "Evaluation criteria" or "weights" in details:
         weights = serializers.ListField(
             child=serializers.DictField(), allow_empty=False
@@ -1001,6 +1226,58 @@ def _validate_policy(tab, details):
             ).run_validation(details[key])
 
 
+def configuration_reviewers(change):
+    """Resolve real recipients from the proposal's school assignments."""
+    User = get_user_model()
+    if change.tab == "Catalogue & categories":
+        from catalogue.services import finance_users
+        return finance_users().exclude(pk=change.proposed_by_id)
+    if change.tab != "Schools & departments":
+        return User.objects.filter(is_active=True, is_staff=True).exclude(pk=change.proposed_by_id)
+    if change.record.get("kind") == "School":
+        return User.objects.filter(
+            is_active=True, groups__name__iregex=r"^(cfo|chief financial officer)$"
+        ).exclude(pk=change.proposed_by_id).distinct()
+    from departments.models import School
+    details = change.record.get("details", {})
+    school_ids = details.get("campus_ids", [])
+    schools = School.objects.filter(pk__in=school_ids) if school_ids else School.objects.filter(name=change.record.get("scope"))
+    if not schools.exists() or schools.filter(Q(owner__isnull=True) | Q(owner__is_active=False)).exists():
+        raise ValidationError({"school": "Assign a head to every selected school before sending its department for approval."})
+    if schools.filter(owner_id=change.proposed_by_id).exists():
+        raise ValidationError({"school": "A department must be sent by someone other than its approving head of school."})
+    return User.objects.filter(is_active=True, pk__in=schools.values_list("owner_id", flat=True))
+
+
+def can_review_configuration(change, user):
+    if not user or not user.is_authenticated or not user.is_active or change.status != ConfigurationChange.Status.PENDING:
+        return False
+    if change.proposed_by_id == user.pk or change.approvals.filter(pk=user.pk).exists():
+        return False
+    if change.tab == "Catalogue & categories":
+        from catalogue.services import is_finance
+        return is_finance(user)
+    if change.required_reviewers.exists():
+        return change.required_reviewers.filter(pk=user.pk).exists()
+    # Compatibility for proposals submitted before reviewer routing existed.
+    return bool(change.tab != "Schools & departments" and (user.is_staff or user.is_superuser))
+
+
+def assign_configuration_reviewers(change):
+    from notifications.services import notify_user
+    from notifications.models import NotificationEvent
+    reviewers = list(configuration_reviewers(change))
+    if not reviewers:
+        route = "Chief Financial Officer" if change.record.get("kind") == "School" else "reviewer"
+        raise ValidationError({"approval": f"No active {route} is assigned. Configure the approver before sending."})
+    change.required_reviewers.set(reviewers)
+    for reviewer in reviewers:
+        notify_user(reviewer, event=NotificationEvent.APPROVAL_REQUEST,
+                    title=f"{change.record.get('kind', 'Configuration')} approval required",
+                    message=f"{change.record['name']} has been sent for your approval. Effective date: {change.effective}.",
+                    related=change, deduplication_key=f"configuration-review:{change.pk}")
+
+
 @transaction.atomic
 def review_configuration_change(change_id, action, request, note=""):
     from audit.models import AuditLog
@@ -1030,17 +1307,24 @@ def review_configuration_change(change_id, action, request, note=""):
             raise PermissionDenied("Only the proposer may submit this draft.")
         prepare_workspace_change(change.tab, change.record)
         change.status = ConfigurationChange.Status.PENDING
+        assign_configuration_reviewers(change)
     else:
         if change.status != ConfigurationChange.Status.PENDING:
             raise ValidationError("Only a pending change can be reviewed.")
-        if change.proposed_by_id == user.pk and not settings.PMS_OPEN_ACCESS:
-            raise PermissionDenied(
-                "An independent administrator must review this proposal."
-            )
+        if not can_review_configuration(change, user):
+            raise PermissionDenied("Only an assigned approver may review this proposal.")
         if action == "reject" and not note.strip():
             raise ValidationError({"note": "Explain why this proposal was rejected."})
         if action == "approve":
-            if change.effective > timezone.localdate():
+            change.approvals.add(user)
+            if (change.tab == "Schools & departments" and change.record.get("kind") == "Department"
+                    and change.required_reviewers.exclude(pk__in=change.approvals.values_list("pk", flat=True)).exists()):
+                from notifications.models import Notification
+                Notification.objects.filter(recipient=user, related_type=change._meta.label, related_id=str(change.pk), resolved_at__isnull=True).update(resolved_at=timezone.now())
+                record_audit(action=AuditLog.Action.CONFIGURE, module="configuration", request=request,
+                             instance=change, details=f"Head of school approved; awaiting the other assigned heads. {note}".strip())
+                return change
+            if change.effective > organisation_today() and change.tab not in EFFECTIVE_STATE_TABS | {"Schools & departments", "Cost centres"}:
                 raise ValidationError(
                     {
                         "effective": "This proposal cannot be activated before its effective date."
@@ -1049,20 +1333,41 @@ def review_configuration_change(change_id, action, request, note=""):
             # Serialize all workspace releases before checking cross-record financial limits.
             list(FinancialYear.objects.select_for_update().values_list("pk", flat=True))
             target = _target(change.tab, change.record, lock=True)
-            if _baseline(target) != change.before:
+            current_baseline = _baseline(target)
+            for field in ("created_by", "effective_from", "activation_pending"):
+                if field not in change.before and not current_baseline.get(field):
+                    current_baseline.pop(field, None)
+            if (
+                target and target._meta.model_name == "department"
+                and "campus_ids" not in change.before
+            ):
+                # Existing proposals predate the relation; accept only the
+                # single-school assignment inferred by the data migration.
+                inferred = sorted(
+                    target.campuses.filter(name=change.before.get("campus", ""))
+                    .values_list("pk", flat=True)
+                )
+                if current_baseline.get("campus_ids") == inferred:
+                    current_baseline.pop("campus_ids", None)
+            if current_baseline != change.before:
                 raise ValidationError(
                     "The underlying record changed. Create a new proposal from the current record."
                 )
+            if change.tab in {"Schools & departments", "Cost centres"}:
+                change.record.setdefault("details", {})["effective_from"] = change.effective.isoformat()
+            set_effective_state(change.tab, change.record, change.effective, bool(target))
             prepare_workspace_change(change.tab, change.record)
             _, serializer_class = _binding(change.tab, change.record)
             serializer = serializer_class(
                 target, data=_payload(change.tab, change.record, target)
             )
             serializer.is_valid(raise_exception=True)
+            if change.tab == "Schools & departments":
+                serializer.validated_data.update(is_active=True, activation_pending=False)
             instance = (
                 audited_update(serializer, request, "configuration")
                 if target
-                else audited_create(serializer, request, "configuration")
+                else audited_create(serializer, request, "configuration", **({"created_by": change.proposed_by} if change.tab in {"Schools & departments", "Cost centres"} else {}))
             )
             if change.tab == "Cost centres" and change.record.get("budget") is not None:
                 from .serializers import BudgetAllocationSerializer
@@ -1115,13 +1420,39 @@ def review_configuration_change(change_id, action, request, note=""):
                     campus=instance.name
                 )
             notify_config_change(instance, "updated" if target else "created")
+            if not target:
+                prefix, _ = _binding(change.tab, change.record)
+                change.record["_created_record_id"] = f"{prefix}:{instance.pk}"
+                change.record["_added_by"] = (
+                    _name(change.proposed_by) if change.proposed_by else ""
+                )
+            if change.tab in EFFECTIVE_STATE_TABS:
+                prefix, _ = _binding(change.tab, change.record)
+                change.record["_applied_record_id"] = f"{prefix}:{instance.pk}"
+                change.record["_activation_pending"] = (
+                    change.effective > organisation_today()
+                    and not change.record.get("details", {}).get("manually_inactive")
+                )
+                if change.record["_activation_pending"]:
+                    change.record["_activation_baseline"] = _baseline(instance)
             change.status = ConfigurationChange.Status.APPROVED
         else:
             change.status = ConfigurationChange.Status.REJECTED
+            if not change.before:
+                change.record["code"] = ""
+            change.approvals.clear()
         change.reviewed_by = user
         change.review_note = note
         change.reviewed_at = timezone.now()
     change.save()
+    if change.status in {ConfigurationChange.Status.APPROVED, ConfigurationChange.Status.REJECTED}:
+        from notifications.models import Notification, NotificationEvent
+        from notifications.services import notify_user
+        Notification.objects.filter(related_type=change._meta.label, related_id=str(change.pk), resolved_at__isnull=True).update(resolved_at=timezone.now())
+        if change.proposed_by:
+            notify_user(change.proposed_by, event=NotificationEvent.GENERAL,
+                        title=f"{change.record.get('kind', 'Configuration')} {change.status.lower()}",
+                        message=f"{change.record['name']} was {change.status.lower()}. {note}".strip(), related=change)
     record_audit(
         action=AuditLog.Action.CONFIGURE,
         module="configuration",

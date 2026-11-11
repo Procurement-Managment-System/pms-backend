@@ -14,42 +14,43 @@ from pathlib import Path
 import sys
 
 import dj_database_url
+from corsheaders.defaults import default_headers
 from decouple import Csv, config
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
 
 
-# Quick-start development settings - unsuitable for production
-# See https://docs.djangoproject.com/en/6.1/howto/deployment/checklist/
+# Quick-start / security settings
 
-# SECURITY WARNING: keep the secret key used in production secret!
 SECRET_KEY = config('SECRET_KEY')
-
-# SECURITY WARNING: don't run with debug turned on in production!
 DEBUG = config('DEBUG', cast=bool, default=False)
 
 ALLOWED_HOSTS = config('ALLOWED_HOSTS', cast=Csv())
 
-# Render sets this automatically (your app's xxxx.onrender.com address)
 RENDER_EXTERNAL_HOSTNAME = config('RENDER_EXTERNAL_HOSTNAME', default='')
 if RENDER_EXTERNAL_HOSTNAME:
     ALLOWED_HOSTS.append(RENDER_EXTERNAL_HOSTNAME)
 
-# DigitalOcean App Platform: optionally set an env var APP_DOMAIN to the value
-# ${APP_DOMAIN} (a bindable variable that gives this app's xxxx.ondigitalocean.app
-# address, without https://). Skip it if you list the domain in ALLOWED_HOSTS.
 APP_DOMAIN = config('APP_DOMAIN', default='')
 if APP_DOMAIN:
     ALLOWED_HOSTS.append(APP_DOMAIN)
 
+
+# CORS and CSRF
+
 CORS_ALLOWED_ORIGINS = config('CORS_ALLOWED_ORIGINS', cast=Csv())
-CSRF_TRUSTED_ORIGINS = config('CSRF_TRUSTED_ORIGINS', cast=Csv(), default='')
+
+CSRF_TRUSTED_ORIGINS = config(
+    'CSRF_TRUSTED_ORIGINS',
+    cast=Csv(),
+    default='',
+)
 if not CSRF_TRUSTED_ORIGINS:
-    # The frontend uses credentialed fetch requests; trust the same explicitly
-    # configured local/frontend origins for Django's CSRF Origin check.
     CSRF_TRUSTED_ORIGINS = CORS_ALLOWED_ORIGINS
+
 CORS_ALLOW_CREDENTIALS = True
+CORS_ALLOW_HEADERS = list(default_headers)
 
 
 # Application definition
@@ -76,11 +77,11 @@ INSTALLED_APPS = [
     'requisitions',
     'catalogue',
     'deliveries',
+
+    # Keep temporarily until shared-auth migration dependencies are reviewed.
     'shared_auth',
 ]
 
-# REQUIRED: use the custom user model instead of the built-in auth.User.
-# Without this, auth.User and users.User clash (fields.E304).
 AUTH_USER_MODEL = 'users.User'
 
 MIDDLEWARE = [
@@ -91,8 +92,10 @@ MIDDLEWARE = [
     'django.middleware.common.CommonMiddleware',
     'django.middleware.csrf.CsrfViewMiddleware',
     'django.contrib.auth.middleware.AuthenticationMiddleware',
+    'shared_auth.middleware.BFFSessionLifetimeMiddleware',
     'django.contrib.messages.middleware.MessageMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
+    'configuration.middleware.EffectiveDateMiddleware',
 ]
 
 ROOT_URLCONF = 'core.urls'
@@ -116,19 +119,17 @@ WSGI_APPLICATION = 'core.wsgi.application'
 
 
 # Database
-# https://docs.djangoproject.com/en/6.1/ref/settings/#databases
 
 DATABASE_URL = config('DATABASE_URL', default='')
 
 if DATABASE_URL:
-    # Hosted (Render, or Neon on DigitalOcean): a single connection string.
-    # A Neon string already ends in ?sslmode=require, so SSL is handled.
     DATABASES = {
-        'default': dj_database_url.parse(DATABASE_URL, conn_max_age=600),
+        'default': dj_database_url.parse(
+            DATABASE_URL,
+            conn_max_age=600,
+        ),
     }
 else:
-    # Local Docker / local Postgres, or Neon with separate values:
-    # separate DB_* values from .env
     DATABASES = {
         'default': {
             'ENGINE': 'django.db.backends.postgresql',
@@ -137,8 +138,6 @@ else:
             'PASSWORD': config('DB_PASSWORD'),
             'HOST': config('DB_HOST'),
             'PORT': config('DB_PORT', cast=int),
-            # Local Postgres: leave unset ('prefer'). Neon requires
-            # DB_SSLMODE=require, so set that in the hosting environment.
             'OPTIONS': {
                 'sslmode': config('DB_SSLMODE', default='prefer'),
             },
@@ -147,7 +146,6 @@ else:
 
 
 # Password validation
-# https://docs.djangoproject.com/en/6.1/ref/settings/#auth-password-validators
 
 AUTH_PASSWORD_VALIDATORS = [
     {
@@ -164,8 +162,7 @@ AUTH_PASSWORD_VALIDATORS = [
     },
 ]
 
-# Password hashing dominates the test run time: every test creates users, and
-# PBKDF2 takes about a second per hash. Throwaway test data does not need it.
+# Use a faster hasher for automated tests only.
 if 'test' in sys.argv:
     PASSWORD_HASHERS = [
         'django.contrib.auth.hashers.MD5PasswordHasher',
@@ -173,35 +170,30 @@ if 'test' in sys.argv:
 
 
 # Internationalization
-# https://docs.djangoproject.com/en/6.1/topics/i18n/
 
 LANGUAGE_CODE = 'en-us'
-
 TIME_ZONE = 'UTC'
-
 USE_I18N = True
-
 USE_TZ = True
 
 
-# Static files (CSS, JavaScript, Images)
-# https://docs.djangoproject.com/en/6.1/howto/static-files/
+# Static files
 
 STATIC_URL = 'static/'
 STATIC_ROOT = BASE_DIR / 'staticfiles'
 
-# Keep payment receipts outside public MEDIA_URL/static serving. Deployments
-# can point this at persistent private storage without changing application code.
-PRIVATE_MEDIA_ROOT = Path(config('PRIVATE_MEDIA_ROOT', default=str(BASE_DIR / 'private_media')))
-
+PRIVATE_MEDIA_ROOT = Path(
+    config(
+        'PRIVATE_MEDIA_ROOT',
+        default=str(BASE_DIR / 'private_media'),
+    )
+)
 
 STORAGES = {
     'default': {
         'BACKEND': 'django.core.files.storage.FileSystemStorage',
     },
     'staticfiles': {
-        # The compressed/manifest version needs collectstatic to have run,
-        # so it is only used when DEBUG is off (i.e. when deployed).
         'BACKEND': (
             'django.contrib.staticfiles.storage.StaticFilesStorage'
             if DEBUG
@@ -219,13 +211,10 @@ REST_FRAMEWORK = {
         'rest_framework.renderers.JSONRenderer',
     ],
     'DEFAULT_AUTHENTICATION_CLASSES': [
-        # 'rest_framework.authentication.SessionAuthentication',
-        # 'rest_framework.authentication.BasicAuthentication',
+        'rest_framework.authentication.SessionAuthentication',
     ],
-    # NOTE: AllowAny leaves every endpoint open unless a view overrides it.
-    # Switch to IsAuthenticated before wider deployment.
     'DEFAULT_PERMISSION_CLASSES': [
-        'rest_framework.permissions.AllowAny',
+        'rest_framework.permissions.IsAuthenticated',
     ],
     'DEFAULT_PAGINATION_CLASS': 'rest_framework.pagination.PageNumberPagination',
     'PAGE_SIZE': 20,
@@ -233,41 +222,49 @@ REST_FRAMEWORK = {
 
 
 # Email
-# https://docs.djangoproject.com/en/6.1/topics/email/#topic-email-configuration
 
-EMAIL_BACKEND = config('EMAIL_BACKEND', default='django.core.mail.backends.console.EmailBackend')
+EMAIL_BACKEND = config(
+    'EMAIL_BACKEND',
+    default='django.core.mail.backends.console.EmailBackend',
+)
 EMAIL_HOST = config('EMAIL_HOST', default='localhost')
 EMAIL_PORT = config('EMAIL_PORT', default=587, cast=int)
 EMAIL_HOST_USER = config('EMAIL_HOST_USER', default='')
 EMAIL_HOST_PASSWORD = config('EMAIL_HOST_PASSWORD', default='')
 EMAIL_USE_TLS = config('EMAIL_USE_TLS', default=True, cast=bool)
 EMAIL_TIMEOUT = config('EMAIL_TIMEOUT', default=10, cast=int)
-DEFAULT_FROM_EMAIL = config('DEFAULT_FROM_EMAIL', default='procurement@localhost')
+DEFAULT_FROM_EMAIL = config(
+    'DEFAULT_FROM_EMAIL',
+    default='procurement@localhost',
+)
 
 
-# Application version surfaced on the admin dashboard
+# Application version
 
 SYSTEM_VERSION = config('SYSTEM_VERSION', default='1.0.0')
 
 
-# Security (only when running with DEBUG off, i.e. when deployed)
+# Deployment security
 
 if not DEBUG:
-    # The host (Render / DigitalOcean) terminates HTTPS in front of the app and
-    # forwards this header
-    SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
+    SECURE_PROXY_SSL_HEADER = (
+        'HTTP_X_FORWARDED_PROTO',
+        'https',
+    )
     SESSION_COOKIE_SECURE = True
     CSRF_COOKIE_SECURE = True
 
 
-# Shared GreenHill authentication
+# PMS native session configuration
+
+# GreenHill Auth OIDC client settings remain server-side only.
 OIDC_ISSUER = config('OIDC_ISSUER', default='')
 OIDC_CLIENT_ID = config('OIDC_CLIENT_ID', default='')
 OIDC_CLIENT_SECRET = config('OIDC_CLIENT_SECRET', default='')
 OIDC_REDIRECT_URI = config('OIDC_REDIRECT_URI', default='')
 
-# Keep PMS cookies separate from Auth cookies during local testing.
 SESSION_COOKIE_NAME = 'greenhill_pms_sessionid'
+SESSION_COOKIE_HTTPONLY = True
 CSRF_COOKIE_NAME = 'greenhill_pms_csrftoken'
 
 FRONTEND_URL = config(
@@ -275,7 +272,21 @@ FRONTEND_URL = config(
     default='http://127.0.0.1:5173',
 )
 
-SESSION_COOKIE_SAMESITE = 'Lax' if DEBUG else 'None'
-CSRF_COOKIE_SAMESITE = 'Lax' if DEBUG else 'None'
-# Temporary screen access while shared authentication is integrated.
-PMS_OPEN_ACCESS = config("PMS_OPEN_ACCESS", cast=bool, default=True)
+SESSION_COOKIE_SAMESITE = 'Lax'
+CSRF_COOKIE_SAMESITE = 'Lax'
+# Keep the existing login behavior until SSO is explicitly enabled.
+PMS_BFF_SESSIONS = config('PMS_BFF_SESSIONS', cast=bool, default=False)
+TOKEN_ENCRYPTION_KEY = config('TOKEN_ENCRYPTION_KEY', default='')
+PMS_SESSION_IDLE_TIMEOUT = config('PMS_SESSION_IDLE_TIMEOUT', cast=int, default=7200)
+PMS_SESSION_MAX_AGE = config('PMS_SESSION_MAX_AGE', cast=int, default=28800)
+PMS_POST_LOGOUT_REDIRECT_URI = config(
+    'PMS_POST_LOGOUT_REDIRECT_URI',
+    default='https://167-99-103-237.sslip.io/',
+)
+# Temporary compatibility setting. Enforcement work will make this irrelevant
+# whenever PMS_AUTH_ENFORCED is enabled.
+PMS_OPEN_ACCESS = config(
+    'PMS_OPEN_ACCESS',
+    cast=bool,
+    default=False,
+)

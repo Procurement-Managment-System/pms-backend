@@ -3,9 +3,10 @@ from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework import status
 from rest_framework.pagination import PageNumberPagination
-from rest_framework.permissions import AllowAny, IsAuthenticated
+from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
+from core.permissions import IsSystemAdmin
 
 from audit.models import AuditLog
 from audit.services import diff, record_audit, snapshot
@@ -30,7 +31,7 @@ class DeliveryAccessMixin:
     """Scope deliveries to the owner of the requisition unless the caller is
     an administrator."""
 
-    permission_classes = [AllowAny]  # NOTE: Change to IsAuthenticated before wider deployment.
+    permission_classes = [IsAuthenticated]
 
     def get_queryset(self):
         queryset = Delivery.objects.select_related(
@@ -106,7 +107,7 @@ class DeliveryDetailView(DeliveryAccessMixin, APIView):
 
 
 class DeliveryRecordView(RequisitionAccessMixin, APIView):
-    permission_classes = [AllowAny]  # NOTE: Change to IsSystemAdmin before wider deployment.
+    permission_classes = [IsSystemAdmin]
 
     @extend_schema(
         tags=["DELIVERIES"],

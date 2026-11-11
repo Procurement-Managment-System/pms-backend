@@ -1,9 +1,11 @@
 from rest_framework import serializers
+from core.record_codes import AutomaticCodeMixin
 
 from .models import CatalogueCategory, CatalogueItem
 
 
-class CatalogueItemSerializer(serializers.ModelSerializer):
+class CatalogueItemSerializer(AutomaticCodeMixin, serializers.ModelSerializer):
+    code_kind = "item"
     type_display = serializers.CharField(source="get_type_display", read_only=True)
 
     class Meta:
@@ -53,13 +55,30 @@ class CatalogueItemErrorSerializer(serializers.Serializer):
 class FrontendCatalogueItemSerializer(CatalogueItemSerializer):
     id = serializers.CharField(read_only=True)
     type = serializers.ChoiceField(choices=["Goods", "Service"])
-    status = serializers.ChoiceField(source="review_status", choices=[
-        "Approved", "Submitted to Finance", "Under review", "Rejected",
-    ])
-    rejectionReason = serializers.CharField(source="rejection_reason", required=False, allow_blank=True)
+    status = serializers.ChoiceField(
+        source="review_status",
+        choices=[
+            "Approved",
+            "Submitted to Finance",
+            "Under review",
+            "Rejected",
+        ],
+    )
+    rejectionReason = serializers.CharField(
+        source="rejection_reason", required=False, allow_blank=True
+    )
 
     class Meta(CatalogueItemSerializer.Meta):
-        fields = ["id", "name", "description", "category", "type", "status", "code", "rejectionReason"]
+        fields = [
+            "id",
+            "name",
+            "description",
+            "category",
+            "type",
+            "status",
+            "code",
+            "rejectionReason",
+        ]
         read_only_fields = ["id"]
 
     def validate_type(self, value):
@@ -67,6 +86,7 @@ class FrontendCatalogueItemSerializer(CatalogueItemSerializer):
 
     def validate_category(self, value):
         from .models import CatalogueCategory
+
         value = super().validate_category(value)
         if not CatalogueCategory.objects.filter(name=value, is_active=True).exists():
             raise serializers.ValidationError("Choose an active catalogue category.")
@@ -90,7 +110,8 @@ class CategoryStatusField(serializers.ChoiceField):
         return "Active" if value else "Inactive"
 
 
-class CatalogueCategorySerializer(serializers.ModelSerializer):
+class CatalogueCategorySerializer(AutomaticCodeMixin, serializers.ModelSerializer):
+    code_kind = "category"
     id = serializers.CharField(read_only=True)
     type = serializers.ChoiceField(choices=["Goods", "Services"])
     status = CategoryStatusField(source="is_active")
@@ -100,8 +121,21 @@ class CatalogueCategorySerializer(serializers.ModelSerializer):
         model = CatalogueCategory
         fields = ["id", "name", "code", "type", "status", "description", "itemCount"]
 
+    def validate_name(self, value):
+        value = value.strip()
+        matches = CatalogueCategory.objects.filter(name__iexact=value)
+        if self.instance:
+            matches = matches.exclude(pk=self.instance.pk)
+        if not value or matches.exists():
+            raise serializers.ValidationError(
+                "Use a non-empty category name that is not already registered."
+            )
+        return value
+
     def get_itemCount(self, obj) -> int:
-        return CatalogueItem.objects.filter(category=obj.name, is_active=True).count()
+        from .services import published_items
+
+        return published_items().filter(category=obj.name).count()
 
     def to_internal_value(self, data):
         values = super().to_internal_value(data)
@@ -116,9 +150,22 @@ class CatalogueCategorySerializer(serializers.ModelSerializer):
 
     def update(self, instance, validated_data):
         from django.db import transaction
+
         with transaction.atomic():
+            instance = CatalogueCategory.objects.select_for_update().get(pk=instance.pk)
+            if (
+                "type" in validated_data
+                and CatalogueItem.objects.filter(category__iexact=instance.name)
+                .exclude(type=validated_data["type"])
+                .exists()
+            ):
+                raise serializers.ValidationError(
+                    {"type": "Reassign this category's items before changing its type."}
+                )
             old_name = instance.name
             instance = super().update(instance, validated_data)
             if old_name != instance.name:
-                CatalogueItem.objects.filter(category=old_name).update(category=instance.name)
+                CatalogueItem.objects.filter(category=old_name).update(
+                    category=instance.name
+                )
             return instance

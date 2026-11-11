@@ -10,13 +10,12 @@ from rest_framework import status
 from rest_framework.generics import GenericAPIView
 from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.authentication import SessionAuthentication
-from rest_framework.permissions import AllowAny
+from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from audit.services import audited_create, audited_delete, audited_update
-from core.permissions import IsAdminOrReadOnly, IsStrictSystemAdmin, IsSystemAdmin
-from core.temp_auth import current_user
+from core.permissions import IsAdminOrReadOnly, IsStrictSystemAdmin, IsSystemAdmin, CanAccessProcurement
 from requisitions.models import Requisition
 
 from .models import (
@@ -68,8 +67,8 @@ class FinancialPeriodListCreateView(GenericAPIView):
     queryset = FinancialPeriod.objects.select_related("parent")
     serializer_class = FinancialPeriodSerializer
     permission_classes = [
-        AllowAny
-    ]  # NOTE: Change to IsAdminOrReadOnly before wider deployment.
+        IsAdminOrReadOnly
+    ]
 
     def get_queryset(self):
         queryset = self.queryset.order_by("start_date", "code")
@@ -146,8 +145,8 @@ class FinancialPeriodDetailView(GenericAPIView):
     queryset = FinancialPeriod.objects.select_related("parent")
     serializer_class = FinancialPeriodSerializer
     permission_classes = [
-        AllowAny
-    ]  # NOTE: Change to IsAdminOrReadOnly before wider deployment.
+        IsAdminOrReadOnly
+    ]
 
     @extend_schema(
         summary="Get a financial period",
@@ -196,8 +195,8 @@ class SystemSettingBase:
     queryset = SystemSetting.objects.select_related("updated_by")
     serializer_class = SystemSettingSerializer
     permission_classes = [
-        AllowAny
-    ]  # NOTE: Change to IsAdminOrReadOnly before wider deployment.
+        IsAdminOrReadOnly
+    ]
 
     def get_queryset(self):
         queryset = super().get_queryset()
@@ -590,8 +589,8 @@ class ProcurementRuleBase:
     queryset = ProcurementRule.objects.all()
     serializer_class = ProcurementRuleSerializer
     permission_classes = [
-        AllowAny
-    ]  # NOTE: Change to IsAdminOrReadOnly before wider deployment.
+        IsAdminOrReadOnly
+    ]
 
     def get_queryset(self):
         queryset = super().get_queryset()
@@ -679,8 +678,8 @@ class WorkflowRouteBase:
     queryset = WorkflowRoute.objects.prefetch_related("stages__approval_level")
     serializer_class = WorkflowRouteSerializer
     permission_classes = [
-        AllowAny
-    ]  # NOTE: Change to IsAdminOrReadOnly before wider deployment.
+        IsAdminOrReadOnly
+    ]
 
     def get_queryset(self):
         queryset = super().get_queryset()
@@ -768,8 +767,8 @@ class WorkflowRouteStageBase:
     queryset = WorkflowRouteStage.objects.select_related("route", "approval_level")
     serializer_class = WorkflowRouteStageSerializer
     permission_classes = [
-        AllowAny
-    ]  # NOTE: Change to IsAdminOrReadOnly before wider deployment.
+        IsAdminOrReadOnly
+    ]
 
     def get_queryset(self):
         queryset = super().get_queryset()
@@ -851,8 +850,8 @@ class EscalationRuleBase:
     queryset = EscalationRule.objects.select_related("route", "approval_level")
     serializer_class = EscalationRuleSerializer
     permission_classes = [
-        AllowAny
-    ]  # NOTE: Change to IsAdminOrReadOnly before wider deployment.
+        IsAdminOrReadOnly
+    ]
 
     def get_queryset(self):
         queryset = super().get_queryset()
@@ -932,8 +931,8 @@ class ConfigurationOverviewView(APIView):
     """Single read endpoint returning the configured procurement environment."""
 
     permission_classes = [
-        AllowAny
-    ]  # NOTE: Change to IsSystemAdmin before wider deployment.
+        IsSystemAdmin
+    ]
 
     @extend_schema(
         summary="Procurement configuration overview",
@@ -945,16 +944,191 @@ class ConfigurationOverviewView(APIView):
 
 
 class ConfigurationActorMixin:
-    """Use the project's existing temporary-user convention while auth is deferred."""
+    """Attribute configuration changes only to the actual authenticated account."""
 
     def actor(self, request):
-        user = current_user(request) if settings.PMS_OPEN_ACCESS else request.user
+        user = request.user
         if not user or not user.is_authenticated or not user.is_active:
             raise ValidationError(
-                "An active PMS user is required to record configuration changes."
+                "Sign in to record who added or edited this configuration."
             )
         request.user = user
         return user
+
+
+class DocumentTemplateUploadView(ConfigurationActorMixin, GenericAPIView):
+    permission_classes = [IsSystemAdmin]
+    serializer_class = ConfigurationChangeSerializer
+
+    def get(self, request):
+        from .document_templates import FIELDS
+
+        return Response({"fields": FIELDS, "maximum_size": 10 * 1024 * 1024})
+
+    def post(self, request):
+        import json
+        from pathlib import Path
+        from .document_templates import inspect_template
+        from .models import DocumentTemplateFile
+
+        actor = self.actor(request)
+        try:
+            payload = json.loads(request.data.get("proposal", "{}"))
+        except (ValueError, TypeError):
+            raise ValidationError({"proposal": "Supply template details."})
+        if not isinstance(payload, dict) or not isinstance(payload.get("record"), dict):
+            raise ValidationError({"proposal": "Supply template details."})
+        payload["tab"] = "Document templates"
+        record = payload["record"]
+        details = record.setdefault("details", {})
+        if not isinstance(details, dict):
+            raise ValidationError({"details": "Supply template details."})
+        if details.get("document_type") not in {
+            "purchase_order",
+            "receipt",
+            "contract",
+        }:
+            raise ValidationError(
+                {"document_type": "Choose purchase order, receipt or contract."}
+            )
+        upload = request.FILES.get("file")
+        if not upload and not details.get("file_id"):
+            raise ValidationError({"file": "Upload a Word or PDF template."})
+        fields = inspect_template(upload, details["document_type"]) if upload else None
+        asset = None
+        try:
+            with transaction.atomic():
+                if upload:
+                    asset = DocumentTemplateFile.objects.create(
+                        file=upload,
+                        original_name=Path(upload.name).name[:255],
+                        fields=fields,
+                        uploaded_by=actor,
+                    )
+                    details.update(
+                        file_id=asset.pk, filename=asset.original_name, fields=fields
+                    )
+                else:
+                    previous = get_object_or_404(
+                        DocumentTemplateFile, pk=details["file_id"]
+                    )
+                    details.update(
+                        filename=previous.original_name, fields=previous.fields
+                    )
+                details["effective_from"] = payload.get("effective", "")
+                serializer = self.get_serializer(data=payload)
+                serializer.is_valid(raise_exception=True)
+                change = audited_create(serializer, request, MODULE, proposed_by=actor)
+                serializer.instance = review_configuration_change(
+                    change.pk, "submit", request
+                )
+        except Exception:
+            if asset:
+                asset.file.delete(save=False)
+            raise
+        return Response(serializer.data, status=status.HTTP_201_CREATED)
+
+
+class DocumentTemplateDownloadView(ConfigurationActorMixin, APIView):
+    permission_classes = [IsSystemAdmin]
+
+    def get(self, request, pk):
+        from django.http import FileResponse
+        from .models import DocumentTemplateFile
+
+        self.actor(request)
+        asset = get_object_or_404(DocumentTemplateFile, pk=pk)
+        return FileResponse(
+            asset.file.open("rb"),
+            as_attachment=True,
+            filename=asset.original_name,
+            headers={"Cache-Control": "no-store"},
+        )
+
+
+class DocumentTemplateGenerateView(ConfigurationActorMixin, APIView):
+    """Generate from persisted orders/deliveries, without accepting replacement commercial values."""
+
+    permission_classes = [CanAccessProcurement]
+
+    def get(self, request):
+        from requisitions.models import PurchaseOrder
+
+        self.actor(request)
+        orders = PurchaseOrder.objects.filter(
+            requisition__archived_at__isnull=True
+        ).order_by("-pk")[:200]
+        return Response(
+            [
+                {
+                    "id": order.pk,
+                    "name": f"{order.reference} — {order.requisition_title}",
+                }
+                for order in orders
+            ]
+        )
+
+    def post(self, request):
+        from django.http import HttpResponse
+        from rest_framework import serializers
+        from requisitions.models import PurchaseOrder
+        from deliveries.models import Delivery
+        from .document_templates import approved_order_document
+
+        self.actor(request)
+        order_id = serializers.IntegerField(min_value=1).run_validation(
+            request.data.get("order")
+        )
+        kind = serializers.ChoiceField(
+            choices=["purchase_order", "receipt", "contract"]
+        ).run_validation(request.data.get("document_type"))
+        order = get_object_or_404(
+            PurchaseOrder.objects.select_related("requisition__department"),
+            pk=order_id,
+            requisition__archived_at__isnull=True,
+        )
+        delivery = None
+        if kind == "receipt":
+            delivery = (
+                Delivery.objects.select_related("recorded_by")
+                .filter(requisition=order.requisition)
+                .first()
+            )
+            if not delivery:
+                raise ValidationError(
+                    {"order": "Record the delivery before generating a receipt."}
+                )
+        document = approved_order_document(order, kind, delivery)
+        if not document:
+            raise ValidationError(
+                {"template": "No active, approved template applies to this order."}
+            )
+        content, content_type, extension = document
+        response = HttpResponse(
+            content, content_type=content_type, headers={"Cache-Control": "no-store"}
+        )
+        response["Content-Disposition"] = (
+            f'attachment; filename="{kind}-{order.reference}{extension}"'
+        )
+        return response
+
+
+class ConfigurationCodeView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        from rest_framework import serializers
+        from core.record_codes import CODE_MODELS, preview_record_code
+        kind = serializers.ChoiceField(choices=list(CODE_MODELS)).run_validation(request.query_params.get("kind"))
+        return Response({"code": preview_record_code(kind)}, headers={"Cache-Control": "no-store"})
+
+    def post(self, request):
+        from rest_framework import serializers
+        from core.record_codes import CODE_MODELS, reserve_record_code
+        if not isinstance(request.data, dict):
+            raise serializers.ValidationError({"kind": "Choose a record type."})
+        kind = serializers.ChoiceField(choices=list(CODE_MODELS)).run_validation(request.data.get("kind"))
+        return Response({"code": reserve_record_code(kind)}, status=status.HTTP_201_CREATED)
 
 
 class ConfigurationWorkspaceView(APIView):
@@ -967,21 +1141,27 @@ class ConfigurationWorkspaceView(APIView):
             raise ValidationError(
                 {"financial_year": "Use a financial year identifier."}
             )
-        actor = current_user(request) if settings.PMS_OPEN_ACCESS else request.user
+        actor = request.user
         return Response(workspace_data(int(year_id) if year_id else None, actor))
 
 
 class ConfigurationChangeListView(ConfigurationActorMixin, GenericAPIView):
-    permission_classes = [IsSystemAdmin]
+    permission_classes = [IsAuthenticated]
     serializer_class = ConfigurationChangeSerializer
     queryset = ConfigurationChange.objects.select_related("proposed_by", "reviewed_by")
+
+    def get_permissions(self):
+        return [IsSystemAdmin()] if self.request.method == "POST" else [IsAuthenticated()]
 
     @extend_schema(
         tags=["PROCUREMENT CONFIGURATION"],
         responses=ConfigurationChangeSerializer(many=True),
     )
     def get(self, request):
+        actor = self.actor(request)
         queryset = self.get_queryset()
+        if request.query_params.get("assigned") == "true" or not (actor.is_staff or actor.is_superuser):
+            queryset = queryset.filter(required_reviewers=actor).exclude(approvals=actor).distinct()
         if request.query_params.get("status"):
             queryset = queryset.filter(status=request.query_params["status"])
         page = self.paginate_queryset(queryset)
@@ -993,10 +1173,11 @@ class ConfigurationChangeListView(ConfigurationActorMixin, GenericAPIView):
     )
     def post(self, request):
         actor = self.actor(request)
-        serializer = self.get_serializer(data=request.data)
-        serializer.is_valid(raise_exception=True)
         with transaction.atomic():
-            audited_create(serializer, request, MODULE, proposed_by=actor)
+            serializer = self.get_serializer(data=request.data)
+            serializer.is_valid(raise_exception=True)
+            change = audited_create(serializer, request, MODULE, proposed_by=actor)
+            serializer.instance = review_configuration_change(change.pk, "submit", request)
         return Response(serializer.data, status=status.HTTP_201_CREATED)
 
 
@@ -1014,7 +1195,8 @@ class ConfigurationChangeDetailView(ConfigurationActorMixin, GenericAPIView):
                 raise PermissionDenied("Only the proposer can edit a draft.")
             serializer = self.get_serializer(instance, data=request.data, partial=True)
             serializer.is_valid(raise_exception=True)
-            audited_update(serializer, request, MODULE)
+            change = audited_update(serializer, request, MODULE)
+            serializer.instance = review_configuration_change(change.pk, "submit", request)
         return Response(serializer.data)
 
     @extend_schema(tags=["PROCUREMENT CONFIGURATION"], responses={204: None})
@@ -1032,7 +1214,7 @@ class ConfigurationChangeDetailView(ConfigurationActorMixin, GenericAPIView):
 
 
 class ConfigurationChangeReviewView(ConfigurationActorMixin, GenericAPIView):
-    permission_classes = [IsSystemAdmin]
+    permission_classes = [IsAuthenticated]
     serializer_class = ConfigurationReviewSerializer
 
     @extend_schema(
@@ -1053,7 +1235,7 @@ class ConfigurationChangeReviewView(ConfigurationActorMixin, GenericAPIView):
             raise ValidationError(
                 "Another change conflicts with this proposal. Reload the workspace before retrying."
             )
-        return Response(ConfigurationChangeSerializer(change).data)
+        return Response(ConfigurationChangeSerializer(change, context={"request": request}).data)
 
 
 class ConfigurationRouteSimulationView(GenericAPIView):

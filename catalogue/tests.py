@@ -11,6 +11,432 @@ from .models import CatalogueItem
 User = get_user_model()
 
 
+class CataloguePublicationTests(APITestCase):
+    def setUp(self):
+        from django.contrib.auth.models import Group
+
+        self.admin = User.objects.create_user(username="import-admin", is_staff=True)
+        self.finance = User.objects.create_user(
+            username="import-finance", first_name="Actual", last_name="Reviewer"
+        )
+        self.finance.groups.add(Group.objects.get_or_create(name="Finance")[0])
+        self.reader = User.objects.create_user(username="import-reader")
+        self.client.force_authenticate(self.admin)
+        self.url = reverse("catalogue-submissions")
+        self.rows = [
+            {"category": "Office supplies", "name": "Blue pens", "type": "goods"}
+        ]
+
+    def test_django_admin_cannot_bypass_finance_publication(self):
+        from django.contrib import admin
+        from django.test import RequestFactory
+        catalogue_admin = admin.site._registry[CatalogueItem]
+        request = RequestFactory().get("/admin/catalogue/catalogueitem/")
+        request.user = self.admin
+        self.assertFalse(catalogue_admin.has_add_permission(request))
+        self.assertFalse(catalogue_admin.has_change_permission(request))
+        self.assertFalse(catalogue_admin.has_delete_permission(request))
+
+    def submit(self):
+        response = self.client.post(self.url, {"rows": self.rows}, format="json")
+        self.assertEqual(response.status_code, 201, response.data)
+        return response.data
+
+    def test_submission_is_hidden_until_finance_approves(self):
+        from .models import CatalogueCategory
+
+        submission = self.submit()
+        self.assertFalse(CatalogueItem.objects.exists())
+        self.assertFalse(CatalogueCategory.objects.exists())
+        self.client.force_authenticate(self.finance)
+        response = self.client.post(
+            reverse("catalogue-review", args=[submission["id"]]),
+            {"decision": "approve"},
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        item = CatalogueItem.objects.get()
+        self.assertEqual(item.category_record.name, "Office supplies")
+        self.assertEqual(item.code, submission["rows"][0]["code"])
+        self.client.force_authenticate(self.reader)
+        self.assertEqual(
+            self.client.get(reverse("catalogue-item-list")).data["count"], 1
+        )
+
+    def test_admin_and_submitter_cannot_approve(self):
+        submission = self.submit()
+        url = reverse("catalogue-review", args=[submission["id"]])
+        self.assertEqual(
+            self.client.post(url, {"decision": "approve"}).status_code, 403
+        )
+        self.admin.groups.add(self.finance.groups.first())
+        self.assertEqual(
+            self.client.post(url, {"decision": "approve"}).status_code, 403
+        )
+
+    def test_rejection_requires_reason_and_releases_code(self):
+        submission = self.submit()
+        self.client.force_authenticate(self.finance)
+        url = reverse("catalogue-review", args=[submission["id"]])
+        self.assertEqual(self.client.post(url, {"decision": "reject"}).status_code, 400)
+        self.assertEqual(
+            self.client.post(
+                url, {"decision": "reject", "note": "Wrong category"}
+            ).status_code,
+            200,
+        )
+        self.assertFalse(CatalogueItem.objects.exists())
+        self.client.force_authenticate(self.admin)
+        self.assertEqual(
+            self.submit()["rows"][0]["code"], submission["rows"][0]["code"]
+        )
+
+    def test_duplicate_pending_items_are_rejected(self):
+        self.submit()
+        self.assertEqual(
+            self.client.post(self.url, {"rows": self.rows}, format="json").status_code,
+            400,
+        )
+
+    def test_approval_is_atomic_when_saved_catalogue_changed(self):
+        from .models import CatalogueCategory
+
+        self.rows.append(
+            {"category": "Other category", "name": "Second item", "type": "goods"}
+        )
+        submission = self.submit()
+        CatalogueItem.objects.create(name="Second item")
+        self.client.force_authenticate(self.finance)
+        response = self.client.post(
+            reverse("catalogue-review", args=[submission["id"]]),
+            {"decision": "approve"},
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertFalse(CatalogueCategory.objects.exists())
+        self.assertEqual(CatalogueItem.objects.count(), 1)
+
+    def test_unapproved_items_are_not_public_or_requestable(self):
+        from requisitions.serializers import RequisitionItemSerializer
+        from rest_framework.exceptions import ValidationError
+
+        item = CatalogueItem.objects.create(
+            name="Unapproved", review_status="Submitted to Finance"
+        )
+        self.assertEqual(
+            self.client.get(reverse("catalogue-item-list")).data["count"], 0
+        )
+        self.assertEqual(
+            self.client.get(
+                reverse("catalogue-item-detail", args=[item.pk])
+            ).status_code,
+            404,
+        )
+        with self.assertRaises(ValidationError):
+            RequisitionItemSerializer().validate_catalogue_item(item)
+
+    def test_readers_cannot_submit(self):
+        self.client.force_authenticate(self.reader)
+        self.assertEqual(
+            self.client.post(self.url, {"rows": self.rows}, format="json").status_code,
+            403,
+        )
+
+    def test_no_reviewer_does_not_consume_a_code(self):
+        from core.record_codes import preview_record_code
+
+        before = preview_record_code("item")
+        self.finance.is_active = False
+        self.finance.save()
+        self.assertEqual(
+            self.client.post(self.url, {"rows": self.rows}, format="json").status_code,
+            400,
+        )
+        self.assertEqual(preview_record_code("item"), before)
+
+    def test_csv_preview_does_not_save_or_reserve(self):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        from .models import CatalogueSubmission
+
+        response = self.client.post(
+            self.url,
+            {
+                "action": "preview",
+                "file": SimpleUploadedFile(
+                    "items.csv", b"Category,Item,Type\nOffice,Stapler,goods\n"
+                ),
+            },
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data["rows"][0]["category"], "Office")
+        self.assertFalse(CatalogueSubmission.objects.exists())
+
+    def test_excel_and_word_tables_are_extracted(self):
+        import io
+        from zipfile import ZipFile
+        from openpyxl import Workbook
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        from .services import extract_rows
+
+        workbook = Workbook()
+        workbook.active.append(["Category", "Item", "Type"])
+        workbook.active.append(["Office", "Stapler", "goods"])
+        content = io.BytesIO()
+        workbook.save(content)
+        self.assertEqual(
+            extract_rows(SimpleUploadedFile("items.xlsx", content.getvalue()))[0][
+                "name"
+            ],
+            "Stapler",
+        )
+        xml = '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:tbl>'
+        for row in (["Category", "Item", "Type"], ["Office", "Stapler", "goods"]):
+            xml += (
+                "<w:tr>"
+                + "".join(
+                    f"<w:tc><w:p><w:r><w:t>{cell}</w:t></w:r></w:p></w:tc>"
+                    for cell in row
+                )
+                + "</w:tr>"
+            )
+        content = io.BytesIO()
+        with ZipFile(content, "w") as archive:
+            archive.writestr(
+                "word/document.xml", xml + "</w:tbl></w:body></w:document>"
+            )
+        self.assertEqual(
+            extract_rows(SimpleUploadedFile("items.docx", content.getvalue()))[0][
+                "name"
+            ],
+            "Stapler",
+        )
+
+    def test_category_type_and_required_headers_are_validated(self):
+        from .services import normalize_rows, extract_rows
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        from rest_framework.exceptions import ValidationError
+
+        with self.assertRaises(ValidationError):
+            normalize_rows(
+                self.rows
+                + [
+                    {
+                        "category": "Office supplies",
+                        "name": "Repair",
+                        "type": "services",
+                    }
+                ]
+            )
+        with self.assertRaises(ValidationError):
+            extract_rows(
+                SimpleUploadedFile("items.csv", b"Unstructured prose\nSomething\n")
+            )
+
+    def test_item_edit_is_applied_only_after_approval(self):
+        item = CatalogueItem.objects.create(
+            name="Original item", code="EXISTING", category="Office supplies"
+        )
+        self.rows = [
+            {
+                "item_id": item.pk,
+                "name": "Updated item",
+                "code": "EXISTING",
+                "category": "Office supplies",
+                "type": "goods",
+                "is_active": False,
+            }
+        ]
+        submission = self.submit()
+        item.refresh_from_db()
+        self.assertEqual(item.name, "Original item")
+        self.assertTrue(item.is_active)
+        self.client.force_authenticate(self.finance)
+        response = self.client.post(
+            reverse("catalogue-review", args=[submission["id"]]),
+            {"decision": "approve"},
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        item.refresh_from_db()
+        self.assertEqual(item.name, "Updated item")
+        self.assertFalse(item.is_active)
+
+    def test_stale_item_edit_cannot_overwrite_newer_changes(self):
+        item = CatalogueItem.objects.create(
+            name="Original item", category="Office supplies"
+        )
+        self.rows = [
+            {"item_id": item.pk, "name": "Edited item", "category": "Office supplies"}
+        ]
+        submission = self.submit()
+        item.description = "A newer saved change"
+        item.save()
+        self.client.force_authenticate(self.finance)
+        response = self.client.post(
+            reverse("catalogue-review", args=[submission["id"]]),
+            {"decision": "approve"},
+        )
+        self.assertEqual(response.status_code, 400)
+        item.refresh_from_db()
+        self.assertEqual(item.name, "Original item")
+
+    def test_text_pdf_is_read_and_scanned_pdf_rejected(self):
+        import io
+        from pypdf import PdfWriter
+        from pypdf.generic import DictionaryObject, NameObject, DecodedStreamObject
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        from rest_framework.exceptions import ValidationError
+        from .services import extract_rows
+
+        writer = PdfWriter()
+        page = writer.add_blank_page(width=600, height=800)
+        content = io.BytesIO()
+        writer.write(content)
+        with self.assertRaises(ValidationError):
+            extract_rows(SimpleUploadedFile("scan.pdf", content.getvalue()))
+        font = DictionaryObject(
+            {
+                NameObject("/Type"): NameObject("/Font"),
+                NameObject("/Subtype"): NameObject("/Type1"),
+                NameObject("/BaseFont"): NameObject("/Helvetica"),
+            }
+        )
+        page[NameObject("/Resources")] = DictionaryObject(
+            {
+                NameObject("/Font"): DictionaryObject(
+                    {NameObject("/F1"): writer._add_object(font)}
+                )
+            }
+        )
+        stream = DecodedStreamObject()
+        stream.set_data(
+            b"BT /F1 12 Tf 30 750 Td (Category | Item | Type) Tj 0 -20 Td (Office | Stapler | goods) Tj ET"
+        )
+        page[NameObject("/Contents")] = writer._add_object(stream)
+        content = io.BytesIO()
+        writer.write(content)
+        self.assertEqual(
+            extract_rows(SimpleUploadedFile("items.pdf", content.getvalue()))[0][
+                "name"
+            ],
+            "Stapler",
+        )
+
+    def test_import_assigns_distinct_codes_and_review_cannot_repeat(self):
+        self.rows.append(
+            {"category": "Office supplies", "name": "Black pens", "type": "goods"}
+        )
+        submission = self.submit()
+        self.assertEqual(len({row["code"] for row in submission["rows"]}), 2)
+        self.client.force_authenticate(self.finance)
+        url = reverse("catalogue-review", args=[submission["id"]])
+        self.assertEqual(
+            self.client.post(url, {"decision": "approve"}).status_code, 200
+        )
+        self.assertEqual(
+            self.client.post(url, {"decision": "approve"}).status_code, 400
+        )
+        self.assertEqual(CatalogueItem.objects.count(), 2)
+
+    def test_original_upload_is_private_and_retains_real_submitter(self):
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        from django.core.files.storage import FileSystemStorage
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        from .models import CatalogueSubmission
+
+        content = b"Category,Item,Type\nOffice,Stapler,goods\n"
+        with TemporaryDirectory() as directory, patch.object(
+            CatalogueSubmission._meta.get_field("source_file"),
+            "storage",
+            FileSystemStorage(location=directory),
+        ):
+            response = self.client.post(
+                self.url, {"file": SimpleUploadedFile("items.csv", content)}
+            )
+            self.assertEqual(response.status_code, 201, response.data)
+            submission = CatalogueSubmission.objects.get()
+            self.assertEqual(submission.submitted_by_id, self.admin.pk)
+            self.client.force_authenticate(self.reader)
+            url = reverse("catalogue-source", args=[submission.pk])
+            self.assertEqual(self.client.get(url).status_code, 403)
+            self.client.force_authenticate(self.finance)
+            download = self.client.get(url)
+            self.assertEqual(download.status_code, 200)
+            self.assertEqual(b"".join(download.streaming_content), content)
+            self.assertEqual(self.client.post(url, {}).status_code, 405)
+            self.assertEqual(
+                self.client.get(
+                    reverse("catalogue-review", args=[submission.pk])
+                ).status_code,
+                405,
+            )
+
+    def test_shared_category_form_routes_to_finance(self):
+        from core.record_codes import preview_record_code
+        from django.utils import timezone
+        from .models import CatalogueCategory
+
+        response = self.client.post(
+            "/api/configuration/changes/",
+            {
+                "tab": "Catalogue & categories",
+                "reason": "New category",
+                "effective": timezone.localdate().isoformat(),
+                "record": {
+                    "id": "new-category",
+                    "name": "New shared category",
+                    "code": preview_record_code("category"),
+                    "scope": "All schools",
+                    "owner": "Unassigned",
+                    "value": "Supplies",
+                    "status": "Active",
+                    "details": {"type": "goods"},
+                },
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertFalse(CatalogueCategory.objects.exists())
+        url = f"/api/configuration/changes/{response.data['id']}/review/"
+        other_admin = User.objects.create_user(
+            username="other-category-admin", is_staff=True
+        )
+        self.client.force_authenticate(other_admin)
+        self.assertEqual(self.client.post(url, {"action": "approve"}).status_code, 403)
+        self.client.force_authenticate(self.finance)
+        assigned = self.client.get("/api/configuration/changes/?assigned=true").data[
+            "results"
+        ]
+        self.assertEqual(assigned[0]["approval_route"], "Finance")
+        self.assertEqual(self.client.post(url, {"action": "approve"}).status_code, 200)
+        self.assertTrue(
+            CatalogueCategory.objects.filter(name="New shared category").exists()
+        )
+
+    def test_large_upload_publishes_all_items_with_bounded_queries(self):
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+
+        self.rows = [
+            {
+                "category": f"Group {index % 2}",
+                "name": f"Bulk item {index}",
+                "type": "goods",
+            }
+            for index in range(2000)
+        ]
+        submission = self.submit()
+        self.client.force_authenticate(self.finance)
+        with CaptureQueriesContext(connection) as queries:
+            response = self.client.post(
+                reverse("catalogue-review", args=[submission["id"]]),
+                {"decision": "approve"},
+            )
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(CatalogueItem.objects.count(), 2000)
+        self.assertLess(
+            len(queries), 100, "Bulk approval must not query separately for every item."
+        )
+
+
 class CatalogueItemModelTests(TestCase):
     def test_defaults_to_goods_and_active(self):
         item = CatalogueItem.objects.create(name="A4 Printing Paper")
@@ -73,7 +499,9 @@ class CatalogueItemAPITests(APITestCase):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(response.data["count"], 3)
         names = [item["name"] for item in response.data["results"]]
-        self.assertEqual(names, ["A4 Printing Paper", "Office Cleaning", "Toner Cartridge"])
+        self.assertEqual(
+            names, ["A4 Printing Paper", "Office Cleaning", "Toner Cartridge"]
+        )
         self.assertNotIn("Old Service", names)
 
     def test_search_by_name(self):
@@ -118,13 +546,10 @@ class CatalogueItemAPITests(APITestCase):
 
         self.assertEqual(response.data["count"], 2)
 
-    def test_can_filter_to_inactive_items(self):
+    def test_list_does_not_expose_inactive_items(self):
         self.client.force_authenticate(self.user)
-
         response = self.client.get(self.list_url, {"is_active": "false"})
-
-        self.assertEqual(response.data["count"], 1)
-        self.assertEqual(response.data["results"][0]["name"], "Old Service")
+        self.assertEqual(response.data["count"], 0)
 
     def test_detail_returns_item(self):
         self.client.force_authenticate(self.user)
@@ -150,57 +575,52 @@ class CatalogueItemAPITests(APITestCase):
 
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
 
-    def test_admin_can_create_item(self):
+    def test_admin_cannot_publish_without_finance_review(self):
         self.client.force_authenticate(self.admin)
-
         response = self.client.post(
-            self.list_url,
-            {
-                "name": "Printer Ink",
-                "code": "INK-001",
-                "type": "goods",
-                "category": "Stationery",
-                "description": "Black ink cartridge",
-            },
-            format="json",
+            self.list_url, {"name": "Printer Ink"}, format="json"
         )
+        self.assertEqual(response.status_code, 400)
+        self.assertFalse(CatalogueItem.objects.filter(name="Printer Ink").exists())
 
-        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
-        self.assertEqual(response.data["name"], "Printer Ink")
-        self.assertEqual(response.data["code"], "INK-001")
-        self.assertEqual(response.data["type_display"], "Goods")
-        self.assertTrue(CatalogueItem.objects.filter(name="Printer Ink").exists())
+    def test_submission_rejects_existing_name_case_insensitively(self):
+        from .services import normalize_rows
+        from rest_framework.exceptions import ValidationError
 
-    def test_create_rejects_duplicate_name_case_insensitively(self):
+        with self.assertRaises(ValidationError):
+            normalize_rows(
+                [
+                    {
+                        "name": "a4 printing paper",
+                        "category": "Stationery",
+                        "type": "goods",
+                    }
+                ]
+            )
+
+    def test_direct_patch_cannot_retire_published_item(self):
         self.client.force_authenticate(self.admin)
-
-        response = self.client.post(
-            self.list_url, {"name": "a4 printing paper"}, format="json"
-        )
-
-        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
-        self.assertIn("name", response.data)
-
-    def test_admin_can_retire_item_via_patch(self):
-        self.client.force_authenticate(self.admin)
-
         response = self.client.patch(
             self.detail_url, {"is_active": False}, format="json"
         )
-
-        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.status_code, 400)
         self.paper.refresh_from_db()
-        self.assertFalse(self.paper.is_active)
+        self.assertTrue(self.paper.is_active)
 
-    def test_patch_rejects_duplicate_name(self):
-        self.client.force_authenticate(self.admin)
+    def test_direct_patch_cannot_change_published_item(self):
+        admin = User.objects.create_user(
+            username="catalogue-patch-admin",
+            password="test-pass",
+            is_staff=True,
+        )
+        self.client.force_authenticate(admin)
 
         response = self.client.patch(
             self.detail_url, {"name": "Toner Cartridge"}, format="json"
         )
-
-        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
-        self.assertIn("name", response.data)
+        self.assertEqual(response.status_code, 400)
+        self.paper.refresh_from_db()
+        self.assertEqual(self.paper.name, "A4 Printing Paper")
 
     @requires_auth
     def test_non_admin_cannot_patch(self):
@@ -212,12 +632,18 @@ class CatalogueItemAPITests(APITestCase):
 
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
 
+
 class FrontendProcurementTests(APITestCase):
     def setUp(self):
         from .models import CatalogueCategory
-        self.category = CatalogueCategory.objects.create(name="Stationery", code="STAT", type="goods")
+
+        self.category = CatalogueCategory.objects.create(
+            name="Stationery", code="STAT", type="goods"
+        )
         self.item = CatalogueItem.objects.create(name="Paper", category="Stationery")
-        self.client.force_authenticate(User.objects.create_user(username="procurement-admin", is_staff=True))
+        self.client.force_authenticate(
+            User.objects.create_user(username="procurement-admin", is_staff=True)
+        )
 
     def test_ui_catalogue_and_categories_return_expected_contract(self):
         response = self.client.get("/api/frontend/catalogue/")
@@ -231,31 +657,36 @@ class FrontendProcurementTests(APITestCase):
         self.assertEqual(response.data["results"][0]["itemCount"], 1)
         self.assertEqual(response.data["results"][0]["status"], "Active")
 
-    def test_category_create_rename_and_delete_preserves_item_association(self):
+    def test_direct_category_changes_require_finance_review(self):
         url = f"/api/frontend/categories/{self.category.pk}/"
-        response = self.client.patch(url, {"name": "Office supplies"}, format="json")
-        self.assertEqual(response.status_code, 200, response.data)
-        self.item.refresh_from_db()
-        self.assertEqual(self.item.category, "Office supplies")
+        self.assertEqual(
+            self.client.patch(
+                url, {"name": "Office supplies"}, format="json"
+            ).status_code,
+            400,
+        )
         self.assertEqual(self.client.delete(url).status_code, 400)
-        self.client.delete(f"/api/frontend/catalogue/{self.item.pk}/")
+        self.assertEqual(
+            self.client.post(
+                "/api/frontend/categories/", {"name": "Cleaning"}, format="json"
+            ).status_code,
+            400,
+        )
         self.item.refresh_from_db()
-        self.assertFalse(self.item.is_active)
-        self.assertEqual(self.client.delete(url).status_code, 204)
-        response = self.client.post("/api/frontend/categories/", {
-            "name": "Cleaning", "code": "CLEAN", "type": "Services", "status": "Inactive",
-        }, format="json")
-        self.assertEqual(response.status_code, 201, response.data)
-        self.assertEqual(response.data["status"], "Inactive")
+        self.assertEqual(self.item.category, "Stationery")
 
-    def test_catalogue_create_update_and_invalid_category(self):
-        payload = {"name": "Pens", "category": "Stationery", "code": "PEN", "type": "Goods", "status": "Submitted to Finance"}
-        response = self.client.post("/api/frontend/catalogue/", payload, format="json")
-        self.assertEqual(response.status_code, 201, response.data)
-        url = f"/api/frontend/catalogue/{response.data['id']}/"
-        response = self.client.patch(url, {"type": "Service", "code": "PEN-2"}, format="json")
-        self.assertEqual(response.status_code, 200, response.data)
-        self.assertEqual(response.data["type"], "Service")
-        self.assertEqual(response.data["code"], "PEN-2")
-        response = self.client.patch(url, {"category": "Missing"}, format="json")
-        self.assertEqual(response.status_code, 400)
+    def test_frontend_contract_cannot_bypass_publication_review(self):
+        self.assertEqual(
+            self.client.post(
+                "/api/frontend/catalogue/", {"name": "Pens"}, format="json"
+            ).status_code,
+            400,
+        )
+        url = f"/api/frontend/catalogue/{self.item.pk}/"
+        self.assertEqual(
+            self.client.patch(url, {"status": "Approved"}, format="json").status_code,
+            400,
+        )
+        self.assertEqual(self.client.delete(url).status_code, 400)
+        self.item.refresh_from_db()
+        self.assertTrue(self.item.is_active)
