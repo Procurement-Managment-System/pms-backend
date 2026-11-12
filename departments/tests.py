@@ -42,6 +42,22 @@ class AssignedCostCenterTests(APITestCase):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(response.data["results"], [])
 
+    def test_overview_reads_work_with_an_actual_budget_holder_session(self):
+        self.client.force_authenticate(None)
+        self.client.force_login(self.holder)
+        session = self.client.get("/api/auth/session/")
+        self.assertTrue(session.json()["authenticated"])
+        self.assertIn("Budget Holder", session.json()["user"]["roles"])
+        for path in (
+            "/api/cost-centers/assigned/?page=1",
+            "/api/requisitions/review/?page_size=100&page=1",
+            f"/api/requisitions/budget/?department={self.department.pk}",
+        ):
+            with self.subTest(path=path):
+                response = self.client.get(path)
+                self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
+        self.assertEqual(self.client.get("/api/cost-centers/").status_code, status.HTTP_403_FORBIDDEN)
+
     def test_anonymous_and_inactive_accounts_cannot_read_assignments(self):
         self.client.force_authenticate(None)
         self.assertEqual(self.client.get("/api/cost-centers/assigned/").status_code, status.HTTP_403_FORBIDDEN)
