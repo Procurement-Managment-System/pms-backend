@@ -2,12 +2,12 @@ from django.db.models import Q
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework import generics, status
-from rest_framework.exceptions import NotFound, ValidationError
+from rest_framework.exceptions import NotFound, ValidationError, PermissionDenied
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from core.permissions import IsAdminOrReadOnly, IsActiveUser
+from core.permissions import IsAdminOrReadOnly, IsActiveUser, IsStrictSystemAdmin
 
 from .models import CatalogueCategory, CatalogueItem
 from .services import published_items
@@ -161,6 +161,24 @@ class CatalogueItemDetailView(APIView):
                 "detail": "Published catalogue items cannot be changed without Finance review."
             }
         )
+
+    def delete(self, request, pk):
+        if not IsStrictSystemAdmin().has_permission(request, self):
+            raise PermissionDenied("Only a system administrator can delete catalogue items.")
+        from django.db import transaction
+        from audit.models import AuditLog
+        from audit.services import record_audit
+        with transaction.atomic():
+            item = published_items().select_for_update(of=("self",)).filter(pk=pk).first()
+            if item is None:
+                raise NotFound()
+            # Keep existing request references intact while removing the item from selection.
+            item.is_active = False
+            item.save(update_fields=["is_active", "updated_at"])
+            record_audit(action=AuditLog.Action.DELETE, module="catalogue", request=request,
+                         instance=item, details=f"Catalogue item removed: {item.name}.",
+                         changes={"is_active": {"from": True, "to": False}})
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
 
 class FinancePublicationRequired:

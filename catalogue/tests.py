@@ -11,6 +11,43 @@ from .models import CatalogueItem
 User = get_user_model()
 
 
+class CatalogueDeletionTests(APITestCase):
+    def setUp(self):
+        self.admin = User.objects.create_user(username="delete-admin", is_staff=True)
+        self.reader = User.objects.create_user(username="delete-reader")
+        self.item = CatalogueItem.objects.create(name="Deletion test item")
+        self.url = reverse("catalogue-item-detail", args=[self.item.pk])
+
+    def test_admin_removes_item_from_catalogue_and_preserves_history(self):
+        from audit.models import AuditLog
+        from requisitions.models import Requisition, RequisitionItem
+        requisition = Requisition.objects.create(requester=self.reader, title="Existing request")
+        line = RequisitionItem.objects.create(requisition=requisition, catalogue_item=self.item, quantity=1)
+        self.client.force_authenticate(self.admin)
+        self.assertEqual(self.client.delete(self.url).status_code, 204)
+        self.item.refresh_from_db(); line.refresh_from_db()
+        self.assertFalse(self.item.is_active)
+        self.assertEqual(line.catalogue_item_id, self.item.pk)
+        self.assertEqual(self.client.get(self.url).status_code, 404)
+        self.assertTrue(AuditLog.objects.filter(action="delete", object_type="catalogue.CatalogueItem", object_id=str(self.item.pk), actor=self.admin).exists())
+
+    def test_other_roles_and_anonymous_users_cannot_delete(self):
+        from django.contrib.auth.models import Group
+        for role in ["Finance", "Procurement Officer", "General User", "Supplier", "Budget Holder"]:
+            self.reader.groups.set([Group.objects.get_or_create(name=role)[0]])
+            self.client.force_authenticate(self.reader)
+            self.assertEqual(self.client.delete(self.url).status_code, 403, role)
+        self.client.force_authenticate(None)
+        self.assertIn(self.client.delete(self.url).status_code, [401, 403])
+        self.item.refresh_from_db()
+        self.assertTrue(self.item.is_active)
+
+    def test_inactive_administrator_cannot_delete(self):
+        self.admin.is_active = False; self.admin.save()
+        self.client.force_authenticate(self.admin)
+        self.assertEqual(self.client.delete(self.url).status_code, 403)
+
+
 class CataloguePublicationTests(APITestCase):
     def setUp(self):
         from django.contrib.auth.models import Group
