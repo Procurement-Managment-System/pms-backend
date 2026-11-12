@@ -1,7 +1,7 @@
 """Tests for department management and department-head assignment."""
 from core.testing import requires_auth
 
-from django.test import TransactionTestCase
+from django.test import TransactionTestCase, override_settings
 from django.contrib.auth import get_user_model
 from rest_framework import status
 from rest_framework.test import APITestCase
@@ -10,6 +10,61 @@ from audit.models import AuditLog
 from .models import Campus, CostCenter, Department
 
 User = get_user_model()
+
+
+@override_settings(PMS_OPEN_ACCESS=False)
+class AssignedCostCenterTests(APITestCase):
+    def setUp(self):
+        from django.contrib.auth.models import Group
+
+        self.holder = User.objects.create_user(username="assigned-holder")
+        self.holder.groups.add(Group.objects.get_or_create(name="Budget Holder")[0])
+        self.other = User.objects.create_user(username="other-holder")
+        self.department = Department.objects.create(name="Assigned department", code="ASSIGNED")
+        self.foreign_department = Department.objects.create(name="Other department", code="OTHER")
+        self.centre = CostCenter.objects.create(name="Owned", code="OWNED", department=self.department, owner=self.holder)
+        CostCenter.objects.create(name="Other owner", code="OTHER-OWNER", department=self.foreign_department, owner=self.other)
+        CostCenter.objects.create(name="Unassigned", code="UNASSIGNED", department=self.department)
+        CostCenter.objects.create(name="Inactive", code="INACTIVE", department=self.department, owner=self.holder, is_active=False)
+        inactive_department = Department.objects.create(name="Inactive department", code="INACTIVE", is_active=False)
+        CostCenter.objects.create(name="Inactive department centre", code="INACTIVE-DEPT", department=inactive_department, owner=self.holder)
+        self.client.force_authenticate(self.holder)
+
+    def test_holder_can_discover_only_own_active_department_assignments(self):
+        response = self.client.get("/api/cost-centers/assigned/", {"owner_id": self.other.pk})
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
+        self.assertEqual([item["id"] for item in response.data["results"]], [self.centre.pk])
+        self.assertEqual(response.data["results"][0]["department_id"], self.department.pk)
+
+    def test_no_assignments_returns_empty_list(self):
+        self.client.force_authenticate(User.objects.create_user(username="no-assignments"))
+        response = self.client.get("/api/cost-centers/assigned/")
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["results"], [])
+
+    def test_anonymous_and_inactive_accounts_cannot_read_assignments(self):
+        self.client.force_authenticate(None)
+        self.assertEqual(self.client.get("/api/cost-centers/assigned/").status_code, status.HTTP_403_FORBIDDEN)
+        self.holder.is_active = False
+        self.holder.save(update_fields=["is_active"])
+        self.client.force_authenticate(self.holder)
+        self.assertEqual(self.client.get("/api/cost-centers/assigned/").status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_assignment_read_does_not_grant_administration_or_write_access(self):
+        self.assertEqual(self.client.get("/api/cost-centers/").status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(self.client.post("/api/cost-centers/", {}, format="json").status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(self.client.post("/api/cost-centers/assigned/", {}, format="json").status_code, status.HTTP_405_METHOD_NOT_ALLOWED)
+        detail = f"/api/cost-centers/{self.centre.pk}/"
+        self.assertEqual(self.client.patch(detail, {"name": "Changed"}, format="json").status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(self.client.delete(detail).status_code, status.HTTP_403_FORBIDDEN)
+        self.centre.refresh_from_db()
+        self.assertEqual(self.centre.name, "Owned")
+
+    def test_budget_summary_still_enforces_department_ownership(self):
+        response = self.client.get("/api/requisitions/budget/", {"department": self.department.pk})
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
+        response = self.client.get("/api/requisitions/budget/", {"department": self.foreign_department.pk})
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
 
 
 class DepartmentSchoolAssignmentTests(APITestCase):

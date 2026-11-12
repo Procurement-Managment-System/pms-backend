@@ -540,6 +540,21 @@ class CampusDetailView(APIView):
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
+class AssignedCostCenterListView(APIView):
+    """Read the active cost centres owned by the signed-in account."""
+
+    permission_classes = [IsActiveUser]
+
+    @extend_schema(tags=["Organisations"], summary="List my assigned cost centres", responses=CostCenterSerializer(many=True))
+    def get(self, request):
+        items = CostCenter.objects.select_related("department", "owner").filter(
+            owner=request.user, is_active=True, department__is_active=True,
+        )
+        paginator = PageNumberPagination()
+        page = paginator.paginate_queryset(items, request, view=self)
+        return paginator.get_paginated_response(CostCenterSerializer(page, many=True).data)
+
+
 class CostCenterListCreateView(APIView):
     permission_classes = [IsSystemAdmin]
 
