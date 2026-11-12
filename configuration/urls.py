@@ -1,4 +1,8 @@
 from django.urls import path
+from .budget_documents import (
+    BudgetDocumentOptionsView, BudgetDocumentExtractView, BudgetSubmissionListView,
+    BudgetSubmissionReviewView, BudgetSubmissionDownloadView,
+)
 
 
 from .views import (
@@ -35,6 +39,11 @@ from .views import (
 )
 
 urlpatterns = [
+    path("budget-submissions/options/", BudgetDocumentOptionsView.as_view(), name="budget-submission-options"),
+    path("budget-submissions/extract/", BudgetDocumentExtractView.as_view(), name="budget-submission-extract"),
+    path("budget-submissions/", BudgetSubmissionListView.as_view(), name="budget-submission-list"),
+    path("budget-submissions/<int:pk>/review/", BudgetSubmissionReviewView.as_view(), name="budget-submission-review"),
+    path("budget-submissions/<int:pk>/download/", BudgetSubmissionDownloadView.as_view(), name="budget-submission-download"),
     path("configuration/document-templates/", DocumentTemplateUploadView.as_view(), name="document-template-upload"),
     path("configuration/document-templates/<int:pk>/download/", DocumentTemplateDownloadView.as_view(), name="document-template-download"),
     path("configuration/document-templates/generate/", DocumentTemplateGenerateView.as_view(), name="document-template-generate"),

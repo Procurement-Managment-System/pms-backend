@@ -2205,3 +2205,186 @@ class RequisitionArchiveTests(APITestCase):
 
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertIn("No active requisition retention policy", str(response.data))
+
+
+@override_settings(PMS_OPEN_ACCESS=False)
+class BudgetSubmissionTests(APITestCase):
+    def setUp(self):
+        import tempfile
+        from unittest.mock import patch
+        from django.core.files.storage import FileSystemStorage
+        from django.contrib.auth.models import Group
+        from departments.models import Department, CostCenter
+        from .models import BudgetSubmission
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.enterContext(patch.object(BudgetSubmission._meta.get_field("source_file"), "storage", FileSystemStorage(location=directory.name)))
+        self.holder = User.objects.create_user(username="budget-author", first_name="Budget", last_name="Author")
+        self.holder.groups.add(Group.objects.get_or_create(name="Budget Holder")[0])
+        self.finance = User.objects.create_user(username="budget-finance")
+        self.finance.groups.add(Group.objects.get_or_create(name="Finance")[0])
+        self.cfo = User.objects.create_user(username="budget-cfo")
+        self.cfo.groups.add(Group.objects.get_or_create(name="Chief Financial Officer")[0])
+        self.other = User.objects.create_user(username="budget-other")
+        self.department = Department.objects.create(name="Import Department", code="IMP", head=self.other)
+        self.center = CostCenter.objects.create(name="Import Centre", code="IMP-CC", department=self.department, owner=self.holder)
+        self.year = FinancialYear.objects.create(name="Import year", start_date="2026-01-01", end_date="2026-12-31")
+        self.rows = [{"cost_center_code": "IMP-CC", "name": "Learning materials", "amount": "1250.50"}, {"cost_center_code": "IMP-CC", "name": "Repairs", "amount": "250"}]
+        self.client.force_authenticate(self.holder)
+
+    def submit(self, **extra):
+        return self.client.post("/api/budget-submissions/", {"title": "Department budget", "financial_year": self.year.pk, "rows": self.rows, **extra}, format="json")
+
+    def test_finance_then_cfo_publishes_once_into_existing_budget_snapshots(self):
+        from .models import BudgetSubmission, BudgetLine
+        from requisitions.budget import department_budget
+        result = self.submit()
+        self.assertEqual(result.status_code, 201, result.data)
+        pk = result.data["id"]
+        self.assertEqual(result.data["submitted_by"], "Budget Author")
+        self.assertFalse(BudgetAllocation.objects.exists())
+        self.client.force_authenticate(self.cfo)
+        self.assertEqual(self.client.post(f"/api/budget-submissions/{pk}/review/", {"decision": "approve"}).status_code, 403)
+        self.client.force_authenticate(self.finance)
+        self.assertTrue(self.client.get("/api/budget-submissions/").data[0]["can_decide"])
+        review = self.client.post(f"/api/budget-submissions/{pk}/review/", {"decision": "approve"})
+        self.assertEqual(review.data["status"], "Pending CFO")
+        self.assertFalse(BudgetAllocation.objects.exists())
+        self.client.force_authenticate(self.cfo)
+        review = self.client.post(f"/api/budget-submissions/{pk}/review/", {"decision": "approve"})
+        self.assertEqual(review.status_code, 200, review.data)
+        self.assertEqual(review.data["status"], "Approved")
+        self.assertEqual(BudgetLine.objects.count(), 2)
+        self.assertEqual(str(department_budget(self.department, self.year)["allocated"]), "1500.50")
+        self.assertEqual(len(BudgetSubmission.objects.get(pk=pk).decisions), 2)
+        self.assertEqual(self.client.post(f"/api/budget-submissions/{pk}/review/", {"decision": "approve"}).status_code, 403)
+        self.assertEqual(BudgetAllocation.objects.count(), 1)
+        self.assertTrue(Notification.objects.filter(recipient=self.cfo, related_id=str(pk)).exists())
+        self.client.force_authenticate(self.holder)
+        self.assertEqual(self.submit().status_code, 400)
+        snapshot = self.client.get(f"/api/requisitions/budget/?department={self.department.pk}&financial_year={self.year.pk}")
+        self.assertEqual(snapshot.status_code, 200, snapshot.data)
+        self.assertEqual(snapshot.data["allocated"], "1500.50")
+
+    def test_permissions_rejection_and_duplicate_pending_allocations(self):
+        result = self.submit()
+        pk = result.data["id"]
+        self.assertEqual(self.submit().status_code, 400)
+        self.client.force_authenticate(self.other)
+        self.assertEqual(self.client.get("/api/budget-submissions/").data, [])
+        self.assertEqual(self.submit().status_code, 400)
+        self.assertEqual(self.client.post(f"/api/budget-submissions/{pk}/review/", {"decision": "approve"}).status_code, 403)
+        self.client.force_authenticate(self.finance)
+        self.assertEqual(self.client.post(f"/api/budget-submissions/{pk}/review/", {"decision": "reject"}).status_code, 400)
+        rejected = self.client.post(f"/api/budget-submissions/{pk}/review/", {"decision": "reject", "note": "Correct the amounts"})
+        self.assertEqual(rejected.data["status"], "Rejected")
+        self.assertFalse(BudgetAllocation.objects.exists())
+        self.client.force_authenticate(self.holder)
+        self.assertEqual(self.submit().status_code, 201)
+
+    def test_self_review_and_same_person_at_both_stages_are_blocked(self):
+        from django.contrib.auth.models import Group
+        self.holder.groups.add(Group.objects.get(name="Finance"))
+        pk = self.submit().data["id"]
+        self.assertEqual(self.client.post(f"/api/budget-submissions/{pk}/review/", {"decision": "approve"}).status_code, 403)
+        self.finance.groups.add(Group.objects.get(name="Chief Financial Officer"))
+        self.client.force_authenticate(self.finance)
+        self.assertEqual(self.client.post(f"/api/budget-submissions/{pk}/review/", {"decision": "approve"}).status_code, 200)
+        self.assertEqual(self.client.post(f"/api/budget-submissions/{pk}/review/", {"decision": "approve"}).status_code, 403)
+
+    def test_preview_formats_and_private_original_document(self):
+        import io
+        import json
+        from zipfile import ZipFile
+        from openpyxl import Workbook
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        csv = b"Cost centre code,Budget line,Amount\nIMP-CC,Materials,1250.50\n"
+        result = self.client.post("/api/budget-submissions/extract/", {"file": SimpleUploadedFile("budget.csv", csv)}, format="multipart")
+        self.assertEqual(result.status_code, 200, result.data)
+        self.assertFalse(BudgetAllocation.objects.exists())
+        self.assertEqual(result.data["rows"][0]["amount"], "1250.50")
+        workbook = Workbook()
+        workbook.active.append(["Cost centre code", "Budget line", "Amount"])
+        workbook.active.append(["IMP-CC", "Materials", 1250.50])
+        buffer = io.BytesIO(); workbook.save(buffer)
+        xlsx = self.client.post("/api/budget-submissions/extract/", {"file": SimpleUploadedFile("budget.xlsx", buffer.getvalue())}, format="multipart")
+        self.assertEqual(xlsx.status_code, 200, xlsx.data)
+        buffer = io.BytesIO()
+        with ZipFile(buffer, "w") as archive:
+            cells = lambda values: "<w:tr>" + "".join(f"<w:tc><w:p><w:r><w:t>{v}</w:t></w:r></w:p></w:tc>" for v in values) + "</w:tr>"
+            archive.writestr("word/document.xml", '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:tbl>' + cells(["Cost centre code", "Budget line", "Amount"]) + cells(["IMP-CC", "Materials", "1250.50"]) + '</w:tbl></w:body></w:document>')
+        docx = self.client.post("/api/budget-submissions/extract/", {"file": SimpleUploadedFile("budget.docx", buffer.getvalue())}, format="multipart")
+        self.assertEqual(docx.status_code, 200, docx.data)
+        saved = self.client.post("/api/budget-submissions/", {"title": "Uploaded budget", "financial_year": self.year.pk, "rows": json.dumps(result.data["rows"]), "file": SimpleUploadedFile("budget.csv", csv)}, format="multipart")
+        self.assertEqual(saved.status_code, 201, saved.data)
+        pk = saved.data["id"]
+        download = self.client.get(f"/api/budget-submissions/{pk}/download/")
+        self.assertEqual(b"".join(download.streaming_content), csv)
+        self.client.force_authenticate(self.other)
+        self.assertEqual(self.client.get(f"/api/budget-submissions/{pk}/download/").status_code, 404)
+
+    def test_invalid_amounts_files_and_inactive_or_unassigned_centers(self):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        for amount in ["NaN", "Infinity", "-1", "0", "0.001", "100000000000000"]:
+            self.rows[0]["amount"] = amount
+            self.assertEqual(self.submit().status_code, 400, amount)
+        self.rows[0]["amount"] = "10"
+        self.center.is_active = False; self.center.save()
+        self.assertEqual(self.submit().status_code, 400)
+        self.assertEqual(self.client.post("/api/budget-submissions/extract/", {"file": SimpleUploadedFile("bad.pdf", b"invalid")}, format="multipart").status_code, 400)
+        self.assertEqual(self.client.post("/api/budget-submissions/extract/", {}, format="multipart").status_code, 400)
+        self.client.force_authenticate(None)
+        self.assertEqual(self.client.get("/api/budget-submissions/").status_code, 403)
+
+    def test_changed_ownership_or_closed_year_blocks_final_publication(self):
+        pk = self.submit().data["id"]
+        self.client.force_authenticate(self.finance)
+        self.client.post(f"/api/budget-submissions/{pk}/review/", {"decision": "approve"})
+        self.center.owner = self.other; self.center.save()
+        self.client.force_authenticate(self.cfo)
+        self.assertEqual(self.client.post(f"/api/budget-submissions/{pk}/review/", {"decision": "approve"}).status_code, 400)
+        self.assertFalse(BudgetAllocation.objects.exists())
+        self.year.is_closed = True; self.year.save()
+        self.assertEqual(self.client.post(f"/api/budget-submissions/{pk}/review/", {"decision": "approve"}).status_code, 400)
+
+
+    def test_budget_holder_reports_and_request_lookups_use_scoped_reads(self):
+        types = self.client.get("/api/reports/types/")
+        self.assertEqual(types.status_code, 200)
+        self.assertTrue(types.data)
+        self.assertTrue(all(t["audience"] == "department_head" for t in types.data))
+        report = self.client.post("/api/reports/", {"report_type": "department_spending", "department": self.department.pk, "financial_year": self.year.pk}, format="json")
+        self.assertEqual(report.status_code, 201, report.data)
+        from departments.models import Department
+        other = Department.objects.create(name="Unassigned report department", code="UNASSIGNED-REPORT")
+        forbidden = self.client.post("/api/reports/", {"report_type": "department_spending", "department": other.pk}, format="json")
+        self.assertEqual(forbidden.status_code, 403)
+        for kind in ["schools", "departments", "cost-centers", "people"]:
+            response = self.client.get(f"/api/requisition-lookups/{kind}/")
+            self.assertEqual(response.status_code, 200, response.data)
+            self.assertIsInstance(response.data, list)
+            if kind == "people":
+                self.assertTrue(all(set(p) == {"id", "full_name", "username", "is_active"} for p in response.data))
+        self.assertEqual(self.client.get("/api/cost-centers/").status_code, 403)
+        self.assertEqual(self.client.post("/api/requisition-lookups/departments/", {"name": "Injected"}).status_code, 405)
+
+    def test_text_pdf_table_is_read_and_scanned_pdf_is_rejected(self):
+        import io
+        from pypdf import PdfWriter
+        from pypdf.generic import DictionaryObject, NameObject, DecodedStreamObject
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        writer = PdfWriter()
+        page = writer.add_blank_page(width=600, height=800)
+        font = DictionaryObject({NameObject("/Type"): NameObject("/Font"), NameObject("/Subtype"): NameObject("/Type1"), NameObject("/BaseFont"): NameObject("/Courier")})
+        page[NameObject("/Resources")] = DictionaryObject({NameObject("/Font"): DictionaryObject({NameObject("/F1"): writer._add_object(font)})})
+        stream = DecodedStreamObject()
+        stream.set_data(b"BT /F1 10 Tf 30 750 Td (Cost centre code | Budget line | Amount) Tj 0 -18 Td (IMP-CC | Materials | 1250.50) Tj ET")
+        page[NameObject("/Contents")] = writer._add_object(stream)
+        output = io.BytesIO(); writer.write(output)
+        response = self.client.post("/api/budget-submissions/extract/", {"file": SimpleUploadedFile("budget.pdf", output.getvalue())}, format="multipart")
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data["rows"][0]["amount"], "1250.50")
+        writer = PdfWriter(); writer.add_blank_page(width=600, height=800)
+        output = io.BytesIO(); writer.write(output)
+        scan = self.client.post("/api/budget-submissions/extract/", {"file": SimpleUploadedFile("scan.pdf", output.getvalue())}, format="multipart")
+        self.assertEqual(scan.status_code, 400)
