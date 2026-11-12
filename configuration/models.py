@@ -362,6 +362,33 @@ class BudgetLine(models.Model):
         return f"{self.code} / {self.name}"
 
 
+def budget_document_storage():
+    return FileSystemStorage(location=settings.PRIVATE_MEDIA_ROOT)
+
+
+def budget_document_path(instance, filename):
+    from pathlib import Path
+    return f"budget_submissions/{uuid4().hex}{Path(filename).suffix.lower()}"
+
+
+class BudgetSubmission(models.Model):
+    """A holder's reviewed document; allocations change only after final approval."""
+
+    title = models.CharField(max_length=150)
+    financial_year = models.ForeignKey(FinancialYear, on_delete=models.PROTECT)
+    submitted_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    rows = models.JSONField()
+    source_file = models.FileField(storage=budget_document_storage, upload_to=budget_document_path, blank=True)
+    original_name = models.CharField(max_length=255, blank=True)
+    status = models.CharField(max_length=24, default="Pending Finance")
+    decisions = models.JSONField(default=list)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-created_at", "-pk"]
+
+
 class RecordCodeSequence(models.Model):
     """Server-owned identifier counters, locked when reserving a code."""
     prefix = models.CharField(max_length=12, unique=True)

@@ -29,6 +29,7 @@ from audit.services import record_audit
 from core.temp_auth import current_user
 from core.permissions import CanAccessFinance
 from departments.models import Department
+from requisitions.services import is_budget_holder, budget_holder_departments
 
 from .models import DEPARTMENT_REPORT_TYPES, ReportRun, ReportType
 
@@ -101,6 +102,17 @@ def _resolve_department(user, requested_id):
             status=status.HTTP_403_FORBIDDEN,
         )
 
+    if is_budget_holder(user) and not _is_admin(user):
+        departments = budget_holder_departments(user)
+        if requested_id is not None:
+            department = departments.filter(pk=requested_id).first()
+            if department:
+                return department, None
+            return None, Response({"detail": "Choose a department assigned to you."}, status=403)
+        choices = list(departments[:2])
+        if len(choices) == 1:
+            return choices[0], None
+        return None, Response({"department": "Choose one of your assigned departments."}, status=400)
     own = Department.objects.filter(head=user).first()
     if _is_admin(user):
         if requested_id is None:
@@ -159,6 +171,8 @@ class ReportTypeListView(APIView):
             allowed_types = set()
         elif _is_admin(user):
             allowed_types = set(ReportType.values)
+        elif is_budget_holder(user):
+            allowed_types = set(DEPARTMENT_REPORT_TYPES)
         else:
     # Preserve the existing catalogue for authenticated users.
     # Actual generation remains protected by _administrators_only().

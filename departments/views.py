@@ -28,6 +28,24 @@ from .serializers import (
 User = get_user_model()
 
 
+class RequisitionLookupView(APIView):
+    """Minimal active directory choices, without granting administration access."""
+    permission_classes = [IsActiveUser]
+
+    def get(self, request, kind):
+        if kind == "schools":
+            records = list(Campus.objects.filter(is_active=True).values("id", "name", "code", "is_active"))
+        elif kind == "departments":
+            records = list(Department.objects.filter(is_active=True).values("id", "name", "code", "campus", "is_active"))
+        elif kind == "cost-centers":
+            records = list(CostCenter.objects.filter(is_active=True, department__is_active=True).values("id", "name", "code", "campus", "department_id", "is_active"))
+        elif kind == "people":
+            records = [{"id": u.pk, "full_name": u.get_full_name() or u.get_username(), "username": u.get_username(), "is_active": True} for u in User.objects.filter(is_active=True).only("id", "first_name", "last_name", "username")]
+        else:
+            return Response({"detail": "Lookup not found."}, status=404)
+        return Response(records)
+
+
 class DepartmentHeadAssignmentSerializer(serializers.Serializer):
     """Validates the request body used to assign a department head."""
 
