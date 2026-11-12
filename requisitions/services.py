@@ -44,7 +44,7 @@ def record_single_source_purchase(*, requisition, supplier, justification, reque
         raise ValidationError({"requisition": "Only approved requests can be processed."})
     if SingleSourcePurchase.objects.filter(requisition=requisition).exists():
         raise ValidationError({"requisition": "A single-source purchase is already recorded."})
-    if hasattr(requisition, "solicitation"):
+    if hasattr(requisition, "solicitation") or hasattr(requisition, "sourcing_document_link"):
         raise ValidationError({"requisition": "Competitive sourcing is already recorded for this request."})
     if hasattr(requisition, "purchase_order"):
         raise ValidationError({"requisition": "A Purchase Order already exists for this request."})

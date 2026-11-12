@@ -6653,3 +6653,178 @@ class ProcurementExternalApprovalLinkTests(RequisitionTestBase, APITestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.data["id"], link_pk)
         self.assertEqual(response.data["approver_email"], "external@example.com")
+
+
+@override_settings(EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend")
+class CombinedSourcingTests(SolicitationSetup, RequisitionTestBase):
+    def setUp(self):
+        super().setUp()
+        from configuration.models import ProcurementRule
+        self.second = self.make_requisition()
+        self.second.status = Requisition.Status.APPROVED
+        self.second.title = "Second approved request"
+        self.second.save()
+        self.rule = ProcurementRule.objects.create(name="Combined RFQ", code="COMB-RFQ", procurement_method="rfq", min_amount=0, max_amount=100000000, minimum_quotes=3)
+
+    def combined(self, **extra):
+        return self.client.post(self.url, {"requisitions": [self.requisition.pk, self.second.pk], "title": "Combined learning requirements", "kind": "RFQ", "procurement_rule": self.rule.pk, "instructions": "Quote for every lot, identify delivery dates and taxes.", "closing_at": (timezone.now() + timedelta(days=7)).isoformat(), **extra}, format="json")
+
+    @override_settings(EMAIL_BACKEND="django.core.mail.backends.console.EmailBackend")
+    def test_unconfigured_email_is_not_reported_as_delivered(self):
+        from .models import SolicitationInvitation
+        pk = self.combined().data["id"]
+        self.assertEqual(self.publish(pk).status_code, 200)
+        self.assertEqual(SolicitationInvitation.objects.filter(delivery_status="FAILED").count(), 3)
+        self.assertTrue(all("not configured" in item.last_error for item in SolicitationInvitation.objects.all()))
+
+    def test_both_lots_expose_authoritative_route_in_request_list(self):
+        self.assertEqual(self.combined().status_code, 201)
+        response = self.client.get(BASE)
+        self.assertEqual(response.status_code, 200)
+        records = response.data.get("results", response.data) if isinstance(response.data, dict) else response.data
+        lots = [item for item in records if item["id"] in [self.requisition.pk, self.second.pk]]
+        self.assertEqual(len(lots), 2)
+        self.assertTrue(all(item["procurement_method"] == "rfq" and item["sourcing_status"] == "DRAFT" for item in lots))
+
+    def test_batch_resumes_saved_document_and_supports_rfp(self):
+        from .models import Solicitation
+        self.rule.procurement_method = "rfp"; self.rule.save()
+        created = self.combined(kind="RFP")
+        self.assertEqual(created.status_code, 201, created.data)
+        payload = {"id": created.data["id"], "requisitions": [self.requisition.pk, self.second.pk], "kind": "RFP", "procurement_rule": self.rule.pk, "instructions": "Updated requirements", "title": "Revised proposal", "closing_at": (timezone.now() + timedelta(days=9)).isoformat()}
+        response = self.client.post(f"{self.url}batch/", {"documents": [payload]}, format="json")
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertEqual(Solicitation.objects.count(), 1)
+        self.assertEqual(response.data[0]["document"]["instructions"], "Updated requirements")
+
+    def test_combines_lots_downloads_pdf_word_and_emails_pdf_to_each_supplier(self):
+        from io import BytesIO
+        from zipfile import ZipFile
+        from pypdf import PdfReader
+        from django.core import mail
+        from .models import SolicitationRequisition
+        created = self.combined()
+        self.assertEqual(created.status_code, 201, created.data)
+        self.assertEqual(created.data["requisition_ids"], [self.requisition.pk, self.second.pk])
+        self.assertEqual(len(created.data["document"]["lots"]), 2)
+        self.assertEqual(SolicitationRequisition.objects.count(), 2)
+        pk = created.data["id"]
+        pdf = self.client.get(f"{self.url}{pk}/document/?file_format=pdf")
+        self.assertEqual(pdf.status_code, 200)
+        text = "\n".join(p.extract_text() for p in PdfReader(BytesIO(b"".join(pdf.streaming_content))).pages)
+        self.assertIn("DRAFT - NOT ISSUED", text)
+        self.assertIn("Lot 2: Second approved request", text)
+        word = self.client.get(f"{self.url}{pk}/document/?file_format=docx")
+        self.assertEqual(word.status_code, 200)
+        with ZipFile(BytesIO(b"".join(word.streaming_content))) as archive:
+            self.assertIn(b"Second approved request", archive.read("word/document.xml"))
+        published = self.publish(pk)
+        self.assertEqual(published.status_code, 200, published.data)
+        self.assertEqual(len(mail.outbox), 3)
+        self.assertTrue(all(message.attachments[0][0].endswith(".pdf") for message in mail.outbox))
+        self.assertTrue(all("?supplierInvitation=" in message.body for message in mail.outbox))
+        self.assertNotIn("DRAFT - NOT ISSUED", PdfReader(BytesIO(mail.outbox[0].attachments[0][1])).pages[0].extract_text())
+        self.assertEqual(self.combined(requisitions=[self.second.pk]).status_code, 400)
+
+    def test_rechecks_every_request_and_combined_policy_before_publication(self):
+        created = self.combined()
+        pk = created.data["id"]
+        self.second.status = Requisition.Status.REJECTED; self.second.save()
+        self.assertEqual(self.publish(pk).status_code, 400)
+        self.second.status = Requisition.Status.APPROVED; self.second.save()
+        self.rule.is_active = False; self.rule.save()
+        self.assertEqual(self.publish(pk).status_code, 400)
+        self.rule.is_active = True; self.rule.max_amount = 1; self.rule.save()
+        self.assertEqual(self.publish(pk).status_code, 400)
+        from .models import SolicitationInvitation
+        self.assertFalse(SolicitationInvitation.objects.exists())
+
+    def test_rejects_unapproved_duplicate_self_processed_and_already_sourced_lots(self):
+        for ids in ([self.requisition.pk, self.requisition.pk], [self.requisition.pk, 999999]):
+            self.assertEqual(self.combined(requisitions=ids).status_code, 400)
+        self.second.status = Requisition.Status.DRAFT; self.second.save()
+        self.assertEqual(self.combined().status_code, 400)
+        self.second.status = Requisition.Status.APPROVED; self.second.requester = self.officer; self.second.save()
+        self.assertEqual(self.combined().status_code, 403)
+        self.second.requester = self.user; self.second.save()
+        self.assertEqual(self.combined().status_code, 201)
+        single = self.client.post(BASE + "single-source/", {"requisition": self.second.pk, "supplier": self.suppliers[0].pk, "justification": "Manufacturer"})
+        self.assertEqual(single.status_code, 400)
+
+    def test_published_contents_are_frozen_and_supplier_copy_excludes_estimates(self):
+        from .models import Solicitation
+        pk = self.combined().data["id"]
+        self.assertEqual(self.publish(pk).status_code, 200)
+        solicitation = Solicitation.objects.get(pk=pk)
+        token = solicitation.invitations.first().token
+        self.second.title = "Changed after publication"; self.second.save()
+        self.client.force_authenticate(None)
+        response = self.client.get(reverse("supplier-solicitation", args=[token]))
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["lots"][1]["title"], "Second approved request")
+        self.assertNotIn("estimated_unit_cost", str(response.data))
+        self.assertNotIn("budget", response.data)
+        self.assertEqual(self.client.get(reverse("supplier-solicitation-document", args=[token])).status_code, 200)
+        self.second.archived_at = timezone.now(); self.second.save()
+        self.assertEqual(self.client.get(reverse("supplier-solicitation", args=[token])).status_code, 404)
+        self.assertEqual(self.client.get(reverse("supplier-solicitation-document", args=[token])).status_code, 404)
+
+    def test_batch_creation_is_atomic_and_drafts_release_lots_when_discarded(self):
+        from .models import Solicitation, SolicitationRequisition
+        payload = {"requisitions": [self.requisition.pk], "kind": "RFQ", "procurement_rule": self.rule.pk, "instructions": "Supply materials", "closing_at": (timezone.now() + timedelta(days=7)).isoformat()}
+        invalid = {**payload, "requisitions": [self.second.pk], "closing_at": timezone.now().isoformat()}
+        response = self.client.post(f"{self.url}batch/", {"documents": [payload, invalid]}, format="json")
+        self.assertEqual(response.status_code, 400)
+        self.assertFalse(Solicitation.objects.exists())
+        self.assertFalse(SolicitationRequisition.objects.exists())
+        pk = self.combined().data["id"]
+        self.assertEqual(self.client.delete(f"{self.url}{pk}/").status_code, 204)
+        self.assertFalse(SolicitationRequisition.objects.exists())
+        self.assertEqual(self.combined().status_code, 201)
+
+    def test_batch_publication_rolls_back_all_documents_if_one_request_is_ineligible(self):
+        from .models import Solicitation, SolicitationInvitation
+        first = self.combined(requisitions=[self.requisition.pk]).data["id"]
+        second = self.combined(requisitions=[self.second.pk]).data["id"]
+        self.second.archived_at = timezone.now(); self.second.save()
+        response = self.client.post(f"{self.url}batch/publish/", {"documents": [first, second], "suppliers": [s.pk for s in self.suppliers]}, format="json")
+        self.assertEqual(response.status_code, 400)
+        self.assertFalse(Solicitation.objects.filter(status="PUBLISHED").exists())
+        self.assertFalse(SolicitationInvitation.objects.exists())
+
+    def test_tender_opening_and_active_sourcing_method_are_enforced(self):
+        from .models import Solicitation, SupplierQuote
+        self.rule.procurement_method = "restricted_tender"; self.rule.save()
+        opening = timezone.now() + timedelta(days=8)
+        invalid = self.combined(kind="RESTRICTED_TENDER")
+        self.assertEqual(invalid.status_code, 400)
+        created = self.combined(kind="RESTRICTED_TENDER", opening_at=opening.isoformat())
+        self.assertEqual(created.status_code, 201, created.data)
+        pk = created.data["id"]
+        self.assertEqual(self.publish(pk).status_code, 200)
+        invitation = Solicitation.objects.get(pk=pk).invitations.first()
+        self.client.force_authenticate(None)
+        response = self.client.post(reverse("supplier-solicitation", args=[invitation.token]), {"amount": "100", "response": "All lots, deliver in 14 days."})
+        self.assertEqual(response.status_code, 201)
+        self.client.force_authenticate(self.officer)
+        self.assertEqual(self.client.get(f"{self.url}{pk}/quotes/").status_code, 403)
+        Solicitation.objects.filter(pk=pk).update(closing_at=timezone.now()-timedelta(seconds=1), published_at=timezone.now()-timedelta(days=2))
+        self.assertEqual(self.client.get(f"{self.url}{pk}/quotes/").status_code, 403)
+        Solicitation.objects.filter(pk=pk).update(opening_at=timezone.now()-timedelta(seconds=1))
+        self.assertEqual(self.client.get(f"{self.url}{pk}/quotes/").status_code, 200)
+        self.assertEqual(SupplierQuote.objects.count(), 1)
+
+    def test_only_explicitly_selected_lot_attachments_can_be_downloaded(self):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        from .models import RequisitionAttachment, Solicitation
+        asset = RequisitionAttachment.objects.create(requisition=self.second, file=SimpleUploadedFile("specification.txt", b"Public specifications"), original_name="specification.txt", uploaded_by=self.user)
+        other = RequisitionAttachment.objects.create(requisition=self.second, file=SimpleUploadedFile("internal.txt", b"Internal estimates"), original_name="internal.txt", uploaded_by=self.user)
+        self.addCleanup(asset.file.delete, save=False); self.addCleanup(other.file.delete, save=False)
+        pk = self.combined(shared_attachment_ids=[asset.pk]).data["id"]
+        self.assertEqual(self.publish(pk).status_code, 200)
+        token = Solicitation.objects.get(pk=pk).invitations.first().token
+        self.client.force_authenticate(None)
+        allowed = self.client.get(reverse("supplier-solicitation-attachment", args=[token, asset.pk]))
+        self.assertEqual(allowed.status_code, 200)
+        self.assertEqual(b"".join(allowed.streaming_content), b"Public specifications")
+        self.assertEqual(self.client.get(reverse("supplier-solicitation-attachment", args=[token, other.pk])).status_code, 404)
