@@ -1,4 +1,5 @@
 from django.urls import path
+from .sourcing_downloads import SolicitationDownloadView, SupplierDocumentDownloadView, SupplierAttachmentDownloadView, SolicitationBatchView, SolicitationBatchPublishView, SolicitationOptionsView
 
 from .views import (
     SolicitationListCreateView,
@@ -36,6 +37,12 @@ from .views import (
 
 
 urlpatterns = [
+    path("solicitations/options/", SolicitationOptionsView.as_view(), name="solicitation-options"),
+    path("solicitations/batch/", SolicitationBatchView.as_view(), name="solicitation-batch"),
+    path("solicitations/batch/publish/", SolicitationBatchPublishView.as_view(), name="solicitation-batch-publish"),
+    path("solicitations/<int:pk>/document/", SolicitationDownloadView.as_view(), name="solicitation-document"),
+    path("supplier-invitations/<uuid:token>/document/", SupplierDocumentDownloadView.as_view(), name="supplier-solicitation-document"),
+    path("supplier-invitations/<uuid:token>/attachments/<int:pk>/", SupplierAttachmentDownloadView.as_view(), name="supplier-solicitation-attachment"),
     path("solicitations/", SolicitationListCreateView.as_view(), name="solicitation-list"),
     path("solicitations/<int:pk>/", SolicitationDetailView.as_view(), name="solicitation-detail"),
     path("solicitations/<int:pk>/publish/", SolicitationPublishView.as_view(), name="solicitation-publish"),

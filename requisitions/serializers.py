@@ -62,16 +62,33 @@ class SolicitationSerializer(serializers.ModelSerializer):
     requisition_title = serializers.CharField(source="requisition.title", read_only=True)
     effective_status = serializers.CharField(read_only=True)
     invitations = SolicitationInvitationSerializer(many=True, read_only=True)
+    requisitions = serializers.ListField(child=serializers.PrimaryKeyRelatedField(queryset=Requisition.objects.all()), write_only=True, required=False, allow_empty=False)
+    requisition_ids = serializers.SerializerMethodField()
+    reference = serializers.CharField(read_only=True)
+    document = serializers.SerializerMethodField()
+    shared_attachment_ids = serializers.ListField(child=serializers.IntegerField(min_value=1), required=False)
 
     class Meta:
         model = Solicitation
-        fields = ["id", "requisition", "requisition_title", "kind", "instructions", "closing_at", "status", "effective_status", "created_by", "created_at", "published_by", "published_at", "invitations"]
+        fields = ["id", "reference", "title", "requisition", "requisitions", "requisition_ids", "requisition_title", "kind", "procurement_rule", "instructions", "opening_at", "closing_at", "document", "shared_attachment_ids", "status", "effective_status", "created_by", "created_at", "published_by", "published_at", "invitations"]
         read_only_fields = ["id", "status", "created_by", "created_at", "published_by", "published_at"]
-        extra_kwargs = {"requisition": {"validators": []}}
+        extra_kwargs = {"requisition": {"validators": [], "required": False}}
+
+    def get_requisition_ids(self, obj):
+        from .sourcing import solicitation_requests
+        return [r.pk for r in solicitation_requests(obj)]
+
+    def get_document(self, obj):
+        from .sourcing_documents import document_data
+        return document_data(obj)
 
     def validate(self, attrs):
         if self.instance and "requisition" in attrs and attrs["requisition"].pk != self.instance.requisition_id:
             raise serializers.ValidationError({"requisition": "The requisition cannot be changed."})
+        if not self.instance and not attrs.get("requisitions") and not attrs.get("requisition"):
+            raise serializers.ValidationError({"requisitions": "Select at least one approved request."})
+        if attrs.get("requisitions") and attrs.get("requisition") and attrs["requisition"] != attrs["requisitions"][0]:
+            raise serializers.ValidationError({"requisitions": "The first request must match the primary request."})
         return attrs
 
 
@@ -109,14 +126,30 @@ class SolicitationItemSerializer(serializers.ModelSerializer):
 
 
 class SupplierSolicitationSerializer(serializers.ModelSerializer):
-    title = serializers.CharField(source="requisition.title", read_only=True)
-    technical_specifications = serializers.CharField(source="requisition.technical_specifications", read_only=True)
-    items = SolicitationItemSerializer(source="requisition.items", many=True, read_only=True)
+    title = serializers.SerializerMethodField()
+    technical_specifications = serializers.SerializerMethodField()
+    items = serializers.SerializerMethodField()
+    lots = serializers.SerializerMethodField()
+    reference = serializers.CharField(read_only=True)
     effective_status = serializers.CharField(read_only=True)
 
     class Meta:
         model = Solicitation
-        fields = ["id", "kind", "title", "instructions", "technical_specifications", "items", "closing_at", "effective_status"]
+        fields = ["id", "reference", "kind", "title", "instructions", "technical_specifications", "items", "lots", "opening_at", "closing_at", "effective_status"]
+
+    def get_title(self, obj):
+        from .sourcing_documents import document_data
+        return document_data(obj)["title"]
+
+    def get_technical_specifications(self, obj):
+        return "\n\n".join(lot["specifications"] for lot in self.get_lots(obj) if lot["specifications"])
+
+    def get_lots(self, obj):
+        from .sourcing_documents import document_data
+        return document_data(obj)["lots"]
+
+    def get_items(self, obj):
+        return [item for lot in self.get_lots(obj) for item in lot["items"]]
 
 
 class SingleSourcePurchaseSerializer(serializers.ModelSerializer):
@@ -258,6 +291,29 @@ class RequisitionSerializer(serializers.ModelSerializer):
     """
 
     single_source_purchase = SingleSourcePurchaseSerializer(read_only=True, default=None)
+    attachments = serializers.SerializerMethodField()
+    procurement_method = serializers.SerializerMethodField()
+    procurement_rule = serializers.SerializerMethodField()
+    sourcing_status = serializers.SerializerMethodField()
+
+    def get_attachments(self, obj):
+        return RequisitionAttachmentSerializer(obj.attachments.all(), many=True, context=self.context).data
+
+    def _sourcing_document(self, obj):
+        link = getattr(obj, "sourcing_document_link", None)
+        return link.solicitation if link else getattr(obj, "solicitation", None)
+
+    def get_procurement_method(self, obj):
+        document = self._sourcing_document(obj)
+        return document.kind.lower() if document else ("single_source" if getattr(obj, "single_source_purchase", None) else None)
+
+    def get_procurement_rule(self, obj):
+        document = self._sourcing_document(obj)
+        return document.procurement_rule_id if document else None
+
+    def get_sourcing_status(self, obj):
+        document = self._sourcing_document(obj)
+        return document.effective_status if document else ("COMPLETED" if getattr(obj, "single_source_purchase", None) else "NOT_ASSIGNED")
     workflow_route_is_exception = serializers.BooleanField(source="workflow_route.is_exception_path", read_only=True, default=False)
     exception_authorization_valid = serializers.SerializerMethodField()
     payment_status_display = serializers.CharField(source="get_payment_status_display", read_only=True)
@@ -308,6 +364,7 @@ class RequisitionSerializer(serializers.ModelSerializer):
             "payment_status_display",
             "payment_totals",
             "single_source_purchase",
+            "attachments", "procurement_method", "procurement_rule", "sourcing_status",
             "workflow_route",
             "workflow_route_name",
             "workflow_route_is_exception", "exception_authorized_by", "exception_authorized_at",

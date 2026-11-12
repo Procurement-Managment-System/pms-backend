@@ -470,13 +470,20 @@ class Solicitation(models.Model):
     class Kind(models.TextChoices):
         RFQ = "RFQ", "Request for quotation"
         RFP = "RFP", "Request for proposal"
+        OPEN_TENDER = "OPEN_TENDER", "Open tender"
+        RESTRICTED_TENDER = "RESTRICTED_TENDER", "Restricted tender"
 
     class Status(models.TextChoices):
         DRAFT = "DRAFT", "Draft"
         PUBLISHED = "PUBLISHED", "Published"
 
     requisition = models.OneToOneField(Requisition, on_delete=models.PROTECT, related_name="solicitation")
-    kind = models.CharField(max_length=3, choices=Kind.choices)
+    kind = models.CharField(max_length=20, choices=Kind.choices)
+    title = models.CharField(max_length=150, blank=True)
+    procurement_rule = models.ForeignKey("configuration.ProcurementRule", null=True, blank=True, on_delete=models.PROTECT)
+    opening_at = models.DateTimeField(null=True, blank=True)
+    requirements = models.JSONField(default=dict, blank=True, editable=False)
+    shared_attachment_ids = models.JSONField(default=list, blank=True)
     instructions = models.TextField()
     closing_at = models.DateTimeField()
     status = models.CharField(max_length=16, choices=Status.choices, default=Status.DRAFT, editable=False)
@@ -488,7 +495,7 @@ class Solicitation(models.Model):
     class Meta:
         ordering = ["-created_at", "-pk"]
         constraints = [
-            models.CheckConstraint(condition=Q(kind__in=["RFQ", "RFP"]), name="solicitation_kind_valid"),
+            models.CheckConstraint(condition=Q(kind__in=["RFQ", "RFP", "OPEN_TENDER", "RESTRICTED_TENDER"]), name="solicitation_kind_valid"),
             models.CheckConstraint(condition=~Q(instructions=""), name="solicitation_instructions_required"),
             models.CheckConstraint(condition=(
                 Q(status="DRAFT", published_at__isnull=True, published_by__isnull=True)
@@ -503,6 +510,20 @@ class Solicitation(models.Model):
         if self.status == self.Status.PUBLISHED and self.closing_at <= timezone.now():
             return "CLOSED"
         return self.status
+
+    @property
+    def reference(self):
+        return f"{self.kind.replace('_', '-')}-{self.pk:06d}"
+
+
+class SolicitationRequisition(models.Model):
+    """Each approved request belongs to at most one competitive sourcing document."""
+    solicitation = models.ForeignKey(Solicitation, on_delete=models.CASCADE, related_name="request_links")
+    requisition = models.OneToOneField(Requisition, on_delete=models.PROTECT, related_name="sourcing_document_link")
+    order = models.PositiveIntegerField(default=0)
+
+    class Meta:
+        ordering = ["order", "pk"]
 
 
 class SolicitationInvitation(models.Model):

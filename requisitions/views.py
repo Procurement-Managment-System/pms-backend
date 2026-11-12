@@ -110,7 +110,7 @@ class SolicitationAccessMixin:
     authentication_classes = [SessionAuthentication]
     permission_classes = [CanAccessProcurement]
     serializer_class = SolicitationSerializer
-    queryset = Solicitation.objects.select_related("requisition", "created_by", "published_by").prefetch_related("invitations__supplier")
+    queryset = Solicitation.objects.select_related("requisition", "created_by", "published_by", "procurement_rule").prefetch_related("invitations__supplier", "request_links__requisition__items__catalogue_item", "request_links__requisition__department", "request_links__requisition__attachments")
 
 
 @extend_schema_view(
@@ -130,6 +130,17 @@ class SolicitationListCreateView(SolicitationAccessMixin, generics.ListCreateAPI
 class SolicitationDetailView(SolicitationAccessMixin, generics.RetrieveUpdateAPIView):
     def perform_update(self, serializer):
         save_solicitation(serializer, self.request)
+
+    @transaction.atomic
+    def delete(self, request, pk):
+        item = get_object_or_404(Solicitation.objects.select_for_update(), pk=pk)
+        if item.status != "DRAFT":
+            return Response({"detail": "Published documents cannot be discarded."}, status=405)
+        if item.created_by_id != request.user.pk and not (request.user.is_staff or request.user.is_superuser):
+            raise PermissionDenied("Only the author or an administrator can discard this draft.")
+        record_audit(action=AuditLog.Action.DELETE, module=MODULE, request=request, instance=item, details="Sourcing draft discarded.")
+        item.delete()
+        return Response(status=204)
 
     def retrieve(self, request, *args, **kwargs):
         solicitation = self.get_object()
@@ -165,8 +176,8 @@ class SolicitationQuotesView(SolicitationAccessMixin, generics.ListAPIView):
         if getattr(self, "swagger_fake_view", False):
             return SupplierQuote.objects.none()
         solicitation = get_object_or_404(Solicitation, pk=self.kwargs["pk"])
-        if solicitation.effective_status != "CLOSED":
-            raise PermissionDenied("Responses can be reviewed after the closing date.")
+        if solicitation.effective_status != "CLOSED" or (solicitation.opening_at and solicitation.opening_at > timezone.now()):
+            raise PermissionDenied("Responses can be reviewed after the closing and opening times.")
         record_audit(action=AuditLog.Action.VIEW, module=MODULE, request=self.request, instance=solicitation, details="Supplier responses reviewed after closing.")
         return SupplierQuote.objects.filter(invitation__solicitation=solicitation).select_related("invitation__supplier")
 
@@ -181,7 +192,9 @@ class SupplierSolicitationView(APIView):
     def get(self, request, token):
         invitation = supplier_invitation(token)
         record_audit(action=AuditLog.Action.VIEW, module=MODULE, request=request, instance=invitation.solicitation, details=f"Supplier {invitation.supplier_id} accessed its invitation.")
-        return Response(SupplierSolicitationSerializer(invitation.solicitation).data)
+        data = SupplierSolicitationSerializer(invitation.solicitation).data
+        data["response_submitted"] = hasattr(invitation, "quote")
+        return Response(data)
 
     @extend_schema(tags=["RFQ / RFP"], summary="Submit one electronic quote before closing", request=SupplierQuoteSerializer, responses={201: SupplierQuoteSerializer})
     def post(self, request, token):
@@ -354,7 +367,8 @@ class RequisitionAccessMixin:
         queryset = Requisition.objects.filter(archived_at__isnull=True).select_related(
             "requester", "department", "current_level", "workflow_route",
             "single_source_purchase__supplier",
-        ).prefetch_related("items__catalogue_item", "payments")
+            "sourcing_document_link__solicitation", "solicitation",
+        ).prefetch_related("items__catalogue_item", "payments", "attachments")
         user = current_user(self.request)
         if user is None:
             return queryset.none()
