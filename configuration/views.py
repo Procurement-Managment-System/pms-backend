@@ -1161,7 +1161,11 @@ class ConfigurationChangeListView(ConfigurationActorMixin, GenericAPIView):
         actor = self.actor(request)
         queryset = self.get_queryset()
         if request.query_params.get("assigned") == "true" or not (actor.is_staff or actor.is_superuser):
-            queryset = queryset.filter(required_reviewers=actor).exclude(approvals=actor).distinct()
+            queryset = queryset.filter(required_reviewers=actor).distinct()
+            if request.query_params.get("include_reviewed") != "true":
+                queryset = queryset.exclude(approvals=actor)
+        if request.query_params.get("kind") == "School":
+            queryset = queryset.filter(tab="Schools & departments", record__kind="School")
         if request.query_params.get("status"):
             queryset = queryset.filter(status=request.query_params["status"])
         page = self.paginate_queryset(queryset)
