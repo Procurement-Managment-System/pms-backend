@@ -3,6 +3,7 @@ from django.urls import path
 
 from .views import (
     AssignableUserListView,
+    AssignedCostCenterListView,
     AssignDepartmentHeadView,
     DepartmentDetailView,
     DepartmentListCreateView,
@@ -19,6 +20,7 @@ urlpatterns = [
     path("campuses/", CampusListCreateView.as_view(), name="campus-list"),
     path("campuses/<int:pk>/", CampusDetailView.as_view(), name="campus-detail"),
 
+    path("cost-centers/assigned/", AssignedCostCenterListView.as_view(), name="assigned-cost-center-list"),
     path("cost-centers/", CostCenterListCreateView.as_view(), name="cost-center-list"),
     path("cost-centers/<int:pk>/", CostCenterDetailView.as_view(), name="cost-center-detail"),
 
