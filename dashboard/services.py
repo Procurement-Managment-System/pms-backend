@@ -508,7 +508,13 @@ def department_budget_summary(department):
 
 def build_department_dashboard(*, department, limit, request):
     """Build request, approval, budget and audit data for an authorized department."""
-    requests = Requisition.objects.filter(department=department)
+    route_stage_name = WorkflowRouteStage.objects.filter(
+        route_id=OuterRef("workflow_route_id"),
+        approval_level_id=OuterRef("current_level_id"),
+    ).order_by("order", "pk").values("name")[:1]
+    requests = Requisition.objects.filter(department=department).annotate(
+        current_route_stage=Subquery(route_stage_name),
+    ).select_related("requester", "current_level")
     first = get_first_level()
     pending = requests.none()
     if department.is_active and department.head_id and department.head.is_active:
@@ -546,14 +552,13 @@ def build_department_dashboard(*, department, limit, request):
         action=AuditLog.Action.VIEW, module="dashboard", request=request,
         instance=department, details="Viewed department dashboard.",
     )
-    fields = ("id", "title", "status", "requester_id", "current_level_id", "created_at")
     return {
         "department": department,
         "total_requests": sum(counts.values()),
         "requests_by_status": counts,
-        "requests": requests.order_by("-created_at", "-pk").values(*fields)[:limit],
+        "requests": requests.order_by("-created_at", "-pk")[:limit],
         "pending_approvals_count": pending.count(),
-        "pending_approvals": pending.order_by("-created_at", "-pk").values(*fields)[:limit],
+        "pending_approvals": pending.order_by("-created_at", "-pk")[:limit],
         "budget": department_budget_summary(department),
         "recent_activity": activity[:limit],
     }
