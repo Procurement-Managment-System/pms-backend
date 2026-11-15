@@ -1,9 +1,11 @@
+from django.conf import settings
 from django.db.models import Q
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework import generics, status
 from rest_framework.exceptions import NotFound
 from rest_framework.pagination import PageNumberPagination
+from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -155,6 +157,11 @@ class FrontendSupplierDetailView(generics.RetrieveUpdateAPIView):
 
 class SupplierPerformanceView(APIView):
     permission_classes = [CanAccessProcurement]
+
+    def get_permissions(self):
+        if settings.PMS_OPEN_ACCESS:
+            return [AllowAny()]
+        return super().get_permissions()
 
     @extend_schema(
         tags=["SUPPLIERS"],
