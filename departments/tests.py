@@ -240,6 +240,33 @@ class DepartmentAPITests(APITestCase):
         department.refresh_from_db()
         self.assertIsNone(department.head)
 
+    def test_head_candidate_picker_and_assignment_reject_already_assigned_user(self):
+        assigned_department = Department.objects.create(
+            name="Existing department", code="EXISTING", head=self.user
+        )
+        target_department = Department.objects.create(
+            name="Target department", code="TARGET"
+        )
+        available_user = User.objects.create_user(username="available-candidate")
+        self.client.force_authenticate(self.admin)
+
+        candidates = self.client.get("/api/department-head-candidates/")
+        candidate_ids = {item["id"] for item in candidates.data["results"]}
+        self.assertNotIn(self.user.pk, candidate_ids)
+        self.assertIn(available_user.pk, candidate_ids)
+
+        response = self.client.post(
+            f"/api/departments/{target_department.pk}/assign-head/",
+            {"user_id": self.user.pk},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("already assigned", response.data["head_id"][0])
+        target_department.refresh_from_db()
+        assigned_department.refresh_from_db()
+        self.assertIsNone(target_department.head)
+        self.assertEqual(assigned_department.head, self.user)
+
     def test_delete_deactivates_department_and_records_audit(self):
         department = Department.objects.create(name="Finance", code="FIN")
         self.client.force_authenticate(self.admin)
