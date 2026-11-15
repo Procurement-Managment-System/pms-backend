@@ -356,7 +356,10 @@ class AssignableUserListView(APIView):
         """GET: find active users, optionally search, paginate, serialize, and return them."""
 
         # 1. Restrict the candidate list to active accounts.
-        users = User.objects.filter(is_active=True).order_by(
+        users = User.objects.filter(
+            is_active=True,
+            headed_department__isnull=True,
+        ).order_by(
             "last_name", "first_name", "username"
         )
 
