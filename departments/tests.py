@@ -1,7 +1,10 @@
 """Tests for department management and department-head assignment."""
+from io import StringIO
+
 from core.testing import requires_auth
 
-from django.test import TransactionTestCase, override_settings
+from django.core.management import call_command
+from django.test import TestCase, TransactionTestCase, override_settings
 from django.contrib.auth import get_user_model
 from rest_framework import status
 from rest_framework.test import APITestCase
@@ -10,6 +13,42 @@ from audit.models import AuditLog
 from .models import Campus, CostCenter, Department
 
 User = get_user_model()
+
+
+class GreenhillDepartmentSeedCommandTests(TestCase):
+    def test_seed_command_creates_all_nine_departments_per_campus(self):
+        call_command("seed_greenhill_departments", stdout=StringIO())
+
+        campuses = Campus.objects.in_bulk(field_name="code")
+        self.assertEqual(set(campuses), {"KIB", "GIS-KAN", "BUW"})
+        self.assertEqual(Department.objects.count(), 27)
+        for campus_code, campus_name in (
+            ("KIB", "Kibuli"),
+            ("GIS-KAN", "GIS Kansanga"),
+            ("BUW", "Buwaate"),
+        ):
+            departments = Department.objects.filter(campus=campus_name)
+            self.assertEqual(departments.count(), 9)
+            self.assertEqual(
+                departments.filter(campuses=campuses[campus_code]).count(), 9
+            )
+            self.assertFalse(departments.exclude(head__isnull=True).exists())
+
+    def test_seed_command_is_idempotent(self):
+        call_command("seed_greenhill_departments", stdout=StringIO())
+        call_command("seed_greenhill_departments", stdout=StringIO())
+
+        self.assertEqual(Campus.objects.count(), 3)
+        self.assertEqual(Department.objects.count(), 27)
+
+    def test_seed_command_reuses_existing_campus_and_preserves_its_code(self):
+        kibuli = Campus.objects.create(name="Kibuli", code="GH-CEN-001")
+
+        call_command("seed_greenhill_departments", stdout=StringIO())
+
+        kibuli.refresh_from_db()
+        self.assertEqual(kibuli.code, "GH-CEN-001")
+        self.assertEqual(Campus.objects.filter(name="Kibuli").count(), 1)
 
 
 @override_settings(PMS_OPEN_ACCESS=False)
