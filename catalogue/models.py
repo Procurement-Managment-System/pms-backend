@@ -48,6 +48,9 @@ class CatalogueItem(models.Model):
         on_delete=models.PROTECT,
         related_name="items",
     )
+    categories = models.ManyToManyField(
+        "CatalogueCategory", blank=True, related_name="catalogue_items"
+    )
     is_active = models.BooleanField(default=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
