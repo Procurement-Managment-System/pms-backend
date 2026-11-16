@@ -49,11 +49,22 @@ def _used_numbers(kind):
 
 def preview_record_code(kind):
     """Read the first available identifier without reserving or changing it."""
+    return preview_record_codes(kind, 1)[0]
+
+
+def preview_record_codes(kind, count, *, excluded=()):
+    """Preview a batch without advancing a sequence or reserving identifiers."""
     used = _used_numbers(kind)
+    prefix = CODE_MODELS[kind][1]
+    pattern = re.compile(rf"^{re.escape(prefix)}-(\d+)$", re.I)
+    used.update(int(match[1]) for code in excluded if (match := pattern.match(code or '')))
+    codes = []
     number = 1
-    while number in used:
+    while len(codes) < count:
+        if number not in used:
+            codes.append(f'{prefix}-{number:04d}')
         number += 1
-    return f"{CODE_MODELS[kind][1]}-{number:04d}"
+    return codes
 
 
 @transaction.atomic
