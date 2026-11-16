@@ -1,7 +1,10 @@
 """Tests for department management and department-head assignment."""
+from io import StringIO
+
 from core.testing import requires_auth
 
-from django.test import TransactionTestCase, override_settings
+from django.core.management import call_command
+from django.test import TestCase, TransactionTestCase, override_settings
 from django.contrib.auth import get_user_model
 from rest_framework import status
 from rest_framework.test import APITestCase
@@ -10,6 +13,42 @@ from audit.models import AuditLog
 from .models import Campus, CostCenter, Department
 
 User = get_user_model()
+
+
+class GreenhillDepartmentSeedCommandTests(TestCase):
+    def test_seed_command_creates_all_nine_departments_per_campus(self):
+        call_command("seed_greenhill_departments", stdout=StringIO())
+
+        campuses = Campus.objects.in_bulk(field_name="code")
+        self.assertEqual(set(campuses), {"KIB", "GIS-KAN", "BUW"})
+        self.assertEqual(Department.objects.count(), 27)
+        for campus_code, campus_name in (
+            ("KIB", "Kibuli"),
+            ("GIS-KAN", "GIS Kansanga"),
+            ("BUW", "Buwaate"),
+        ):
+            departments = Department.objects.filter(campus=campus_name)
+            self.assertEqual(departments.count(), 9)
+            self.assertEqual(
+                departments.filter(campuses=campuses[campus_code]).count(), 9
+            )
+            self.assertFalse(departments.exclude(head__isnull=True).exists())
+
+    def test_seed_command_is_idempotent(self):
+        call_command("seed_greenhill_departments", stdout=StringIO())
+        call_command("seed_greenhill_departments", stdout=StringIO())
+
+        self.assertEqual(Campus.objects.count(), 3)
+        self.assertEqual(Department.objects.count(), 27)
+
+    def test_seed_command_reuses_existing_campus_and_preserves_its_code(self):
+        kibuli = Campus.objects.create(name="Kibuli", code="GH-CEN-001")
+
+        call_command("seed_greenhill_departments", stdout=StringIO())
+
+        kibuli.refresh_from_db()
+        self.assertEqual(kibuli.code, "GH-CEN-001")
+        self.assertEqual(Campus.objects.filter(name="Kibuli").count(), 1)
 
 
 @override_settings(PMS_OPEN_ACCESS=False)
@@ -200,6 +239,33 @@ class DepartmentAPITests(APITestCase):
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
         department.refresh_from_db()
         self.assertIsNone(department.head)
+
+    def test_head_candidate_picker_and_assignment_reject_already_assigned_user(self):
+        assigned_department = Department.objects.create(
+            name="Existing department", code="EXISTING", head=self.user
+        )
+        target_department = Department.objects.create(
+            name="Target department", code="TARGET"
+        )
+        available_user = User.objects.create_user(username="available-candidate")
+        self.client.force_authenticate(self.admin)
+
+        candidates = self.client.get("/api/department-head-candidates/")
+        candidate_ids = {item["id"] for item in candidates.data["results"]}
+        self.assertNotIn(self.user.pk, candidate_ids)
+        self.assertIn(available_user.pk, candidate_ids)
+
+        response = self.client.post(
+            f"/api/departments/{target_department.pk}/assign-head/",
+            {"user_id": self.user.pk},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("already assigned", response.data["head_id"][0])
+        target_department.refresh_from_db()
+        assigned_department.refresh_from_db()
+        self.assertIsNone(target_department.head)
+        self.assertEqual(assigned_department.head, self.user)
 
     def test_delete_deactivates_department_and_records_audit(self):
         department = Department.objects.create(name="Finance", code="FIN")

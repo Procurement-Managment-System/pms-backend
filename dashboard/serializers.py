@@ -288,6 +288,7 @@ class DepartmentIdentitySerializer(serializers.Serializer):
     id = serializers.IntegerField()
     name = serializers.CharField()
     code = serializers.CharField()
+    campus = serializers.CharField(allow_blank=True)
 
 
 class DepartmentBudgetSerializer(serializers.Serializer):
@@ -304,10 +305,27 @@ class DepartmentBudgetSerializer(serializers.Serializer):
 class DepartmentRequestSerializer(serializers.Serializer):
     id = serializers.IntegerField()
     title = serializers.CharField()
+    request_type = serializers.CharField(allow_blank=True)
+    request_type_label = serializers.CharField(source="get_request_type_display", allow_blank=True)
     status = serializers.CharField()
+    status_label = serializers.CharField(source="get_status_display")
     requester_id = serializers.IntegerField()
+    requester_name = serializers.SerializerMethodField()
+    requester_username = serializers.CharField(source="requester.username")
     current_level_id = serializers.IntegerField(allow_null=True)
+    current_stage = serializers.SerializerMethodField()
     created_at = serializers.DateTimeField()
+
+    def get_requester_name(self, requisition):
+        return requisition.requester.get_full_name() or requisition.requester.get_username()
+
+    def get_current_stage(self, requisition):
+        if requisition.current_level_id:
+            return (
+                getattr(requisition, "current_route_stage", None)
+                or requisition.current_level.name
+            )
+        return requisition.get_status_display()
 
 
 class DepartmentActivitySerializer(serializers.Serializer):
