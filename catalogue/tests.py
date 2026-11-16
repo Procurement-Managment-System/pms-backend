@@ -49,6 +49,30 @@ class CatalogueDeletionTests(APITestCase):
 
 
 class CataloguePublicationTests(APITestCase):
+    def test_rejected_code_is_reused_but_approved_code_is_permanent(self):
+        from core.record_codes import preview_record_code
+
+        available = preview_record_code('item')
+        first = self.submit()
+        self.assertEqual(first['rows'][0]['code'], available)
+        self.assertNotEqual(preview_record_code('item'), available)
+        self.assertFalse(CatalogueItem.objects.exists())
+        self.client.force_authenticate(self.finance)
+        response = self.client.post(reverse('catalogue-review', args=[first['id']]),
+                                    {'decision': 'reject', 'note': 'Please correct the item'})
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertFalse(CatalogueItem.objects.exists())
+        self.assertEqual(preview_record_code('item'), available)
+        self.client.force_authenticate(self.admin)
+        self.rows[0]['name'] = 'Next item'
+        second = self.submit()
+        self.assertEqual(second['rows'][0]['code'], available)
+        self.client.force_authenticate(self.finance)
+        response = self.client.post(reverse('catalogue-review', args=[second['id']]), {'decision': 'approve'})
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(CatalogueItem.objects.get().code, available)
+        self.assertNotEqual(preview_record_code('item'), available)
+
     def test_upload_preview_fills_codes_without_reserving_them(self):
         from django.core.files.uploadedfile import SimpleUploadedFile
         from configuration.models import RecordCodeSequence
