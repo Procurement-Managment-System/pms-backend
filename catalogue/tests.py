@@ -49,6 +49,29 @@ class CatalogueDeletionTests(APITestCase):
 
 
 class CataloguePublicationTests(APITestCase):
+    def test_upload_preview_fills_codes_without_reserving_them(self):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        from configuration.models import RecordCodeSequence
+        from .models import CatalogueSubmission
+
+        contents = b'Category,Item,Type,Code\nOffice,Pen,goods,\nOffice,Paper,goods,\nOffice,Ruler,goods,ITM-0001\nOffice,,goods,\n'
+        before = list(RecordCodeSequence.objects.values_list('prefix', 'value'))
+        previews = []
+        for _ in range(2):
+            response = self.client.post(self.url, {'action': 'preview', 'file': SimpleUploadedFile('items.csv', contents)})
+            self.assertEqual(response.status_code, 200, response.data)
+            previews.append(response.data['rows'])
+        self.assertEqual(previews[0], previews[1])
+        codes = [row['code'] for row in previews[0] if row['name']]
+        self.assertEqual(len(set(codes)), 3)
+        self.assertTrue(all(codes))
+        self.assertEqual(previews[0][-1]['code'], '')
+        self.assertFalse(CatalogueSubmission.objects.exists())
+        self.assertEqual(list(RecordCodeSequence.objects.values_list('prefix', 'value')), before)
+        response = self.client.post(self.url, {'rows': previews[0]}, format='json')
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertEqual([row['code'] for row in response.data['rows']], [row['code'] for row in previews[0]])
+
     def setUp(self):
         from django.contrib.auth.models import Group
 

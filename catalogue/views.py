@@ -291,6 +291,15 @@ class CatalogueSubmissionView(APIView):
                 rows = extracted
         rows = normalize_rows(rows)
         if request.data.get("action") == "preview":
+            from core.record_codes import preview_record_codes
+
+            generated = iter(preview_record_codes(
+                'item', sum(bool(row['name'] and not row['code']) for row in rows),
+                excluded=[row['code'] for row in rows if row['code']],
+            ))
+            for row in rows:
+                if row['name'] and not row['code']:
+                    row['code'] = next(generated)
             return Response(
                 {"rows": rows, "source_name": upload.name if upload else "Manual entry",
                  "import_report": getattr(upload, "catalogue_import_report", [])}
