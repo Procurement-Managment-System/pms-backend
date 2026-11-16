@@ -1,4 +1,5 @@
 from rest_framework import serializers
+from django.db.models import Q
 from core.record_codes import AutomaticCodeMixin
 
 from .models import CatalogueCategory, CatalogueItem
@@ -7,6 +8,20 @@ from .models import CatalogueCategory, CatalogueItem
 class CatalogueItemSerializer(AutomaticCodeMixin, serializers.ModelSerializer):
     code_kind = "item"
     type_display = serializers.CharField(source="get_type_display", read_only=True)
+    categories = serializers.SerializerMethodField()
+
+    def get_categories(self, obj) -> list[str]:
+        linked = list(obj.categories.all())
+        if linked:
+            return [category.name for category in linked if category.is_active]
+        return [obj.category] if obj.category else []
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        names = data.get('categories', [])
+        if data.get('category') not in names:
+            data['category'] = names[0] if names else ''
+        return data
 
     class Meta:
         model = CatalogueItem
@@ -18,6 +33,7 @@ class CatalogueItemSerializer(AutomaticCodeMixin, serializers.ModelSerializer):
             "type",
             "type_display",
             "category",
+            "categories",
             "is_active",
             "created_at",
             "updated_at",
@@ -74,6 +90,7 @@ class FrontendCatalogueItemSerializer(CatalogueItemSerializer):
             "name",
             "description",
             "category",
+            "categories",
             "type",
             "status",
             "code",
@@ -135,7 +152,7 @@ class CatalogueCategorySerializer(AutomaticCodeMixin, serializers.ModelSerialize
     def get_itemCount(self, obj) -> int:
         from .services import published_items
 
-        return published_items().filter(category=obj.name).count()
+        return published_items().filter(Q(categories=obj) | Q(categories__isnull=True, category=obj.name)).distinct().count()
 
     def to_internal_value(self, data):
         values = super().to_internal_value(data)
@@ -155,7 +172,7 @@ class CatalogueCategorySerializer(AutomaticCodeMixin, serializers.ModelSerialize
             instance = CatalogueCategory.objects.select_for_update().get(pk=instance.pk)
             if (
                 "type" in validated_data
-                and CatalogueItem.objects.filter(category__iexact=instance.name)
+                and CatalogueItem.objects.filter(Q(categories=instance) | Q(category__iexact=instance.name))
                 .exclude(type=validated_data["type"])
                 .exists()
             ):

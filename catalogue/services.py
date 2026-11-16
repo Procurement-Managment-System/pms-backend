@@ -32,14 +32,26 @@ def is_finance(user):
 
 
 def published_items():
-    return CatalogueItem.objects.filter(
+    eligible = CatalogueItem.objects.filter(
         is_active=True, review_status="Approved"
-    ).filter(Q(category_record__isnull=True) | Q(category_record__is_active=True))
+    ).filter(
+        Q(categories__is_active=True)
+        | Q(categories__isnull=True, category_record__isnull=True)
+        | Q(categories__isnull=True, category_record__is_active=True)
+    )
+    # Keep the outer query free of DISTINCT so callers can lock an item safely.
+    return CatalogueItem.objects.filter(pk__in=eligible.values('pk')).prefetch_related('categories')
 
 
 def extract_rows(upload):
     """Read explicitly headed tables; never infer category assignments from prose."""
     from core.document_tables import read_document_table
+
+    if Path(upload.name).suffix.lower() == '.xlsx':
+        from .workbook_import import read_workbook
+        rows, report = read_workbook(upload)
+        upload.catalogue_import_report = report
+        return normalize_rows(rows)
 
     table = read_document_table(upload)
     aliases = {
@@ -103,11 +115,15 @@ def normalize_rows(rows):
         by_name.setdefault(item.name.casefold(), []).append(item)
         if item.code:
             by_code.setdefault(item.code.casefold(), []).append(item)
+    category_values = values('category')
+    for row in rows:
+        if isinstance(row.get('categories'), list):
+            category_values.update(str(name).strip().lower() for name in row['categories'])
     existing_categories = {
         category.name.casefold(): category
         for category in CatalogueCategory.objects.annotate(
             lower_name=Lower("name")
-        ).filter(lower_name__in=values("category"))
+        ).filter(lower_name__in=category_values)
     }
     result, seen, seen_codes, category_types, category_names = [], set(), set(), {}, {}
     for index, row in enumerate(rows, 1):
@@ -159,13 +175,30 @@ def normalize_rows(rows):
                     "rows": f"Row {index}: provide a category, a valid Goods/Services type, and names within the allowed length."
                 }
             )
-        category = clean["category"].casefold()
-        clean["category"] = category_names.setdefault(category, clean["category"])
-        if category in category_types and category_types[category] != clean["type"]:
-            raise ValidationError(
-                {"rows": f"Row {index}: a category cannot mix goods and services."}
-            )
-        category_types[category] = clean["type"]
+        supplied_categories = row.get('categories', [clean['category']])
+        if not isinstance(supplied_categories, list) or len(supplied_categories) > 100:
+            raise ValidationError({'rows': f'Row {index}: provide at most 100 category names.'})
+        names = [clean['category']] + supplied_categories
+        linked_categories = []
+        for name in names:
+            if not isinstance(name, str) or not name.strip() or len(name.strip()) > 100:
+                raise ValidationError({'rows': f'Row {index}: invalid category name.'})
+            name = name.strip()
+            category = name.casefold()
+            name = category_names.setdefault(category, name)
+            if name in linked_categories:
+                continue
+            if category in category_types and category_types[category] != clean['type']:
+                raise ValidationError({'rows': f'Row {index}: a category cannot mix goods and services.'})
+            category_types[category] = clean['type']
+            existing = existing_categories.get(category)
+            if existing and (existing.type != clean['type'] or not existing.is_active):
+                raise ValidationError({'rows': f'Row {index}: category type differs or the category is inactive.'})
+            linked_categories.append(name)
+        clean['category'] = linked_categories[0]
+        if 'categories' in row or len(linked_categories) > 1:
+            clean['categories'] = linked_categories
+        category = clean['category'].casefold()
         key = clean["name"].casefold() if clean["name"] else f"category:{category}"
         if key in seen:
             raise ValidationError(
@@ -254,6 +287,7 @@ def submit_catalogue(request, rows, upload=None):
             row["baseline"] = snapshot(
                 CatalogueItem.objects.select_for_update().get(pk=row["item_id"])
             )
+            row['baseline_categories'] = list(CatalogueItem.objects.get(pk=row['item_id']).categories.order_by('pk').values_list('pk', flat=True))
     submission = CatalogueSubmission.objects.create(
         submitted_by=user,
         rows=normalized,
@@ -331,14 +365,15 @@ def review_catalogue(request, pk, decision, note):
         for row in submission.rows:
             if row.get("item_id"):
                 current = targets.get(row["item_id"])
-                if current is None or snapshot(current) != row.get("baseline"):
+                if (current is None or snapshot(current) != row.get("baseline")
+                    or ('baseline_categories' in row and list(current.categories.order_by('pk').values_list('pk', flat=True)) != row['baseline_categories'])):
                     raise ValidationError(
                         {
                             "detail": "A saved item changed after this submission. Reject it and submit the updated catalogue again."
                         }
                     )
         rows = normalize_rows(submission.rows)
-        names = {row["category"].lower() for row in rows}
+        names = {name.lower() for row in rows for name in row.get('categories', [row['category']])}
         categories = {
             category.name.casefold(): category
             for category in CatalogueCategory.objects.select_for_update()
@@ -347,13 +382,12 @@ def review_catalogue(request, pk, decision, note):
         }
         new_categories = {}
         for row in rows:
-            key = row["category"].casefold()
-            if key not in categories and key not in new_categories:
-                new_categories[key] = CatalogueCategory(
-                    name=row["category"], type=row["type"]
-                )
-            if key in new_categories and not row["name"]:
-                new_categories[key].description = row["description"]
+            for name in row.get('categories', [row['category']]):
+                key = name.casefold()
+                if key not in categories and key not in new_categories:
+                    new_categories[key] = CatalogueCategory(name=name, type=row['type'])
+                if key in new_categories and not row['name']:
+                    new_categories[key].description = row['description']
         codes = reserve_record_codes("category", len(new_categories))
         for category, code in zip(new_categories.values(), codes):
             category.code = code
@@ -361,8 +395,11 @@ def review_catalogue(request, pk, decision, note):
             list(new_categories.values()), batch_size=500
         )
         categories.update(new_categories)
-        new_items, edited_items = [], []
+        new_items, edited_items, memberships = [], [], []
         for row in rows:
+            linked = [categories[name.casefold()] for name in row.get('categories', [row['category']])]
+            if any(not entry.is_active or entry.type != row['type'] for entry in linked):
+                raise ValidationError({'detail': 'A linked category changed after submission. Review its status and type before approving.'})
             category = categories[row["category"].casefold()]
             if not category.is_active or category.type != row["type"]:
                 raise ValidationError(
@@ -388,7 +425,9 @@ def review_catalogue(request, pk, decision, note):
                     item.updated_at = timezone.now()
                     edited_items.append(item)
                 else:
-                    new_items.append(CatalogueItem(**values))
+                    item = CatalogueItem(**values)
+                    new_items.append(item)
+                memberships.append((item, linked))
         CatalogueItem.objects.bulk_create(new_items, batch_size=500)
         if edited_items:
             CatalogueItem.objects.bulk_update(
@@ -406,6 +445,12 @@ def review_catalogue(request, pk, decision, note):
                 ],
                 batch_size=500,
             )
+        through = CatalogueItem.categories.through
+        through.objects.filter(catalogueitem_id__in=[item.pk for item in edited_items]).delete()
+        through.objects.bulk_create([
+            through(catalogueitem_id=item.pk, cataloguecategory_id=category.pk)
+            for item, linked in memberships for category in linked
+        ], batch_size=500, ignore_conflicts=True)
     submission.status = "Approved" if decision == "approve" else "Rejected"
     submission.reviewed_by = request.user
     submission.review_note = note.strip()

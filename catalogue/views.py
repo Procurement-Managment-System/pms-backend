@@ -81,6 +81,7 @@ class CatalogueItemListView(APIView):
         if search:
             items = items.filter(
                 Q(name__icontains=search) | Q(category__icontains=search)
+                | Q(categories__name__icontains=search, categories__is_active=True)
             )
 
         item_type = request.query_params.get("type", "").strip()
@@ -89,12 +90,15 @@ class CatalogueItemListView(APIView):
 
         category = request.query_params.get("category", "").strip()
         if category:
-            items = items.filter(category=category)
+            items = items.filter(
+                Q(categories__name=category, categories__is_active=True)
+                | Q(categories__isnull=True, category=category)
+            )
 
         # The catalogue is an "approved list" used to pick items, so by default
         # only active items are returned.
         is_active = _parse_bool(request.query_params.get("is_active"), default=True)
-        items = items.filter(is_active=is_active)
+        items = items.filter(is_active=is_active).distinct()
 
         paginator = PageNumberPagination()
         paginator.page_size_query_param = "page_size"
@@ -288,7 +292,8 @@ class CatalogueSubmissionView(APIView):
         rows = normalize_rows(rows)
         if request.data.get("action") == "preview":
             return Response(
-                {"rows": rows, "source_name": upload.name if upload else "Manual entry"}
+                {"rows": rows, "source_name": upload.name if upload else "Manual entry",
+                 "import_report": getattr(upload, "catalogue_import_report", [])}
             )
         submission = submit_catalogue(request, rows, upload)
         return Response(self.representation(submission, request.user), status=201)
