@@ -49,6 +49,37 @@ class CatalogueDeletionTests(APITestCase):
 
 
 class CataloguePublicationTests(APITestCase):
+    def test_return_correct_resubmit_and_approve_retains_source_and_history(self):
+        from .models import CatalogueSubmission
+        from core.record_codes import preview_record_code
+        first = self.submit()
+        saved = CatalogueSubmission.objects.get(pk=first['id'])
+        saved.source_name = 'Original catalogue.xlsx'
+        saved.source_file.name = 'catalogue_submissions/retained-source.xlsx'
+        saved.save()
+        self.client.force_authenticate(self.finance)
+        url = reverse('catalogue-review', args=[saved.pk])
+        self.assertEqual(self.client.post(url, {'decision': 'return'}).status_code, 400)
+        response = self.client.post(url, {'decision': 'return', 'note': 'Correct the category'})
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data['status'], 'Returned')
+        self.assertFalse(CatalogueItem.objects.exists())
+        self.assertEqual(preview_record_code('item'), first['rows'][0]['code'])
+        self.client.force_authenticate(self.admin)
+        response = self.client.post(self.url, {'rows': self.rows, 'revision_of': saved.pk}, format='json')
+        self.assertEqual(response.status_code, 201, response.data)
+        revision = CatalogueSubmission.objects.get(pk=response.data['id'])
+        self.assertEqual(revision.revision_of_id, saved.pk)
+        self.assertEqual(revision.source_file.name, saved.source_file.name)
+        self.assertEqual(revision.source_name, saved.source_name)
+        self.assertEqual(self.client.post(self.url, {'rows': self.rows, 'revision_of': saved.pk}, format='json').status_code, 400)
+        self.client.force_authenticate(self.finance)
+        self.assertEqual(self.client.post(reverse('catalogue-review', args=[revision.pk]), {'decision': 'approve'}).status_code, 200)
+        self.assertEqual(CatalogueItem.objects.count(), 1)
+        saved.refresh_from_db()
+        self.assertEqual(saved.status, 'Returned')
+        self.assertEqual(saved.review_note, 'Correct the category')
+
     def test_rejected_code_is_reused_but_approved_code_is_permanent(self):
         from core.record_codes import preview_record_code
 

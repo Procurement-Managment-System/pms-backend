@@ -231,7 +231,7 @@ def normalize_rows(rows):
 
 
 @transaction.atomic
-def submit_catalogue(request, rows, upload=None):
+def submit_catalogue(request, rows, upload=None, revision_of=None):
     user = request.user
     if (
         not user.is_authenticated
@@ -249,6 +249,12 @@ def submit_catalogue(request, rows, upload=None):
             }
         )
     normalized = normalize_rows(rows)
+    if revision_of is not None:
+        revision_of = CatalogueSubmission.objects.select_for_update().get(pk=revision_of.pk)
+        if revision_of.status != 'Returned' or revision_of.submitted_by_id != user.pk:
+            raise PermissionDenied('Only the original administrator can revise a returned submission.')
+        if revision_of.revisions.filter(status='Pending').exists():
+            raise ValidationError({'detail': 'This returned submission already has a revision awaiting Finance.'})
     # Serialize all catalogue proposals to protect generated and supplied codes.
     from configuration.models import RecordCodeSequence
 
@@ -292,6 +298,7 @@ def submit_catalogue(request, rows, upload=None):
         submitted_by=user,
         rows=normalized,
         source_name=Path(upload.name).name[:255] if upload else "Manual entry",
+        revision_of=revision_of,
     )
     generated = iter(
         reserve_record_codes(
@@ -307,6 +314,10 @@ def submit_catalogue(request, rows, upload=None):
     submission.save(update_fields=["rows"])
     if upload:
         submission.source_file.save(Path(upload.name).name, upload)
+    elif revision_of:
+        submission.source_name = revision_of.source_name
+        submission.source_file = revision_of.source_file.name
+        submission.save(update_fields=['source_name', 'source_file'])
     from notifications.services import notify_user
     from notifications.models import NotificationEvent
 
@@ -340,12 +351,12 @@ def review_catalogue(request, pk, decision, note):
     if submission.status != "Pending":
         raise ValidationError({"detail": "This catalogue has already been reviewed."})
     if (
-        decision not in {"approve", "reject"}
-        or decision == "reject"
+        decision not in {"approve", "reject", "return"}
+        or decision in {"reject", "return"}
         and not note.strip()
     ):
         raise ValidationError(
-            {"detail": "Choose approve or reject. Rejection requires a reason."}
+            {"detail": "Choose approve, reject or return. Rejection and return require a reason."}
         )
     if decision == "approve":
         from configuration.models import RecordCodeSequence
@@ -451,7 +462,7 @@ def review_catalogue(request, pk, decision, note):
             through(catalogueitem_id=item.pk, cataloguecategory_id=category.pk)
             for item, linked in memberships for category in linked
         ], batch_size=500, ignore_conflicts=True)
-    submission.status = "Approved" if decision == "approve" else "Rejected"
+    submission.status = {'approve': 'Approved', 'reject': 'Rejected', 'return': 'Returned'}[decision]
     submission.reviewed_by = request.user
     submission.review_note = note.strip()
     submission.reviewed_at = timezone.now()

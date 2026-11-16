@@ -250,6 +250,7 @@ class CatalogueSubmissionView(APIView):
             and is_finance(user)
             and submission.submitted_by_id != user.pk,
             "has_file": bool(submission.source_file),
+            "revision_of": submission.revision_of_id,
         }
 
     def get(self, request):
@@ -304,7 +305,15 @@ class CatalogueSubmissionView(APIView):
                 {"rows": rows, "source_name": upload.name if upload else "Manual entry",
                  "import_report": getattr(upload, "catalogue_import_report", [])}
             )
-        submission = submit_catalogue(request, rows, upload)
+        revision_of = None
+        if request.data.get('revision_of') is not None:
+            from .models import CatalogueSubmission
+            from django.shortcuts import get_object_or_404
+            revision_id = request.data.get('revision_of')
+            if not str(revision_id).isdecimal() or len(str(revision_id)) > 18:
+                raise ValidationError({'revision_of': 'Invalid returned submission.'})
+            revision_of = get_object_or_404(CatalogueSubmission, pk=revision_id, submitted_by=request.user, status='Returned')
+        submission = submit_catalogue(request, rows, upload, revision_of=revision_of)
         return Response(self.representation(submission, request.user), status=201)
 
 
