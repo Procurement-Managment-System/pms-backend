@@ -10,6 +10,7 @@ from rest_framework import status
 from rest_framework.test import APITestCase
 
 from approvals.models import ApprovalLevel
+from configuration.models import WorkflowRoute, WorkflowRouteStage
 from audit.models import AuditLog
 from core.permissions import IsAdminOrReadOnly, IsSystemAdmin as ConfigurationAccess
 from core.testing import requires_auth
@@ -345,9 +346,13 @@ class DepartmentDashboardTests(APITestCase):
         users = get_user_model().objects
         self.head = users.create_user(username="head", password="test-pass")
         self.other = users.create_user(username="other-head")
-        self.requester = users.create_user(username="requester")
+        self.requester = users.create_user(
+            username="requester", first_name="Patricia", last_name="Nsubuga"
+        )
         self.admin = users.create_user(username="admin", is_staff=True)
-        self.department = Department.objects.create(name="IT", code="IT", head=self.head)
+        self.department = Department.objects.create(
+            name="IT", code="IT", campus="Kibuli", head=self.head
+        )
         self.other_department = Department.objects.create(name="HR", code="HR", head=self.other)
         self.first = ApprovalLevel.objects.create(name="Head", order=1, role="Approver")
         self.finance = ApprovalLevel.objects.create(name="Finance", order=2, role="Finance")
@@ -376,7 +381,15 @@ class DepartmentDashboardTests(APITestCase):
         self.assertEqual(self.client.get(DEPARTMENT_URL, {"department": 99999}).status_code, 404)
 
     def test_response_pending_rules_and_scope(self):
-        pending = self.make_request(status="SUBMITTED", current_level=self.first)
+        route = WorkflowRoute.objects.create(name="Standard", code="STD")
+        WorkflowRouteStage.objects.create(
+            route=route, name="Department Head Review", order=1,
+            approval_level=self.first,
+        )
+        pending = self.make_request(
+            status="SUBMITTED", current_level=self.first, workflow_route=route,
+            request_type=Requisition.RequestType.GOODS,
+        )
         self.make_request(status="SUBMITTED", current_level=self.finance)
         self.make_request(status="SUBMITTED", current_level=self.first, requester=self.head)
         self.make_request(status="RETURNED_FOR_REVISION")
@@ -389,6 +402,13 @@ class DepartmentDashboardTests(APITestCase):
         self.assertEqual(response.data["pending_approvals_count"], 1)
         self.assertEqual(response.data["pending_approvals"][0]["id"], pending.pk)
         self.assertEqual(len(response.data["requests"]), 1)
+        self.assertEqual(response.data["department"]["campus"], "Kibuli")
+        pending_row = response.data["pending_approvals"][0]
+        self.assertEqual(pending_row["requester_name"], "Patricia Nsubuga")
+        self.assertEqual(pending_row["requester_username"], "requester")
+        self.assertEqual(pending_row["status_label"], "Submitted")
+        self.assertEqual(pending_row["request_type_label"], "Goods")
+        self.assertEqual(pending_row["current_stage"], "Department Head Review")
         self.assertFalse(response.data["budget"]["available"])
         self.assertIsNone(response.data["budget"]["spent"])
         self.assertEqual(response.data["budget"]["department_id"], self.department.pk)
