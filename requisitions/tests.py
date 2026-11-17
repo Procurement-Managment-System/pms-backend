@@ -2329,6 +2329,10 @@ class StatusTrackingTests(RequisitionTestBase):
         self.assertEqual(response.data["current_level_name"], "Department Head")
         self.assertFalse(response.data["needs_changes"])
         self.assertEqual(response.data["reviews"], [])
+        self.assertEqual(
+            [(stage["name"], stage["state"]) for stage in response.data["approval_stages"]],
+            [("Department Head", "current"), ("Finance", "upcoming")],
+        )
 
     def test_rejection_comment_is_visible_to_the_requester(self):
         requisition = self.submit()
@@ -2366,6 +2370,10 @@ class StatusTrackingTests(RequisitionTestBase):
         self.assertEqual(response.data["reviews"][0]["decision"], "approved")
         self.assertEqual(response.data["reviews"][0]["level_name"], "Department Head")
         self.assertEqual(response.data["current_level_name"], "Finance")
+        self.assertEqual(
+            [stage["state"] for stage in response.data["approval_stages"]],
+            ["completed", "current"],
+        )
 
     def test_rejection_is_stored_as_a_review(self):
         requisition = self.submit()
@@ -4320,6 +4328,12 @@ class FinanceParallelReviewTests(BudgetHolderApprovalSetup, APITestCase):
 
     def test_both_branches_are_notified_and_shown_as_pending_on_submission(self):
         requisition = self.pending()
+        self.client.force_authenticate(requisition.requester)
+        tracking = self.client.get(f"{BASE}{requisition.pk}/tracking/")
+        self.assertEqual(tracking.status_code, 200, tracking.data)
+        self.assertEqual(len(tracking.data["approval_stages"]), 2)
+        self.assertTrue(all(stage["is_parallel"] for stage in tracking.data["approval_stages"]))
+        self.assertEqual({stage["state"] for stage in tracking.data["approval_stages"]}, {"current"})
         for user in (self.holder, self.finance_user):
             self.assertTrue(Notification.objects.filter(
                 recipient=user, event=NotificationEvent.APPROVAL_REQUEST,
