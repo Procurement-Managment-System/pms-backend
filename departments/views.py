@@ -33,7 +33,29 @@ class RequisitionLookupView(APIView):
     permission_classes = [IsActiveUser]
 
     def get(self, request, kind):
-        if kind == "schools":
+        if kind == "requester":
+            departments = Department.objects.filter(is_active=True, activation_pending=False).filter(
+                Q(head=request.user) | Q(memberships__user=request.user, memberships__is_active=True)
+            ).distinct()
+            if not departments.exists():
+                departments = Department.objects.filter(
+                    is_active=True, activation_pending=False,
+                    cost_centers__owner=request.user, cost_centers__is_active=True,
+                    cost_centers__activation_pending=False,
+                ).distinct()
+            if departments.count() != 1:
+                return Response({"campus": "", "department": "", "department_name": "",
+                    "message": "Ask your administrator to assign your school and department."})
+            department = departments.get()
+            schools = department.campuses.filter(is_active=True, activation_pending=False)
+            if not schools.exists() and department.campus:
+                schools = Campus.objects.filter(name=department.campus, is_active=True, activation_pending=False)
+            if schools.count() != 1:
+                return Response({"campus": "", "department": "", "department_name": "",
+                    "message": "Ask your administrator to confirm your school assignment."})
+            return Response({"campus": schools.get().name, "department": str(department.pk),
+                "department_name": department.name, "message": ""})
+        elif kind == "schools":
             records = list(Campus.objects.filter(is_active=True).values("id", "name", "code", "is_active"))
         elif kind == "departments":
             records = list(Department.objects.filter(is_active=True).values("id", "name", "code", "campus", "is_active"))
