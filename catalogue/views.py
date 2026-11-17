@@ -295,7 +295,10 @@ class CatalogueSubmissionView(APIView):
             extracted = extract_rows(upload)
             if rows is None:
                 rows = extracted
-        rows = normalize_rows(rows)
+        rows = normalize_rows(rows, skip_existing=bool(upload), report=getattr(upload, 'catalogue_import_report', None))
+        if upload and not rows:
+            return Response({'rows': [], 'status': 'No new items', 'source_name': upload.name,
+                'import_report': getattr(upload, 'catalogue_import_report', []) + ['No new items to send for approval.']})
         if request.data.get("action") == "preview":
             from core.record_codes import preview_record_codes
 
@@ -319,7 +322,11 @@ class CatalogueSubmissionView(APIView):
                 raise ValidationError({'revision_of': 'Invalid returned submission.'})
             revision_of = get_object_or_404(CatalogueSubmission, pk=revision_id, submitted_by=request.user, status='Returned')
         submission = submit_catalogue(request, rows, upload, revision_of=revision_of)
-        return Response(self.representation(submission, request.user), status=201)
+        if submission is None:
+            return Response({'rows': [], 'status': 'No new items', 'source_name': upload.name,
+                'import_report': getattr(upload, 'catalogue_import_report', []) + ['No new items to send for approval.']})
+        return Response({**self.representation(submission, request.user),
+            'import_report': getattr(upload, 'catalogue_import_report', [])}, status=201)
 
 
 class CatalogueReviewView(CatalogueSubmissionView):

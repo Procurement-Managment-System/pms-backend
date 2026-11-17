@@ -109,7 +109,7 @@ def extract_rows(upload):
         from .workbook_import import read_workbook
         rows, report = read_workbook(upload)
         upload.catalogue_import_report = report
-        return normalize_rows(rows)
+        return normalize_rows(rows, skip_existing=True, report=report)
 
     table = read_document_table(upload)
     aliases = {
@@ -129,6 +129,7 @@ def extract_rows(upload):
                 "file": "Include Category and Item columns. Optional columns: Type, Description, Code. Use one item per row."
             }
         )
+    upload.catalogue_import_report = []
     return normalize_rows(
         [
             dict(zip(headers, [str(cell or "").strip() for cell in row]))
@@ -140,12 +141,12 @@ def extract_rows(upload):
                 for cell in row
             ]
             != headers
-        ]
+        ], skip_existing=True, report=upload.catalogue_import_report
     )
 
 
-def normalize_rows(rows):
-    if not isinstance(rows, list) or not 1 <= len(rows) <= 2000:
+def normalize_rows(rows, *, skip_existing=False, report=None):
+    if not isinstance(rows, list) or not (0 if skip_existing else 1) <= len(rows) <= 2000:
         raise ValidationError({"rows": "Include between 1 and 2,000 rows."})
     if any(not isinstance(row, dict) for row in rows):
         raise ValidationError({"rows": "Each entry must be a table row."})
@@ -168,6 +169,14 @@ def normalize_rows(rows):
         ).prefetch_related('categories', 'category_record')
     )
     by_id = {item.pk: item for item in existing_items}
+    pending_names, pending_codes = set(), set()
+    if skip_existing:
+        for batch in CatalogueSubmission.objects.filter(status='Pending').values_list('rows', flat=True):
+            for entry in batch:
+                if entry.get('name'):
+                    pending_names.add(entry['name'].strip().casefold())
+                if entry.get('code'):
+                    pending_codes.add(entry['code'].strip().casefold())
     by_name, by_code = {}, {}
     for item in existing_items:
         by_name.setdefault(item.name.casefold(), []).append(item)
@@ -184,6 +193,7 @@ def normalize_rows(rows):
         ).filter(lower_name__in=category_values)
     }
     result, seen, seen_codes, category_types, category_names = [], set(), set(), {}, {}
+    skipped = 0
     for index, row in enumerate(rows, 1):
         if not isinstance(row, dict):
             raise ValidationError({"rows": f"Row {index}: expected a table row."})
@@ -192,33 +202,15 @@ def normalize_rows(rows):
             for key in ("category", "name", "description", "code", "type")
         }
         item_id = row.get("item_id")
-        if item_id is None and clean['name']:
-            matches = {item.pk: item for item in (
-                by_name.get(clean['name'].casefold(), []) + by_code.get(clean['code'].casefold(), []))}
-            if matches:
-                if len(matches) != 1:
-                    raise ValidationError({'rows': f'Row {index}: the item name and code match different items. Check this row.'})
-                existing_item = next(iter(matches.values()))
-                if existing_item.name.casefold() != clean['name'].casefold() or existing_item.review_status != 'Approved':
-                    raise ValidationError({'rows': f'Row {index}: this code belongs to another item. Check the item name.'})
-                if clean['type'].lower() not in {'', 'good', 'service', existing_item.type} or (
-                    clean['type'].lower() == 'good' and existing_item.type != 'goods'
-                ) or (clean['type'].lower() == 'service' and existing_item.type != 'services'):
-                    raise ValidationError({'rows': f'Row {index}: this item is already registered with a different type.'})
-                # Reuse one item and its confirmed code; imports add memberships,
-                # never replace its saved description or remove other categories.
-                incoming = row.get('categories', [clean['category']])
-                if not isinstance(incoming, list):
-                    raise ValidationError({'rows': f'Row {index}: provide a list of category names.'})
-                saved_categories = [entry.name for entry in existing_item.categories.all() if entry.is_active]
-                if existing_item.category_record_id and existing_item.category_record.is_active:
-                    saved_categories.insert(0, existing_item.category_record.name)
-                elif existing_item.category and not saved_categories:
-                    saved_categories.append(existing_item.category)
-                row = {**row, 'categories': [*saved_categories, *incoming], 'is_active': True}
-                clean.update(name=existing_item.name, code=existing_item.code,
-                    description=existing_item.description, type=existing_item.type)
-                item_id = existing_item.pk
+        if skip_existing and (
+            clean['name'].casefold() in by_name
+            or (clean['code'] and clean['code'].casefold() in by_code)
+            or (type(item_id) is int and item_id in by_id)
+            or clean['name'].casefold() in pending_names
+            or (clean['code'] and clean['code'].casefold() in pending_codes)
+        ):
+            skipped += 1
+            continue
         target = None
         if item_id is not None:
             if (
@@ -319,6 +311,10 @@ def normalize_rows(rows):
             raise ValidationError({"rows": f"Row {index}: duplicate item code."})
         result.append(clean)
         seen_codes.add(clean["code"].casefold())
+    if skipped and report is not None:
+        message = f'Skipped {skipped} existing item(s). Existing items were left unchanged.'
+        if message not in report:
+            report.append(message)
     return result
 
 
@@ -341,7 +337,9 @@ def submit_catalogue(request, rows, upload=None, revision_of=None):
                 "detail": "Assign an active Finance reviewer other than yourself before sending this catalogue."
             }
         )
-    normalized = normalize_rows(rows)
+    normalized = normalize_rows(rows, skip_existing=bool(upload), report=getattr(upload, 'catalogue_import_report', None))
+    if not normalized:
+        return None
     if revision_of is not None:
         revision_of = CatalogueSubmission.objects.select_for_update().get(pk=revision_of.pk)
         if revision_of.status != 'Returned' or revision_of.submitted_by_id != user.pk:
@@ -353,7 +351,9 @@ def submit_catalogue(request, rows, upload=None, revision_of=None):
 
     RecordCodeSequence.objects.get_or_create(prefix="ITM")
     RecordCodeSequence.objects.select_for_update().get(prefix="ITM")
-    normalized = normalize_rows(normalized)
+    normalized = normalize_rows(normalized, skip_existing=bool(upload), report=getattr(upload, 'catalogue_import_report', None))
+    if not normalized:
+        return None
     pending = list(
         CatalogueSubmission.objects.filter(status="Pending").values_list(
             "rows", flat=True
