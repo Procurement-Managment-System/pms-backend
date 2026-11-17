@@ -372,6 +372,18 @@ class DepartmentDashboardTests(APITestCase):
     def test_head_cannot_select_another_department(self):
         self.assertEqual(self.client.get(DEPARTMENT_URL, {"department": self.other_department.pk}).status_code, 403)
 
+    def test_head_role_needs_a_department_assignment(self):
+        self.requester.groups.add(Group.objects.get_or_create(name="Department Head")[0])
+        self.client.force_authenticate(self.requester)
+        response = self.client.get(DEPARTMENT_URL)
+        self.assertEqual(response.status_code, 403)
+        self.assertIn("No department is assigned", str(response.data["detail"]))
+        self.department.head = self.requester
+        self.department.save(update_fields=["head"])
+        response = self.client.get(DEPARTMENT_URL)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["department"]["id"], self.department.pk)
+
     def test_admin_can_select_any_department_and_must_select_one(self):
         self.client.force_authenticate(self.admin)
         self.assertEqual(self.client.get(DEPARTMENT_URL).status_code, 400)

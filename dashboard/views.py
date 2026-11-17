@@ -370,7 +370,7 @@ class DepartmentDashboardView(APIView):
         if not admin:
             departments = departments.filter(head=request.user)
             if not departments.exists():
-                raise PermissionDenied("Only department heads and administrators may view this dashboard.")
+                raise PermissionDenied("No department is assigned to you as head. Ask your administrator to assign one.")
             if department_id is not None and not departments.filter(pk=department_id).exists():
                 raise PermissionDenied("You may only view your own department.")
         if department_id is None:

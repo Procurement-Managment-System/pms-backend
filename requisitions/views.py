@@ -2153,7 +2153,7 @@ class DepartmentBudgetView(APIView):
             department = Department.objects.filter(head=user).first()
             if department is None:
                 return Response(
-                    {"detail": "Only a Department Head can view a department budget."},
+                    {"detail": "No department is assigned to you as head. Ask your administrator to assign one."},
                     status=status.HTTP_403_FORBIDDEN,
                 )
 
