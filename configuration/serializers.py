@@ -391,6 +391,8 @@ class EscalationRuleSerializer(serializers.ModelSerializer):
     class Meta:
         model = EscalationRule
         fields = [
+            "scope",
+            "transfer_approval",
             "id",
             "name",
             "route",

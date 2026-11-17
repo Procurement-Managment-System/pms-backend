@@ -36,19 +36,30 @@ def can_decide(user, item):
     return (
         item.submitted_by_id != user.pk
         and not any(d["user_id"] == user.pk for d in item.decisions)
-        and ((item.status == "Pending Finance" and has_role(user, FINANCE))
-             or (item.status == "Pending CFO" and has_role(user, CFO)))
+        and user.pk in [actor.pk for _, actor, _ in budget_cover(item)]
     )
+
+
+def budget_cover(item, pattern=None):
+    from approvals.routing import covered_assignments
+    pattern = pattern or (FINANCE if item.status == 'Pending Finance' else CFO if item.status == 'Pending CFO' else None)
+    if not pattern:
+        return []
+    excluded = [item.submitted_by_id, *[d['user_id'] for d in item.decisions]]
+    return covered_assignments(reviewers(pattern), school=item.school.name if item.school_id else '',
+        area='budgets', excluded=excluded)
 
 
 def visible(user):
     from requisitions.services import is_budget_holder
-    if not (is_budget_holder(user) or has_role(user, FINANCE) or has_role(user, CFO) or user.is_staff or user.is_superuser):
-        raise PermissionDenied("Budget documents are only available to Budget Holders and budget reviewers.")
     items = BudgetSubmission.objects.select_related("submitted_by", "financial_year", "school")
     if has_role(user, FINANCE) or has_role(user, CFO) or user.is_staff or user.is_superuser:
         return items
-    return items.filter(submitted_by=user)
+    delegated_ids = [item.pk for item in items.filter(status__in=['Pending Finance', 'Pending CFO']) if can_decide(user, item)]
+    if not is_budget_holder(user) and not delegated_ids:
+        raise PermissionDenied("Budget documents are only available to Budget Holders and budget reviewers.")
+    from django.db.models import Q
+    return items.filter(Q(submitted_by=user) | Q(pk__in=delegated_ids))
 
 
 def options(user):
@@ -230,8 +241,9 @@ class BudgetSubmissionListView(APIView):
         title = str(request.data.get("title", "")).strip()
         if not title or len(title) > 150:
             raise ValidationError({"title": "Enter a budget title of up to 150 characters."})
-        finance = list(reviewers(FINANCE).exclude(pk=request.user.pk))
-        cfo = list(reviewers(CFO).exclude(pk=request.user.pk))
+        from approvals.routing import covered_reviewers
+        finance = covered_reviewers(reviewers(FINANCE), school=school.name if school else '', area='budgets', excluded=[request.user.pk])
+        cfo = covered_reviewers(reviewers(CFO), school=school.name if school else '', area='budgets', excluded=[request.user.pk])
         if not finance or not cfo or not any(f.pk != c.pk for f in finance for c in cfo):
             raise ValidationError({"detail": "Assign independent active Finance and CFO reviewers before submitting this budget."})
         ids = {r["cost_center"] for r in rows}
@@ -258,6 +270,8 @@ class BudgetSubmissionReviewView(APIView):
         item = get_object_or_404(BudgetSubmission.objects.select_for_update(), pk=pk)
         if not can_decide(request.user, item):
             raise PermissionDenied("Only an independent reviewer for the current budget stage can decide.")
+        from approvals.routing import record_cover
+        record_cover(request, item, budget_cover(item))
         decision = request.data.get("decision")
         note = str(request.data.get("note", "")).strip()
         if decision not in ["approve", "reject"] or (decision == "reject" and not note):
@@ -266,7 +280,7 @@ class BudgetSubmissionReviewView(APIView):
         if decision == "reject":
             item.status = "Rejected"
         elif old_status == "Pending Finance":
-            if not reviewers(CFO).exclude(pk__in=[request.user.pk, item.submitted_by_id]).exists():
+            if not [actor for _, actor, _ in budget_cover(item, CFO) if actor.pk != request.user.pk]:
                 raise ValidationError({"detail": "Assign an independent CFO reviewer before approving."})
             item.status = "Pending CFO"
         else:
@@ -293,7 +307,7 @@ class BudgetSubmissionReviewView(APIView):
         item.save(update_fields=["status", "decisions", "updated_at"])
         notify(item, [item.submitted_by], f"Your budget is now {item.status}. {note}")
         if item.status == "Pending CFO":
-            notify(item, reviewers(CFO).exclude(pk__in=[request.user.pk, item.submitted_by_id]), "Finance approved this budget. Review it in your Approval queue.")
+            notify(item, [actor for _, actor, _ in budget_cover(item)], "Finance approved this budget. Review it in your Approval queue.")
         record_audit(action="update", module="configuration", request=request, instance=item, details=f"Budget {decision}: {old_status} → {item.status}.")
         return Response(data(item, request.user))
 

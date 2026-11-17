@@ -436,11 +436,23 @@ def _can_return(user, requisition):
     if requisition.status != Requisition.Status.SUBMITTED:
         return False
     return bool(
-        is_department_head(user, requisition)
+        (is_department_head(user, requisition) and not is_delegated_away(user, requisition))
+        or is_delegated_department_reviewer(user, requisition)
         or (
             is_budget_holder_level(approval_level_for_user(user, requisition))
         )
     )
+
+
+def is_delegated_department_reviewer(user, requisition):
+    from .services import base_approvers
+    level = approval_level_for_user(user, requisition)
+    return bool(level and requisition.department_id and requisition.department.head in base_approvers(level, requisition))
+
+
+def is_delegated_away(user, requisition):
+    from approvals.routing import covered_reviewers, request_school
+    return user not in covered_reviewers([user], school=request_school(requisition))
 
 
 def _record_emergency_flag(request, requisition):
@@ -949,6 +961,11 @@ class RequisitionApproveView(RequisitionAccessMixin, APIView):
         before = snapshot(requisition)
 
         # Record the decision before processing the workflow transition.
+        from approvals.routing import covered_assignments, record_cover, request_school
+        from .services import base_approvers, excluded_approver_ids
+        record_cover(request, requisition, covered_assignments(base_approvers(level_before, requisition),
+            school=request_school(requisition),
+            excluded=excluded_approver_ids(level_before, requisition)))
         # pending_approval_levels() must see this decision when checking
         # whether all parallel branches have completed.
         RequisitionReview.objects.create(
@@ -1013,7 +1030,7 @@ class RequisitionApproveView(RequisitionAccessMixin, APIView):
 
 class RequisitionFinanceBudgetValidationView(RequisitionAccessMixin, APIView):
     authentication_classes = [SessionAuthentication]
-    permission_classes = [CanAccessFinance]
+    permission_classes = [IsAuthenticated]
 
     @extend_schema(
         tags=["FINANCE"],
@@ -1866,7 +1883,9 @@ class MyRequisitionAttachmentDetailView(MyRequisitionAccessMixin, APIView):
 # Request review (DH-004): a Department Head reviews their department's requests
 
 def _can_review(user, requisition):
-    """Department Heads, scoped Budget Holders, Finance and admins may review."""
+    """Review access includes the current stage's assigned delegate."""
+    if approval_level_for_user(user, requisition) is not None:
+        return True
     if user is None or requisition.department_id is None:
         return False
     if user.is_staff or user.is_superuser:
@@ -1942,7 +1961,7 @@ class RequisitionReviewListView(RequisitionAccessMixin, APIView):
                 | Q(reviews__level__role__iregex=BUDGET_HOLDER_ROLE_PATTERN)
             ).exclude(requester=user).distinct()
         elif is_finance_user(user) and not (user.is_staff or user.is_superuser):
-            return self.get_finance_review_queryset(user)
+            requisitions = self.get_finance_review_queryset(user)
         else:
             requisitions = requisitions.filter(status=Requisition.Status.SUBMITTED)
             if user is None:
@@ -1950,6 +1969,14 @@ class RequisitionReviewListView(RequisitionAccessMixin, APIView):
             elif not (user.is_staff or user.is_superuser):
                 # Keep the established Department Head review workspace.
                 requisitions = requisitions.filter(department__head=user).exclude(requester=user)
+        from approvals.models import Delegation
+        today = timezone.localdate()
+        from configuration.models import EscalationRule
+        if user and (Delegation.objects.filter(delegate=user, is_active=True, start_date__lte=today, end_date__gte=today).exists()
+                or EscalationRule.objects.filter(is_active=True, transfer_approval=True).exists()):
+            candidates = self.get_queryset().filter(status=Requisition.Status.SUBMITTED, department__isnull=False)
+            delegated_ids = [item.pk for item in candidates if approval_level_for_user(user, item)]
+            requisitions = self.get_queryset().filter(Q(pk__in=requisitions.values('pk')) | Q(pk__in=delegated_ids))
         return requisitions
 
 

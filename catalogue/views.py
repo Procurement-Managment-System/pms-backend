@@ -10,7 +10,7 @@ from rest_framework.views import APIView
 from core.permissions import IsAdminOrReadOnly, IsActiveUser, IsStrictSystemAdmin
 
 from .models import CatalogueCategory, CatalogueItem
-from .services import published_items
+from .services import published_items, can_review_catalogue
 from .serializers import (
     CatalogueCategorySerializer,
     FrontendCatalogueItemSerializer,
@@ -246,9 +246,7 @@ class CatalogueSubmissionView(APIView):
                 else None
             ),
             "review_note": submission.review_note,
-            "can_review": submission.status == "Pending"
-            and is_finance(user)
-            and submission.submitted_by_id != user.pk,
+            "can_review": can_review_catalogue(user, submission),
             "has_file": bool(submission.source_file),
             "revision_of": submission.revision_of_id,
         }
@@ -261,7 +259,9 @@ class CatalogueSubmissionView(APIView):
             "submitted_by", "reviewed_by"
         )
         if not is_finance(request.user) and not request.user.is_staff:
-            submissions = submissions.filter(submitted_by=request.user)
+            from .services import can_review_catalogue
+            covered_ids = [item.pk for item in submissions.filter(status='Pending') if can_review_catalogue(request.user, item)]
+            submissions = submissions.filter(Q(submitted_by=request.user) | Q(reviewed_by=request.user) | Q(pk__in=covered_ids))
         paginator = PageNumberPagination()
         paginator.page_size = 10
         page = paginator.paginate_queryset(submissions, request, view=self)
@@ -357,6 +357,7 @@ class CatalogueSourceView(CatalogueSubmissionView):
             is_finance(request.user)
             or request.user.is_staff
             or request.user.pk == submission.submitted_by_id
+            or can_review_catalogue(request.user, submission)
         ):
             raise PermissionDenied()
         if not submission.source_file:

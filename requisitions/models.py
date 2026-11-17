@@ -38,6 +38,8 @@ class Requisition(models.Model):
     )
     # Optional while the requisition is a draft: the department is required
     # at submit time, enforced in the submit action, not at the database level.
+    school = models.ForeignKey('departments.School', null=True, blank=True,
+        on_delete=models.PROTECT, related_name='requisitions')
     department = models.ForeignKey(
         "departments.Department",
         null=True,

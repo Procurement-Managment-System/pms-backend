@@ -254,6 +254,8 @@ class WorkflowRouteStage(models.Model):
 class EscalationRule(models.Model):
     """Escalates a stalled approval stage after a set number of hours."""
 
+    scope = models.CharField(max_length=150, blank=True)
+    transfer_approval = models.BooleanField(default=True)
     name = models.CharField(max_length=150)
     route = models.ForeignKey(
         WorkflowRoute,

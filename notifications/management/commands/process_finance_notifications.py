@@ -9,7 +9,7 @@ from notifications.services import process_finance_notifications
 
 
 class Command(BaseCommand):
-    help = "Reconcile Finance workflow/overdue alerts and retry in-app delivery. Schedule every five minutes."
+    help = "Apply approval cover and escalation alerts for all stages. Schedule every five minutes."
 
     def add_arguments(self, parser):
         parser.add_argument("--max-attempts", type=int, default=3)
