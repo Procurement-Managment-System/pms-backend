@@ -119,3 +119,49 @@ class EvaluationAccessToken(models.Model):
     @property
     def is_valid(self):
         return not self.is_used and not self.is_expired and self.committee_member.is_active
+
+
+class EvaluationConflictOfInterestDeclaration(models.Model):
+    """A committee member's conflict-of-interest declaration for a supplier.
+
+    Recorded before evaluation so that supplier assessment remains
+    transparent and compliant.
+    """
+
+    class Declaration(models.TextChoices):
+        NONE = "none", "No conflict"
+        DECLARED = "declared", "Conflict declared"
+        RECUSED = "recused", "Recused from evaluation"
+
+    committee_member = models.ForeignKey(
+        EvaluationCommitteeMember,
+        on_delete=models.PROTECT,
+        related_name="coi_declarations",
+    )
+    supplier = models.ForeignKey(
+        "suppliers.Supplier",
+        on_delete=models.CASCADE,
+        related_name="coi_declarations",
+    )
+    declaration = models.CharField(
+        max_length=10, choices=Declaration.choices, default=Declaration.NONE
+    )
+    declared_at = models.DateTimeField(auto_now_add=True)
+    notes = models.TextField(blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-declared_at", "-pk"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["committee_member", "supplier"],
+                name="evaluation_coi_declaration_member_supplier_uniq",
+            ),
+        ]
+
+    def __str__(self):
+        return (
+            f"COI declaration {self.declaration} for {self.supplier.name} "
+            f"by {self.committee_member.email}"
+        )
