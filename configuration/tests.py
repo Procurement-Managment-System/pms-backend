@@ -1,6 +1,7 @@
 """Tests for configuration API permissions, validation, and seeded workflows."""
 
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
+from unittest.mock import patch
 
 from core.testing import requires_auth
 
@@ -17,6 +18,7 @@ from approvals.models import ApprovalLevel
 from audit.models import AuditLog
 from notifications.models import Notification
 from .serializers import FinancialPeriodSerializer
+from .services import organisation_today
 from .models import (
     FinancialPeriod,
     ProcurementRule,
@@ -127,7 +129,7 @@ class DocumentTemplateTests(APITestCase):
                 "status": "Active",
                 "details": {"document_type": kind},
             },
-            "effective": str(timezone.localdate()),
+            "effective": str(organisation_today()),
             "reason": "",
         }
         payload.update(extra)
@@ -333,6 +335,12 @@ class DocumentTemplateTests(APITestCase):
         self.assertEqual(self.generate("contract").status_code, 200)
         self.assertEqual(self.generate("purchase_order").status_code, 400)
 
+    def test_template_is_available_on_its_kampala_effective_date_before_utc_midnight(self):
+        with patch("django.utils.timezone.now", return_value=datetime(2026, 1, 1, 22, tzinfo=UTC)):
+            self.saved(self.upload(effective="2026-01-02"))
+            response = self.generate()
+            self.assertEqual(response.status_code, 200, response.data if hasattr(response, "data") else "")
+
     def test_existing_rules_reappear_in_new_groups_without_copying(self):
         import json
 
@@ -510,7 +518,6 @@ class ProcurementConfigurationAPITests(APITestCase):
 class ConfigurationWorkspaceTests(APITestCase):
     def setUp(self):
         from departments.models import Campus, Department, CostCenter
-        from django.utils import timezone
 
         self.admin = User.objects.create_user(
             username="workspace-proposer", is_staff=True
@@ -535,7 +542,7 @@ class ConfigurationWorkspaceTests(APITestCase):
             department=self.department,
             owner=self.reviewer,
         )
-        today = timezone.localdate()
+        today = organisation_today()
         self.today = str(today)
         self.year = FinancialYear.objects.create(
             name=f"FY {today.year}",
@@ -630,7 +637,7 @@ class ConfigurationWorkspaceTests(APITestCase):
 
     def scheduled_rule(self):
         self.client.force_authenticate(self.admin)
-        tomorrow = timezone.localdate() + timedelta(days=1)
+        tomorrow = organisation_today() + timedelta(days=1)
         proposal = self.proposal(
             tab="Sourcing thresholds",
             effective=tomorrow,
@@ -654,7 +661,7 @@ class ConfigurationWorkspaceTests(APITestCase):
     def test_future_setting_activates_without_changing_creator(self):
         from .services import activate_due_configurations
 
-        tomorrow = timezone.localdate() + timedelta(days=1)
+        tomorrow = organisation_today() + timedelta(days=1)
         proposal = self.proposal(
             tab="Contracts",
             effective=tomorrow,
@@ -680,7 +687,7 @@ class ConfigurationWorkspaceTests(APITestCase):
     def test_admin_saved_rule_activates_on_its_effective_date_without_review(self):
         from .services import activate_due_configurations
 
-        tomorrow = timezone.localdate() + timedelta(days=1)
+        tomorrow = organisation_today() + timedelta(days=1)
         proposal = self.proposal(
             tab="Contracts",
             effective=tomorrow,
@@ -716,6 +723,21 @@ class ConfigurationWorkspaceTests(APITestCase):
         self.assertEqual(activate_due_configurations(today=tomorrow), 0)
         rule.refresh_from_db()
         self.assertTrue(rule.is_active)
+
+    def test_future_rule_activates_at_kampala_midnight_before_utc_midnight(self):
+        from .services import activate_due_configurations
+
+        with patch("django.utils.timezone.now", return_value=datetime(2026, 1, 1, 22, tzinfo=UTC)):
+            self.assertEqual(organisation_today(), date(2026, 1, 2))
+            rule, effective = self.scheduled_rule()
+            self.assertEqual(effective, date(2026, 1, 3))
+            self.assertFalse(rule.is_active)
+            self.assertEqual(activate_due_configurations(), 0)
+        with patch("django.utils.timezone.now", return_value=datetime(2026, 1, 2, 21, tzinfo=UTC)):
+            self.assertEqual(activate_due_configurations(), 1)
+            rule.refresh_from_db()
+            self.assertTrue(rule.is_active)
+            self.assertEqual(activate_due_configurations(), 0)
 
     def test_edit_can_disable_future_rule_without_later_reactivation(self):
         from .services import activate_due_configurations
@@ -966,14 +988,14 @@ class ConfigurationWorkspaceTests(APITestCase):
 
         change_id = self.submit(self.proposal())
         ConfigurationChange.objects.filter(pk=change_id).update(
-            effective=timezone.localdate() + timedelta(days=1)
+            effective=organisation_today() + timedelta(days=1)
         )
         response = self.approve(change_id)
         self.assertEqual(response.status_code, 200, response.data)
         self.campus.refresh_from_db()
         self.assertTrue(self.campus.is_active)
         self.assertFalse(self.campus.activation_pending)
-        self.assertEqual(self.campus.effective_from, timezone.localdate() + timedelta(days=1))
+        self.assertEqual(self.campus.effective_from, organisation_today() + timedelta(days=1))
 
     def test_read_only_identity_area_cannot_create_proposals(self):
         response = self.proposal(tab="User references")
