@@ -282,6 +282,22 @@ class ProcurementPaymentTotalsSerializer(serializers.Serializer):
     outstanding_amount = serializers.DecimalField(max_digits=18, decimal_places=2, allow_null=True)
 
 
+class RequestSchoolField(serializers.Field):
+    def to_representation(self, value):
+        return value.name
+
+    def to_internal_value(self, value):
+        from departments.models import School
+        if value in ('', None):
+            return None
+        if not isinstance(value, str):
+            raise serializers.ValidationError('Select your assigned school.')
+        school = School.objects.filter(name__iexact=value.strip(), is_active=True, activation_pending=False).first()
+        if not school:
+            raise serializers.ValidationError('Your school is unavailable. Contact your administrator.')
+        return school
+
+
 class RequisitionSerializer(serializers.ModelSerializer):
     """Serializer for a requisition in any state.
 
@@ -290,6 +306,7 @@ class RequisitionSerializer(serializers.ModelSerializer):
     items can be completed before it is submitted. Submitting enforces them.
     """
 
+    campus = RequestSchoolField(source='school', required=False, allow_null=True)
     single_source_purchase = SingleSourcePurchaseSerializer(read_only=True, default=None)
     attachments = serializers.SerializerMethodField()
     procurement_method = serializers.SerializerMethodField()
@@ -349,6 +366,7 @@ class RequisitionSerializer(serializers.ModelSerializer):
             "title",
             "department",
             "department_name",
+            "campus",
             "request_type",
             "request_type_display",
             "status",
@@ -443,6 +461,13 @@ class RequisitionSerializer(serializers.ModelSerializer):
 
     def validate(self, attrs):
         # Emergency requests must explain why.
+        school = attrs.get('school', getattr(self.instance, 'school', None))
+        department = attrs.get('department', getattr(self.instance, 'department', None))
+        if school and department:
+            matches = (department.campuses.filter(pk=school.pk).exists() if department.campuses.exists()
+                       else department.campus == school.name)
+            if not matches:
+                raise serializers.ValidationError({'campus': 'Choose a school assigned to this department.'})
         is_emergency = attrs.get(
             "is_emergency", getattr(self.instance, "is_emergency", False)
         )

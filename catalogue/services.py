@@ -43,6 +43,15 @@ def published_items():
     return CatalogueItem.objects.filter(pk__in=eligible.values('pk')).prefetch_related('categories')
 
 
+def catalogue_cover(submission):
+    from approvals.routing import covered_assignments
+    return covered_assignments(finance_users(), area='catalogue', excluded=[submission.submitted_by_id])
+
+
+def can_review_catalogue(user, submission):
+    return bool(submission.status == 'Pending' and user.is_active and user.pk in [actor.pk for _, actor, _ in catalogue_cover(submission)])
+
+
 def extract_rows(upload):
     """Read explicitly headed tables; never infer category assignments from prose."""
     from core.document_tables import read_document_table
@@ -241,7 +250,8 @@ def submit_catalogue(request, rows, upload=None, revision_of=None):
         raise PermissionDenied(
             "Only an active system administrator can submit catalogue changes."
         )
-    reviewers = list(finance_users().exclude(pk=user.pk))
+    from approvals.routing import covered_reviewers
+    reviewers = covered_reviewers(finance_users(), area='catalogue', excluded=[user.pk])
     if not reviewers:
         raise ValidationError(
             {
@@ -344,12 +354,14 @@ def submit_catalogue(request, rows, upload=None, revision_of=None):
 @transaction.atomic
 def review_catalogue(request, pk, decision, note):
     submission = CatalogueSubmission.objects.select_for_update().get(pk=pk)
-    if not is_finance(request.user) or request.user.pk == submission.submitted_by_id:
+    if request.user.pk not in [actor.pk for _, actor, _ in catalogue_cover(submission)]:
         raise PermissionDenied(
             "An independent Finance user must review this catalogue."
         )
     if submission.status != "Pending":
         raise ValidationError({"detail": "This catalogue has already been reviewed."})
+    from approvals.routing import record_cover
+    record_cover(request, submission, catalogue_cover(submission))
     if (
         decision not in {"approve", "reject", "return"}
         or decision in {"reject", "return"}

@@ -674,6 +674,7 @@ def workspace_data(financial_year_id=None, user=None):
         _row(
             rule,
             "escalation",
+            scope=rule.scope or 'All schools',
             owner=rule.escalate_to_role or "Unassigned",
             value=rule.description,
             deadline=rule.escalate_after_hours,
@@ -681,6 +682,7 @@ def workspace_data(financial_year_id=None, user=None):
                 "route_id": rule.route_id,
                 "approval_level_id": rule.approval_level_id,
                 "notify_delegator": rule.notify_delegator,
+                "transfer_approval": rule.transfer_approval,
             },
         )
         for rule in EscalationRule.objects.all()
@@ -1015,6 +1017,8 @@ def _payload(tab, record, target):
     if prefix == "escalation":
         return {
             **base,
+            "scope": scope,
+            "transfer_approval": details.get("transfer_approval", True),
             "route": details.get("route_id"),
             "approval_level": details.get("approval_level_id"),
             "escalate_after_hours": record.get("deadline", 24),
@@ -1281,12 +1285,19 @@ def can_review_configuration(change, user):
         return False
     if not configuration_requires_approval(change.tab):
         return False
-    if change.tab == "Catalogue & categories":
-        from catalogue.services import is_finance
-        return is_finance(user)
     if change.required_reviewers.exists():
-        return change.required_reviewers.filter(pk=user.pk).exists()
+        return any(actor.pk == user.pk for _, actor, _ in configuration_cover(change))
+    if change.tab == "Catalogue & categories":
+        from catalogue.services import finance_users
+        from approvals.routing import covered_reviewers
+        return user in covered_reviewers(finance_users(), area='catalogue', excluded=[change.proposed_by_id])
     return False
+
+
+def configuration_cover(change):
+    from approvals.routing import covered_assignments
+    return covered_assignments(change.required_reviewers.exclude(pk__in=change.approvals.values_list('pk', flat=True)),
+        school=change.record.get('scope', ''), area='configuration', excluded=[change.proposed_by_id])
 
 
 def assign_configuration_reviewers(change):
@@ -1297,7 +1308,8 @@ def assign_configuration_reviewers(change):
         route = "Chief Financial Officer" if change.record.get("kind") == "School" else "reviewer"
         raise ValidationError({"approval": f"No active {route} is assigned. Configure the approver before sending."})
     change.required_reviewers.set(reviewers)
-    for reviewer in reviewers:
+    from approvals.routing import covered_reviewers
+    for reviewer in covered_reviewers(reviewers, school=change.record.get('scope', ''), area='configuration', excluded=[change.proposed_by_id]):
         notify_user(reviewer, event=NotificationEvent.APPROVAL_REQUEST,
                     title=f"{change.record.get('kind', 'Configuration')} approval required",
                     message=f"{change.record['name']} has been sent for your approval. Effective date: {change.effective}.",
@@ -1352,7 +1364,13 @@ def review_configuration_change(change_id, action, request, note=""):
             raise ValidationError({"note": "Explain why this proposal was rejected."})
         if action in {"approve", "apply"}:
             if not direct_apply:
+                from approvals.routing import record_cover
+                assignments = configuration_cover(change)
+                record_cover(request, change, assignments)
+                principal = next((principal for principal, actor, _ in assignments if actor.pk == user.pk), None)
                 change.approvals.add(user)
+                if principal:
+                    change.approvals.add(principal)
             else:
                 change.required_reviewers.clear()
             if (change.tab == "Schools & departments" and change.record.get("kind") == "Department"

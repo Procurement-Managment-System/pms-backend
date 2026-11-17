@@ -330,6 +330,19 @@ def approval_level_for_user(user, requisition):
 
 
 def get_approvers(level, requisition):
+    if level is None or not level.is_active:
+        return []
+    from approvals.routing import covered_reviewers, request_school
+    from approvals.routing import escalation_recipients
+    rule, escalated = escalation_recipients(requisition, level)
+    if rule and rule.transfer_approval and escalated:
+        return escalated
+    return covered_reviewers(base_approvers(level, requisition),
+        school=request_school(requisition),
+        excluded=excluded_approver_ids(level, requisition))
+
+
+def base_approvers(level, requisition):
     """Users who should be asked to approve this requisition at this level.
 
     Budget Holder stages use active role holders assigned through the
@@ -393,7 +406,7 @@ def alert_approvers(level, requisition, *, overdue=False):
             f"{requisition.department.name} is waiting for approval."
         )
     if overdue:
-        title = "Finance approval overdue"
+        title = "Approval overdue"
         message = f"'{requisition.title}' from {requisition.department.name} is overdue for '{level.name}'."
     elif requisition.is_emergency:
         title = f"EMERGENCY requisition: {requisition.title}"

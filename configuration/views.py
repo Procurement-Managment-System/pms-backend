@@ -1161,7 +1161,9 @@ class ConfigurationChangeListView(ConfigurationActorMixin, GenericAPIView):
         actor = self.actor(request)
         queryset = self.get_queryset()
         if request.query_params.get("assigned") == "true" or not (actor.is_staff or actor.is_superuser):
-            queryset = queryset.filter(required_reviewers=actor).distinct()
+            from .services import can_review_configuration
+            covered_ids = [change.pk for change in queryset.filter(status='Pending review') if can_review_configuration(change, actor)]
+            queryset = queryset.filter(Q(required_reviewers=actor) | Q(pk__in=covered_ids) | Q(reviewed_by=actor)).distinct()
             if request.query_params.get("include_reviewed") != "true":
                 queryset = queryset.exclude(approvals=actor)
         if request.query_params.get("kind") == "School":
