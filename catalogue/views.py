@@ -221,6 +221,11 @@ class CatalogueCategoryDetailView(FinancePublicationRequired, generics.RetrieveA
     serializer_class = CatalogueCategorySerializer
     queryset = CatalogueCategory.objects.all()
 
+    def delete(self, request, pk):
+        from .services import delete_category
+        delete_category(request, pk)
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
 
 class CatalogueSubmissionView(APIView):
     permission_classes = [IsActiveUser]

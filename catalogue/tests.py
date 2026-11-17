@@ -698,20 +698,19 @@ class CatalogueItemAPITests(APITestCase):
         self.assertEqual(response.status_code, 400)
         self.assertFalse(CatalogueItem.objects.filter(name="Printer Ink").exists())
 
-    def test_submission_rejects_existing_name_case_insensitively(self):
+    def test_submission_reuses_existing_name_case_insensitively(self):
         from .services import normalize_rows
-        from rest_framework.exceptions import ValidationError
-
-        with self.assertRaises(ValidationError):
-            normalize_rows(
-                [
-                    {
-                        "name": "a4 printing paper",
-                        "category": "Stationery",
-                        "type": "goods",
-                    }
-                ]
-            )
+        rows = normalize_rows(
+            [
+                {
+                    "name": "a4 printing paper",
+                    "category": "Stationery",
+                    "type": "goods",
+                }
+            ]
+        )
+        self.assertEqual(rows[0]['item_id'], self.paper.pk)
+        self.assertEqual(rows[0]['code'], self.paper.code)
 
     def test_direct_patch_cannot_retire_published_item(self):
         self.client.force_authenticate(self.admin)
@@ -780,7 +779,6 @@ class FrontendProcurementTests(APITestCase):
             ).status_code,
             400,
         )
-        self.assertEqual(self.client.delete(url).status_code, 400)
         self.assertEqual(
             self.client.post(
                 "/api/frontend/categories/", {"name": "Cleaning"}, format="json"
