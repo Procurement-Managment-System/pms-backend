@@ -695,6 +695,7 @@ class RequisitionTrackingSerializer(serializers.ModelSerializer):
     latest_review = serializers.SerializerMethodField()
     reviews = RequisitionReviewSerializer(many=True, read_only=True)
     pending_approvers = serializers.SerializerMethodField()
+    approval_stages = serializers.SerializerMethodField()
 
     class Meta:
         model = Requisition
@@ -707,6 +708,7 @@ class RequisitionTrackingSerializer(serializers.ModelSerializer):
             "current_level",
             "current_level_name",
             "pending_approvers",
+            "approval_stages",
             "workflow_route",
             "workflow_route_name",
             "submitted_at",
@@ -720,6 +722,9 @@ class RequisitionTrackingSerializer(serializers.ModelSerializer):
     def get_latest_review(self, obj):
         reviews = list(obj.reviews.all())
         return RequisitionReviewSerializer(reviews[-1]).data if reviews else None
+
+    def get_approval_stages(self, obj):
+        return ApprovalStageSerializer(approval_stages(obj), many=True).data
 
     @extend_schema_field(PendingApproverSerializer(many=True))
     def get_pending_approvers(self, obj):
