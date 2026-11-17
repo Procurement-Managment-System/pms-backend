@@ -34,6 +34,19 @@ class RequisitionLookupView(APIView):
 
     def get(self, request, kind):
         if kind == "requester":
+            primary = DepartmentMembership.objects.select_related("school", "department").filter(
+                user=request.user, is_primary=True, is_active=True,
+            ).first()
+            if primary:
+                school, department = primary.school, primary.department
+                school_matches = school and (department.campuses.filter(pk=school.pk).exists()
+                    or (not department.campuses.exists() and department.campus == school.name))
+                if (school_matches and school.is_active and not school.activation_pending
+                        and department.is_active and not department.activation_pending):
+                    return Response({"campus": school.name, "department": str(department.pk),
+                        "department_name": department.name, "message": ""})
+                return Response({"campus": "", "department": "", "department_name": "",
+                    "message": "Ask your administrator to update your school and department assignment."})
             departments = Department.objects.filter(is_active=True, activation_pending=False).filter(
                 Q(head=request.user) | Q(memberships__user=request.user, memberships__is_active=True)
             ).distinct()
@@ -56,9 +69,12 @@ class RequisitionLookupView(APIView):
             return Response({"campus": schools.get().name, "department": str(department.pk),
                 "department_name": department.name, "message": ""})
         elif kind == "schools":
-            records = list(Campus.objects.filter(is_active=True).values("id", "name", "code", "is_active"))
+            records = list(Campus.objects.filter(is_active=True, activation_pending=False).values("id", "name", "code", "is_active"))
         elif kind == "departments":
-            records = list(Department.objects.filter(is_active=True).values("id", "name", "code", "campus", "is_active"))
+            records = [{"id": department.pk, "name": department.name, "code": department.code,
+                "campus": department.campus, "is_active": department.is_active,
+                "school_ids": [school.pk for school in department.campuses.all()]}
+                for department in Department.objects.filter(is_active=True, activation_pending=False).prefetch_related('campuses')]
         elif kind == "cost-centers":
             records = list(CostCenter.objects.filter(is_active=True, department__is_active=True).values("id", "name", "code", "campus", "department_id", "is_active"))
         elif kind == "people":
