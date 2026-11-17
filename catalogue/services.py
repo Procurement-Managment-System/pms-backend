@@ -43,6 +43,22 @@ def published_items():
     return CatalogueItem.objects.filter(pk__in=eligible.values('pk')).prefetch_related('categories')
 
 
+def categories_with_item_counts():
+    """Count published items in SQL without one database round trip per category."""
+    from django.db.models import Count, IntegerField, OuterRef, Subquery, Value
+    from django.db.models.functions import Coalesce
+
+    counts = published_items().filter(
+        Q(categories=OuterRef('pk'))
+        | Q(categories__isnull=True, category=OuterRef('name'))
+    ).order_by().annotate(group=Value(1)).values('group').annotate(
+        total=Count('pk', distinct=True)
+    ).values('total')
+    return CatalogueCategory.objects.annotate(
+        published_item_count=Coalesce(Subquery(counts, output_field=IntegerField()), 0)
+    )
+
+
 @transaction.atomic
 def delete_category(request, pk):
     """Remove a category and retire only items with no surviving category."""
