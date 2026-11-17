@@ -2272,8 +2272,8 @@ class BudgetSubmissionTests(APITestCase):
         pk = result.data["id"]
         self.assertEqual(self.submit().status_code, 400)
         self.client.force_authenticate(self.other)
-        self.assertEqual(self.client.get("/api/budget-submissions/").data, [])
-        self.assertEqual(self.submit().status_code, 400)
+        self.assertEqual(self.client.get("/api/budget-submissions/").status_code, 403)
+        self.assertEqual(self.submit().status_code, 403)
         self.assertEqual(self.client.post(f"/api/budget-submissions/{pk}/review/", {"decision": "approve"}).status_code, 403)
         self.client.force_authenticate(self.finance)
         self.assertEqual(self.client.post(f"/api/budget-submissions/{pk}/review/", {"decision": "reject"}).status_code, 400)
@@ -2322,7 +2322,7 @@ class BudgetSubmissionTests(APITestCase):
         download = self.client.get(f"/api/budget-submissions/{pk}/download/")
         self.assertEqual(b"".join(download.streaming_content), csv)
         self.client.force_authenticate(self.other)
-        self.assertEqual(self.client.get(f"/api/budget-submissions/{pk}/download/").status_code, 404)
+        self.assertEqual(self.client.get(f"/api/budget-submissions/{pk}/download/").status_code, 403)
 
     def test_invalid_amounts_files_and_inactive_or_unassigned_centers(self):
         from django.core.files.uploadedfile import SimpleUploadedFile
