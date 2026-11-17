@@ -682,6 +682,7 @@ class RequisitionReviewSerializer(serializers.ModelSerializer):
 
 
 class RequisitionTrackingSerializer(serializers.ModelSerializer):
+    fulfilment = serializers.SerializerMethodField()
     status_display = serializers.CharField(
         source="get_status_display", read_only=True
     )
@@ -709,6 +710,7 @@ class RequisitionTrackingSerializer(serializers.ModelSerializer):
             "current_level_name",
             "pending_approvers",
             "approval_stages",
+            "fulfilment",
             "workflow_route",
             "workflow_route_name",
             "submitted_at",
@@ -722,6 +724,18 @@ class RequisitionTrackingSerializer(serializers.ModelSerializer):
     def get_latest_review(self, obj):
         reviews = list(obj.reviews.all())
         return RequisitionReviewSerializer(reviews[-1]).data if reviews else None
+
+    def get_fulfilment(self, obj):
+        order = getattr(obj, "purchase_order", None)
+        delivery = getattr(obj, "delivery", None)
+        solicitation = getattr(obj, "solicitation", None)
+        sourcing_link = getattr(obj, "sourcing_document_link", None)
+        return {
+            "sourcing_started": bool(solicitation or sourcing_link or getattr(obj, "single_source_purchase", None)),
+            "order_issued_at": order.dispatched_at if order else None,
+            "delivered_at": delivery.delivered_at if delivery else None,
+            "verified_at": delivery.verified_at if delivery and delivery.verification == "confirmed" else None,
+        }
 
     def get_approval_stages(self, obj):
         return ApprovalStageSerializer(approval_stages(obj), many=True).data
