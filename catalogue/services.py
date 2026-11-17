@@ -43,6 +43,55 @@ def published_items():
     return CatalogueItem.objects.filter(pk__in=eligible.values('pk')).prefetch_related('categories')
 
 
+@transaction.atomic
+def delete_category(request, pk):
+    """Remove a category and retire only items with no surviving category."""
+    from core.permissions import IsStrictSystemAdmin
+    from rest_framework.exceptions import NotFound
+    from configuration.models import RecordCodeSequence
+    from audit.services import record_audit, snapshot, diff
+    if not IsStrictSystemAdmin().has_permission(request, None):
+        raise PermissionDenied('Only a system administrator can delete categories.')
+    # Match publication lock order so deletion and approval cannot race.
+    for prefix in ('ITM', 'CAT'):
+        RecordCodeSequence.objects.get_or_create(prefix=prefix)
+        RecordCodeSequence.objects.select_for_update().get(prefix=prefix)
+    category = CatalogueCategory.objects.select_for_update().filter(pk=pk, is_active=True).first()
+    if not category:
+        raise NotFound('This category has already been removed.')
+    ids = CatalogueItem.objects.filter(Q(categories=category) | Q(category_record=category)
+        | Q(category__iexact=category.name)).values('pk')
+    items = CatalogueItem.objects.select_for_update().filter(pk__in=ids).order_by('pk')
+    removed, retained = 0, 0
+    for item in items:
+        before = snapshot(item)
+        item.categories.remove(category)
+        remaining = list(item.categories.filter(is_active=True).order_by('pk'))
+        if item.category_record_id and item.category_record_id != category.pk:
+            primary = CatalogueCategory.objects.filter(pk=item.category_record_id, is_active=True).first()
+            if primary and primary not in remaining:
+                remaining.insert(0, primary)
+        if not remaining and item.category and item.category.casefold() != category.name.casefold():
+            remaining = list(CatalogueCategory.objects.filter(name__iexact=item.category, is_active=True))
+        if remaining:
+            primary = next((entry for entry in remaining if entry.pk == item.category_record_id), remaining[0])
+            item.category_record, item.category = primary, primary.name
+            item.categories.add(*remaining)
+            retained += 1
+        else:
+            item.is_active = False
+            item.category_record, item.category = None, ''
+            removed += 1
+        item.save(update_fields=['category_record', 'category', 'is_active', 'updated_at'])
+        record_audit(action='update' if remaining else 'delete', module='catalogue', request=request,
+            instance=item, details=f'Removed category {category.name}; ' + ('item kept in remaining categories.' if remaining else 'item removed from catalogue.'),
+            changes=diff(before, snapshot(item)))
+    record_audit(action='delete', module='catalogue', request=request, instance=category,
+        details=f'Category removed: {category.name}. {removed} items removed; {retained} shared items retained.',
+        changes={'category': {'from': snapshot(category), 'to': None}})
+    category.delete()
+
+
 def catalogue_cover(submission):
     from approvals.routing import covered_assignments
     return covered_assignments(finance_users(), area='catalogue', excluded=[submission.submitted_by_id])
@@ -116,7 +165,7 @@ def normalize_rows(rows):
             Q(lower_name__in=values("name") - {""})
             | Q(lower_code__in=values("code") - {""})
             | Q(pk__in=item_ids)
-        )
+        ).prefetch_related('categories', 'category_record')
     )
     by_id = {item.pk: item for item in existing_items}
     by_name, by_code = {}, {}
@@ -143,6 +192,33 @@ def normalize_rows(rows):
             for key in ("category", "name", "description", "code", "type")
         }
         item_id = row.get("item_id")
+        if item_id is None and clean['name']:
+            matches = {item.pk: item for item in (
+                by_name.get(clean['name'].casefold(), []) + by_code.get(clean['code'].casefold(), []))}
+            if matches:
+                if len(matches) != 1:
+                    raise ValidationError({'rows': f'Row {index}: the item name and code match different items. Check this row.'})
+                existing_item = next(iter(matches.values()))
+                if existing_item.name.casefold() != clean['name'].casefold() or existing_item.review_status != 'Approved':
+                    raise ValidationError({'rows': f'Row {index}: this code belongs to another item. Check the item name.'})
+                if clean['type'].lower() not in {'', 'good', 'service', existing_item.type} or (
+                    clean['type'].lower() == 'good' and existing_item.type != 'goods'
+                ) or (clean['type'].lower() == 'service' and existing_item.type != 'services'):
+                    raise ValidationError({'rows': f'Row {index}: this item is already registered with a different type.'})
+                # Reuse one item and its confirmed code; imports add memberships,
+                # never replace its saved description or remove other categories.
+                incoming = row.get('categories', [clean['category']])
+                if not isinstance(incoming, list):
+                    raise ValidationError({'rows': f'Row {index}: provide a list of category names.'})
+                saved_categories = [entry.name for entry in existing_item.categories.all() if entry.is_active]
+                if existing_item.category_record_id and existing_item.category_record.is_active:
+                    saved_categories.insert(0, existing_item.category_record.name)
+                elif existing_item.category and not saved_categories:
+                    saved_categories.append(existing_item.category)
+                row = {**row, 'categories': [*saved_categories, *incoming], 'is_active': True}
+                clean.update(name=existing_item.name, code=existing_item.code,
+                    description=existing_item.description, type=existing_item.type)
+                item_id = existing_item.pk
         target = None
         if item_id is not None:
             if (
@@ -210,9 +286,16 @@ def normalize_rows(rows):
         category = clean['category'].casefold()
         key = clean["name"].casefold() if clean["name"] else f"category:{category}"
         if key in seen:
-            raise ValidationError(
-                {"rows": f"Row {index}: duplicate item or category-only row."}
-            )
+            previous = next(entry for entry in result if (entry['name'].casefold() if entry['name'] else f"category:{entry['category'].casefold()}") == key)
+            if previous['type'] != clean['type'] or (previous['code'] and clean['code'] and previous['code'].casefold() != clean['code'].casefold()):
+                raise ValidationError({'rows': f'Row {index}: repeated item has a different type or code.'})
+            previous['categories'] = list(dict.fromkeys(previous.get('categories', [previous['category']]) + linked_categories))
+            if not previous['code'] and clean['code']:
+                if clean['code'].casefold() in seen_codes:
+                    raise ValidationError({'rows': f'Row {index}: this code is used by another item.'})
+                previous['code'] = clean['code']
+                seen_codes.add(clean['code'].casefold())
+            continue
         seen.add(key)
         existing = existing_categories.get(category)
         if existing and (existing.type != clean["type"] or not existing.is_active):
@@ -285,6 +368,9 @@ def submit_catalogue(request, rows, upload=None, revision_of=None):
     pending_ids = {
         row.get("item_id") for batch in pending for row in batch if row.get("item_id")
     }
+    locked_items = {item.pk: item for item in CatalogueItem.objects.select_for_update().filter(
+        pk__in=[row['item_id'] for row in normalized if row.get('item_id')]
+    ).prefetch_related('categories')}
     for row in normalized:
         if row["name"] and (
             row["name"].casefold() in pending_names
@@ -301,9 +387,9 @@ def submit_catalogue(request, rows, upload=None, revision_of=None):
             from audit.services import snapshot
 
             row["baseline"] = snapshot(
-                CatalogueItem.objects.select_for_update().get(pk=row["item_id"])
+                locked_items[row['item_id']]
             )
-            row['baseline_categories'] = list(CatalogueItem.objects.get(pk=row['item_id']).categories.order_by('pk').values_list('pk', flat=True))
+            row['baseline_categories'] = sorted(entry.pk for entry in locked_items[row['item_id']].categories.all())
     submission = CatalogueSubmission.objects.create(
         submitted_by=user,
         rows=normalized,
@@ -383,19 +469,21 @@ def review_catalogue(request, pk, decision, note):
             item.pk: item
             for item in CatalogueItem.objects.select_for_update().filter(
                 pk__in=target_ids
-            )
+            ).prefetch_related('categories')
         }
         for row in submission.rows:
             if row.get("item_id"):
                 current = targets.get(row["item_id"])
                 if (current is None or snapshot(current) != row.get("baseline")
-                    or ('baseline_categories' in row and list(current.categories.order_by('pk').values_list('pk', flat=True)) != row['baseline_categories'])):
+                    or ('baseline_categories' in row and sorted(entry.pk for entry in current.categories.all()) != row['baseline_categories'])):
                     raise ValidationError(
                         {
                             "detail": "A saved item changed after this submission. Reject it and submit the updated catalogue again."
                         }
                     )
         rows = normalize_rows(submission.rows)
+        if any(row.get('item_id') and row['item_id'] not in targets for row in rows):
+            raise ValidationError({'detail': 'An item was added after this upload. Return it for an updated review.'})
         names = {name.lower() for row in rows for name in row.get('categories', [row['category']])}
         categories = {
             category.name.casefold(): category
