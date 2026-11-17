@@ -189,8 +189,7 @@ class RequisitionItem(models.Model):
     custom_details = models.TextField(blank=True)
     unit = models.CharField(max_length=50, blank=True)
     quantity = models.PositiveIntegerField(default=1)
-    # Optional on a draft; DH-002 makes it mandatory when the request is
-    # submitted (the catalogue carries no price, so the requester enters it).
+    # Pricing is recorded during later procurement and approval stages.
     estimated_unit_cost = models.DecimalField(
         max_digits=14, decimal_places=2, null=True, blank=True
     )

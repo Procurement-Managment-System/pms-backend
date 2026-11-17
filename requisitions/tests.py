@@ -772,16 +772,13 @@ class EstimatedCostTests(RequisitionTestBase):
         )
         self.assertEqual(response.status_code, 400)
 
-    def test_submit_requires_a_cost_on_every_item(self):
+    def test_submit_does_not_require_requester_prices(self):
         mine = self.make_requisition(with_cost=False)
         response = self.client.post(f"{BASE}{mine.id}/submit/")
-        self.assertEqual(response.status_code, 400)
-        self.assertIn("items", response.data)
-        message = " ".join(response.data["items"])
-        self.assertIn("estimated cost", message)
-        self.assertIn("Office chair", message)
+        self.assertEqual(response.status_code, 200, response.data)
         mine.refresh_from_db()
-        self.assertEqual(mine.status, Requisition.Status.DRAFT)
+        self.assertEqual(mine.status, Requisition.Status.SUBMITTED)
+        self.assertIsNone(mine.items.get().estimated_unit_cost)
 
     def test_submit_works_once_the_cost_is_added(self):
         mine = self.make_requisition(with_cost=False)
@@ -3013,14 +3010,12 @@ class MySubmitDraftTests(MyRequisitionTestBase):
         self.assertEqual(response.status_code, 400)
         self.assertIn("items", response.data)
 
-    def test_cannot_submit_without_an_estimated_cost(self):
+    def test_can_submit_without_an_estimated_cost(self):
         mine = self.make_request(with_cost=False)
         response = self.client.post(f"{MY_BASE}{mine.id}/submit/")
-        self.assertEqual(response.status_code, 400)
-        self.assertIn("items", response.data)
-        self.assertIn("estimated cost", " ".join(response.data["items"]))
+        self.assertEqual(response.status_code, 200, response.data)
         mine.refresh_from_db()
-        self.assertEqual(mine.status, Requisition.Status.DRAFT)
+        self.assertEqual(mine.status, Requisition.Status.SUBMITTED)
 
     def test_cannot_submit_without_a_department(self):
         mine = self.make_request(department=None)
@@ -4115,11 +4110,10 @@ class NonCatalogueItemTests(RequisitionTestBase):
         self.assertEqual(response.status_code, 200, response.data)
         self.assertEqual(response.data["status"], "SUBMITTED")
 
-    def test_submit_names_a_non_catalogue_item_that_has_no_cost(self):
+    def test_submit_accepts_a_non_catalogue_item_without_a_cost(self):
         created = self.create([self.custom_item(estimated_unit_cost=None)])
         response = self.client.post(f"{BASE}{created.data['id']}/submit/")
-        self.assertEqual(response.status_code, 400)
-        self.assertIn("Whiteboard markers", " ".join(response.data["items"]))
+        self.assertEqual(response.status_code, 200, response.data)
 
     def test_submit_with_a_mix_of_items_checks_only_the_catalogue_ones(self):
         created = self.create([self.catalogue_line(), self.custom_item()])
