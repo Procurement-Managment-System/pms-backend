@@ -137,15 +137,10 @@ class DocumentTemplateTests(APITestCase):
             format="multipart",
         )
 
-    def approve(self, response):
+    def saved(self, response):
         self.assertEqual(response.status_code, 201, response.data)
-        self.client.force_authenticate(self.reviewer)
-        approved = self.client.post(
-            f"/api/configuration/changes/{response.data['id']}/review/",
-            {"action": "approve"},
-            format="json",
-        )
-        self.assertEqual(approved.status_code, 200, approved.data)
+        self.assertEqual(response.data["status"], "Approved")
+        self.assertFalse(ConfigurationChange.objects.get(pk=response.data["id"]).required_reviewers.exists())
         self.client.force_authenticate(self.admin)
 
     def generate(self, kind="purchase_order"):
@@ -169,8 +164,8 @@ class DocumentTemplateTests(APITestCase):
         )
         self.assertEqual(response.status_code, 201, response.data)
         self.assertEqual(response.data["proposed_by_name"], "Actual Author")
-        self.assertEqual(self.generate().status_code, 400)
-        self.approve(response)
+        self.assertEqual(self.generate().status_code, 200)
+        self.saved(response)
         rendered = self.generate()
         self.assertEqual(rendered.status_code, 200)
         with ZipFile(BytesIO(rendered.content)) as archive:
@@ -219,7 +214,7 @@ class DocumentTemplateTests(APITestCase):
         from io import BytesIO
         from zipfile import ZipFile
 
-        self.approve(
+        self.saved(
             self.upload(
                 self.word("{{reference}} {{received_by}} {{receipt_notes}}"),
                 kind="receipt",
@@ -293,7 +288,7 @@ class DocumentTemplateTests(APITestCase):
         )
         output = BytesIO()
         writer.write(output)
-        self.approve(self.upload(SimpleUploadedFile("approved.pdf", output.getvalue())))
+        self.saved(self.upload(SimpleUploadedFile("approved.pdf", output.getvalue())))
         response = self.generate()
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response["Content-Type"], "application/pdf")
@@ -301,7 +296,7 @@ class DocumentTemplateTests(APITestCase):
         self.assertIn(self.order.reference, reader.pages[0].extract_text())
         self.assertFalse(reader.pages[0].get("/Annots"))
 
-    def test_unapproved_and_rejected_templates_never_generate(self):
+    def test_saved_templates_do_not_wait_for_another_administrator(self):
         response = self.upload()
         self.client.force_authenticate(self.reviewer)
         result = self.client.post(
@@ -309,8 +304,8 @@ class DocumentTemplateTests(APITestCase):
             {"action": "reject", "note": "Needs revision"},
             format="json",
         )
-        self.assertEqual(result.status_code, 200)
-        self.assertEqual(self.generate().status_code, 400)
+        self.assertEqual(result.status_code, 400)
+        self.assertEqual(self.generate().status_code, 200)
 
     def test_generation_requires_procurement_access(self):
         self.client.force_authenticate(
@@ -324,7 +319,7 @@ class DocumentTemplateTests(APITestCase):
         from rest_framework.test import APIRequestFactory
         from requisitions.orders import deliver_purchase_order
 
-        self.approve(self.upload())
+        self.saved(self.upload())
         request = APIRequestFactory().post("/orders/dispatch/")
         request.user = self.admin
         deliver_purchase_order(self.order.pk, request)
@@ -334,7 +329,7 @@ class DocumentTemplateTests(APITestCase):
         self.assertTrue(mail.outbox[0].attachments[0].filename.endswith(".docx"))
 
     def test_contract_document_uses_order_without_inventing_contract_data(self):
-        self.approve(self.upload(self.word("{{reference}} {{terms}}"), kind="contract"))
+        self.saved(self.upload(self.word("{{reference}} {{terms}}"), kind="contract"))
         self.assertEqual(self.generate("contract").status_code, 200)
         self.assertEqual(self.generate("purchase_order").status_code, 400)
 
@@ -524,7 +519,7 @@ class ConfigurationWorkspaceTests(APITestCase):
             username="workspace-reviewer", is_staff=True
         )
         from django.contrib.auth.models import Group
-        self.reviewer.groups.add(Group.objects.get_or_create(name="Chief Financial Officer")[0])
+        self.reviewer.groups.add(*[Group.objects.get_or_create(name=name)[0] for name in ["Chief Financial Officer", "Budget Holder", "Finance"]])
         self.clerk = User.objects.create_user(username="workspace-clerk")
         self.client.force_authenticate(self.admin)
         self.campus = Campus.objects.create(
@@ -538,7 +533,7 @@ class ConfigurationWorkspaceTests(APITestCase):
             code="ACT-CC",
             campus=self.campus.name,
             department=self.department,
-            owner=self.admin,
+            owner=self.reviewer,
         )
         today = timezone.localdate()
         self.today = str(today)
@@ -572,7 +567,7 @@ class ConfigurationWorkspaceTests(APITestCase):
 
     def submit(self, proposal):
         self.assertEqual(proposal.status_code, 201, proposal.data)
-        if proposal.data["status"] == "Pending review":
+        if proposal.data["status"] in {"Pending review", "Approved"}:
             return proposal.data["id"]
         response = self.client.post(
             f"/api/configuration/changes/{proposal.data['id']}/review/",
@@ -584,6 +579,15 @@ class ConfigurationWorkspaceTests(APITestCase):
 
     def approve(self, change_id):
         self.client.force_authenticate(self.reviewer)
+        change = ConfigurationChange.objects.get(pk=change_id)
+        from .services import configuration_requires_approval
+        if not configuration_requires_approval(change.tab):
+            # Direct-save settings were already applied by the create request.
+            self.assertEqual(change.status, ConfigurationChange.Status.APPROVED)
+            self.assertFalse(change.required_reviewers.exists())
+            from rest_framework.response import Response
+            from .serializers import ConfigurationChangeSerializer
+            return Response(ConfigurationChangeSerializer(change).data)
         return self.client.post(
             f"/api/configuration/changes/{change_id}/review/",
             {"action": "approve"},
@@ -610,17 +614,13 @@ class ConfigurationWorkspaceTests(APITestCase):
             "Requisition controls"
         ][0]
         self.assertEqual(row["added_by"], "Grace Author")
-        # Another person edits the record and the original author reviews it.
+        # Another administrator saves an edit; the original creator stays intact.
         edited = self.proposal(
             tab="Requisition controls", record={**row, "value": "Revised rule"}
         )
         edit_id = self.submit(edited)
         self.client.force_authenticate(self.admin)
-        approved = self.client.post(
-            f"/api/configuration/changes/{edit_id}/review/",
-            {"action": "approve"},
-            format="json",
-        )
+        approved = self.approve(edit_id)
         self.assertEqual(approved.status_code, 200, approved.data)
         row = self.client.get("/api/configuration/workspace/").data["records"][
             "Requisition controls"
@@ -677,7 +677,7 @@ class ConfigurationWorkspaceTests(APITestCase):
         ][0]
         self.assertEqual(row["added_by"], self.admin.username)
 
-    def test_date_alone_does_not_activate_unapproved_rule(self):
+    def test_admin_saved_rule_activates_on_its_effective_date_without_review(self):
         from .services import activate_due_configurations
 
         tomorrow = timezone.localdate() + timedelta(days=1)
@@ -693,8 +693,9 @@ class ConfigurationWorkspaceTests(APITestCase):
             },
         )
         self.assertEqual(proposal.status_code, 201)
-        self.assertEqual(activate_due_configurations(today=tomorrow), 0)
-        self.assertFalse(
+        self.assertEqual(proposal.data["status"], "Approved")
+        self.assertEqual(activate_due_configurations(today=tomorrow), 1)
+        self.assertTrue(
             SystemSetting.objects.filter(label="Unapproved requirement").exists()
         )
 
@@ -991,7 +992,7 @@ class ConfigurationWorkspaceTests(APITestCase):
                 "budget": "2500000.00",
                 "details": {
                     "department_id": self.department.pk,
-                    "owner_id": self.admin.pk,
+                    "owner_id": self.reviewer.pk,
                     "financial_year_id": self.year.pk,
                 },
             },
