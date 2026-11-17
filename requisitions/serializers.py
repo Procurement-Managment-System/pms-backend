@@ -248,7 +248,7 @@ class RequisitionItemSerializer(serializers.ModelSerializer):
         return value
 
     def validate_estimated_unit_cost(self, value):
-        # Optional on a draft; submitting requires it (DH-002).
+        # Pricing is optional when a requester submits a requisition.
         if value is not None and value <= 0:
             raise serializers.ValidationError(
                 "Estimated cost must be greater than zero."
