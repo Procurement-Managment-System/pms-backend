@@ -598,7 +598,9 @@ class ConfigurationChangeSerializer(serializers.ModelSerializer):
             return "Finance"
         if obj.tab == "Schools & departments":
             return "Chief Financial Officer" if obj.record.get("kind") == "School" else "Head of school"
-        return "Independent administrator"
+        if obj.tab in {"Cost centres", "Budget lines"}:
+            return "Budget Holder"
+        return "System administrator · no approval required"
 
     def get_proposed_by_name(self, obj):
         return (
@@ -663,7 +665,7 @@ class ConfigurationChangeSerializer(serializers.ModelSerializer):
 
 
 class ConfigurationReviewSerializer(serializers.Serializer):
-    action = serializers.ChoiceField(choices=["submit", "approve", "reject"])
+    action = serializers.ChoiceField(choices=["submit", "approve", "reject", "apply"])
     note = serializers.CharField(required=False, allow_blank=True, max_length=2000)
 
 
