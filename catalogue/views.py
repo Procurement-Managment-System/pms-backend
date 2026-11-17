@@ -10,7 +10,7 @@ from rest_framework.views import APIView
 from core.permissions import IsAdminOrReadOnly, IsActiveUser, IsStrictSystemAdmin
 
 from .models import CatalogueCategory, CatalogueItem
-from .services import published_items, can_review_catalogue
+from .services import published_items, can_review_catalogue, categories_with_item_counts
 from .serializers import (
     CatalogueCategorySerializer,
     FrontendCatalogueItemSerializer,
@@ -32,6 +32,11 @@ def _parse_bool(value, default):
     if normalized in FALSY:
         return False
     return default
+
+
+class CataloguePagination(PageNumberPagination):
+    page_size_query_param = "page_size"
+    max_page_size = 1000
 
 
 class CatalogueItemListView(APIView):
@@ -98,10 +103,9 @@ class CatalogueItemListView(APIView):
         # The catalogue is an "approved list" used to pick items, so by default
         # only active items are returned.
         is_active = _parse_bool(request.query_params.get("is_active"), default=True)
-        items = items.filter(is_active=is_active).distinct()
+        items = items.filter(is_active=is_active).order_by("name", "pk").distinct()
 
-        paginator = PageNumberPagination()
-        paginator.page_size_query_param = "page_size"
+        paginator = CataloguePagination()
         page = paginator.paginate_queryset(items, request, view=self)
         return paginator.get_paginated_response(
             CatalogueItemSerializer(page, many=True).data
@@ -212,8 +216,9 @@ class FrontendCatalogueDetailView(FinancePublicationRequired, generics.RetrieveA
 
 class CatalogueCategoryListView(FinancePublicationRequired, generics.ListAPIView):
     permission_classes = [IsAdminOrReadOnly]
+    pagination_class = CataloguePagination
     serializer_class = CatalogueCategorySerializer
-    queryset = CatalogueCategory.objects.all()
+    queryset = categories_with_item_counts()
 
 
 class CatalogueCategoryDetailView(FinancePublicationRequired, generics.RetrieveAPIView):

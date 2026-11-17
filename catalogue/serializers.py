@@ -150,6 +150,8 @@ class CatalogueCategorySerializer(AutomaticCodeMixin, serializers.ModelSerialize
         return value
 
     def get_itemCount(self, obj) -> int:
+        if hasattr(obj, 'published_item_count'):
+            return obj.published_item_count
         from .services import published_items
 
         return published_items().filter(Q(categories=obj) | Q(categories__isnull=True, category=obj.name)).distinct().count()
