@@ -376,6 +376,7 @@ class BudgetSubmission(models.Model):
 
     title = models.CharField(max_length=150)
     financial_year = models.ForeignKey(FinancialYear, on_delete=models.PROTECT)
+    school = models.ForeignKey("departments.School", null=True, blank=True, on_delete=models.PROTECT, related_name="budget_submissions")
     submitted_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
     rows = models.JSONField()
     source_file = models.FileField(storage=budget_document_storage, upload_to=budget_document_path, blank=True)

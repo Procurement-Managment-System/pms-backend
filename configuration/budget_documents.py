@@ -1,7 +1,8 @@
 """Budget document preview, independent review and atomic allocation publication."""
 import json
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from pathlib import Path
+from datetime import date
 
 from django.contrib.auth import get_user_model
 from django.db import transaction
@@ -14,7 +15,7 @@ from rest_framework.views import APIView
 
 from core.document_tables import read_document_table
 from core.permissions import IsActiveUser
-from departments.models import CostCenter
+from departments.models import CostCenter, School
 from notifications.models import Notification
 from audit.services import record_audit
 from .models import BudgetSubmission, BudgetAllocation, BudgetLine, FinancialYear
@@ -41,21 +42,36 @@ def can_decide(user, item):
 
 
 def visible(user):
-    items = BudgetSubmission.objects.select_related("submitted_by", "financial_year")
+    from requisitions.services import is_budget_holder
+    if not (is_budget_holder(user) or has_role(user, FINANCE) or has_role(user, CFO) or user.is_staff or user.is_superuser):
+        raise PermissionDenied("Budget documents are only available to Budget Holders and budget reviewers.")
+    items = BudgetSubmission.objects.select_related("submitted_by", "financial_year", "school")
     if has_role(user, FINANCE) or has_role(user, CFO) or user.is_staff or user.is_superuser:
         return items
     return items.filter(submitted_by=user)
 
 
 def options(user):
+    require_budget_holder(user)
     centers = CostCenter.objects.filter(owner=user, is_active=True, department__is_active=True)
     return {
-        "cost_centers": list(centers.values("id", "code", "name", "department_id", "department__name")),
+        "cost_centers": [{"id": center.pk, "code": center.code, "name": center.name,
+                          "department_id": center.department_id, "department__name": center.department.name,
+                          "schools": [center.campus] if center.campus else list(center.department.campuses.values_list("name", flat=True)) or [center.department.campus]}
+                         for center in centers.select_related("department").prefetch_related("department__campuses")],
+        "schools": list(School.objects.filter(is_active=True).values("id", "code", "name")),
         "financial_years": list(FinancialYear.objects.filter(is_closed=False).values("id", "name")),
     }
 
 
-def normalize_rows(user, rows):
+def require_budget_holder(user):
+    from requisitions.services import is_budget_holder
+    if not is_budget_holder(user):
+        raise PermissionDenied("Only a Budget Holder can upload or submit a budget.")
+
+
+def normalize_rows(user, rows, allow_unassigned=False):
+    require_budget_holder(user)
     if not isinstance(rows, list) or not 1 <= len(rows) <= 2000:
         raise ValidationError({"rows": "Include between 1 and 2,000 budget lines."})
     centers = {c.code.casefold(): c for c in CostCenter.objects.filter(
@@ -66,7 +82,8 @@ def normalize_rows(user, rows):
             raise ValidationError({"rows": f"Row {index}: use a budget line record."})
         center = centers.get(str(row.get("cost_center_code", "")).strip().casefold())
         name = str(row.get("name", "")).strip()
-        if not center or not name or len(name) > 150:
+        unassigned = allow_unassigned and not str(row.get("cost_center_code", "")).strip()
+        if (not center and not unassigned) or not name or len(name) > 150:
             raise ValidationError({"rows": f"Row {index}: choose an active cost centre assigned to you and a budget line name (up to 150 characters)."})
         try:
             amount = Decimal(str(row.get("amount", "")).replace(",", "").strip())
@@ -74,19 +91,38 @@ def normalize_rows(user, rows):
                 raise InvalidOperation
         except (InvalidOperation, ValueError):
             raise ValidationError({"rows": f"Row {index}: use a positive amount with at most two decimal places."})
-        code = str(row.get("code") or f"{center.code}-BL-{index:03d}").strip()
+        code = str(row.get("code") or (f"{center.code}-BL-{index:03d}" if center else "")).strip()
         gl = str(row.get("gl_code", "")).strip()
-        key = (center.pk, code.casefold())
+        key = (center.pk if center else None, code.casefold() or index)
         if len(code) > 50 or len(gl) > 50 or key in seen:
             raise ValidationError({"rows": f"Row {index}: budget line codes must be unique per cost centre and at most 50 characters."})
         seen.add(key)
-        clean.append({"cost_center": center.pk, "cost_center_code": center.code,
-                      "department": center.department.name, "name": name, "code": code,
+        clean.append({"cost_center": center.pk if center else None, "cost_center_code": center.code if center else "",
+                      "department": center.department.name if center else "", "name": name, "code": code,
                       "gl_code": gl, "amount": str(amount)})
+        source = row.get("source")
+        if source is not None:
+            try:
+                months = source["monthly_amounts"]
+                if not isinstance(months, dict) or not 1 <= len(months) <= 12:
+                    raise ValueError
+                normalized = {}
+                for period, value in months.items():
+                    day = date.fromisoformat(period)
+                    value = Decimal(str(value))
+                    if day.day != 1 or not value.is_finite() or value < 0:
+                        raise ValueError
+                    normalized[day.isoformat()] = str(value)
+                if sum((Decimal(v) for v in normalized.values()), Decimal(0)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP) != amount:
+                    raise ValueError
+                clean[-1]["source"] = {"sheet": str(source["sheet"])[:31], "row": int(source["row"]), "monthly_amounts": normalized}
+            except (KeyError, TypeError, ValueError, InvalidOperation):
+                raise ValidationError({"rows": f"Row {index}: check the monthly breakdown. Its total must match the budget amount."})
     return clean
 
 
-def extract(user, upload):
+def extract(user, upload, cost_center_code="", school=None):
+    require_budget_holder(user)
     table = read_document_table(upload)
     aliases = {"cost centre code": "cost_center_code", "cost center code": "cost_center_code",
                "cost centre": "cost_center_code", "cost center": "cost_center_code",
@@ -94,13 +130,52 @@ def extract(user, upload):
                "amount (ugx)": "amount", "allocated": "amount", "budget line code": "code", "gl code": "gl_code"}
     headers = [aliases.get(str(cell or "").strip().lower(), str(cell or "").strip().lower()) for cell in table[0]]
     if not {"cost_center_code", "name", "amount"}.issubset(headers):
+        if upload and Path(upload.name).suffix.lower() == ".xlsx":
+            from .budget_spreadsheets import read_monthly_budget
+            rows = normalize_rows(user, read_monthly_budget(upload, cost_center_code, allow_unassigned=bool(school)), allow_unassigned=bool(school))
+            validate_school_rows(rows, school)
+            return rows
         raise ValidationError({"file": "Include Cost centre code, Budget line and Amount columns. Optional: Code and GL code. Amounts are in UGX."})
-    return normalize_rows(user, [dict(zip(headers, row)) for row in table[1:]])
+    rows = normalize_rows(user, [dict(zip(headers, row)) for row in table[1:]])
+    validate_school_rows(rows, school)
+    return rows
+
+
+def selected_school(value):
+    if value in (None, ""):
+        return None
+    try:
+        return School.objects.get(pk=int(value), is_active=True)
+    except (ValueError, TypeError, School.DoesNotExist):
+        raise ValidationError({"school": "Choose an active school for this budget."})
+
+
+def validate_school_rows(rows, school):
+    if not school:
+        return
+    if not school.is_active:
+        raise ValidationError({"school": "This school is no longer active."})
+    centers = CostCenter.objects.filter(pk__in=[row["cost_center"] for row in rows if row.get("cost_center")]).select_related("department").prefetch_related("department__campuses")
+    for center in centers:
+        matches = center.campus == school.name if center.campus else center.department.campus == school.name or any(item.pk == school.pk for item in center.department.campuses.all())
+        if not matches:
+            raise ValidationError({"rows": f"Choose cost centres belonging to {school.name} for this school budget."})
+
+
+def validate_source_year(rows, year):
+    from calendar import monthrange
+    for row in rows:
+        for period in row.get("source", {}).get("monthly_amounts", {}):
+            day = date.fromisoformat(period)
+            last_day = day.replace(day=monthrange(day.year, day.month)[1])
+            if day < year.start_date or last_day > year.end_date:
+                raise ValidationError({"financial_year": "Choose a financial year covering all months in this document."})
 
 
 def data(item, user):
     return {"id": item.pk, "title": item.title, "financial_year": item.financial_year_id,
             "financial_year_name": item.financial_year.name, "rows": item.rows,
+            "school": item.school_id, "school_name": item.school.name if item.school else "",
             "total": str(sum((Decimal(r["amount"]) for r in item.rows), Decimal(0))),
             "status": item.status, "submitted_by": item.submitted_by.get_full_name() or item.submitted_by.get_username(),
             "created_at": item.created_at, "decisions": item.decisions,
@@ -124,7 +199,9 @@ class BudgetDocumentExtractView(APIView):
     permission_classes = [IsActiveUser]
 
     def post(self, request):
-        return Response({"rows": extract(request.user, request.FILES.get("file"))})
+        require_budget_holder(request.user)
+        school = selected_school(request.data.get("school"))
+        return Response({"rows": extract(request.user, request.FILES.get("file"), request.data.get("cost_center_code", ""), school)})
 
 
 class BudgetSubmissionListView(APIView):
@@ -142,11 +219,14 @@ class BudgetSubmissionListView(APIView):
             except ValueError:
                 raise ValidationError({"rows": "Use valid budget rows."})
         rows = normalize_rows(request.user, raw)
+        school = selected_school(request.data.get("school"))
+        validate_school_rows(rows, school)
         try:
             year_id = int(request.data.get("financial_year", ""))
         except (ValueError, TypeError):
             raise ValidationError({"financial_year": "Choose an open financial year."})
         year = get_object_or_404(FinancialYear.objects.select_for_update(), pk=year_id, is_closed=False)
+        validate_source_year(rows, year)
         title = str(request.data.get("title", "")).strip()
         if not title or len(title) > 150:
             raise ValidationError({"title": "Enter a budget title of up to 150 characters."})
@@ -163,7 +243,7 @@ class BudgetSubmissionListView(APIView):
         upload = request.FILES.get("file")
         if upload:
             read_document_table(upload)  # Validate the retained original, too.
-        item = BudgetSubmission.objects.create(title=title, financial_year=year, submitted_by=request.user,
+        item = BudgetSubmission.objects.create(title=title, financial_year=year, school=school, submitted_by=request.user,
             rows=rows, source_file=upload or "", original_name=Path(upload.name).name[:255] if upload else "")
         notify(item, finance, "A Budget Holder submitted a budget. Review it in your Approval queue; CFO approval follows Finance review.")
         record_audit(action="create", module="configuration", request=request, instance=item, details="Budget submitted for Finance review.")
@@ -194,6 +274,8 @@ class BudgetSubmissionReviewView(APIView):
             if year.is_closed:
                 raise ValidationError({"detail": "This financial year is closed."})
             rows = normalize_rows(item.submitted_by, item.rows)
+            validate_school_rows(rows, item.school)
+            validate_source_year(rows, year)
             for center_id in sorted({r["cost_center"] for r in rows}):
                 if BudgetAllocation.objects.filter(cost_center_id=center_id, financial_year=year).exists():
                     raise ValidationError({"detail": "An allocation was added during review. Reject this submission and upload the corrected budget."})
