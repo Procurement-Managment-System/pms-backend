@@ -269,6 +269,17 @@ class SpecificationDelegation(models.Model):
         return f"{self.requisition_id} -> {self.delegated_to}"
 
 
+class RequisitionMessage(models.Model):
+    requisition = models.ForeignKey(Requisition, on_delete=models.CASCADE, related_name="messages")
+    author = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL)
+    author_name = models.CharField(max_length=150)
+    body = models.TextField(max_length=2000)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["created_at", "pk"]
+
+
 class RequisitionReview(models.Model):
     class Decision(models.TextChoices):
         APPROVED = "approved", "Approved"
