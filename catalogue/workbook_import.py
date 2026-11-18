@@ -212,7 +212,7 @@ def read_workbook(upload):
         if duplicates:
             report.append(f'{duplicates} repeated item names combined into shared items linked to every listed category. Source sections are retained in descriptions. Review these assignments.')
         report.append('Salaries, allowances and payroll benefits are excluded.')
-        report.append('Review item types: outline entries default to goods. Change service entries before sending to Finance. No quantities or prices are imported.')
+        report.append('Review item types: unlabelled outline entries default to goods. Change service entries before sending to Finance. No quantities or prices are imported.')
         if not unique:
             raise ValidationError({'file': 'No catalogue items found. Include Category and Item columns, or section headings followed by items in column B.'})
         return list(unique.values()), report

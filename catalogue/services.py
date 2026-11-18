@@ -125,6 +125,12 @@ def skip_saved_items(upload):
 def prepare_import_rows(rows, upload):
     """Opt-in corrections keep saved identities and require normal Finance review."""
     report = upload.catalogue_import_report
+    from .identity import clean_name
+    for row in rows:
+        if isinstance(row.get('school types'), str):
+            row['school_types'] = [value.strip().lower() for value in row['school types'].split(',') if value.strip()]
+        if isinstance(row.get('categories'), str):
+            row['categories'] = [clean_name(value) for value in row['categories'].split('|') if clean_name(value)]
     if getattr(upload, 'catalogue_update_existing', False):
         from .identity import name_key
         from core.procurement_policy import is_payroll
