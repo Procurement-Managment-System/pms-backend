@@ -1,4 +1,5 @@
 from datetime import date
+from decimal import Decimal, ROUND_HALF_UP
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
@@ -362,6 +363,87 @@ class BudgetLine(models.Model):
 
     def __str__(self):
         return f"{self.code} / {self.name}"
+
+
+class BudgetItem(models.Model):
+    """An item limit within a cost-centre line; legacy aggregate lines remain valid."""
+
+    line = models.ForeignKey(BudgetLine, on_delete=models.PROTECT, related_name="items")
+    school = models.ForeignKey("departments.School", on_delete=models.PROTECT, related_name="budget_items")
+    catalogue_item = models.ForeignKey("catalogue.CatalogueItem", on_delete=models.PROTECT, related_name="budget_items")
+    category = models.ForeignKey("catalogue.CatalogueCategory", on_delete=models.PROTECT, related_name="budget_items")
+    start_date = models.DateField()
+    end_date = models.DateField()
+    unit = models.CharField(max_length=50)
+    unit_cost = models.DecimalField(max_digits=16, decimal_places=2)
+    maximum_quantity = models.DecimalField(max_digits=16, decimal_places=3)
+    amount = models.DecimalField(max_digits=16, decimal_places=2)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["line_id", "catalogue_item_id", "start_date"]
+        indexes = [models.Index(fields=["school", "catalogue_item", "start_date", "end_date"], name="budget_item_scope_dates")]
+        constraints = [
+            models.CheckConstraint(condition=Q(end_date__gte=F("start_date")), name="budget_item_valid_dates"),
+            models.CheckConstraint(condition=Q(unit_cost__gt=0, maximum_quantity__gt=0, amount__gt=0), name="budget_item_positive_limits"),
+            models.UniqueConstraint(fields=["line", "school", "catalogue_item", "start_date", "end_date"], name="budget_item_unique_period"),
+        ]
+
+    def clean(self):
+        from core.procurement_policy import is_payroll
+
+        if not self.catalogue_item_id or not self.school_id or not self.category_id:
+            return
+        year = self.line.allocation.financial_year
+        if year.is_closed:
+            raise ValidationError("This financial year is closed.")
+        if self.start_date > self.end_date:
+            raise ValidationError("End date must follow the start date.")
+        if self.start_date < year.start_date or self.end_date > year.end_date:
+            raise ValidationError("Choose dates within the financial year.")
+        center = self.line.allocation.cost_center
+        schools = set(center.department.campuses.values_list("pk", flat=True))
+        matches = center.campus == self.school.name if center.campus else self.school_id in schools or center.department.campus == self.school.name
+        if not matches:
+            raise ValidationError("Choose a school belonging to this cost centre.")
+        from catalogue.availability import items_for, categories_for
+        from catalogue.models import CatalogueItem
+        pairs = [(self.school_id, center.department_id)]
+        available = items_for(CatalogueItem.objects.filter(is_active=True, review_status="Approved"), pairs)
+        if (not self.school.is_active
+                or not available.filter(pk=self.catalogue_item_id).exists()
+                or not categories_for(pairs).filter(pk=self.category_id).exists()):
+            raise ValidationError("This item is unavailable for this school and department.")
+        if not self.catalogue_item.categories.filter(pk=self.category_id).exists() and self.catalogue_item.category_record_id != self.category_id:
+            raise ValidationError("Choose a category containing this item.")
+        if is_payroll(self.catalogue_item.name, self.category.name, self.line.name):
+            raise ValidationError("Salaries and allowances are excluded.")
+        if self.amount != (self.unit_cost * self.maximum_quantity).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP):
+            raise ValidationError("Amount must equal unit cost × maximum quantity.")
+        overlaps = BudgetItem.objects.filter(
+            line__allocation__financial_year=year, line__allocation__cost_center__department=center.department,
+            school_id=self.school_id, catalogue_item_id=self.catalogue_item_id,
+            start_date__lte=self.end_date, end_date__gte=self.start_date,
+        ).exclude(pk=self.pk)
+        if overlaps.exists():
+            raise ValidationError("This item already has a budget for these dates.")
+        from django.db.models import Sum
+        total = (self.line.items.exclude(pk=self.pk).aggregate(total=Sum("amount"))["total"] or 0) if self.line_id else 0
+        if total + self.amount > Decimal(str(self.line.amount)):
+            raise ValidationError("Item budgets exceed the budget line.")
+
+
+class BudgetUsageAlert(models.Model):
+    """One delivery cursor per item budget and holder, preventing alert floods."""
+
+    budget_item = models.ForeignKey(BudgetItem, on_delete=models.CASCADE, related_name="usage_alerts")
+    recipient = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+    last_sent_at = models.DateTimeField(null=True, blank=True)
+    last_status = models.CharField(max_length=20, blank=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["budget_item", "recipient"], name="budget_usage_alert_recipient_unique")]
 
 
 def budget_document_storage():

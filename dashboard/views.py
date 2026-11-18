@@ -343,8 +343,8 @@ class FinanceBudgetDashboardView(APIView):
             "Finance and administrators only, including in open-access mode. "
             "Omitted filters include all years, campuses and departments. "
             "Uses the department budget rules: remaining = allocated - committed - spent. "
-            "Spent is the estimated value of verified requisitions, not actual payments; "
-            "financial years and chart months follow submission dates."
+            "Spent uses confirmed payments and payment dates. Unpaid approved amounts "
+            "remain committed; requests charge the financial year of submission."
         ),
         parameters=[FinanceBudgetFilterSerializer],
         responses={

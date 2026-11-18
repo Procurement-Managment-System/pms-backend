@@ -602,7 +602,7 @@ def _submit_requisition(view, request, pk):
         return Response(errors, status=status.HTTP_400_BAD_REQUEST)
 
     before = snapshot(requisition)
-    route = submit_requisition(requisition)
+    route = submit_requisition(requisition, request=request)
     requisition.refresh_from_db()
 
     details = (
@@ -974,6 +974,8 @@ class RequisitionApproveView(RequisitionAccessMixin, APIView):
             })
 
         # Enforce the approval limit of the reviewer's assigned branch.
+        from .budget_ledger import apply_budget_prices
+        apply_budget_prices(requisition, request=request)
         total = approval_request_total(requisition)
         limit = level_before.approval_limit
 
@@ -1106,6 +1108,8 @@ class RequisitionFinanceBudgetValidationView(RequisitionAccessMixin, APIView):
             )
 
         before = snapshot(requisition)
+        from .budget_ledger import apply_budget_prices
+        apply_budget_prices(requisition, request=request)
         validation, created = validate_finance_budget(requisition, user)
         if created:
             requisition.refresh_from_db()
@@ -2075,7 +2079,7 @@ class RequisitionReviewDetailView(RequisitionAccessMixin, APIView):
             requisition,
             context={
                 "request": request,
-                "can_approve": can_approve,
+                "can_approve": can_approve and not requisition.budget_exception_requested_at,
                 "can_validate_budget": can_validate_budget,
                 "can_reject": requisition.status == Requisition.Status.SUBMITTED and _can_decide(user, requisition),
                 "can_return": _can_return(user, requisition),
@@ -2432,7 +2436,8 @@ class RequisitionAuthorizeExceptionView(RequisitionAccessMixin, APIView):
         description=(
             "Active Finance/admin users authorize a designated exception route with a reason. "
             "The authorizer cannot be the requester or an assigned first-stage Budget Holder. "
-            "Only submitted requests without decisions in this submission can be rerouted. "
+            "Requests without decisions can be rerouted directly; a Budget Holder's "
+            "budget-exception referral starts a fresh round while preserving earlier decisions. "
             "The active sequential route must match the purchase type and begin with an assigned "
             "Budget Holder. Authorization is bound to the request contents and route configuration. "
             "It does not approve procurement, increase budget or bypass approval limits. "

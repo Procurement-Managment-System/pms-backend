@@ -390,6 +390,7 @@ class RequisitionSerializer(serializers.ModelSerializer):
             "workflow_route_name",
             "workflow_route_is_exception", "exception_authorized_by", "exception_authorized_at",
             "exception_reason", "exception_authorized_amount", "exception_authorization_valid",
+            "budget_exception_requested_at", "budget_exception_reason",
             "items",
             "technical_specifications",
             "return_reason",
@@ -412,6 +413,7 @@ class RequisitionSerializer(serializers.ModelSerializer):
             "current_level",
             "workflow_route",
             "exception_authorized_by", "exception_authorized_at", "exception_reason", "exception_authorized_amount",
+            "budget_exception_requested_at", "budget_exception_reason",
             "budget_reserved_amount",
             "payment_status",
             # Only the assigned delegate may change the specifications, via
@@ -993,6 +995,8 @@ class RequestBudgetSerializer(serializers.Serializer):
         max_digits=18, decimal_places=2
     )
     exceeds_available = serializers.BooleanField()
+    requires_exception = serializers.BooleanField()
+    item_budget_issue = serializers.CharField(allow_blank=True)
 
 
 class FinanceBudgetValidationSerializer(serializers.ModelSerializer):
