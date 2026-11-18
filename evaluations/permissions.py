@@ -49,3 +49,34 @@ class IsEvaluationCommitteeMemberOrAdmin(BasePermission):
         return bool(
             user and user.is_authenticated and (user.is_staff or user.is_superuser)
         )
+
+
+class EvaluationConflictOfInterestDeclarationPermission(BasePermission):
+    """Permission for evaluation conflict-of-interest declarations (EVA-002).
+
+    - Committee members can create their own declarations (via token).
+    - Committee members can only view/edit their own declarations.
+    - Admins can view/edit all declarations.
+    """
+
+    message = "Evaluation committee or administrator permission required."
+
+    def has_permission(self, request, view):
+        member = getattr(request, "evaluation_committee_member", None)
+        if member and member.is_active:
+            return True
+        user = request.user
+        return bool(
+            user and user.is_authenticated and (user.is_staff or user.is_superuser)
+        )
+
+    def has_object_permission(self, request, view, obj):
+        member = getattr(request, "evaluation_committee_member", None)
+        if member and member.is_active:
+            if hasattr(obj, "committee_member_id"):
+                return obj.committee_member_id == member.pk
+            return False
+        user = request.user
+        return bool(
+            user and user.is_authenticated and (user.is_staff or user.is_superuser)
+        )
