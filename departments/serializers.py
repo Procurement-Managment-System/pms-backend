@@ -179,7 +179,7 @@ class CampusSerializer(AutomaticCodeMixin, serializers.ModelSerializer):
     class Meta:
         model = Campus
         fields = [
-            "id", "name", "code", "region", "owner", "owner_id",
+            "id", "name", "code", "region", "owner", "owner_id", "school_type",
             "address", "phone", "is_active", "created_at", "updated_at",
             "effective_from", "created_by",
         ]
