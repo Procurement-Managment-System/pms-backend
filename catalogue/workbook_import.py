@@ -1,0 +1,138 @@
+"""Read flat catalogue tables and explicitly styled school catalogue outlines."""
+import re
+from zipfile import ZipFile, BadZipFile
+from xml.etree.ElementTree import ParseError
+
+from openpyxl import load_workbook
+from openpyxl.utils.exceptions import InvalidFileException
+from rest_framework.exceptions import ValidationError
+
+
+def read_workbook(upload):
+    report = []
+    rows = []
+    has_outline = False
+    aliases = {'category name': 'category', 'item': 'name', 'item name': 'name',
+               'item type': 'type', 'item code': 'code'}
+    clean = lambda value: re.sub(r'\s+', ' ', str(value or '')).strip()
+    try:
+        if not upload.size or upload.size > 10 * 1024 * 1024:
+            raise ValidationError({'file': 'Choose an Excel file smaller than 10 MB.'})
+        with ZipFile(upload) as archive:
+            if sum(entry.file_size for entry in archive.infolist()) > 40 * 1024 * 1024:
+                raise ValidationError({'file': 'The document is too large when unpacked.'})
+        upload.seek(0)
+        workbook = load_workbook(upload, read_only=True, data_only=True)
+        try:
+            if len(workbook.worksheets) > 50:
+                raise ValidationError({'file': 'Use at most 50 worksheets.'})
+            total_rows = 0
+            for sheet in workbook.worksheets:
+                total_rows += sheet.max_row or 0
+                if total_rows > 50000:
+                    raise ValidationError({'file': 'Use at most 50,000 worksheet rows, including formatted blank rows.'})
+                if (sheet.max_row or 0) > 20000 or (sheet.max_column or 0) > 32:
+                    raise ValidationError({'file': f'{sheet.title}: worksheet exceeds the import limits.'})
+                cells = list(sheet.iter_rows())
+                populated = [(index + 1, row) for index, row in enumerate(cells)
+                             if any(clean(cell.value) for cell in row)]
+                if not populated:
+                    report.append(f'{sheet.title}: empty sheet skipped.')
+                    continue
+                if 'account code' in sheet.title.casefold():
+                    report.append(f'{sheet.title}: account-code reference sheet skipped.')
+                    continue
+                header = None
+                for number, row in populated[:30]:
+                    names = [aliases.get(clean(c.value).lower(), clean(c.value).lower()) for c in row]
+                    if 'category' in names and 'name' in names:
+                        header = (number, names)
+                        break
+                before = len(rows)
+                if header:
+                    for number, row in populated:
+                        if number <= header[0]:
+                            continue
+                        values = [clean(c.value) for c in row]
+                        if [aliases.get(v.lower(), v.lower()) for v in values] == header[1]:
+                            continue
+                        rows.append(dict(zip(header[1], values)))
+                else:
+                    has_outline = True
+                    category = None
+                    headings = []
+                    skipped = 0
+                    for number, row in populated:
+                        values = [clean(c.value) for c in row]
+                        name = values[1] if len(values) > 1 else ''
+                        if name.casefold() in {'particular', 'particulars', 'item', 'item name'}:
+                            skipped += 1
+                            continue
+                        if not name or re.match(r'^(grand\s+)?(sub\s*)?total\b', name, re.I):
+                            skipped += 1
+                            continue
+                        marker = bool(re.fullmatch(r'(?:\d+|[a-z]+)[).]*', values[0], re.I))
+                        bold = bool(row[1].font and row[1].font.bold)
+                        # A bold item with a quantity/unit is still an item.
+                        has_quantity = any(isinstance(c.value, (int, float)) for c in row[2:])
+                        if (bold and not has_quantity) or marker:
+                            skipped += 1
+                            if marker and re.match(r'^\d', values[0]):
+                                headings = [name]
+                            elif marker:
+                                headings = headings[:1] + [name]
+                            else:
+                                headings = headings[:2] + [name]
+                            # Frequency labels describe a section, not an item category.
+                            if not re.fullmatch(r'(daily|weekly|monthly|termly|quarterly|annually|yearly|per term)', name, re.I):
+                                category = name[:100]
+                            continue
+                        if not category:
+                            skipped += 1
+                            continue
+                        details = [f'Source: {sheet.title}, row {number}.',
+                                   'Section: ' + ' > '.join(headings) + '.']
+                        extra = ' | '.join(v for v in values[2:] if v)
+                        if extra:
+                            details.append('Source details (not pricing): ' + extra)
+                        rows.append({'category': category, 'name': name, 'type': 'goods',
+                                     'description': ' '.join(details), 'code': ''})
+                    report.append(f'{sheet.title}: {len(rows) - before} item rows; {skipped} heading, summary or unnamed rows skipped.')
+                if len(rows) > 10000:
+                    raise ValidationError({'file': 'Use at most 10,000 source item rows.'})
+        finally:
+            workbook.close()
+        # Catalogue names are globally unique. Retain every source context when a
+        # workbook lists the same item in multiple school budgets.
+        unique = {}
+        duplicates = 0
+        for row in rows:
+            key = clean(row.get('name')).casefold()
+            key = key or 'category:' + clean(row.get('category')).casefold()
+            if key not in unique:
+                unique[key] = row
+                row['categories'] = [row.get('category', '')]
+            else:
+                duplicates += 1
+                current = unique[key]
+                if not has_outline and row.get('category', '').casefold() in {name.casefold() for name in current['categories']}:
+                    raise ValidationError({'file': 'Duplicate item in the same category. Use one row per item and category.'})
+                if (row.get('type', 'goods') or 'goods') != (current.get('type', 'goods') or 'goods'):
+                    raise ValidationError({'file': f"{row.get('name')}: repeated items must have the same goods/services type."})
+                if row.get('code') and current.get('code') and row['code'].casefold() != current['code'].casefold():
+                    raise ValidationError({'file': f"{row.get('name')}: repeated items have conflicting codes."})
+                current['code'] = current.get('code') or row.get('code', '')
+                if row.get('category', '').casefold() not in {name.casefold() for name in current['categories']}:
+                    current['categories'].append(row['category'])
+                context = f"Also listed under {row.get('category', '')}. {row.get('description', '')}"
+                current['description'] = (current.get('description', '') + '\n' + context).strip()
+        if duplicates:
+            report.append(f'{duplicates} repeated item names combined into shared items linked to every listed category. Source sections are retained in descriptions. Review these assignments.')
+        report.append('Review item types: outline entries default to goods. Change service entries before sending to Finance. No quantities or prices are imported.')
+        if not unique:
+            raise ValidationError({'file': 'No catalogue items found. Include Category and Item columns, or section headings followed by items in column B.'})
+        return list(unique.values()), report
+    except (BadZipFile, ValueError, KeyError, OSError, ParseError, InvalidFileException) as exc:
+        raise ValidationError({'file': 'The Excel document could not be read. Save it as .xlsx and try again.'}) from exc
+    finally:
+        upload.seek(0)

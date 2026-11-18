@@ -10,7 +10,7 @@ from rest_framework.views import APIView
 from core.permissions import IsAdminOrReadOnly, IsActiveUser, IsStrictSystemAdmin
 
 from .models import CatalogueCategory, CatalogueItem
-from .services import published_items
+from .services import published_items, can_review_catalogue, categories_with_item_counts
 from .serializers import (
     CatalogueCategorySerializer,
     FrontendCatalogueItemSerializer,
@@ -32,6 +32,11 @@ def _parse_bool(value, default):
     if normalized in FALSY:
         return False
     return default
+
+
+class CataloguePagination(PageNumberPagination):
+    page_size_query_param = "page_size"
+    max_page_size = 1000
 
 
 class CatalogueItemListView(APIView):
@@ -81,6 +86,7 @@ class CatalogueItemListView(APIView):
         if search:
             items = items.filter(
                 Q(name__icontains=search) | Q(category__icontains=search)
+                | Q(categories__name__icontains=search, categories__is_active=True)
             )
 
         item_type = request.query_params.get("type", "").strip()
@@ -89,15 +95,17 @@ class CatalogueItemListView(APIView):
 
         category = request.query_params.get("category", "").strip()
         if category:
-            items = items.filter(category=category)
+            items = items.filter(
+                Q(categories__name=category, categories__is_active=True)
+                | Q(categories__isnull=True, category=category)
+            )
 
         # The catalogue is an "approved list" used to pick items, so by default
         # only active items are returned.
         is_active = _parse_bool(request.query_params.get("is_active"), default=True)
-        items = items.filter(is_active=is_active)
+        items = items.filter(is_active=is_active).order_by("name", "pk").distinct()
 
-        paginator = PageNumberPagination()
-        paginator.page_size_query_param = "page_size"
+        paginator = CataloguePagination()
         page = paginator.paginate_queryset(items, request, view=self)
         return paginator.get_paginated_response(
             CatalogueItemSerializer(page, many=True).data
@@ -208,14 +216,20 @@ class FrontendCatalogueDetailView(FinancePublicationRequired, generics.RetrieveA
 
 class CatalogueCategoryListView(FinancePublicationRequired, generics.ListAPIView):
     permission_classes = [IsAdminOrReadOnly]
+    pagination_class = CataloguePagination
     serializer_class = CatalogueCategorySerializer
-    queryset = CatalogueCategory.objects.all()
+    queryset = categories_with_item_counts()
 
 
 class CatalogueCategoryDetailView(FinancePublicationRequired, generics.RetrieveAPIView):
     permission_classes = [IsAdminOrReadOnly]
     serializer_class = CatalogueCategorySerializer
     queryset = CatalogueCategory.objects.all()
+
+    def delete(self, request, pk):
+        from .services import delete_category
+        delete_category(request, pk)
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
 
 class CatalogueSubmissionView(APIView):
@@ -242,10 +256,9 @@ class CatalogueSubmissionView(APIView):
                 else None
             ),
             "review_note": submission.review_note,
-            "can_review": submission.status == "Pending"
-            and is_finance(user)
-            and submission.submitted_by_id != user.pk,
+            "can_review": can_review_catalogue(user, submission),
             "has_file": bool(submission.source_file),
+            "revision_of": submission.revision_of_id,
         }
 
     def get(self, request):
@@ -256,7 +269,9 @@ class CatalogueSubmissionView(APIView):
             "submitted_by", "reviewed_by"
         )
         if not is_finance(request.user) and not request.user.is_staff:
-            submissions = submissions.filter(submitted_by=request.user)
+            from .services import can_review_catalogue
+            covered_ids = [item.pk for item in submissions.filter(status='Pending') if can_review_catalogue(request.user, item)]
+            submissions = submissions.filter(Q(submitted_by=request.user) | Q(reviewed_by=request.user) | Q(pk__in=covered_ids))
         paginator = PageNumberPagination()
         paginator.page_size = 10
         page = paginator.paginate_queryset(submissions, request, view=self)
@@ -285,13 +300,38 @@ class CatalogueSubmissionView(APIView):
             extracted = extract_rows(upload)
             if rows is None:
                 rows = extracted
-        rows = normalize_rows(rows)
+        rows = normalize_rows(rows, skip_existing=bool(upload), report=getattr(upload, 'catalogue_import_report', None))
+        if upload and not rows:
+            return Response({'rows': [], 'status': 'No new items', 'source_name': upload.name,
+                'import_report': getattr(upload, 'catalogue_import_report', []) + ['No new items to send for approval.']})
         if request.data.get("action") == "preview":
+            from core.record_codes import preview_record_codes
+
+            generated = iter(preview_record_codes(
+                'item', sum(bool(row['name'] and not row['code']) for row in rows),
+                excluded=[row['code'] for row in rows if row['code']],
+            ))
+            for row in rows:
+                if row['name'] and not row['code']:
+                    row['code'] = next(generated)
             return Response(
-                {"rows": rows, "source_name": upload.name if upload else "Manual entry"}
+                {"rows": rows, "source_name": upload.name if upload else "Manual entry",
+                 "import_report": getattr(upload, "catalogue_import_report", [])}
             )
-        submission = submit_catalogue(request, rows, upload)
-        return Response(self.representation(submission, request.user), status=201)
+        revision_of = None
+        if request.data.get('revision_of') is not None:
+            from .models import CatalogueSubmission
+            from django.shortcuts import get_object_or_404
+            revision_id = request.data.get('revision_of')
+            if not str(revision_id).isdecimal() or len(str(revision_id)) > 18:
+                raise ValidationError({'revision_of': 'Invalid returned submission.'})
+            revision_of = get_object_or_404(CatalogueSubmission, pk=revision_id, submitted_by=request.user, status='Returned')
+        submission = submit_catalogue(request, rows, upload, revision_of=revision_of)
+        if submission is None:
+            return Response({'rows': [], 'status': 'No new items', 'source_name': upload.name,
+                'import_report': getattr(upload, 'catalogue_import_report', []) + ['No new items to send for approval.']})
+        return Response({**self.representation(submission, request.user),
+            'import_report': getattr(upload, 'catalogue_import_report', [])}, status=201)
 
 
 class CatalogueReviewView(CatalogueSubmissionView):
@@ -334,6 +374,7 @@ class CatalogueSourceView(CatalogueSubmissionView):
             is_finance(request.user)
             or request.user.is_staff
             or request.user.pk == submission.submitted_by_id
+            or can_review_catalogue(request.user, submission)
         ):
             raise PermissionDenied()
         if not submission.source_file:

@@ -772,16 +772,13 @@ class EstimatedCostTests(RequisitionTestBase):
         )
         self.assertEqual(response.status_code, 400)
 
-    def test_submit_requires_a_cost_on_every_item(self):
+    def test_submit_does_not_require_requester_prices(self):
         mine = self.make_requisition(with_cost=False)
         response = self.client.post(f"{BASE}{mine.id}/submit/")
-        self.assertEqual(response.status_code, 400)
-        self.assertIn("items", response.data)
-        message = " ".join(response.data["items"])
-        self.assertIn("estimated cost", message)
-        self.assertIn("Office chair", message)
+        self.assertEqual(response.status_code, 200, response.data)
         mine.refresh_from_db()
-        self.assertEqual(mine.status, Requisition.Status.DRAFT)
+        self.assertEqual(mine.status, Requisition.Status.SUBMITTED)
+        self.assertIsNone(mine.items.get().estimated_unit_cost)
 
     def test_submit_works_once_the_cost_is_added(self):
         mine = self.make_requisition(with_cost=False)
@@ -2332,6 +2329,10 @@ class StatusTrackingTests(RequisitionTestBase):
         self.assertEqual(response.data["current_level_name"], "Department Head")
         self.assertFalse(response.data["needs_changes"])
         self.assertEqual(response.data["reviews"], [])
+        self.assertEqual(
+            [(stage["name"], stage["state"]) for stage in response.data["approval_stages"]],
+            [("Department Head", "current"), ("Finance", "upcoming")],
+        )
 
     def test_rejection_comment_is_visible_to_the_requester(self):
         requisition = self.submit()
@@ -2369,6 +2370,10 @@ class StatusTrackingTests(RequisitionTestBase):
         self.assertEqual(response.data["reviews"][0]["decision"], "approved")
         self.assertEqual(response.data["reviews"][0]["level_name"], "Department Head")
         self.assertEqual(response.data["current_level_name"], "Finance")
+        self.assertEqual(
+            [stage["state"] for stage in response.data["approval_stages"]],
+            ["completed", "current"],
+        )
 
     def test_rejection_is_stored_as_a_review(self):
         requisition = self.submit()
@@ -3013,14 +3018,12 @@ class MySubmitDraftTests(MyRequisitionTestBase):
         self.assertEqual(response.status_code, 400)
         self.assertIn("items", response.data)
 
-    def test_cannot_submit_without_an_estimated_cost(self):
+    def test_can_submit_without_an_estimated_cost(self):
         mine = self.make_request(with_cost=False)
         response = self.client.post(f"{MY_BASE}{mine.id}/submit/")
-        self.assertEqual(response.status_code, 400)
-        self.assertIn("items", response.data)
-        self.assertIn("estimated cost", " ".join(response.data["items"]))
+        self.assertEqual(response.status_code, 200, response.data)
         mine.refresh_from_db()
-        self.assertEqual(mine.status, Requisition.Status.DRAFT)
+        self.assertEqual(mine.status, Requisition.Status.SUBMITTED)
 
     def test_cannot_submit_without_a_department(self):
         mine = self.make_request(department=None)
@@ -3347,6 +3350,41 @@ class PurchaseRequestPermissionTests(MyRequisitionTestBase):
         self.assertFalse(Requisition.objects.exists())
         self.assertFalse(AuditLog.objects.exists())
         self.assertFalse(Notification.objects.exists())
+
+    def test_assigned_member_can_save_update_and_submit_on_both_endpoints(self):
+        from departments.models import DepartmentMembership
+        DepartmentMembership.objects.create(user=self.other_user, department=self.department)
+        self.client.force_authenticate(self.other_user)
+        ApprovalLevel.objects.create(name="Department review", order=1, role="Department Head")
+        for prefix in (BASE, MY_BASE):
+            with self.subTest(prefix=prefix):
+                response = self.client.post(prefix, self.payload(), format="json")
+                self.assertEqual(response.status_code, 201, response.data)
+                request_id = response.data["id"]
+                self.assertEqual(response.data["status"], Requisition.Status.DRAFT)
+                self.assertEqual(response.data["requester"], self.other_user.pk)
+                response = self.client.patch(
+                    f"{prefix}{request_id}/", self.payload(title="Updated request"), format="json",
+                )
+                self.assertEqual(response.status_code, 200, response.data)
+                response = self.client.post(f"{prefix}{request_id}/submit/", format="json")
+                self.assertEqual(response.status_code, 200, response.data)
+                saved = Requisition.objects.get(pk=request_id)
+                self.assertNotEqual(saved.status, Requisition.Status.DRAFT)
+                self.assertEqual(saved.department_id, self.department.pk)
+
+    def test_member_cannot_create_for_another_department_or_inactive_membership(self):
+        from departments.models import DepartmentMembership
+        membership = DepartmentMembership.objects.create(user=self.other_user, department=self.department)
+        self.client.force_authenticate(self.other_user)
+        other_department = Department.objects.create(name="Other", code="OTHER")
+        response = self.client.post(MY_BASE, self.payload(department=other_department.pk), format="json")
+        self.assertEqual(response.status_code, 403)
+        membership.is_active = False
+        membership.save(update_fields=["is_active"])
+        response = self.client.post(MY_BASE, self.payload(), format="json")
+        self.assertEqual(response.status_code, 403)
+        self.assertFalse(Requisition.objects.exists())
 
     def test_head_cannot_create_for_another_department(self):
         other_department = Department.objects.create(name="Finance", code="FIN")
@@ -4115,11 +4153,10 @@ class NonCatalogueItemTests(RequisitionTestBase):
         self.assertEqual(response.status_code, 200, response.data)
         self.assertEqual(response.data["status"], "SUBMITTED")
 
-    def test_submit_names_a_non_catalogue_item_that_has_no_cost(self):
+    def test_submit_accepts_a_non_catalogue_item_without_a_cost(self):
         created = self.create([self.custom_item(estimated_unit_cost=None)])
         response = self.client.post(f"{BASE}{created.data['id']}/submit/")
-        self.assertEqual(response.status_code, 400)
-        self.assertIn("Whiteboard markers", " ".join(response.data["items"]))
+        self.assertEqual(response.status_code, 200, response.data)
 
     def test_submit_with_a_mix_of_items_checks_only_the_catalogue_ones(self):
         created = self.create([self.catalogue_line(), self.custom_item()])
@@ -4326,6 +4363,12 @@ class FinanceParallelReviewTests(BudgetHolderApprovalSetup, APITestCase):
 
     def test_both_branches_are_notified_and_shown_as_pending_on_submission(self):
         requisition = self.pending()
+        self.client.force_authenticate(requisition.requester)
+        tracking = self.client.get(f"{BASE}{requisition.pk}/tracking/")
+        self.assertEqual(tracking.status_code, 200, tracking.data)
+        self.assertEqual(len(tracking.data["approval_stages"]), 2)
+        self.assertTrue(all(stage["is_parallel"] for stage in tracking.data["approval_stages"]))
+        self.assertEqual({stage["state"] for stage in tracking.data["approval_stages"]}, {"current"})
         for user in (self.holder, self.finance_user):
             self.assertTrue(Notification.objects.filter(
                 recipient=user, event=NotificationEvent.APPROVAL_REQUEST,

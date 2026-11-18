@@ -111,4 +111,13 @@ class DelegationSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError(
                 {"end_date": "End date cannot be before the start date."}
             )
+        if delegator and start_date and end_date and attrs.get('is_active', getattr(self.instance, 'is_active', True)):
+            from django.db.models import Q
+            scope = attrs.get('scope', getattr(self.instance, 'scope', '')).strip()
+            overlaps = Delegation.objects.filter(delegator=delegator, is_active=True,
+                start_date__lte=end_date, end_date__gte=start_date).exclude(pk=getattr(self.instance, 'pk', None))
+            if scope.lower() not in {'', 'all schools', 'all approvals'}:
+                overlaps = overlaps.filter(Q(scope__iexact=scope) | Q(scope__in=['', 'All schools', 'All approvals']))
+            if overlaps.exists():
+                raise serializers.ValidationError({'start_date': 'This user already has a covering user for these dates and school.'})
         return attrs

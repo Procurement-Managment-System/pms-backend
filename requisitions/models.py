@@ -38,6 +38,8 @@ class Requisition(models.Model):
     )
     # Optional while the requisition is a draft: the department is required
     # at submit time, enforced in the submit action, not at the database level.
+    school = models.ForeignKey('departments.School', null=True, blank=True,
+        on_delete=models.PROTECT, related_name='requisitions')
     department = models.ForeignKey(
         "departments.Department",
         null=True,
@@ -189,8 +191,7 @@ class RequisitionItem(models.Model):
     custom_details = models.TextField(blank=True)
     unit = models.CharField(max_length=50, blank=True)
     quantity = models.PositiveIntegerField(default=1)
-    # Optional on a draft; DH-002 makes it mandatory when the request is
-    # submitted (the catalogue carries no price, so the requester enters it).
+    # Pricing is recorded during later procurement and approval stages.
     estimated_unit_cost = models.DecimalField(
         max_digits=14, decimal_places=2, null=True, blank=True
     )
@@ -268,6 +269,17 @@ class SpecificationDelegation(models.Model):
 
     def __str__(self):
         return f"{self.requisition_id} -> {self.delegated_to}"
+
+
+class RequisitionMessage(models.Model):
+    requisition = models.ForeignKey(Requisition, on_delete=models.CASCADE, related_name="messages")
+    author = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL)
+    author_name = models.CharField(max_length=150)
+    body = models.TextField(max_length=2000)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["created_at", "pk"]
 
 
 class RequisitionReview(models.Model):

@@ -28,7 +28,7 @@ from audit.services import (
 )
 from configuration.models import FinancialYear, WorkflowRouteStage
 from core.permissions import CanAccessFinance, CanAccessProcurement, FINANCE_ROLE_PATTERN, IsSystemAdmin
-from departments.models import Department
+from departments.models import Department, DepartmentMembership
 
 from .budget import available_financial_years, default_financial_year, department_budget, request_budget, validate_finance_budget
 from .models import Requisition, RequisitionPayment, RequisitionReview, RequisitionAttachment, SingleSourcePurchase, SpecificationDelegation, BidEvaluation, ConflictOfInterestDeclaration, ExternalApprovalLink
@@ -436,11 +436,23 @@ def _can_return(user, requisition):
     if requisition.status != Requisition.Status.SUBMITTED:
         return False
     return bool(
-        is_department_head(user, requisition)
+        (is_department_head(user, requisition) and not is_delegated_away(user, requisition))
+        or is_delegated_department_reviewer(user, requisition)
         or (
             is_budget_holder_level(approval_level_for_user(user, requisition))
         )
     )
+
+
+def is_delegated_department_reviewer(user, requisition):
+    from .services import base_approvers
+    level = approval_level_for_user(user, requisition)
+    return bool(level and requisition.department_id and requisition.department.head in base_approvers(level, requisition))
+
+
+def is_delegated_away(user, requisition):
+    from approvals.routing import covered_reviewers, request_school
+    return user not in covered_reviewers([user], school=request_school(requisition))
 
 
 def _record_emergency_flag(request, requisition):
@@ -491,21 +503,45 @@ def _list_requisitions(view, request):
     )
 
 
+def _requester_departments(user):
+    """Only active organisation assignments grant request creation access."""
+    departments = Department.objects.filter(is_active=True, activation_pending=False)
+    if not user.is_active:
+        return departments.none()
+    primary = DepartmentMembership.objects.select_related("school", "department").filter(
+        user=user, is_primary=True, is_active=True,
+    ).first()
+    if primary:
+        school, department = primary.school, primary.department
+        matches = school and (
+            department.campuses.filter(pk=school.pk).exists()
+            or (not department.campuses.exists() and department.campus == school.name)
+        )
+        if not matches or not school.is_active or school.activation_pending:
+            return departments.none()
+        return departments.filter(pk=department.pk)
+    return departments.filter(
+        Q(head=user)
+        | Q(memberships__user=user, memberships__is_active=True)
+        | Q(cost_centers__owner=user, cost_centers__is_active=True,
+            cost_centers__activation_pending=False)
+    ).distinct()
+
+
 def _create_requisition(view, request):
     """Save a draft requisition, audit it and tell the requester (DH-002)."""
 
     requester = request.user
-    if not requester.is_active or not Department.objects.filter(
-        head=requester, is_active=True,
-    ).exists():
-        raise PermissionDenied("Only an active Department Head may create a purchase request.")
+    departments = _requester_departments(requester)
+    if not departments.exists():
+        raise PermissionDenied("Ask your administrator to assign your school and department.")
     serializer = RequisitionSerializer(data=request.data)
     serializer.is_valid(raise_exception=True)
     department = serializer.validated_data.get("department")
     if department is not None and (
-        department.head_id != requester.pk or not department.is_active
+        not departments.filter(pk=department.pk).exists()
     ):
-        raise PermissionDenied("You may only create requests for your own active department.")
+        raise PermissionDenied("Choose your assigned department.")
     requisition = audited_create(
         serializer, request, MODULE, notify=False, requester=requester
     )
@@ -534,9 +570,9 @@ def _update_requisition(view, request, pk):
     serializer.is_valid(raise_exception=True)
     department = serializer.validated_data.get("department")
     if department is not None and (
-        department.head_id != request.user.pk or not department.is_active
+        not _requester_departments(request.user).filter(pk=department.pk).exists()
     ):
-        raise PermissionDenied("You may only assign requests to your own active department.")
+        raise PermissionDenied("Choose your assigned department.")
     was_emergency = requisition.is_emergency
     audited_update(serializer, request, MODULE, notify=False)
     requisition.refresh_from_db()
@@ -627,8 +663,8 @@ class RequisitionListCreateView(RequisitionAccessMixin, APIView):
         tags=["REQUISITIONS"],
         summary="Create a requisition",
         description=(
-            "Requires a signed-in, active Department Head. A selected department must "
-            "be their own active department, including for administrators. Saves a draft. Partial "
+            "Requires an active, signed-in user with an active department assignment. "
+            "A selected department must be assigned to the requester. Saves a draft. Partial "
             "data is allowed: only the title is required, and the department, "
             "the request type and the items can be completed before it is "
             "submitted. Flagging it as an emergency request requires a "
@@ -949,6 +985,11 @@ class RequisitionApproveView(RequisitionAccessMixin, APIView):
         before = snapshot(requisition)
 
         # Record the decision before processing the workflow transition.
+        from approvals.routing import covered_assignments, record_cover, request_school
+        from .services import base_approvers, excluded_approver_ids
+        record_cover(request, requisition, covered_assignments(base_approvers(level_before, requisition),
+            school=request_school(requisition),
+            excluded=excluded_approver_ids(level_before, requisition)))
         # pending_approval_levels() must see this decision when checking
         # whether all parallel branches have completed.
         RequisitionReview.objects.create(
@@ -1013,7 +1054,7 @@ class RequisitionApproveView(RequisitionAccessMixin, APIView):
 
 class RequisitionFinanceBudgetValidationView(RequisitionAccessMixin, APIView):
     authentication_classes = [SessionAuthentication]
-    permission_classes = [CanAccessFinance]
+    permission_classes = [IsAuthenticated]
 
     @extend_schema(
         tags=["FINANCE"],
@@ -1695,8 +1736,8 @@ class MyRequisitionListCreateView(MyRequisitionAccessMixin, APIView):
         tags=["REQUISITIONS"],
         summary="Save a requisition draft",
         description=(
-            "Requires a signed-in, active Department Head. A selected department must "
-            "be their own active department, including for administrators. Saves a draft. Partial "
+            "Requires an active, signed-in user with an active department assignment. "
+            "A selected department must be assigned to the requester. Saves a draft. Partial "
             "data is allowed: only the title is required to save a draft, "
             "and the department, the request type, the items and their "
             "estimated costs can be completed before it is submitted."
@@ -1866,7 +1907,9 @@ class MyRequisitionAttachmentDetailView(MyRequisitionAccessMixin, APIView):
 # Request review (DH-004): a Department Head reviews their department's requests
 
 def _can_review(user, requisition):
-    """Department Heads, scoped Budget Holders, Finance and admins may review."""
+    """Review access includes the current stage's assigned delegate."""
+    if approval_level_for_user(user, requisition) is not None:
+        return True
     if user is None or requisition.department_id is None:
         return False
     if user.is_staff or user.is_superuser:
@@ -1942,7 +1985,7 @@ class RequisitionReviewListView(RequisitionAccessMixin, APIView):
                 | Q(reviews__level__role__iregex=BUDGET_HOLDER_ROLE_PATTERN)
             ).exclude(requester=user).distinct()
         elif is_finance_user(user) and not (user.is_staff or user.is_superuser):
-            return self.get_finance_review_queryset(user)
+            requisitions = self.get_finance_review_queryset(user)
         else:
             requisitions = requisitions.filter(status=Requisition.Status.SUBMITTED)
             if user is None:
@@ -1950,6 +1993,14 @@ class RequisitionReviewListView(RequisitionAccessMixin, APIView):
             elif not (user.is_staff or user.is_superuser):
                 # Keep the established Department Head review workspace.
                 requisitions = requisitions.filter(department__head=user).exclude(requester=user)
+        from approvals.models import Delegation
+        today = timezone.localdate()
+        from configuration.models import EscalationRule
+        if user and (Delegation.objects.filter(delegate=user, is_active=True, start_date__lte=today, end_date__gte=today).exists()
+                or EscalationRule.objects.filter(is_active=True, transfer_approval=True).exists()):
+            candidates = self.get_queryset().filter(status=Requisition.Status.SUBMITTED, department__isnull=False)
+            delegated_ids = [item.pk for item in candidates if approval_level_for_user(user, item)]
+            requisitions = self.get_queryset().filter(Q(pk__in=requisitions.values('pk')) | Q(pk__in=delegated_ids))
         return requisitions
 
 
@@ -2153,7 +2204,7 @@ class DepartmentBudgetView(APIView):
             department = Department.objects.filter(head=user).first()
             if department is None:
                 return Response(
-                    {"detail": "Only a Department Head can view a department budget."},
+                    {"detail": "No department is assigned to you as head. Ask your administrator to assign one."},
                     status=status.HTTP_403_FORBIDDEN,
                 )
 

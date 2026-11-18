@@ -202,12 +202,8 @@ def approval_deadline(requisition, level):
     entered_at = previous.created_at if previous else requisition.submitted_at
     if entered_at is None:
         return None
-    rule = EscalationRule.objects.filter(is_active=True).filter(
-        Q(route_id=requisition.workflow_route_id) | Q(route__isnull=True),
-    ).filter(Q(approval_level=level) | Q(approval_level__isnull=True)).order_by(
-        F("route_id").desc(nulls_last=True), F("approval_level_id").desc(nulls_last=True),
-        "escalate_after_hours", "pk",
-    ).first()
+    from approvals.routing import escalation_rule
+    rule = escalation_rule(requisition, level)
     delay = timedelta(hours=rule.escalate_after_hours) if rule else timedelta(
         days=max(0, int(get_setting("approvals.reminder_days", 2))),
     )
@@ -230,11 +226,46 @@ def resolve_approval_notifications(requisition, *, reset=False):
     return notifications.update(resolved_at=timezone.now())
 
 
+def reconcile_document_approvals():
+    """Refresh inbox recipients when cover starts, ends or is edited."""
+    from configuration.models import ConfigurationChange, BudgetSubmission
+    from configuration.services import configuration_cover
+    from configuration.budget_documents import budget_cover
+    from catalogue.models import CatalogueSubmission
+    from catalogue.services import catalogue_cover
+    created = 0
+    groups = [
+        (ConfigurationChange, {'status': 'Pending review'}, configuration_cover, 'Configuration approval required'),
+        (BudgetSubmission, {'status__in': ['Pending Finance', 'Pending CFO']}, budget_cover, 'Budget approval required'),
+        (CatalogueSubmission, {'status': 'Pending'}, catalogue_cover, 'Catalogue awaiting Finance approval'),
+    ]
+    for model, filters, resolver, title in groups:
+        for pk in model.objects.filter(**filters).values_list('pk', flat=True).iterator():
+            with transaction.atomic():
+                item = model.objects.select_for_update().filter(pk=pk, **filters).first()
+                if not item:
+                    continue
+                recipients = {actor.pk: actor for _, actor, _ in resolver(item)}
+                inbox = Notification.objects.filter(related_type=item._meta.label, related_id=str(pk), event=NotificationEvent.APPROVAL_REQUEST)
+                inbox.exclude(recipient_id__in=recipients).filter(resolved_at__isnull=True).update(resolved_at=timezone.now())
+                for actor in recipients.values():
+                    existing = inbox.filter(recipient=actor).order_by('-created_at').first()
+                    if existing:
+                        if existing.resolved_at:
+                            inbox.filter(pk=existing.pk).update(resolved_at=None)
+                        continue
+                    notify_user(actor, event=NotificationEvent.APPROVAL_REQUEST, title=title,
+                        message='An approval is waiting in your approval queue.', related=item,
+                        deduplication_key=f'document-cover:{item._meta.label}:{pk}:{item.status}')
+                    created += 1
+    return created
+
+
 def process_finance_notifications(*, now=None, max_attempts=3):
     """Reconcile pending Finance alerts and emit one overdue alert per stage/round."""
     from rest_framework.exceptions import ValidationError
     from requisitions.models import Requisition
-    from requisitions.services import alert_approvers, is_finance_level, pending_approval_levels
+    from requisitions.services import alert_approvers, get_approvers, pending_approval_levels
 
     now = now or timezone.now()
     result = {"created": 0, "retried": 0, "skipped": 0}
@@ -250,14 +281,37 @@ def process_finance_notifications(*, now=None, max_attempts=3):
         try:
             with transaction.atomic():
                 requisition = Requisition.objects.select_for_update().get(pk=pk)
-                levels = [level for level in pending_approval_levels(requisition) if is_finance_level(level)]
+                levels = pending_approval_levels(requisition)
                 resolve_approval_notifications(requisition)
                 before = Notification.objects.filter(related_type=requisition._meta.label, related_id=str(pk)).count()
                 for level in levels:
+                    active_ids = [actor.pk for actor in get_approvers(level, requisition)]
+                    stage_inbox = Notification.objects.filter(
+                        related_type=requisition._meta.label, related_id=str(pk),
+                        approval_level=level, submission_at=requisition.submitted_at,
+                        event=NotificationEvent.APPROVAL_REQUEST,
+                    )
+                    stage_inbox.exclude(recipient_id__in=active_ids).filter(resolved_at__isnull=True).update(resolved_at=now)
+                    stage_inbox.filter(recipient_id__in=active_ids, resolved_at__isnull=False).update(resolved_at=None)
                     alert_approvers(level, requisition)
                     due_at = approval_deadline(requisition, level)
                     if due_at is not None and due_at <= now:
-                        alert_approvers(level, requisition, overdue=True)
+                        from approvals.routing import escalation_recipients
+                        rule, recipients = escalation_recipients(requisition, level, now=now)
+                        if not rule or rule.notify_delegator or not recipients:
+                            alert_approvers(level, requisition, overdue=True)
+                        if recipients:
+                            notify_users(recipients, event=NotificationEvent.APPROVAL_OVERDUE,
+                                title='Approval escalated',
+                                message=f"'{requisition.title}' is overdue at {level.name}.", related=requisition,
+                                approval_level=level, submission_at=requisition.submitted_at, due_at=due_at,
+                                deduplication_key=f'escalation:{requisition.pk}:{requisition.submitted_at}:{level.pk}:{rule.pk}:{rule.updated_at}')
+                            from audit.services import record_audit
+                            from audit.models import AuditLog
+                            marker = f'Escalation rule {rule.pk} applied to stage {level.pk}, round {requisition.submitted_at}, version {rule.updated_at}.'
+                            if not AuditLog.objects.filter(object_type=requisition._meta.label, object_id=str(requisition.pk), details=marker).exists():
+                                record_audit(action='other', module='approvals', instance=requisition, details=marker,
+                                    changes={'escalated_to': {'from': None, 'to': [u.pk for u in recipients]}})
                 result["created"] += Notification.objects.filter(
                     related_type=requisition._meta.label, related_id=str(pk),
                 ).count() - before
@@ -265,7 +319,6 @@ def process_finance_notifications(*, now=None, max_attempts=3):
             result["skipped"] += 1
             logger.warning("Skipped invalid procurement workflow for requisition %s", pk)
     retries = Notification.objects.filter(
-        approval_level__role__iregex=FINANCE_ROLE_PATTERN,
         channel=NotificationChannel.IN_APP, resolved_at__isnull=True,
         delivery_status__in=[Notification.DeliveryStatus.PENDING, Notification.DeliveryStatus.FAILED],
         delivery_attempts__lt=max_attempts,
@@ -279,4 +332,5 @@ def process_finance_notifications(*, now=None, max_attempts=3):
             continue
         delivered = deliver_notification(notification.pk)
         result["retried"] += int(delivered.delivery_attempts > notification.delivery_attempts)
+    result['created'] += reconcile_document_approvals()
     return result

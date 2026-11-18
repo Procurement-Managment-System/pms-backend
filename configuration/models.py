@@ -254,6 +254,8 @@ class WorkflowRouteStage(models.Model):
 class EscalationRule(models.Model):
     """Escalates a stalled approval stage after a set number of hours."""
 
+    scope = models.CharField(max_length=150, blank=True)
+    transfer_approval = models.BooleanField(default=True)
     name = models.CharField(max_length=150)
     route = models.ForeignKey(
         WorkflowRoute,
@@ -376,6 +378,7 @@ class BudgetSubmission(models.Model):
 
     title = models.CharField(max_length=150)
     financial_year = models.ForeignKey(FinancialYear, on_delete=models.PROTECT)
+    school = models.ForeignKey("departments.School", null=True, blank=True, on_delete=models.PROTECT, related_name="budget_submissions")
     submitted_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
     rows = models.JSONField()
     source_file = models.FileField(storage=budget_document_storage, upload_to=budget_document_path, blank=True)
