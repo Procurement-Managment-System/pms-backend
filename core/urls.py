@@ -4,6 +4,7 @@ URL configuration for core project.
 from dashboard.views import FrontendAdminDashboardView
 from django.contrib import admin
 from django.urls import include, path
+from core.permissions import IsInternalUser, IsNotStoreManager
 from drf_spectacular.views import (
     SpectacularAPIView,
     SpectacularRedocView,
@@ -14,6 +15,7 @@ from dashboard.urls import department_urlpatterns, finance_urlpatterns, procurem
 from notifications.urls import finance_urlpatterns as finance_notification_urlpatterns
 from catalogue.urls import frontend_urlpatterns as catalogue_frontend_urls
 from suppliers.urls import frontend_urlpatterns as supplier_frontend_urls
+from requisitions.views import PurchaseOrderDetailView, PurchaseOrderListView, PurchaseOrderDispatchView, PurchaseOrderDeliveryUpdateListView
 
 urlpatterns = [
     path("api/contracts/", include("contracts.urls")),
@@ -35,10 +37,30 @@ urlpatterns = [
         name="api-admin-user-role-assign",
     ),
     path("admin/", admin.site.urls),
-    path("api/schema/", SpectacularAPIView.as_view(), name="schema"),
-    path("api/docs/", SpectacularSwaggerView.as_view(url_name="schema"), name="api-docs"),
+    path(
+        "api/schema/",
+        SpectacularAPIView.as_view(
+            permission_classes=[IsInternalUser, IsNotStoreManager]
+        ),
+        name="schema",
+    ),
+    path(
+        "api/docs/",
+        SpectacularSwaggerView.as_view(
+            url_name="schema",
+            permission_classes=[IsInternalUser, IsNotStoreManager],
+        ),
+        name="api-docs",
+    ),
     path("", SpectacularSwaggerView.as_view(url_name="schema"), name="swagger-ui"),
-    path("api/redoc/", SpectacularRedocView.as_view(url_name="schema"), name="redoc"),
+    path(
+        "api/redoc/",
+        SpectacularRedocView.as_view(
+            url_name="schema",
+            permission_classes=[IsInternalUser, IsNotStoreManager],
+        ),
+        name="redoc",
+    ),
     path("api/", include("configuration.urls")),
     path("api/", include("approvals.urls")),
     path("api/", include("notifications.urls")),
@@ -48,6 +70,26 @@ urlpatterns = [
     path("api/", include("users.urls")),
     path("api/", include("suppliers.urls")),
     path("api/", include("catalogue.urls")),
+    path(
+        "api/purchase-orders/",
+        PurchaseOrderListView.as_view(),
+        name="purchase-order-list",
+    ),
+    path(
+        "api/purchase-orders/<int:pk>/",
+        PurchaseOrderDetailView.as_view(),
+        name="purchase-order-detail",
+    ),
+    path(
+        "api/purchase-orders/<int:pk>/dispatch/",
+        PurchaseOrderDispatchView.as_view(),
+        name="purchase-order-dispatch",
+    ),
+    path(
+        "api/purchase-orders/<int:pk>/delivery-updates/",
+        PurchaseOrderDeliveryUpdateListView.as_view(),
+        name="purchase-order-delivery-update-list",
+    ),
     path("api/requisitions/", include("requisitions.urls")),
     path("api/", include("deliveries.urls")),
     path("api/admin/dashboard/", include("dashboard.urls")),
