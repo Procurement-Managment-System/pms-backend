@@ -13,7 +13,7 @@ from rest_framework.exceptions import ValidationError
 from departments.models import School
 from .availability import items_for
 from .models import CatalogueCategory, CatalogueItem, ItemAvailability
-from .services import normalize_rows
+from .services import normalize_rows, extract_rows
 from .workbook_import import read_workbook
 
 
@@ -93,6 +93,41 @@ class CataloguePreparationTests(TestCase):
         report = []
         self.assertEqual(normalize_rows([payroll], skip_existing=True, report=report), [])
         self.assertTrue(report)
+
+    def test_opt_in_correction_preserves_identity_code_and_vetted_unit(self):
+        item = CatalogueItem.objects.create(name='Paper', code='KEEP-1', unit='Ream')
+        book = Workbook()
+        book.active.append(['Category', 'Item', 'School types'])
+        book.active.append(['Office', 'paper', 'primary,nursery'])
+        stream = BytesIO()
+        book.save(stream)
+        normal = SimpleUploadedFile('source.xlsx', stream.getvalue())
+        self.assertEqual(extract_rows(normal), [])
+        correction = SimpleUploadedFile('source.xlsx', stream.getvalue())
+        correction.catalogue_update_existing = True
+        row = extract_rows(correction)[0]
+        self.assertEqual((row['item_id'], row['code'], row['unit']), (item.pk, 'KEEP-1', 'Ream'))
+        self.assertEqual(row['school_types'], ['nursery', 'primary'])
+        item.refresh_from_db()
+        self.assertEqual(item.school_types, [])
+
+    def test_correction_proposes_payroll_retirement_without_publishing_it(self):
+        category = CatalogueCategory.objects.create(name='Staff Allowances', code='CAT-1', type='goods')
+        salary = CatalogueItem.objects.create(name='Teacher allowance', code='KEEP-1', category=category.name, category_record=category)
+        salary.categories.add(category)
+        book = Workbook()
+        book.active.append(['Category', 'Item'])
+        book.active.append(['Office', 'Paper'])
+        stream = BytesIO()
+        book.save(stream)
+        upload = SimpleUploadedFile('source.xlsx', stream.getvalue())
+        upload.catalogue_update_existing = True
+        rows = extract_rows(upload)
+        removal = next(row for row in rows if row.get('item_id') == salary.pk)
+        self.assertFalse(removal['is_active'])
+        self.assertEqual(removal['code'], 'KEEP-1')
+        salary.refresh_from_db()
+        self.assertTrue(salary.is_active)
 
     def test_new_schools_automatically_receive_type_items_once(self):
         category = CatalogueCategory.objects.create(name='Stationery', code='CAT-1', type='goods', school_types=['primary'])

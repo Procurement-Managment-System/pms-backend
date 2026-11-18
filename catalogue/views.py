@@ -300,7 +300,7 @@ class CatalogueSubmissionView(APIView):
         import json
         from core.permissions import IsStrictSystemAdmin
         from rest_framework.exceptions import PermissionDenied
-        from .services import extract_rows, normalize_rows, submit_catalogue
+        from .services import extract_rows, normalize_rows, submit_catalogue, skip_saved_items
 
         if not IsStrictSystemAdmin().has_permission(request, self):
             raise PermissionDenied("System administrator access is required.")
@@ -314,10 +314,11 @@ class CatalogueSubmissionView(APIView):
                     {"rows": "Provide a valid list of catalogue rows."}
                 )
         if upload:
+            upload.catalogue_update_existing = str(request.data.get('update_existing', '')).lower() == 'true'
             extracted = extract_rows(upload)
             if rows is None:
                 rows = extracted
-        rows = normalize_rows(rows, skip_existing=bool(upload), report=getattr(upload, 'catalogue_import_report', None))
+        rows = normalize_rows(rows, skip_existing=skip_saved_items(upload), report=getattr(upload, 'catalogue_import_report', None))
         if upload and not rows:
             return Response({'rows': [], 'status': 'No new items', 'source_name': upload.name,
                 'import_report': getattr(upload, 'catalogue_import_report', []) + ['No new items to send for approval.']})
