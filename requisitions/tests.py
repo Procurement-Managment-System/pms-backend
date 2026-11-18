@@ -375,6 +375,63 @@ class SolicitationTests(SolicitationSetup, RequisitionTestBase):
             response = self.client.get(url)
         self.assertEqual(response.status_code, 200, response.data)
 
+    def test_sup_006_staff_quotes_view_returns_structured_fields(self):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        from suppliers.models import SupplierAccount
+
+        solicitation = self.published()
+        invitation = solicitation.invitations.first()
+        supplier = invitation.supplier
+        supplier.status = "ACTIVE"
+        supplier.save(update_fields=["status"])
+        account_user = get_user_model().objects.create_user(
+            username="structured-quote-supplier",
+            email=supplier.email,
+        )
+        account_user.groups.add(Group.objects.get(name="Supplier"))
+        SupplierAccount.objects.create(user=account_user, supplier=supplier)
+        self.client.force_authenticate(account_user)
+        quote_response = self.client.post(
+            reverse("supplier-rfq-quote", args=[invitation.pk]),
+            {
+                "amount": "95.00",
+                "response": "Structured response",
+                "valid_until": "2027-01-31",
+                "delivery_days": 7,
+                "delivery_terms": "Door delivery",
+                "payment_terms": "Net 30",
+                "notes": "Freight included",
+                "lines": [
+                    {
+                        "line_key": "requisition-item",
+                        "quantity": 1,
+                        "unit_price": "95.00",
+                    }
+                ],
+            },
+            format="json",
+        )
+        self.assertEqual(quote_response.status_code, 201, quote_response.data)
+        attachment = self.client.post(
+            reverse("supplier-rfq-quote-attachments", args=[invitation.pk]),
+            {"file": SimpleUploadedFile("quote.pdf", b"%PDF-1.4")},
+            format="multipart",
+        )
+        self.assertEqual(attachment.status_code, 201, attachment.data)
+        self.client.force_authenticate(self.officer)
+        with patch("django.utils.timezone.now", return_value=solicitation.closing_at):
+            response = self.client.get(
+                f"{self.url}{solicitation.pk}/quotes/"
+            )
+        self.assertEqual(response.status_code, 200, response.data)
+        row = next(item for item in response.data["results"] if item["reference"] == quote_response.data["reference"])
+        self.assertIn("lines", row)
+        self.assertIn("valid_until", row)
+        self.assertIn("delivery_days", row)
+        self.assertIn("delivery_terms", row)
+        self.assertIn("reference", row)
+        self.assertIn("status", row)
+
     def test_publication_audit_failure_rolls_back_and_sends_nothing(self):
         from django.core import mail
         from .models import Solicitation, SolicitationInvitation
