@@ -118,6 +118,52 @@ def can_review_catalogue(user, submission):
     return bool(submission.status == 'Pending' and user.is_active and user.pk in [actor.pk for _, actor, _ in catalogue_cover(submission)])
 
 
+def skip_saved_items(upload):
+    return bool(upload) and not getattr(upload, 'catalogue_update_existing', False)
+
+
+def prepare_import_rows(rows, upload):
+    """Opt-in corrections keep saved identities and require normal Finance review."""
+    report = upload.catalogue_import_report
+    if getattr(upload, 'catalogue_update_existing', False):
+        from .identity import name_key
+        from core.procurement_policy import is_payroll
+        saved = {}
+        items = list(CatalogueItem.objects.only('id', 'name', 'code', 'unit', 'description', 'is_active', 'review_status', 'category', 'type', 'school_types').prefetch_related('categories'))
+        for item in items:
+            saved.setdefault(name_key(item.name), []).append(item)
+        result, updates = [], 0
+        for row in rows:
+            matches = saved.get(name_key(row.get('name')), []) if row.get('name') else []
+            if len(matches) > 1:
+                raise ValidationError({'file': f"Multiple saved items match {row['name']}. Resolve these duplicates first."})
+            if matches:
+                item = matches[0]
+                if item.review_status != 'Approved':
+                    report.append(f'Skipped {item.name}: already under review.')
+                    continue
+                row = {**row, 'item_id': item.pk, 'code': item.code, 'is_active': item.is_active,
+                       'unit': row.get('unit') or item.unit}
+                updates += 1
+            result.append(row)
+        rows = result
+        proposed_ids = {row.get('item_id') for row in rows}
+        retired = 0
+        for item in items:
+            labels = [category.name for category in item.categories.all()] or [item.category]
+            payroll_only = is_payroll(item.name) or labels and all(is_payroll(label) for label in labels)
+            if item.pk not in proposed_ids and item.is_active and item.review_status == 'Approved' and payroll_only:
+                rows.append({'item_id': item.pk, 'name': item.name, 'code': item.code, 'unit': item.unit,
+                             'description': item.description,
+                             'type': item.type, 'category': item.category or labels[0], 'categories': labels,
+                             'school_types': item.school_types, 'is_active': False})
+                retired += 1
+        if retired:
+            report.append(f'{retired} saved payroll item(s) proposed for removal. Request history is kept.')
+        report.append(f'{updates} saved item(s) prepared for Finance review. IDs and codes are kept.')
+    return normalize_rows(rows, skip_existing=skip_saved_items(upload), report=report)
+
+
 def extract_rows(upload):
     """Read explicitly headed tables; never infer category assignments from prose."""
     from core.document_tables import read_document_table
@@ -126,7 +172,7 @@ def extract_rows(upload):
         from .workbook_import import read_workbook
         rows, report = read_workbook(upload)
         upload.catalogue_import_report = report
-        return normalize_rows(rows, skip_existing=True, report=report)
+        return prepare_import_rows(rows, upload)
 
     table = read_document_table(upload)
     aliases = {
@@ -150,7 +196,7 @@ def extract_rows(upload):
             }
         )
     upload.catalogue_import_report = []
-    return normalize_rows(
+    return prepare_import_rows(
         [
             dict(zip(headers, [str(cell or "").strip() for cell in row]))
             for row in table[1:]
@@ -161,7 +207,7 @@ def extract_rows(upload):
                 for cell in row
             ]
             != headers
-        ], skip_existing=True, report=upload.catalogue_import_report
+        ], upload
     )
 
 
@@ -180,7 +226,8 @@ def normalize_rows(rows, *, skip_existing=False, report=None):
         if isinstance(row.get('categories'), list):
             row['categories'] = [clean_name(name) if isinstance(name, str) else name for name in row['categories']]
         labels = row.get('categories') if isinstance(row.get('categories'), list) else []
-        if is_payroll(row['name'], row['category'], *labels):
+        retiring = type(row.get('item_id')) is int and row.get('is_active') is False
+        if is_payroll(row['name'], row['category'], *labels) and not retiring:
             if skip_existing:
                 if report is not None:
                     report.append(f"Excluded payroll entry: {row['name'] or row['category']}.")
@@ -403,7 +450,7 @@ def submit_catalogue(request, rows, upload=None, revision_of=None):
                 "detail": "Assign an active Finance reviewer other than yourself before sending this catalogue."
             }
         )
-    normalized = normalize_rows(rows, skip_existing=bool(upload), report=getattr(upload, 'catalogue_import_report', None))
+    normalized = normalize_rows(rows, skip_existing=skip_saved_items(upload), report=getattr(upload, 'catalogue_import_report', None))
     if not normalized:
         return None
     if revision_of is not None:
@@ -417,7 +464,7 @@ def submit_catalogue(request, rows, upload=None, revision_of=None):
 
     RecordCodeSequence.objects.get_or_create(prefix="ITM")
     RecordCodeSequence.objects.select_for_update().get(prefix="ITM")
-    normalized = normalize_rows(normalized, skip_existing=bool(upload), report=getattr(upload, 'catalogue_import_report', None))
+    normalized = normalize_rows(normalized, skip_existing=skip_saved_items(upload), report=getattr(upload, 'catalogue_import_report', None))
     if not normalized:
         return None
     pending = list(
