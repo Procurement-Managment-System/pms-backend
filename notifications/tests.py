@@ -162,7 +162,7 @@ class FinanceNotificationTests(BudgetHolderApprovalSetup, APITestCase):
         self.assertEqual(alert.delivery_attempts, 1)
 
     def test_overdue_generation_is_idempotent_and_uses_the_stage_sla(self):
-        EscalationRule.objects.create(name="Global SLA", escalate_after_hours=1)
+        EscalationRule.objects.all().delete()
         EscalationRule.objects.create(
             name="Finance SLA", route=self.route, approval_level=self.finance_level, escalate_after_hours=6,
         )
