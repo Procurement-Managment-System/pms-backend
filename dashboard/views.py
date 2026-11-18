@@ -1,6 +1,6 @@
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group
-from django.db.models import F, Q
+from django.db.models import Q
 from django.shortcuts import get_object_or_404
 from drf_spectacular.utils import OpenApiParameter, OpenApiResponse, extend_schema
 from rest_framework import serializers, status
@@ -108,17 +108,6 @@ def _frontend_dashboard_payload(data, user, requested_workspace_id="", activity_
         data["system_activity"] = {
             **data["system_activity"],
             **_workspace_activity(workspace_user_ids, data["system_activity"]["days"], **(activity_options or {})),
-        }
-        data["recent_admin_activity"] = {
-            **data["recent_admin_activity"],
-            "items": list(
-                AuditLog.objects.filter(actor_id__in=workspace_user_ids)
-                .order_by("-created_at")
-                .values(
-                    "id", "created_at", "action", "module", "details", "status",
-                    performed_by=F("actor__username"),
-                )[:10]
-            ),
         }
 
     # Keep directory rows system-wide alongside the campus-filtered activity.

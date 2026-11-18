@@ -261,18 +261,24 @@ def recent_admin_activity():
     if model is None:
         return {"available": False, "items": [], "list_url": _url("auditlog-list")}
 
-    items = list(
-        model.objects.order_by("-created_at")
-        .values(
-            "id",
-            "created_at",
-            "action",
-            "module",
-            "details",
-            "status",
-            performed_by=F("actor__username"),
-        )[:RECENT_ADMIN_LIMIT]
-    )
+    logs = model.objects.filter(
+        Q(actor__is_staff=True) | Q(actor__is_superuser=True),
+    ).exclude(action__in=["view", "login", "logout"]).select_related("actor").order_by(
+        "-created_at", "-pk",
+    )[:RECENT_ADMIN_LIMIT]
+    items = [
+        {
+            "id": log.pk,
+            "created_at": log.created_at,
+            "action": log.action,
+            "module": log.module,
+            "details": log.details,
+            "status": log.status,
+            "performed_by": (log.actor.get_full_name().strip() or log.actor.email
+                             or log.actor.get_username()),
+        }
+        for log in logs
+    ]
     return {"available": True, "items": items, "list_url": _url("auditlog-list")}
 
 
