@@ -3351,6 +3351,41 @@ class PurchaseRequestPermissionTests(MyRequisitionTestBase):
         self.assertFalse(AuditLog.objects.exists())
         self.assertFalse(Notification.objects.exists())
 
+    def test_assigned_member_can_save_update_and_submit_on_both_endpoints(self):
+        from departments.models import DepartmentMembership
+        DepartmentMembership.objects.create(user=self.other_user, department=self.department)
+        self.client.force_authenticate(self.other_user)
+        ApprovalLevel.objects.create(name="Department review", order=1, role="Department Head")
+        for prefix in (BASE, MY_BASE):
+            with self.subTest(prefix=prefix):
+                response = self.client.post(prefix, self.payload(), format="json")
+                self.assertEqual(response.status_code, 201, response.data)
+                request_id = response.data["id"]
+                self.assertEqual(response.data["status"], Requisition.Status.DRAFT)
+                self.assertEqual(response.data["requester"], self.other_user.pk)
+                response = self.client.patch(
+                    f"{prefix}{request_id}/", self.payload(title="Updated request"), format="json",
+                )
+                self.assertEqual(response.status_code, 200, response.data)
+                response = self.client.post(f"{prefix}{request_id}/submit/", format="json")
+                self.assertEqual(response.status_code, 200, response.data)
+                saved = Requisition.objects.get(pk=request_id)
+                self.assertNotEqual(saved.status, Requisition.Status.DRAFT)
+                self.assertEqual(saved.department_id, self.department.pk)
+
+    def test_member_cannot_create_for_another_department_or_inactive_membership(self):
+        from departments.models import DepartmentMembership
+        membership = DepartmentMembership.objects.create(user=self.other_user, department=self.department)
+        self.client.force_authenticate(self.other_user)
+        other_department = Department.objects.create(name="Other", code="OTHER")
+        response = self.client.post(MY_BASE, self.payload(department=other_department.pk), format="json")
+        self.assertEqual(response.status_code, 403)
+        membership.is_active = False
+        membership.save(update_fields=["is_active"])
+        response = self.client.post(MY_BASE, self.payload(), format="json")
+        self.assertEqual(response.status_code, 403)
+        self.assertFalse(Requisition.objects.exists())
+
     def test_head_cannot_create_for_another_department(self):
         other_department = Department.objects.create(name="Finance", code="FIN")
         for url in (BASE, MY_BASE):
