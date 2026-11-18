@@ -1,6 +1,7 @@
 """Catalogue extraction, validation and independent Finance publication."""
 
 import re
+import json
 from pathlib import Path
 
 from django.contrib.auth import get_user_model
@@ -40,15 +41,15 @@ def published_items():
         | Q(categories__isnull=True, category_record__is_active=True)
     )
     # Keep the outer query free of DISTINCT so callers can lock an item safely.
-    return CatalogueItem.objects.filter(pk__in=eligible.values('pk')).prefetch_related('categories')
+    return CatalogueItem.objects.filter(pk__in=eligible.values('pk')).prefetch_related('categories', 'availability')
 
 
-def categories_with_item_counts():
+def categories_with_item_counts(items=None):
     """Count published items in SQL without one database round trip per category."""
     from django.db.models import Count, IntegerField, OuterRef, Subquery, Value
     from django.db.models.functions import Coalesce
 
-    counts = published_items().filter(
+    counts = (items if items is not None else published_items()).filter(
         Q(categories=OuterRef('pk'))
         | Q(categories__isnull=True, category=OuterRef('name'))
     ).order_by().annotate(group=Value(1)).values('group').annotate(
@@ -134,6 +135,9 @@ def extract_rows(upload):
         "item": "name",
         "item code": "code",
         "item type": "type",
+        "unit of measure": "unit",
+        "unit measure": "unit",
+        "uom": "unit",
     }
     headers = [
         aliases.get(str(cell or "").strip().lower(), str(cell or "").strip().lower())
@@ -182,7 +186,7 @@ def normalize_rows(rows, *, skip_existing=False, report=None):
             Q(lower_name__in=values("name") - {""})
             | Q(lower_code__in=values("code") - {""})
             | Q(pk__in=item_ids)
-        ).prefetch_related('categories', 'category_record')
+        ).prefetch_related('categories', 'category_record', 'availability')
     )
     by_id = {item.pk: item for item in existing_items}
     pending_names, pending_codes = set(), set()
@@ -210,13 +214,16 @@ def normalize_rows(rows, *, skip_existing=False, report=None):
     }
     result, seen, seen_codes, category_types, category_names = [], set(), set(), {}, {}
     skipped = 0
+    availability_cache = {}
     for index, row in enumerate(rows, 1):
         if not isinstance(row, dict):
             raise ValidationError({"rows": f"Row {index}: expected a table row."})
         clean = {
             key: str(row.get(key, "") or "").strip()
-            for key in ("category", "name", "description", "code", "type")
+            for key in ("category", "name", "description", "code", "type", "unit")
         }
+        from .units import normalize_unit
+        clean['unit'] = normalize_unit(clean['unit'])
         item_id = row.get("item_id")
         if skip_existing and (
             clean['name'].casefold() in by_name
@@ -252,6 +259,17 @@ def normalize_rows(rows, *, skip_existing=False, report=None):
                 raise ValidationError({"rows": f"Row {index}: invalid active status."})
             clean["is_active"] = row.get("is_active", True)
             clean["code"] = clean["code"] or target.code
+            if 'unit' not in row:
+                clean['unit'] = target.unit
+        from .availability import availability_data, validate_availability, availability_from_columns
+        scope_key = json.dumps([row.get('availability'), row.get('school'), row.get('department')], sort_keys=True)
+        if scope_key not in availability_cache:
+            supplied = row.get('availability') if 'availability' in row else availability_from_columns(row)
+            availability_cache[scope_key] = validate_availability(supplied) if supplied is not None else None
+        if availability_cache[scope_key] is not None:
+            clean['availability'] = availability_cache[scope_key]
+        elif target:
+            clean['availability'] = availability_data(target)
         clean["type"] = {"": "goods", "good": "goods", "service": "services"}.get(
             clean["type"].lower(), clean["type"].lower()
         )
@@ -261,6 +279,7 @@ def normalize_rows(rows, *, skip_existing=False, report=None):
             or len(clean["name"]) > 200
             or len(clean["code"]) > 100
             or len(clean["description"]) > 10000
+            or len(clean['unit']) > 50
             or clean["type"] not in {"goods", "services"}
         ):
             raise ValidationError(
@@ -295,6 +314,14 @@ def normalize_rows(rows, *, skip_existing=False, report=None):
         key = clean["name"].casefold() if clean["name"] else f"category:{category}"
         if key in seen:
             previous = next(entry for entry in result if (entry['name'].casefold() if entry['name'] else f"category:{entry['category'].casefold()}") == key)
+            if previous.get('unit') and clean['unit'] and previous['unit'] != clean['unit']:
+                raise ValidationError({'rows': f"Row {index}: this item has different units. Review its packaging."})
+            previous['unit'] = previous.get('unit') or clean['unit']
+            if previous.get('availability') and clean.get('availability'):
+                previous['availability'] = list({(entry['school'], entry.get('department')): entry
+                    for entry in previous['availability'] + clean['availability']}.values())
+            elif 'availability' in previous or 'availability' in clean:
+                previous['availability'] = []
             if previous['type'] != clean['type'] or (previous['code'] and clean['code'] and previous['code'].casefold() != clean['code'].casefold()):
                 raise ValidationError({'rows': f'Row {index}: repeated item has a different type or code.'})
             previous['categories'] = list(dict.fromkeys(previous.get('categories', [previous['category']]) + linked_categories))
@@ -386,7 +413,7 @@ def submit_catalogue(request, rows, upload=None, revision_of=None):
     }
     locked_items = {item.pk: item for item in CatalogueItem.objects.select_for_update().filter(
         pk__in=[row['item_id'] for row in normalized if row.get('item_id')]
-    ).prefetch_related('categories')}
+    ).prefetch_related('categories', 'availability')}
     for row in normalized:
         if row["name"] and (
             row["name"].casefold() in pending_names
@@ -406,6 +433,8 @@ def submit_catalogue(request, rows, upload=None, revision_of=None):
                 locked_items[row['item_id']]
             )
             row['baseline_categories'] = sorted(entry.pk for entry in locked_items[row['item_id']].categories.all())
+            from .availability import availability_data
+            row['baseline_availability'] = availability_data(locked_items[row['item_id']])
     submission = CatalogueSubmission.objects.create(
         submitted_by=user,
         rows=normalized,
@@ -490,7 +519,9 @@ def review_catalogue(request, pk, decision, note):
         for row in submission.rows:
             if row.get("item_id"):
                 current = targets.get(row["item_id"])
+                from .availability import availability_data
                 if (current is None or snapshot(current) != row.get("baseline")
+                    or ('baseline_availability' in row and current is not None and availability_data(current) != row['baseline_availability'])
                     or ('baseline_categories' in row and sorted(entry.pk for entry in current.categories.all()) != row['baseline_categories'])):
                     raise ValidationError(
                         {
@@ -522,6 +553,17 @@ def review_catalogue(request, pk, decision, note):
             list(new_categories.values()), batch_size=500
         )
         categories.update(new_categories)
+        from .models import CategoryAvailability
+        category_assignments = []
+        for row in rows:
+            if not row['name'] and row.get('availability'):
+                category = new_categories.get(row['category'].casefold())
+                if category is None:
+                    raise ValidationError({'rows': 'Use Edit category to change existing category availability.'})
+                category_assignments.extend(CategoryAvailability(category=category,
+                    school_id=scope['school'], department_id=scope.get('department'))
+                    for scope in row['availability'])
+        CategoryAvailability.objects.bulk_create(category_assignments, batch_size=500)
         new_items, edited_items, memberships = [], [], []
         for row in rows:
             linked = [categories[name.casefold()] for name in row.get('categories', [row['category']])]
@@ -538,6 +580,7 @@ def review_catalogue(request, pk, decision, note):
                 values = dict(
                     name=row["name"],
                     description=row["description"],
+                    unit=row['unit'],
                     code=row["code"],
                     type=row["type"],
                     category=category.name,
@@ -562,6 +605,7 @@ def review_catalogue(request, pk, decision, note):
                 [
                     "name",
                     "description",
+                    "unit",
                     "code",
                     "type",
                     "category",
@@ -573,6 +617,13 @@ def review_catalogue(request, pk, decision, note):
                 batch_size=500,
             )
         through = CatalogueItem.categories.through
+        from .models import ItemAvailability
+        ItemAvailability.objects.filter(item_id__in=[item.pk for item in edited_items]).delete()
+        ItemAvailability.objects.bulk_create([
+            ItemAvailability(item=item, school_id=scope['school'], department_id=scope.get('department'))
+            for (item, _), row in zip(memberships, [row for row in rows if row['name']])
+            for scope in row.get('availability', [])
+        ], batch_size=500)
         through.objects.filter(catalogueitem_id__in=[item.pk for item in edited_items]).delete()
         through.objects.bulk_create([
             through(catalogueitem_id=item.pk, cataloguecategory_id=category.pk)

@@ -110,6 +110,11 @@ def submittable_errors(requisition):
     from catalogue.services import published_items
     if requisition.items.filter(catalogue_item__isnull=False).exclude(catalogue_item__in=published_items()).exists():
         errors["detail"] = "Remove inactive or unpublished catalogue items before submitting."
+    else:
+        from catalogue.availability import items_for, request_pairs
+        allowed = items_for(published_items(), request_pairs(requisition.department, requisition.school))
+        if requisition.items.filter(catalogue_item__isnull=False).exclude(catalogue_item__in=allowed).exists():
+            errors['items'] = ['Remove items unavailable for your school and department.']
 
     if requisition.is_emergency and not requisition.emergency_justification.strip():
         errors["emergency_justification"] = [

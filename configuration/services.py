@@ -476,6 +476,7 @@ def activate_due_organisations(today=None):
 def workspace_data(financial_year_id=None, user=None):
     from audit.models import AuditLog
     from catalogue.models import CatalogueCategory
+    from catalogue.availability import availability_data
     from departments.models import Campus, CostCenter, Department
     from notifications.models import (
         NotificationEvent,
@@ -618,9 +619,9 @@ def workspace_data(financial_year_id=None, user=None):
             "category",
             code=category.code,
             value=category.description,
-            details={"type": category.type},
+            details={"type": category.type, "availability": availability_data(category)},
         )
-        for category in CatalogueCategory.objects.all()
+        for category in CatalogueCategory.objects.prefetch_related('availability')
     ]
     records["Approval matrix"] = [
         _row(
@@ -993,6 +994,7 @@ def _payload(tab, record, target):
             "status": "Active" if base["is_active"] else "Inactive",
             "code": record.get("code", ""),
             "type": details.get("type", "goods").title(),
+            **({'availability': details['availability']} if 'availability' in details else {}),
             "description": record["value"],
         }
     if prefix == "route":
