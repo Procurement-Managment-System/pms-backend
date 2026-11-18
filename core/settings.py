@@ -218,8 +218,12 @@ REST_FRAMEWORK = {
         'rest_framework.authentication.SessionAuthentication',
     ],
     'DEFAULT_PERMISSION_CLASSES': [
-        'rest_framework.permissions.IsAuthenticated',
+        'core.permissions.IsInternalUser',
+        'core.permissions.IsNotStoreManager',
     ],
+    'DEFAULT_THROTTLE_RATES': {
+        'supplier_registration': '5/hour',
+    },
     'DEFAULT_PAGINATION_CLASS': 'rest_framework.pagination.PageNumberPagination',
     'PAGE_SIZE': 20,
 }
