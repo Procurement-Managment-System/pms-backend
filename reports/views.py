@@ -23,6 +23,8 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from core.permissions import IsInternalUser, IsNotStoreManager
+
 
 from audit.models import AuditLog
 from audit.services import record_audit
@@ -149,7 +151,7 @@ def _storable_filters(filters):
 class ReportTypeListView(APIView):
     """List report options and the filters and export formats they support."""
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, IsInternalUser, IsNotStoreManager]
 
     @extend_schema(
         tags=["Reports"],
@@ -192,7 +194,7 @@ class ReportTypeListView(APIView):
 class ReportListCreateView(APIView):
     """List generated reports or synchronously generate a new snapshot."""
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, IsInternalUser, IsNotStoreManager]
 
     @extend_schema(
         tags=["Reports"],
@@ -295,7 +297,7 @@ class ReportListCreateView(APIView):
 class ReportDetailView(APIView):
     """Return one previously generated report snapshot."""
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, IsInternalUser, IsNotStoreManager]
 
     def get_report(self, request, pk):
         return get_object_or_404(_visible_runs(request), pk=pk)
@@ -315,7 +317,7 @@ class ReportDetailView(APIView):
 class ReportExportView(APIView):
     """Download a generated report as CSV or JSON."""
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, IsInternalUser, IsNotStoreManager]
 
     @extend_schema(
         tags=["Reports"],
