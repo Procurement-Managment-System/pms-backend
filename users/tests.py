@@ -261,3 +261,19 @@ class AuthenticationSessionTests(APITestCase):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertFalse(response.json()["authenticated"])
         self.assertIsNone(response.json()["user"])
+
+    def test_logout_ends_the_database_session_before_the_next_sign_in(self):
+        from django.contrib.sessions.models import Session
+        from rest_framework.test import APIClient
+
+        client = APIClient(enforce_csrf_checks=True)
+        client.force_login(self.user)
+        session_key = client.session.session_key
+        token = client.get('/api/auth/session/').json()['csrfToken']
+        response = client.post('/api/auth/logout/', HTTP_X_CSRFTOKEN=token)
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(response.json()['authenticated'])
+        self.assertFalse(Session.objects.filter(session_key=session_key).exists())
+        next_session = client.get('/api/auth/session/').json()
+        self.assertFalse(next_session['authenticated'])
+        self.assertIsNone(next_session['user'])
