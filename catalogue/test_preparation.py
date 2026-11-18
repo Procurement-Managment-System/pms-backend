@@ -129,6 +129,48 @@ class CataloguePreparationTests(TestCase):
         salary.refresh_from_db()
         self.assertTrue(salary.is_active)
 
+    def test_finance_publishes_type_links_and_payroll_retirement_atomically(self):
+        from django.contrib.auth import get_user_model
+        from django.contrib.auth.models import Group
+        from rest_framework.test import APIRequestFactory
+        from .services import submit_catalogue, review_catalogue
+
+        admin = get_user_model().objects.create_user(username='source-admin', is_staff=True)
+        finance = get_user_model().objects.create_user(username='source-finance')
+        finance.groups.add(Group.objects.create(name='Finance'))
+        category = CatalogueCategory.objects.create(name='Payroll', code='CAT-OLD', type='goods')
+        salary = CatalogueItem.objects.create(name='Basic Salaries', code='OLD-1', category=category.name, category_record=category)
+        salary.categories.add(category)
+        book = Workbook()
+        book.active.append(['Category', 'Item', 'School types'])
+        book.active.append(['Office', 'Paper', 'primary'])
+        stream = BytesIO()
+        book.save(stream)
+        upload = SimpleUploadedFile('source.xlsx', stream.getvalue())
+        upload.catalogue_update_existing = True
+        rows = extract_rows(upload)
+        factory = APIRequestFactory()
+        request = factory.post('/api/catalogue/submissions/')
+        request.user = admin
+        submission = submit_catalogue(request, rows, upload)
+        salary.refresh_from_db()
+        self.assertTrue(salary.is_active)
+        request = factory.post('/api/catalogue/submissions/review/')
+        request.user = finance
+        review_catalogue(request, submission.pk, 'approve', '')
+        salary.refresh_from_db()
+        self.assertFalse(salary.is_active)
+        self.assertEqual(salary.code, 'OLD-1')
+        paper = CatalogueItem.objects.get(name='Paper')
+        self.assertEqual(paper.school_types, ['primary'])
+        self.assertEqual(paper.category_record.school_types, ['primary'])
+
+    def test_csv_template_retains_extra_categories_and_types(self):
+        upload = SimpleUploadedFile('source.csv', b'Category,Item,Categories,School types\nOffice,Paper,Office | Classroom,"primary,nursery"\n')
+        row = extract_rows(upload)[0]
+        self.assertEqual(row['categories'], ['Office', 'Classroom'])
+        self.assertEqual(row['school_types'], ['nursery', 'primary'])
+
     def test_new_schools_automatically_receive_type_items_once(self):
         category = CatalogueCategory.objects.create(name='Stationery', code='CAT-1', type='goods', school_types=['primary'])
         item = CatalogueItem.objects.create(name='Paper', category_record=category, school_types=['primary'])
