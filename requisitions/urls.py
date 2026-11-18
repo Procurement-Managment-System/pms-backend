@@ -1,4 +1,5 @@
 from django.urls import path
+from .budget_exceptions import RequestBudgetExceptionView, BudgetExceptionQueueView
 from .sourcing_downloads import SolicitationDownloadView, SupplierDocumentDownloadView, SupplierAttachmentDownloadView, SolicitationBatchView, SolicitationBatchPublishView, SolicitationOptionsView
 
 from .views import (
@@ -39,6 +40,8 @@ from .views import (
 from .messages import RequisitionMessagesView
 
 urlpatterns = [
+    path("budget-exceptions/", BudgetExceptionQueueView.as_view(), name="budget-exception-queue"),
+    path("<int:pk>/budget-exception/", RequestBudgetExceptionView.as_view(), name="requisition-budget-exception"),
     path("<int:pk>/messages/", RequisitionMessagesView.as_view(), name="requisition-messages"),
     path("solicitations/options/", SolicitationOptionsView.as_view(), name="solicitation-options"),
     path("solicitations/batch/", SolicitationBatchView.as_view(), name="solicitation-batch"),

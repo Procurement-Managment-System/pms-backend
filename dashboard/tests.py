@@ -593,12 +593,12 @@ class FinanceBudgetDashboardTests(APITestCase):
         for request_status in ("SUBMITTED", "APPROVED", "RECEIVED", "DELIVERED", "DISPUTED", "VERIFIED", "DRAFT", "REJECTED", "RETURNED_FOR_REVISION"):
             self.request_line(request_status)
         data = self.get_data(financial_year=self.year.pk, department=self.department.pk)
-        self.assertEqual(data["summary"], {"allocated": "1500.00", "committed": "80.00", "spent": "20.00", "remaining": "1400.00"})
+        self.assertEqual(data["summary"], {"allocated": "1500.00", "committed": "100.00", "spent": "0.00", "remaining": "1400.00"})
         existing = department_budget(self.department, self.year)
         for name in ("allocated", "committed", "spent"):
             self.assertEqual(Decimal(data["summary"][name]), existing[name])
         self.assertEqual(Decimal(data["summary"]["remaining"]), existing["available"])
-        self.assertIn("estimated", data["calculation_basis"])
+        self.assertIn("payments", data["calculation_basis"])
 
     def test_filters_scope_allocations_requests_and_months_together(self):
         self.request_line("APPROVED", cost="12.55", quantity=3)
@@ -618,13 +618,15 @@ class FinanceBudgetDashboardTests(APITestCase):
         self.request_line("VERIFIED", submitted="2025-07-01")
         data = self.get_data()
         self.assertEqual(data["summary"]["allocated"], "2500.00")
-        self.assertEqual(data["summary"]["spent"], "40.00")
+        self.assertEqual(data["summary"]["spent"], "0.00")
+        self.assertEqual(data["summary"]["committed"], "40.00")
         self.assertEqual([row["month"] for row in data["monthly_spend"]], ["Jul 2024", "Jul 2025"])
 
     def test_financial_year_boundaries_and_missing_submission_date(self):
         for submitted in ("2025-06-30", "2025-07-01", "2026-06-30T23:59:59", "2026-07-01", None):
             self.request_line("VERIFIED", submitted=submitted)
-        self.assertEqual(self.get_data(financial_year=self.year.pk)["summary"]["spent"], "40.00")
+        self.assertEqual(self.get_data(financial_year=self.year.pk)["summary"]["committed"], "40.00")
+        self.assertEqual(self.get_data(financial_year=self.year.pk)["summary"]["spent"], "0.00")
 
     def test_null_costs_and_pending_requests_do_not_reduce_remaining(self):
         self.request_line("SUBMITTED", cost="1000.00")

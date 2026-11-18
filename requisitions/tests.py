@@ -3784,8 +3784,8 @@ class DepartmentBudgetTests(RequisitionTestBase):
 
         response = self.budget()
         self.assertEqual(money(response.data["pending"]), Decimal("100.00"))
-        self.assertEqual(money(response.data["committed"]), Decimal("325.00"))
-        self.assertEqual(money(response.data["spent"]), Decimal("400.00"))
+        self.assertEqual(money(response.data["committed"]), Decimal("725.00"))
+        self.assertEqual(money(response.data["spent"]), Decimal("0.00"))
         self.assertEqual(money(response.data["available"]), Decimal("775.00"))
         self.assertEqual(
             money(response.data["utilization_percent"]), Decimal("48.33")
@@ -4002,13 +4002,14 @@ class DepartmentBudgetTests(RequisitionTestBase):
             money(budget["available_after_request"]), Decimal("1480.00")
         )
 
-    def test_review_without_a_budget_does_not_flag_an_overspend(self):
+    def test_review_without_a_budget_requires_exception_review(self):
         BudgetLine.objects.all().delete()
         BudgetAllocation.objects.all().delete()
         requisition = self.submitted_request()
         budget = self.review(requisition).data["department_budget"]
         self.assertFalse(budget["has_budget"])
-        self.assertFalse(budget["exceeds_available"])
+        self.assertTrue(budget["exceeds_available"])
+        self.assertTrue(budget["requires_exception"])
 
     def test_review_uses_the_year_the_request_was_submitted_in(self):
         requisition = self.submitted_request()

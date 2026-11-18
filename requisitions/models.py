@@ -100,6 +100,8 @@ class Requisition(models.Model):
     )
     exception_authorized_at = models.DateTimeField(null=True, blank=True, editable=False)
     exception_reason = models.TextField(blank=True, editable=False)
+    budget_exception_requested_at = models.DateTimeField(null=True, blank=True, editable=False)
+    budget_exception_reason = models.TextField(blank=True, editable=False, db_default="")
     exception_authorized_amount = models.DecimalField(
         max_digits=18, decimal_places=2, null=True, blank=True, editable=False,
     )
@@ -653,6 +655,45 @@ class RequisitionPayment(models.Model):
 
     def __str__(self):
         return f"{self.procurement_reference} / {self.transaction_reference}"
+
+
+class ItemBudgetReservation(models.Model):
+    """Immutable priced line snapshot; released holds stay available for audit."""
+
+    requisition = models.ForeignKey(Requisition, on_delete=models.PROTECT, related_name="item_budget_reservations")
+    requisition_item = models.ForeignKey(RequisitionItem, null=True, on_delete=models.SET_NULL, related_name="budget_reservations")
+    budget_item = models.ForeignKey("configuration.BudgetItem", on_delete=models.PROTECT, related_name="reservations")
+    submission_at = models.DateTimeField()
+    amount = models.DecimalField(max_digits=18, decimal_places=2)
+    quantity = models.DecimalField(max_digits=16, decimal_places=3)
+    released_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["requisition_item", "submission_at"], name="item_budget_submission_unique"),
+            models.CheckConstraint(condition=Q(amount__gt=0, quantity__gt=0), name="item_budget_hold_positive"),
+        ]
+
+
+class PaymentItemAllocation(models.Model):
+    """Exact payment split across priced request lines, rounded to the cent.
+
+    A request-wide payment is apportioned by approved line value. The split is
+    saved once; later catalogue or budget edits never rewrite payment history.
+    """
+
+    payment = models.ForeignKey(RequisitionPayment, on_delete=models.PROTECT, related_name="item_allocations")
+    requisition_item = models.ForeignKey(RequisitionItem, on_delete=models.PROTECT, related_name="payment_allocations")
+    reservation = models.ForeignKey(ItemBudgetReservation, null=True, blank=True, on_delete=models.PROTECT, related_name="payments")
+    amount = models.DecimalField(max_digits=18, decimal_places=2)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["payment", "requisition_item"], name="payment_item_allocation_unique"),
+            models.CheckConstraint(condition=Q(amount__gt=0), name="payment_item_allocation_positive"),
+        ]
 
 
 class BidEvaluation(models.Model):

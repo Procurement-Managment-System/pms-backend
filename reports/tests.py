@@ -432,7 +432,15 @@ class DepartmentReportsAPITests(APITestCase):
             amount=Decimal("1000.00"),
         )
         self.make_request(request_status=Requisition.Status.APPROVED, quantity=2, cost="100.00")
-        self.make_request(request_status=Requisition.Status.VERIFIED, quantity=1, cost="50.00")
+        paid_request = self.make_request(request_status=Requisition.Status.VERIFIED, quantity=1, cost="50.00")
+        from requisitions.models import RequisitionPayment
+        from django.contrib.auth.models import Group
+        finance = User.objects.create_user(username="spending-finance")
+        finance.groups.add(Group.objects.get_or_create(name="Finance")[0])
+        RequisitionPayment.objects.create(requisition=paid_request, supplier_name="Supplier", amount="50.00",
+            payment_date=today, payment_method="bank_transfer", transaction_reference="REPORT-PAY-1",
+            evidence="payments/report.pdf", evidence_original_name="report.pdf", evidence_sha256="a" * 64,
+            confirmed_by=finance)
         self.make_request(request_status=Requisition.Status.SUBMITTED, quantity=1, cost="100.00")
 
         response = self.generate("department_spending")

@@ -448,6 +448,10 @@ class BudgetAllocationSerializer(serializers.ModelSerializer):
         if self.instance:
             from django.db.models import Sum
 
+            if (self.instance.lines.filter(items__isnull=False).exists()
+                    and (attrs.get("cost_center", self.instance.cost_center) != self.instance.cost_center
+                         or year != self.instance.financial_year)):
+                raise serializers.ValidationError("An item budget's school and financial year cannot be moved.")
             total = self.instance.lines.aggregate(total=Sum("amount"))["total"] or 0
             if attrs.get("amount", self.instance.amount) < total:
                 raise serializers.ValidationError(
@@ -483,6 +487,11 @@ class BudgetLineSerializer(AutomaticCodeMixin, serializers.ModelSerializer):
         lines = allocation.lines.all()
         if self.instance:
             lines = lines.exclude(pk=self.instance.pk)
+            item_total = self.instance.items.aggregate(total=Sum("amount"))["total"] or 0
+            if item_total and allocation != self.instance.allocation:
+                raise serializers.ValidationError("An item budget cannot be moved to another allocation.")
+            if attrs.get("amount", self.instance.amount) < item_total:
+                raise serializers.ValidationError("Amount is below the item budget total.")
         total = lines.aggregate(total=Sum("amount"))["total"] or 0
         if (
             total + attrs.get("amount", getattr(self.instance, "amount", 0))
