@@ -452,7 +452,8 @@ class NotificationWorkerTests(SimpleTestCase):
 class ConcurrentFinanceNotificationTests(BudgetHolderApprovalSetup, APITransactionTestCase):
     def setUp(self):
         super().setUp()
-        self.route.stages.update(is_parallel=True)
+        EscalationRule.objects.all().delete()
+        self.route.stages.update(is_parallel=False)
 
     def together(self, action):
         barrier = Barrier(2)
