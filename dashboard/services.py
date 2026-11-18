@@ -28,7 +28,7 @@ from requisitions.models import Requisition
 from requisitions.services import get_first_level
 
 ACTIVITY_DAYS = 30
-USER_ACTIVITY_LIMIT = 3
+USER_ACTIVITY_LIMIT = 5
 RECENT_ADMIN_LIMIT = 10
 
 # Change these labels if your apps use different names.
@@ -211,7 +211,7 @@ def user_activity():
     users = (
         User.objects.annotate(last_seen=Coalesce("last_login", "date_joined"))
         .prefetch_related("groups")
-        .order_by("-last_seen")[:USER_ACTIVITY_LIMIT]
+        .order_by("-last_seen", "pk")[:USER_ACTIVITY_LIMIT]
     )
 
     items = []
