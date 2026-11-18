@@ -2,13 +2,87 @@
 
 from collections import Counter
 from datetime import date, timedelta
+from uuid import uuid4
 
+from django.contrib.auth import get_user_model
+from django.contrib.auth.models import Group
+from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
+from audit.models import AuditLog
+from audit.services import record_audit
 from requisitions.models import PurchaseOrder
-from .models import Supplier, SupplierFollowUp
+from .models import Supplier, SupplierAccount, SupplierFollowUp
+
+User = get_user_model()
+
+
+def get_supplier_for_user(user):
+    if not user or not user.is_authenticated or not user.is_active or not user.pk:
+        return None
+    account = (
+        SupplierAccount.objects.select_related("supplier")
+        .filter(user_id=user.pk)
+        .first()
+    )
+    return account.supplier if account else None
+
+
+@transaction.atomic
+def create_supplier_user(data, request):
+    profile_data = {
+        key: value
+        for key, value in data.items()
+        if key not in {"password", "password_confirm"}
+    }
+    password = data["password"]
+    contact_person = profile_data["contact_person"].strip()
+    first_name, _, last_name = contact_person.partition(" ")
+
+    supplier = Supplier.objects.create(
+        **profile_data,
+        status=Supplier.Status.PENDING,
+    )
+    user = User.objects.create_user(
+        username=f"supplier-{uuid4().hex}",
+        email=supplier.email,
+        password=password,
+        first_name=first_name,
+        last_name=last_name,
+        phone=supplier.phone,
+    )
+    user.groups.add(Group.objects.get(name="Supplier"))
+    SupplierAccount.objects.create(
+        user=user,
+        supplier=supplier,
+        is_primary=True,
+    )
+    record_audit(
+        action=AuditLog.Action.CREATE,
+        module="suppliers",
+        request=request,
+        instance=supplier,
+        details="Supplier self-registration submitted for approval.",
+    )
+    from notifications.models import NotificationEvent
+    from notifications.services import notify_users
+
+    procurement_users = User.objects.filter(is_active=True).filter(
+        Q(is_staff=True)
+        | Q(is_superuser=True)
+        | Q(groups__name__iregex=r"^(procurement|procurement officer|procurement manager)$")
+    ).distinct()
+    notify_users(
+        procurement_users,
+        event=NotificationEvent.SUPPLIER_REGISTRATION,
+        title="New supplier registration",
+        message=f"{supplier.name} submitted supplier registration for review.",
+        related=supplier,
+        deduplication_key=f"supplier-registration:{supplier.pk}",
+    )
+    return supplier, user
 
 
 @timezone.override("Africa/Kampala")
