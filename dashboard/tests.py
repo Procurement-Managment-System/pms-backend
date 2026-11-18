@@ -152,7 +152,7 @@ class AdminDashboardTests(APITestCase):
         self.assertEqual(response.data["workspaces"], [{"id": "Main Campus", "name": "Main Campus"}])
         self.assertIn("Welcome: Your account is ready.", [row["message"] for row in response.data["notifications"]])
 
-    def test_frontend_dashboard_scopes_users_and_activity_to_selected_campus(self):
+    def test_frontend_directory_is_system_wide_while_activity_is_campus_scoped(self):
         admin = User.objects.create_user(
             username="dashboard-admin", password="pass12345", is_staff=True
         )
@@ -177,15 +177,37 @@ class AdminDashboardTests(APITestCase):
         other_response = self.client.get(FRONTEND_URL, {"days": 7, "workspaceId": "Other Campus"})
 
         self.assertEqual(main_response.status_code, status.HTTP_200_OK, main_response.data)
-        self.assertEqual(main_response.data["stats"]["totalUsers"], 3)
-        self.assertEqual(main_response.data["stats"]["activeUsers"], 3)
+        self.assertEqual(main_response.data["stats"]["totalUsers"], 5)
+        self.assertEqual(main_response.data["stats"]["activeUsers"], 5)
         self.assertEqual(main_response.data["activity"]["total"], 1, main_response.data["activity"])
         self.assertEqual(
             {item["name"] for item in main_response.data["users"]},
-            {"main-owner", "main-head", "main-cost-owner"},
+            {"dashboard-admin", "main-owner", "main-head", "main-cost-owner", "other-owner"},
         )
-        self.assertEqual(other_response.data["stats"]["totalUsers"], 1)
+        self.assertEqual(other_response.data["stats"]["totalUsers"], 5)
+        self.assertEqual(main_response.data["users"], other_response.data["users"])
         self.assertEqual(other_response.data["activity"]["total"], 1)
+
+    def test_directory_preview_tracks_unassigned_users_and_account_changes(self):
+        self.make_admin()
+        Campus.objects.create(name="Kibuli", code="KIB")
+        role = Group.objects.create(name="General User")
+        for index in range(6):
+            member = User.objects.create_user(username=f"member-{index}", is_active=index != 5)
+            member.groups.add(role)
+        response = self.client.get(FRONTEND_URL)
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data["stats"]["totalUsers"], 7)
+        self.assertEqual(len(response.data["users"]), 5)
+        newest = response.data["users"][0]
+        self.assertEqual(newest["name"], "member-5")
+        self.assertEqual(newest["role"], "General User")
+        self.assertEqual(newest["status"], "Pending")
+        User.objects.filter(username="member-5").update(is_active=True, first_name="Anitah")
+        response = self.client.get(FRONTEND_URL)
+        self.assertEqual(response.data["users"][0]["name"], "Anitah")
+        self.assertEqual(response.data["users"][0]["status"], "Active")
+        self.assertEqual(response.data["stats"]["activeUsers"], 7)
 
     def test_admin_can_assign_existing_group_as_user_role(self):
         admin = User.objects.create_user(
