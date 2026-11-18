@@ -20,6 +20,18 @@ class NotificationEvent(models.TextChoices):
     SPECIFICATION_ASSIGNED = "specification_assigned", "Specification Assigned"
     SPECIFICATION_RETURNED = "specification_returned", "Specification Returned"
     GENERAL = "general", "General"
+    SUPPLIER_REGISTRATION = "supplier_registration", "Supplier Registration"
+    SUPPLIER_APPROVED = "supplier_approved", "Supplier Approved"
+    SUPPLIER_REJECTED = "supplier_rejected", "Supplier Rejected"
+    PO_ACKNOWLEDGED = "po_acknowledged", "Purchase Order Acknowledged"
+    PO_DISPUTED = "po_disputed", "Purchase Order Disputed"
+    SUPPLIER_DOCUMENT_REVIEWED = "supplier_document_reviewed", "Supplier Document Reviewed"
+    RFQ_ISSUED = "rfq_issued", "RFQ Issued"
+    RFQ_CLARIFICATION_QUESTION = "rfq_clarification_question", "RFQ Clarification Question"
+    RFQ_CLARIFICATION_ANSWER = "rfq_clarification_answer", "RFQ Clarification Answer"
+    SUPPLIER_QUOTE_SUBMITTED = "supplier_quote_submitted", "Supplier Quote Submitted"
+    QUOTATION_STATUS_CHANGED = "quotation_status_changed", "Quotation Status Changed"
+    AWARD_FINALIZED = "award_finalized", "Award Finalized"
 
 
 class NotificationChannel(models.TextChoices):
