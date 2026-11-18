@@ -28,7 +28,7 @@ from audit.services import (
 )
 from configuration.models import FinancialYear, WorkflowRouteStage
 from core.permissions import CanAccessFinance, CanAccessProcurement, FINANCE_ROLE_PATTERN, IsSystemAdmin
-from departments.models import Department
+from departments.models import Department, DepartmentMembership
 
 from .budget import available_financial_years, default_financial_year, department_budget, request_budget, validate_finance_budget
 from .models import Requisition, RequisitionPayment, RequisitionReview, RequisitionAttachment, SingleSourcePurchase, SpecificationDelegation, BidEvaluation, ConflictOfInterestDeclaration, ExternalApprovalLink
@@ -503,21 +503,45 @@ def _list_requisitions(view, request):
     )
 
 
+def _requester_departments(user):
+    """Only active organisation assignments grant request creation access."""
+    departments = Department.objects.filter(is_active=True, activation_pending=False)
+    if not user.is_active:
+        return departments.none()
+    primary = DepartmentMembership.objects.select_related("school", "department").filter(
+        user=user, is_primary=True, is_active=True,
+    ).first()
+    if primary:
+        school, department = primary.school, primary.department
+        matches = school and (
+            department.campuses.filter(pk=school.pk).exists()
+            or (not department.campuses.exists() and department.campus == school.name)
+        )
+        if not matches or not school.is_active or school.activation_pending:
+            return departments.none()
+        return departments.filter(pk=department.pk)
+    return departments.filter(
+        Q(head=user)
+        | Q(memberships__user=user, memberships__is_active=True)
+        | Q(cost_centers__owner=user, cost_centers__is_active=True,
+            cost_centers__activation_pending=False)
+    ).distinct()
+
+
 def _create_requisition(view, request):
     """Save a draft requisition, audit it and tell the requester (DH-002)."""
 
     requester = request.user
-    if not requester.is_active or not Department.objects.filter(
-        head=requester, is_active=True,
-    ).exists():
-        raise PermissionDenied("Only an active Department Head may create a purchase request.")
+    departments = _requester_departments(requester)
+    if not departments.exists():
+        raise PermissionDenied("Ask your administrator to assign your school and department.")
     serializer = RequisitionSerializer(data=request.data)
     serializer.is_valid(raise_exception=True)
     department = serializer.validated_data.get("department")
     if department is not None and (
-        department.head_id != requester.pk or not department.is_active
+        not departments.filter(pk=department.pk).exists()
     ):
-        raise PermissionDenied("You may only create requests for your own active department.")
+        raise PermissionDenied("Choose your assigned department.")
     requisition = audited_create(
         serializer, request, MODULE, notify=False, requester=requester
     )
@@ -546,9 +570,9 @@ def _update_requisition(view, request, pk):
     serializer.is_valid(raise_exception=True)
     department = serializer.validated_data.get("department")
     if department is not None and (
-        department.head_id != request.user.pk or not department.is_active
+        not _requester_departments(request.user).filter(pk=department.pk).exists()
     ):
-        raise PermissionDenied("You may only assign requests to your own active department.")
+        raise PermissionDenied("Choose your assigned department.")
     was_emergency = requisition.is_emergency
     audited_update(serializer, request, MODULE, notify=False)
     requisition.refresh_from_db()
@@ -639,8 +663,8 @@ class RequisitionListCreateView(RequisitionAccessMixin, APIView):
         tags=["REQUISITIONS"],
         summary="Create a requisition",
         description=(
-            "Requires a signed-in, active Department Head. A selected department must "
-            "be their own active department, including for administrators. Saves a draft. Partial "
+            "Requires an active, signed-in user with an active department assignment. "
+            "A selected department must be assigned to the requester. Saves a draft. Partial "
             "data is allowed: only the title is required, and the department, "
             "the request type and the items can be completed before it is "
             "submitted. Flagging it as an emergency request requires a "
@@ -1712,8 +1736,8 @@ class MyRequisitionListCreateView(MyRequisitionAccessMixin, APIView):
         tags=["REQUISITIONS"],
         summary="Save a requisition draft",
         description=(
-            "Requires a signed-in, active Department Head. A selected department must "
-            "be their own active department, including for administrators. Saves a draft. Partial "
+            "Requires an active, signed-in user with an active department assignment. "
+            "A selected department must be assigned to the requester. Saves a draft. Partial "
             "data is allowed: only the title is required to save a draft, "
             "and the department, the request type, the items and their "
             "estimated costs can be completed before it is submitted."
