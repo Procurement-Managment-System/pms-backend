@@ -3,15 +3,62 @@ from django.db.models import Q
 from core.record_codes import AutomaticCodeMixin
 
 from .models import CatalogueCategory, CatalogueItem
+from .availability import validate_availability, replace_availability
 
 
-class CatalogueItemSerializer(AutomaticCodeMixin, serializers.ModelSerializer):
+class AvailabilityField(serializers.Field):
+    def to_internal_value(self, data):
+        return validate_availability(data)
+
+    def to_representation(self, value):
+        return [{'school': row.school_id, 'department': row.department_id} for row in value.all()]
+
+
+class AvailabilityMixin:
+    def create(self, validated_data):
+        from django.db import transaction
+        with transaction.atomic():
+            assignments = validated_data.pop('availability', [])
+            instance = super().create(validated_data)
+            replace_availability(instance, assignments)
+            return instance
+
+    def update(self, instance, validated_data):
+        from django.db import transaction
+        with transaction.atomic():
+            assignments = validated_data.pop('availability', None)
+            instance = super().update(instance, validated_data)
+            if assignments is not None:
+                replace_availability(instance, assignments)
+            return instance
+
+
+class CatalogueItemSerializer(AutomaticCodeMixin, AvailabilityMixin, serializers.ModelSerializer):
     code_kind = "item"
     type_display = serializers.CharField(source="get_type_display", read_only=True)
     categories = serializers.SerializerMethodField()
+    availability = AvailabilityField(required=False)
+    request_count = serializers.IntegerField(read_only=True, default=0)
+    requested_quantity = serializers.IntegerField(read_only=True, default=0)
+    usage = serializers.SerializerMethodField()
+
+    def get_usage(self, obj):
+        from .usage import HIGH_USAGE_REQUESTS
+        return 'High' if getattr(obj, 'request_count', 0) >= HIGH_USAGE_REQUESTS else 'Low'
+
+    def validate_unit(self, value):
+        from .units import normalize_unit
+        return normalize_unit(value)
 
     def get_categories(self, obj) -> list[str]:
         linked = list(obj.categories.all())
+        request = self.context.get('request')
+        if request:
+            from .availability import manages_catalogue, categories_for, organisation_pairs
+            if not manages_catalogue(request):
+                if 'visible_category_ids' not in self.context:
+                    self.context['visible_category_ids'] = set(categories_for(organisation_pairs(request.user)).values_list('pk', flat=True))
+                linked = [category for category in linked if category.pk in self.context['visible_category_ids']]
         if linked:
             return [category.name for category in linked if category.is_active]
         return [obj.category] if obj.category else []
@@ -30,6 +77,11 @@ class CatalogueItemSerializer(AutomaticCodeMixin, serializers.ModelSerializer):
             "name",
             "code",
             "description",
+            "unit",
+            "availability",
+            "request_count",
+            "requested_quantity",
+            "usage",
             "type",
             "type_display",
             "category",
@@ -89,6 +141,11 @@ class FrontendCatalogueItemSerializer(CatalogueItemSerializer):
             "id",
             "name",
             "description",
+            "unit",
+            "availability",
+            "request_count",
+            "requested_quantity",
+            "usage",
             "category",
             "categories",
             "type",
@@ -127,16 +184,17 @@ class CategoryStatusField(serializers.ChoiceField):
         return "Active" if value else "Inactive"
 
 
-class CatalogueCategorySerializer(AutomaticCodeMixin, serializers.ModelSerializer):
+class CatalogueCategorySerializer(AutomaticCodeMixin, AvailabilityMixin, serializers.ModelSerializer):
     code_kind = "category"
     id = serializers.CharField(read_only=True)
     type = serializers.ChoiceField(choices=["Goods", "Services"])
     status = CategoryStatusField(source="is_active")
     itemCount = serializers.SerializerMethodField()
+    availability = AvailabilityField(required=False)
 
     class Meta:
         model = CatalogueCategory
-        fields = ["id", "name", "code", "type", "status", "description", "itemCount"]
+        fields = ["id", "name", "code", "type", "status", "description", "itemCount", "availability"]
 
     def validate_name(self, value):
         value = value.strip()

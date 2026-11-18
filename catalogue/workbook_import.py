@@ -6,6 +6,7 @@ from xml.etree.ElementTree import ParseError
 from openpyxl import load_workbook
 from openpyxl.utils.exceptions import InvalidFileException
 from rest_framework.exceptions import ValidationError
+from .units import normalize_unit, recognized_unit
 
 
 def read_workbook(upload):
@@ -13,7 +14,8 @@ def read_workbook(upload):
     rows = []
     has_outline = False
     aliases = {'category name': 'category', 'item': 'name', 'item name': 'name',
-               'item type': 'type', 'item code': 'code'}
+               'item type': 'type', 'item code': 'code',
+               'unit measure': 'unit', 'unit of measure': 'unit', 'uom': 'unit'}
     clean = lambda value: re.sub(r'\s+', ' ', str(value or '')).strip()
     try:
         if not upload.size or upload.size > 10 * 1024 * 1024:
@@ -62,6 +64,11 @@ def read_workbook(upload):
                     category = None
                     headings = []
                     skipped = 0
+                    measure_column = None
+                    for _, header_row in populated[:30]:
+                        for column, cell in enumerate(header_row):
+                            if clean(cell.value).casefold() in {'unit measure', 'unit of measure', 'uom'}:
+                                measure_column = column
                     for number, row in populated:
                         values = [clean(c.value) for c in row]
                         name = values[1] if len(values) > 1 else ''
@@ -73,9 +80,16 @@ def read_workbook(upload):
                             continue
                         marker = bool(re.fullmatch(r'(?:\d+|[a-z]+)[).]*', values[0], re.I))
                         bold = bool(row[1].font and row[1].font.bold)
+                        unit = (normalize_unit(values[measure_column])
+                                if measure_column is not None and measure_column < len(values)
+                                else next((recognized_unit(value) for value in values[2:4]
+                                           if recognized_unit(value)), ''))
+                        # A source quantity/frequency is not an item unit.
+                        if unit.replace('.', '', 1).isdigit():
+                            unit = ''
                         # A bold item with a quantity/unit is still an item.
                         has_quantity = any(isinstance(c.value, (int, float)) for c in row[2:])
-                        if (bold and not has_quantity) or marker:
+                        if (bold and not has_quantity and not unit) or marker:
                             skipped += 1
                             if marker and re.match(r'^\d', values[0]):
                                 headings = [name]
@@ -95,7 +109,7 @@ def read_workbook(upload):
                         extra = ' | '.join(v for v in values[2:] if v)
                         if extra:
                             details.append('Source details (not pricing): ' + extra)
-                        rows.append({'category': category, 'name': name, 'type': 'goods',
+                        rows.append({'category': category, 'name': name, 'type': 'goods', 'unit': unit,
                                      'description': ' '.join(details), 'code': ''})
                     report.append(f'{sheet.title}: {len(rows) - before} item rows; {skipped} heading, summary or unnamed rows skipped.')
                 if len(rows) > 10000:
@@ -106,8 +120,16 @@ def read_workbook(upload):
         # workbook lists the same item in multiple school budgets.
         unique = {}
         duplicates = 0
+        scope_cache = {}
         for row in rows:
+            if row.get('school') or row.get('department'):
+                from .availability import availability_from_columns, validate_availability
+                scope_key = (row.get('school', ''), row.get('department', ''))
+                if scope_key not in scope_cache:
+                    scope_cache[scope_key] = validate_availability(availability_from_columns(row))
+                row['availability'] = scope_cache[scope_key]
             key = clean(row.get('name')).casefold()
+            row['unit'] = normalize_unit(row.get('unit', ''))
             key = key or 'category:' + clean(row.get('category')).casefold()
             if key not in unique:
                 unique[key] = row
@@ -115,13 +137,24 @@ def read_workbook(upload):
             else:
                 duplicates += 1
                 current = unique[key]
-                if not has_outline and row.get('category', '').casefold() in {name.casefold() for name in current['categories']}:
+                if current.get('unit') and row['unit'] and current['unit'] != row['unit']:
+                    report.append(f"{row['name']}: conflicting units ({current['unit']}, {row['unit']}); check packaging.")
+                    current['unit_conflict'] = True
+                    current['unit'] = ''
+                elif not current.get('unit_conflict'):
+                    current['unit'] = current.get('unit') or row['unit']
+                if not has_outline and row.get('category', '').casefold() in {name.casefold() for name in current['categories']} and row.get('availability') == current.get('availability'):
                     raise ValidationError({'file': 'Duplicate item in the same category. Use one row per item and category.'})
                 if (row.get('type', 'goods') or 'goods') != (current.get('type', 'goods') or 'goods'):
                     raise ValidationError({'file': f"{row.get('name')}: repeated items must have the same goods/services type."})
                 if row.get('code') and current.get('code') and row['code'].casefold() != current['code'].casefold():
                     raise ValidationError({'file': f"{row.get('name')}: repeated items have conflicting codes."})
                 current['code'] = current.get('code') or row.get('code', '')
+                if current.get('availability') and row.get('availability'):
+                    current['availability'] = list({(entry['school'], entry.get('department')): entry
+                        for entry in current['availability'] + row['availability']}.values())
+                elif 'availability' in current or 'availability' in row:
+                    current['availability'] = []
                 if row.get('category', '').casefold() not in {name.casefold() for name in current['categories']}:
                     current['categories'].append(row['category'])
                 context = f"Also listed under {row.get('category', '')}. {row.get('description', '')}"

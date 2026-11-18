@@ -11,6 +11,8 @@ from core.permissions import IsAdminOrReadOnly, IsActiveUser, IsStrictSystemAdmi
 
 from .models import CatalogueCategory, CatalogueItem
 from .services import published_items, can_review_catalogue, categories_with_item_counts
+from .usage import with_usage
+from .availability import visible_items, manages_catalogue, categories_for, organisation_pairs
 from .serializers import (
     CatalogueCategorySerializer,
     FrontendCatalogueItemSerializer,
@@ -80,7 +82,7 @@ class CatalogueItemListView(APIView):
         responses={200: CatalogueItemPageSerializer, 400: OpenApiTypes.OBJECT},
     )
     def get(self, request):
-        items = published_items()
+        items = visible_items(published_items(), request)
 
         search = request.query_params.get("search", "").strip()
         if search:
@@ -106,9 +108,9 @@ class CatalogueItemListView(APIView):
         items = items.filter(is_active=is_active).order_by("name", "pk").distinct()
 
         paginator = CataloguePagination()
-        page = paginator.paginate_queryset(items, request, view=self)
+        page = paginator.paginate_queryset(with_usage(items), request, view=self)
         return paginator.get_paginated_response(
-            CatalogueItemSerializer(page, many=True).data
+            CatalogueItemSerializer(page, many=True, context={'request': request}).data
         )
 
     @extend_schema(
@@ -133,7 +135,7 @@ class CatalogueItemDetailView(APIView):
 
     def get_object(self, pk):
         try:
-            return published_items().get(pk=pk)
+            return with_usage(visible_items(published_items(), self.request)).get(pk=pk)
         except CatalogueItem.DoesNotExist:
             raise NotFound()
 
@@ -146,7 +148,7 @@ class CatalogueItemDetailView(APIView):
     )
     def get(self, request, pk):
         item = self.get_object(pk)
-        return Response(CatalogueItemSerializer(item).data, status=status.HTTP_200_OK)
+        return Response(CatalogueItemSerializer(item, context={'request': request}).data, status=status.HTTP_200_OK)
 
     @extend_schema(
         tags=["CATALOGUE"],
@@ -207,11 +209,17 @@ class FrontendCatalogueListView(FinancePublicationRequired, generics.ListAPIView
     serializer_class = FrontendCatalogueItemSerializer
     queryset = published_items().order_by("name", "pk")
 
+    def get_queryset(self):
+        return with_usage(visible_items(super().get_queryset(), self.request))
+
 
 class FrontendCatalogueDetailView(FinancePublicationRequired, generics.RetrieveAPIView):
     permission_classes = [IsAdminOrReadOnly]
     serializer_class = FrontendCatalogueItemSerializer
     queryset = published_items()
+
+    def get_queryset(self):
+        return with_usage(visible_items(super().get_queryset(), self.request))
 
 
 class CatalogueCategoryListView(FinancePublicationRequired, generics.ListAPIView):
@@ -220,11 +228,20 @@ class CatalogueCategoryListView(FinancePublicationRequired, generics.ListAPIView
     serializer_class = CatalogueCategorySerializer
     queryset = categories_with_item_counts()
 
+    def get_queryset(self):
+        items = visible_items(published_items(), self.request)
+        queryset = categories_with_item_counts(items).prefetch_related('availability')
+        return queryset if manages_catalogue(self.request) else queryset.filter(pk__in=categories_for(organisation_pairs(self.request.user)).values('pk'))
+
 
 class CatalogueCategoryDetailView(FinancePublicationRequired, generics.RetrieveAPIView):
     permission_classes = [IsAdminOrReadOnly]
     serializer_class = CatalogueCategorySerializer
     queryset = CatalogueCategory.objects.all()
+
+    def get_queryset(self):
+        queryset = super().get_queryset().prefetch_related('availability')
+        return queryset if manages_catalogue(self.request) else queryset.filter(pk__in=categories_for(organisation_pairs(self.request.user)).values('pk'))
 
     def delete(self, request, pk):
         from .services import delete_category

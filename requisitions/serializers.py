@@ -257,6 +257,9 @@ class RequisitionItemSerializer(serializers.ModelSerializer):
 
     def validate(self, attrs):
         # The optional text fields may arrive as null; store them as empty text.
+        catalogue_item = attrs.get('catalogue_item')
+        if catalogue_item and catalogue_item.unit:
+            attrs['unit'] = catalogue_item.unit
         for field in ("custom_name", "custom_details", "unit", "notes"):
             if field in attrs and attrs[field] is None:
                 attrs[field] = ""
@@ -493,7 +496,7 @@ class RequisitionSerializer(serializers.ModelSerializer):
             request_type = self.instance.request_type if self.instance else None
         if "items" in attrs:
             items = attrs["items"]
-        elif self.instance is not None and "request_type" in attrs:
+        elif self.instance is not None and any(field in attrs for field in ('request_type', 'department', 'school')):
             # The type is changing while the basket stays: the items already
             # on the requisition still have to match it.
             items = [
@@ -502,6 +505,12 @@ class RequisitionSerializer(serializers.ModelSerializer):
             ]
         else:
             items = []
+        from catalogue.availability import items_for, request_pairs
+        from catalogue.services import published_items
+        item_ids = [entry['catalogue_item'].pk for entry in items if entry.get('catalogue_item')]
+        allowed_ids = set(items_for(published_items().filter(pk__in=item_ids), request_pairs(department, school)).values_list('pk', flat=True)) if item_ids else set()
+        if any(pk not in allowed_ids for pk in item_ids):
+            raise serializers.ValidationError({'items': 'An item is not available for your school and department.'})
         for item in items:
             catalogue_item = item.get("catalogue_item")
             # A non-catalogue item has no catalogue type to check.

@@ -1,0 +1,146 @@
+"""Catalogue visibility and validated, paired organisation assignments."""
+from django.db.models import Q
+from rest_framework import serializers
+
+from departments.models import Department, DepartmentMembership, School
+from .models import CatalogueCategory, CategoryAvailability, ItemAvailability
+from core.permissions import FINANCE_ROLE_PATTERN, PROCUREMENT_ROLE_PATTERN
+
+
+def validate_availability(value):
+    if not isinstance(value, list) or len(value) > 100:
+        raise serializers.ValidationError('Use at most 100 school assignments.')
+    result, seen = [], set()
+    for entry in value:
+        if not isinstance(entry, dict):
+            raise serializers.ValidationError('Select a school and optional department.')
+        school = serializers.PrimaryKeyRelatedField(
+            queryset=School.objects.filter(is_active=True, activation_pending=False),
+            error_messages={'does_not_exist': 'Select an active school.', 'incorrect_type': 'Select a school.'},
+        ).run_validation(entry.get('school'))
+        department = None
+        if entry.get('department') is not None:
+            department = serializers.PrimaryKeyRelatedField(
+                queryset=Department.objects.filter(is_active=True, activation_pending=False),
+                error_messages={'does_not_exist': 'Select an active department.', 'incorrect_type': 'Select a department.'},
+            ).run_validation(entry['department'])
+            matches = (department.campuses.filter(pk=school.pk).exists()
+                       if department.campuses.exists() else department.campus == school.name)
+            if not matches:
+                raise serializers.ValidationError('Choose a department in this school.')
+        pair = (school.pk, department.pk if department else None)
+        if pair not in seen:
+            result.append({'school': pair[0], 'department': pair[1],
+                           'school_name': school.name, 'department_name': department.name if department else ''})
+            seen.add(pair)
+    return result
+
+
+def replace_availability(instance, rows):
+    model, field = ((ItemAvailability, 'item') if instance._meta.model_name == 'catalogueitem'
+                    else (CategoryAvailability, 'category'))
+    instance.availability.all().delete()
+    model.objects.bulk_create([model(**{field: instance, 'school_id': row['school'],
+                                       'department_id': row.get('department')}) for row in rows])
+
+
+def availability_data(instance):
+    return [{'school': row.school_id, 'department': row.department_id}
+            for row in instance.availability.all()]
+
+
+def organisation_pairs(user):
+    if not user or not user.is_authenticated or not user.is_active:
+        return []
+    memberships = DepartmentMembership.objects.filter(user=user, is_active=True).select_related('department', 'school')
+    primary = memberships.filter(is_primary=True).first()
+    if primary:
+        department, school = primary.department, primary.school
+        if not school or not school.is_active or school.activation_pending or not department.is_active or department.activation_pending:
+            return []
+        matches = (department.campuses.filter(pk=school.pk).exists() if department.campuses.exists()
+                   else department.campus == school.name)
+        return [(school.pk, department.pk)] if matches else []
+    pairs = set()
+    departments = Department.objects.filter(is_active=True, activation_pending=False).filter(
+        Q(head=user) | Q(memberships__user=user, memberships__is_active=True)
+        | Q(cost_centers__owner=user, cost_centers__is_active=True, cost_centers__activation_pending=False)
+    ).distinct().prefetch_related('campuses')
+    for department in departments:
+        schools = department.campuses.filter(is_active=True, activation_pending=False)
+        if not department.campuses.exists():
+            schools = School.objects.filter(name=department.campus, is_active=True, activation_pending=False)
+        pairs.update((school.pk, department.pk) for school in schools)
+    return sorted(pairs)
+
+
+def _scope_filter(pairs):
+    condition = Q(availability__isnull=True)
+    for school, department in pairs:
+        condition |= Q(availability__school_id=school, availability__department__isnull=True)
+        if department is not None:
+            condition |= Q(availability__school_id=school, availability__department_id=department)
+    return condition
+
+
+def categories_for(pairs):
+    return CatalogueCategory.objects.filter(is_active=True).filter(_scope_filter(pairs)).distinct()
+
+
+def items_for(items, pairs):
+    categories = categories_for(pairs)
+    eligible = items.filter(_scope_filter(pairs)).filter(
+        Q(categories__in=categories)
+        | Q(categories__isnull=True, category_record__in=categories)
+        | Q(categories__isnull=True, category_record__isnull=True, category='')
+        | Q(categories__isnull=True, category_record__isnull=True, category__in=categories.values('name'))
+        | (Q(categories__isnull=True, category_record__isnull=True)
+           & ~Q(category__in=CatalogueCategory.objects.values('name')))
+    )
+    return items.filter(pk__in=eligible.values('pk'))
+
+
+def manages_catalogue(request):
+    user = request.user
+    if request.query_params.get('for_request', '').lower() in {'1', 'true'}:
+        return False
+    if not hasattr(request, '_catalogue_management_access'):
+        request._catalogue_management_access = bool(user.is_staff or user.is_superuser or user.groups.filter(
+            Q(name__iregex=FINANCE_ROLE_PATTERN) | Q(name__iregex=PROCUREMENT_ROLE_PATTERN),
+        ).exists())
+    return request._catalogue_management_access
+
+
+def availability_from_columns(row):
+    school_value = str(row.get('school', '') or '').strip()
+    department_value = str(row.get('department', '') or '').strip()
+    if not school_value and not department_value:
+        return None
+    schools = School.objects.filter(is_active=True, activation_pending=False).filter(
+        Q(code__iexact=school_value) | Q(name__iexact=school_value))
+    if schools.count() != 1:
+        raise serializers.ValidationError('Choose a valid school code or name.')
+    department = None
+    if department_value:
+        departments = Department.objects.filter(is_active=True, activation_pending=False).filter(
+            Q(code__iexact=department_value) | Q(name__iexact=department_value))
+        if departments.count() != 1:
+            raise serializers.ValidationError('Choose a valid department code or name.')
+        department = departments.get().pk
+    return [{'school': schools.get().pk, 'department': department}]
+
+
+def visible_items(items, request):
+    return items if manages_catalogue(request) else items_for(items, organisation_pairs(request.user))
+
+
+def request_pairs(department, school):
+    if school and school.is_active and not school.activation_pending:
+        return [(school.pk, department.pk if department else None)]
+    if department and department.is_active and not department.activation_pending:
+        schools = department.campuses.filter(is_active=True, activation_pending=False)
+        if not department.campuses.exists():
+            schools = School.objects.filter(name=department.campus, is_active=True, activation_pending=False)
+        if schools.count() == 1:
+            return [(schools.get().pk, department.pk)]
+    return []
