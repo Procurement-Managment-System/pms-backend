@@ -451,6 +451,31 @@ class PurchaseOrder(models.Model):
     last_error = models.CharField(max_length=255, blank=True)
     dispatched_at = models.DateTimeField(null=True, blank=True)
     dispatched_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.PROTECT, related_name="purchase_orders_dispatched")
+    award = models.ForeignKey(
+        "Award",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="purchase_orders",
+    )
+    acknowledged_at = models.DateTimeField(null=True, blank=True)
+    acknowledged_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="purchase_orders_acknowledged",
+    )
+    acknowledgement_note = models.TextField(blank=True)
+    disputed_at = models.DateTimeField(null=True, blank=True)
+    dispute_reason = models.TextField(blank=True)
+    disputed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="purchase_orders_disputed",
+    )
 
     class Meta:
         ordering = ["-generated_at", "-pk"]
@@ -470,10 +495,62 @@ class PurchaseOrder(models.Model):
 
     @property
     def status(self):
-        return "DISPATCHED" if self.delivery_status == self.DeliveryStatus.SENT else "GENERATED"
+        if self.disputed_at:
+            return "DISPUTED"
+        if self.acknowledged_at:
+            return "ACKNOWLEDGED"
+        if self.delivery_status == self.DeliveryStatus.SENT:
+            return "DISPATCHED"
+        # PARTIALLY_RECEIVED and RECEIVED can be derived here from goods receipts.
+        return "GENERATED"
+
+    @property
+    def latest_delivery_update(self):
+        update = self.delivery_updates.order_by("-created_at", "-pk").first()
+        if not update:
+            return None
+        return {
+            "status": update.status,
+            "expected_date": update.expected_date,
+            "actual_date": update.actual_date,
+            "carrier_or_reference": update.carrier_or_reference,
+            "delay_reason": update.delay_reason,
+            "note": update.note,
+            "created_at": update.created_at,
+        }
 
     def __str__(self):
         return self.reference
+
+
+class PurchaseOrderDeliveryUpdate(models.Model):
+    class Status(models.TextChoices):
+        SCHEDULED = "SCHEDULED", "Scheduled"
+        DISPATCHED = "DISPATCHED", "Dispatched"
+        IN_TRANSIT = "IN_TRANSIT", "In Transit"
+        DELAYED = "DELAYED", "Delayed"
+        DELIVERED = "DELIVERED", "Delivered"
+
+    purchase_order = models.ForeignKey(
+        PurchaseOrder,
+        on_delete=models.PROTECT,
+        related_name="delivery_updates",
+    )
+    status = models.CharField(max_length=16, choices=Status.choices)
+    expected_date = models.DateField(null=True, blank=True)
+    actual_date = models.DateField(null=True, blank=True)
+    carrier_or_reference = models.CharField(max_length=255, blank=True)
+    delay_reason = models.TextField(blank=True)
+    note = models.TextField(blank=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="purchase_order_delivery_updates",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at", "-pk"]
 
 
 class Solicitation(models.Model):
@@ -558,12 +635,49 @@ class SolicitationInvitation(models.Model):
         constraints = [models.UniqueConstraint(fields=["solicitation", "supplier"], name="solicitation_supplier_unique")]
 
 
+class SolicitationClarification(models.Model):
+    solicitation = models.ForeignKey(Solicitation, on_delete=models.CASCADE, related_name="clarifications")
+    supplier = models.ForeignKey("suppliers.Supplier", on_delete=models.PROTECT, related_name="rfq_clarifications")
+    invitation = models.ForeignKey(SolicitationInvitation, on_delete=models.PROTECT, related_name="clarifications")
+    question = models.TextField()
+    asked_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="rfq_questions")
+    asked_at = models.DateTimeField(auto_now_add=True)
+    answer = models.TextField(blank=True)
+    answered_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="rfq_answers",
+    )
+    answered_at = models.DateTimeField(null=True, blank=True)
+    published_at = models.DateTimeField(null=True, blank=True)
+    shared_with_all_invitees = models.BooleanField(default=False)
+
+    class Meta:
+        ordering = ["asked_at", "pk"]
+
+
 class SupplierQuote(models.Model):
+    class Status(models.TextChoices):
+        SUBMITTED = "SUBMITTED", "Submitted"
+        UNDER_EVALUATION = "UNDER_EVALUATION", "Under Evaluation"
+        AWARDED = "AWARDED", "Awarded"
+        NOT_SELECTED = "NOT_SELECTED", "Not Selected"
+
     invitation = models.OneToOneField(SolicitationInvitation, on_delete=models.PROTECT, related_name="quote")
     amount = models.DecimalField(max_digits=18, decimal_places=2)
     currency = models.CharField(max_length=3, default="UGX", editable=False)
     response = models.TextField()
     submitted_at = models.DateTimeField(auto_now_add=True)
+    valid_until = models.DateField(null=True, blank=True)
+    delivery_days = models.PositiveIntegerField(null=True, blank=True)
+    delivery_date = models.DateField(null=True, blank=True)
+    delivery_terms = models.TextField(blank=True)
+    payment_terms = models.TextField(blank=True)
+    notes = models.TextField(blank=True)
+    status = models.CharField(max_length=20, choices=Status.choices, default=Status.SUBMITTED)
+    reference = models.CharField(max_length=32, unique=True, blank=True)
 
     class Meta:
         ordering = ["submitted_at", "pk"]
@@ -572,6 +686,81 @@ class SupplierQuote(models.Model):
             models.CheckConstraint(condition=Q(currency="UGX"), name="supplier_quote_currency_ugx"),
             models.CheckConstraint(condition=~Q(response=""), name="supplier_quote_response_required"),
         ]
+
+
+class SupplierQuoteStatusChange(models.Model):
+    quote = models.ForeignKey(SupplierQuote, on_delete=models.CASCADE, related_name="status_changes")
+    from_status = models.CharField(max_length=20)
+    to_status = models.CharField(max_length=20)
+    changed_at = models.DateTimeField(auto_now_add=True)
+    changed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="supplier_quote_status_changes",
+    )
+    note = models.TextField(blank=True)
+
+    class Meta:
+        ordering = ["changed_at", "pk"]
+
+
+class SupplierQuoteLine(models.Model):
+    quote = models.ForeignKey(SupplierQuote, on_delete=models.CASCADE, related_name="lines")
+    line_key = models.CharField(max_length=100)
+    quantity = models.PositiveIntegerField()
+    unit_price = models.DecimalField(max_digits=18, decimal_places=2)
+    line_total = models.DecimalField(max_digits=18, decimal_places=2)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["quote", "line_key"], name="supplier_quote_line_unique"),
+            models.CheckConstraint(condition=Q(quantity__gt=0), name="supplier_quote_line_quantity_positive"),
+            models.CheckConstraint(condition=Q(unit_price__gt=0), name="supplier_quote_line_price_positive"),
+        ]
+
+
+def supplier_quote_attachment_storage():
+    return FileSystemStorage(location=settings.PRIVATE_MEDIA_ROOT)
+
+
+def supplier_quote_attachment_path(instance, filename):
+    return f"supplier-quotes/{instance.quote_id}/{uuid4().hex}{Path(filename).suffix.lower()}"
+
+
+class SupplierQuoteAttachment(models.Model):
+    quote = models.ForeignKey(SupplierQuote, on_delete=models.CASCADE, related_name="attachments")
+    file = models.FileField(upload_to=supplier_quote_attachment_path, storage=supplier_quote_attachment_storage, max_length=255)
+    original_name = models.CharField(max_length=255)
+    uploaded_at = models.DateTimeField(auto_now_add=True)
+
+
+class Award(models.Model):
+    class Status(models.TextChoices):
+        DRAFT = "DRAFT", "Draft"
+        FINALIZED = "FINALIZED", "Finalized"
+
+    solicitation = models.ForeignKey(Solicitation, on_delete=models.PROTECT, related_name="awards")
+    requisition = models.ForeignKey(Requisition, on_delete=models.PROTECT, related_name="awards")
+    winning_quote = models.OneToOneField(SupplierQuote, on_delete=models.PROTECT, related_name="award")
+    bid_evaluation = models.ForeignKey(
+        "BidEvaluation",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="awards",
+    )
+    justification = models.TextField()
+    awarded_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="awards_created",
+    )
+    awarded_at = models.DateTimeField(auto_now_add=True)
+    status = models.CharField(max_length=16, choices=Status.choices, default=Status.DRAFT)
+    finalized_at = models.DateTimeField(null=True, blank=True)
+    reference = models.CharField(max_length=32, unique=True)
 
 
 class SingleSourcePurchase(models.Model):
