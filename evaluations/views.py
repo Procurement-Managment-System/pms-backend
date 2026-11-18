@@ -12,12 +12,13 @@ from audit.models import AuditLog
 from audit.services import record_audit
 from core.permissions import IsSystemAdmin
 
-from .models import EvaluationAccessToken, EvaluationCommitteeMember, SupplierEvaluation
-from .permissions import IsEvaluationCommitteeMember
-from .serializers import (
+from .models import EvaluationAccessToken, EvaluationCommitteeMember, SupplierEvaluation, EvaluationConflictOfInterestDeclaration
+from .permissions import IsEvaluationCommitteeMember, EvaluationConflictOfInterestDeclarationPermission, IsEvaluationCommitteeMemberOrAdmin
+from .serializers import (  # noqa: F401
     EvaluationAccessTokenSerializer,
     EvaluationCommitteeMemberSerializer,
     SupplierEvaluationSerializer,
+    EvaluationConflictOfInterestDeclarationSerializer,
 )
 
 
@@ -256,3 +257,126 @@ class EvaluationAccessTokenListCreateView(APIView):
             details="Created evaluation access token.",
         )
         return Response(serializer.data, status=status.HTTP_201_CREATED)
+
+
+class EvaluationConflictOfInterestDeclarationListCreateView(EvaluationTokenMixin, generics.ListCreateAPIView):
+    """List or create conflict-of-interest declarations for a committee member.
+
+    The committee member is identified by the access token in the URL.
+    """
+
+    authentication_classes = [SessionAuthentication]
+    permission_classes = [IsEvaluationCommitteeMemberOrAdmin]
+    serializer_class = EvaluationConflictOfInterestDeclarationSerializer
+    pagination_class = PageNumberPagination
+
+    @extend_schema(
+        tags=["EVALUATIONS"],
+        summary="List COI declarations (admin) or own declarations",
+        parameters=[
+            OpenApiParameter(
+                "token",
+                OpenApiTypes.UUID,
+                location=OpenApiParameter.PATH,
+                description="Secure access token for the committee member.",
+            ),
+        ],
+        responses={
+            200: EvaluationConflictOfInterestDeclarationSerializer(many=True),
+            403: OpenApiTypes.OBJECT,
+        },
+    )
+    def get(self, request, token):
+        member = self._resolve_member(token)
+        request.evaluation_committee_member = member
+        # If admin, show all; if committee member, show only own
+        if request.user and (request.user.is_staff or request.user.is_superuser):
+            queryset = EvaluationConflictOfInterestDeclaration.objects.select_related(
+                "committee_member", "supplier"
+            ).order_by("-declared_at", "-pk")
+        else:
+            queryset = EvaluationConflictOfInterestDeclaration.objects.filter(
+                committee_member=member
+            ).select_related("committee_member", "supplier")
+        page = self.paginate_queryset(queryset)
+        if page is not None:
+            serializer = self.get_serializer(page, many=True)
+            return self.get_paginated_response(serializer.data)
+        serializer = self.get_serializer(queryset, many=True)
+        return Response(serializer.data, status=status.HTTP_200_OK)
+
+    @extend_schema(
+        tags=["EVALUATIONS"],
+        summary="Create a COI declaration",
+        request=EvaluationConflictOfInterestDeclarationSerializer,
+        responses={
+            201: EvaluationConflictOfInterestDeclarationSerializer,
+            400: OpenApiTypes.OBJECT,
+            403: OpenApiTypes.OBJECT,
+        },
+    )
+    def post(self, request, token):
+        member = self._resolve_member(token)
+        request.evaluation_committee_member = member
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        instance = serializer.save()
+        record_audit(
+            action=AuditLog.Action.CREATE,
+            module="evaluations",
+            request=request,
+            instance=instance,
+            details="Created conflict-of-interest declaration.",
+        )
+        return Response(serializer.data, status=status.HTTP_201_CREATED)
+
+    def get_queryset(self):
+        member = getattr(self.request, "evaluation_committee_member", None)
+        if member is None:
+            return EvaluationConflictOfInterestDeclaration.objects.none()
+        return EvaluationConflictOfInterestDeclaration.objects.filter(
+            committee_member=member
+        ).select_related("committee_member", "supplier")
+
+
+class EvaluationConflictOfInterestDeclarationDetailView(generics.RetrieveUpdateAPIView):
+    """Retrieve or update a conflict-of-interest declaration."""
+
+    authentication_classes = [SessionAuthentication]
+    permission_classes = [IsEvaluationCommitteeMemberOrAdmin]
+    serializer_class = EvaluationConflictOfInterestDeclarationSerializer
+
+    @extend_schema(
+        tags=["EVALUATIONS"],
+        summary="Retrieve or update a COI declaration",
+        parameters=[
+            OpenApiParameter(
+                "token",
+                OpenApiTypes.UUID,
+                location=OpenApiParameter.PATH,
+                description="Secure access token for the committee member.",
+            ),
+            OpenApiParameter(
+                "pk",
+                OpenApiTypes.INT,
+                location=OpenApiParameter.PATH,
+                description="COI Declaration ID.",
+            ),
+        ],
+        responses={
+            200: EvaluationConflictOfInterestDeclarationSerializer,
+            403: OpenApiTypes.OBJECT,
+            404: OpenApiTypes.OBJECT,
+        },
+    )
+    def get_object(self):
+        token = self.kwargs.get("token")
+        pk = self.kwargs.get("pk")
+        member = self._resolve_member(token)
+        request.evaluation_committee_member = member
+        try:
+            return EvaluationConflictOfInterestDeclaration.objects.select_related(
+                "committee_member", "supplier"
+            ).get(pk=pk, committee_member=member)
+        except EvaluationConflictOfInterestDeclaration.DoesNotExist:
+            raise NotFound("COI declaration not found.")

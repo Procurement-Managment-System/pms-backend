@@ -1,7 +1,12 @@
 from django.core.validators import MinValueValidator, MaxValueValidator
 from rest_framework import serializers
 
-from .models import EvaluationCommitteeMember, EvaluationAccessToken, SupplierEvaluation
+from .models import (
+    EvaluationCommitteeMember,
+    EvaluationAccessToken,
+    SupplierEvaluation,
+    EvaluationConflictOfInterestDeclaration,
+)
 
 
 class EvaluationCommitteeMemberSerializer(serializers.ModelSerializer):
@@ -116,5 +121,52 @@ class SupplierEvaluationSerializer(serializers.ModelSerializer):
                     {
                         "supplier": "An evaluation for this supplier by this committee member already exists."
                     }
+                )
+        return attrs
+
+
+class EvaluationConflictOfInterestDeclarationSerializer(serializers.ModelSerializer):
+    """Serializer for evaluation conflict-of-interest declarations (EVA-002)."""
+
+    committee_member_email = serializers.CharField(
+        source="committee_member.email", read_only=True
+    )
+    supplier_name = serializers.CharField(source="supplier.name", read_only=True)
+
+    class Meta:
+        model = EvaluationConflictOfInterestDeclaration
+        fields = [
+            "id",
+            "committee_member",
+            "committee_member_email",
+            "supplier",
+            "supplier_name",
+            "declaration",
+            "declared_at",
+            "notes",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = [
+            "id",
+            "committee_member_email",
+            "supplier_name",
+            "declared_at",
+            "created_at",
+            "updated_at",
+        ]
+
+    def validate(self, attrs):
+        request = self.context.get("request")
+        if request and not self.instance:
+            attrs["committee_member"] = request.evaluation_committee_member
+        committee_member = attrs.get("committee_member")
+        supplier = attrs.get("supplier")
+        if committee_member and supplier:
+            if EvaluationConflictOfInterestDeclaration.objects.filter(
+                committee_member=committee_member, supplier=supplier
+            ).exists():
+                raise serializers.ValidationError(
+                    "A conflict-of-interest declaration already exists for this committee member and supplier."
                 )
         return attrs
