@@ -209,6 +209,35 @@ class AdminDashboardTests(APITestCase):
         self.assertEqual(response.data["users"][0]["status"], "Active")
         self.assertEqual(response.data["stats"]["activeUsers"], 7)
 
+    def test_recent_admin_activity_shows_changes_with_names_across_campuses(self):
+        admin = self.make_admin()
+        admin.first_name, admin.last_name = "Angella", "Administrator"
+        admin.save(update_fields=["first_name", "last_name"])
+        member = User.objects.create_user(username="ordinary-member")
+        Campus.objects.create(name="Kibuli", code="KIB")
+        change = AuditLog.objects.create(
+            actor=admin, action="update", module="configuration", details="Updated approval rule.",
+        )
+        AuditLog.objects.create(actor=member, action="create", module="requisitions")
+        for action in ("view", "login", "logout"):
+            AuditLog.objects.create(actor=admin, action=action, module="dashboard")
+        response = self.client.get(FRONTEND_URL, {"workspaceId": "Kibuli"})
+        self.assertEqual(response.status_code, 200, response.data)
+        records = response.data["activity"]["records"]
+        self.assertEqual([row["id"] for row in records], [str(change.pk)])
+        self.assertEqual(records[0]["performedBy"], "Angella Administrator")
+        self.assertEqual(records[0]["details"], "Updated approval rule.")
+        self.assertEqual(AuditLog.objects.count(), 5)
+
+    def test_recent_admin_activity_is_limited_and_newest_first(self):
+        admin = self.make_admin()
+        changes = [AuditLog.objects.create(actor=admin, action="configure", module="configuration")
+                   for _ in range(12)]
+        response = self.client.get(FRONTEND_URL)
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual([row["id"] for row in response.data["activity"]["records"]],
+                         [str(row.pk) for row in reversed(changes[-10:])])
+
     def test_admin_can_assign_existing_group_as_user_role(self):
         admin = User.objects.create_user(
             username="dashboard-admin", password="pass12345", is_staff=True
