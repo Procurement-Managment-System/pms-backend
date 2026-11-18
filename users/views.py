@@ -10,7 +10,12 @@ from rest_framework.response import Response
 
 from approvals.models import ApprovalLevel
 from audit.services import audited_create, audited_delete, audited_update, snapshot
-from core.permissions import IsActiveUser, IsStrictSystemAdmin
+from core.permissions import (
+    IsActiveUser,
+    IsInternalUser,
+    IsNotStoreManager,
+    IsStrictSystemAdmin,
+)
 
 from .serializers import RoleSerializer, UserSerializer, PersonalProfileSerializer
 
@@ -18,7 +23,7 @@ User = get_user_model()
 
 
 class PersonalProfileView(GenericAPIView):
-    permission_classes = [IsActiveUser]
+    permission_classes = [IsActiveUser, IsInternalUser, IsNotStoreManager]
     serializer_class = PersonalProfileSerializer
 
     def get(self, request):
