@@ -230,7 +230,11 @@ class NotificationAccessMixin:
         if self.finance_only:
             queryset = queryset.filter(approval_level__role__iregex=FINANCE_ROLE_PATTERN)
         elif not CanAccessFinance().has_permission(self.request, self):
-            queryset = queryset.exclude(approval_level__role__iregex=FINANCE_ROLE_PATTERN)
+            candidates = list(queryset.filter(approval_level__role__iregex=FINANCE_ROLE_PATTERN))
+            requests = notification_requisitions(candidates)
+            allowed = [item.pk for item in candidates if notification_action_required(
+                item, requests.get(item.related_id), self.request.user, {})]
+            queryset = queryset.exclude(Q(approval_level__role__iregex=FINANCE_ROLE_PATTERN) & ~Q(pk__in=allowed))
         # Plain mappings keep absent optional booleans absent (QueryDict uses HTML defaults).
         filters = NotificationFilterSerializer(data=self.request.query_params.dict())
         filters.is_valid(raise_exception=True)

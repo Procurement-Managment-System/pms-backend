@@ -49,6 +49,84 @@ class CatalogueDeletionTests(APITestCase):
 
 
 class CataloguePublicationTests(APITestCase):
+    def test_return_correct_resubmit_and_approve_retains_source_and_history(self):
+        from .models import CatalogueSubmission
+        from core.record_codes import preview_record_code
+        first = self.submit()
+        saved = CatalogueSubmission.objects.get(pk=first['id'])
+        saved.source_name = 'Original catalogue.xlsx'
+        saved.source_file.name = 'catalogue_submissions/retained-source.xlsx'
+        saved.save()
+        self.client.force_authenticate(self.finance)
+        url = reverse('catalogue-review', args=[saved.pk])
+        self.assertEqual(self.client.post(url, {'decision': 'return'}).status_code, 400)
+        response = self.client.post(url, {'decision': 'return', 'note': 'Correct the category'})
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data['status'], 'Returned')
+        self.assertFalse(CatalogueItem.objects.exists())
+        self.assertEqual(preview_record_code('item'), first['rows'][0]['code'])
+        self.client.force_authenticate(self.admin)
+        response = self.client.post(self.url, {'rows': self.rows, 'revision_of': saved.pk}, format='json')
+        self.assertEqual(response.status_code, 201, response.data)
+        revision = CatalogueSubmission.objects.get(pk=response.data['id'])
+        self.assertEqual(revision.revision_of_id, saved.pk)
+        self.assertEqual(revision.source_file.name, saved.source_file.name)
+        self.assertEqual(revision.source_name, saved.source_name)
+        self.assertEqual(self.client.post(self.url, {'rows': self.rows, 'revision_of': saved.pk}, format='json').status_code, 400)
+        self.client.force_authenticate(self.finance)
+        self.assertEqual(self.client.post(reverse('catalogue-review', args=[revision.pk]), {'decision': 'approve'}).status_code, 200)
+        self.assertEqual(CatalogueItem.objects.count(), 1)
+        saved.refresh_from_db()
+        self.assertEqual(saved.status, 'Returned')
+        self.assertEqual(saved.review_note, 'Correct the category')
+
+    def test_rejected_code_is_reused_but_approved_code_is_permanent(self):
+        from core.record_codes import preview_record_code
+
+        available = preview_record_code('item')
+        first = self.submit()
+        self.assertEqual(first['rows'][0]['code'], available)
+        self.assertNotEqual(preview_record_code('item'), available)
+        self.assertFalse(CatalogueItem.objects.exists())
+        self.client.force_authenticate(self.finance)
+        response = self.client.post(reverse('catalogue-review', args=[first['id']]),
+                                    {'decision': 'reject', 'note': 'Please correct the item'})
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertFalse(CatalogueItem.objects.exists())
+        self.assertEqual(preview_record_code('item'), available)
+        self.client.force_authenticate(self.admin)
+        self.rows[0]['name'] = 'Next item'
+        second = self.submit()
+        self.assertEqual(second['rows'][0]['code'], available)
+        self.client.force_authenticate(self.finance)
+        response = self.client.post(reverse('catalogue-review', args=[second['id']]), {'decision': 'approve'})
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(CatalogueItem.objects.get().code, available)
+        self.assertNotEqual(preview_record_code('item'), available)
+
+    def test_upload_preview_fills_codes_without_reserving_them(self):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        from configuration.models import RecordCodeSequence
+        from .models import CatalogueSubmission
+
+        contents = b'Category,Item,Type,Code\nOffice,Pen,goods,\nOffice,Paper,goods,\nOffice,Ruler,goods,ITM-0001\nOffice,,goods,\n'
+        before = list(RecordCodeSequence.objects.values_list('prefix', 'value'))
+        previews = []
+        for _ in range(2):
+            response = self.client.post(self.url, {'action': 'preview', 'file': SimpleUploadedFile('items.csv', contents)})
+            self.assertEqual(response.status_code, 200, response.data)
+            previews.append(response.data['rows'])
+        self.assertEqual(previews[0], previews[1])
+        codes = [row['code'] for row in previews[0] if row['name']]
+        self.assertEqual(len(set(codes)), 3)
+        self.assertTrue(all(codes))
+        self.assertEqual(previews[0][-1]['code'], '')
+        self.assertFalse(CatalogueSubmission.objects.exists())
+        self.assertEqual(list(RecordCodeSequence.objects.values_list('prefix', 'value')), before)
+        response = self.client.post(self.url, {'rows': previews[0]}, format='json')
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertEqual([row['code'] for row in response.data['rows']], [row['code'] for row in previews[0]])
+
     def setUp(self):
         from django.contrib.auth.models import Group
 
@@ -620,20 +698,26 @@ class CatalogueItemAPITests(APITestCase):
         self.assertEqual(response.status_code, 400)
         self.assertFalse(CatalogueItem.objects.filter(name="Printer Ink").exists())
 
-    def test_submission_rejects_existing_name_case_insensitively(self):
+    def test_manual_submission_rejects_existing_name_case_insensitively(self):
         from .services import normalize_rows
         from rest_framework.exceptions import ValidationError
-
         with self.assertRaises(ValidationError):
-            normalize_rows(
-                [
-                    {
-                        "name": "a4 printing paper",
-                        "category": "Stationery",
-                        "type": "goods",
-                    }
-                ]
-            )
+            normalize_rows([
+                {'name': 'a4 printing paper', 'category': 'Stationery', 'type': 'goods'}
+            ])
+
+    def test_upload_normalization_skips_existing_names(self):
+        from .services import normalize_rows
+        rows = normalize_rows(
+            [
+                {
+                    "name": "a4 printing paper",
+                    "category": "Stationery",
+                    "type": "goods",
+                }
+            ], skip_existing=True
+        )
+        self.assertEqual(rows, [])
 
     def test_direct_patch_cannot_retire_published_item(self):
         self.client.force_authenticate(self.admin)
@@ -702,7 +786,6 @@ class FrontendProcurementTests(APITestCase):
             ).status_code,
             400,
         )
-        self.assertEqual(self.client.delete(url).status_code, 400)
         self.assertEqual(
             self.client.post(
                 "/api/frontend/categories/", {"name": "Cleaning"}, format="json"

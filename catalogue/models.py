@@ -48,6 +48,9 @@ class CatalogueItem(models.Model):
         on_delete=models.PROTECT,
         related_name="items",
     )
+    categories = models.ManyToManyField(
+        "CatalogueCategory", blank=True, related_name="catalogue_items"
+    )
     is_active = models.BooleanField(default=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -90,10 +93,11 @@ class CatalogueSubmission(models.Model):
     )
     status = models.CharField(
         max_length=16,
-        choices=[(s, s) for s in ("Pending", "Approved", "Rejected")],
+        choices=[(s, s) for s in ("Pending", "Approved", "Rejected", "Returned")],
         default="Pending",
     )
     rows = models.JSONField(default=list)
+    revision_of = models.ForeignKey('self', null=True, blank=True, on_delete=models.PROTECT, related_name='revisions')
     source_name = models.CharField(max_length=255, blank=True)
     source_file = models.FileField(
         upload_to=catalogue_source_path, storage=catalogue_source_storage, blank=True

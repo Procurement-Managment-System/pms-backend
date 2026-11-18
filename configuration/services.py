@@ -674,6 +674,7 @@ def workspace_data(financial_year_id=None, user=None):
         _row(
             rule,
             "escalation",
+            scope=rule.scope or 'All schools',
             owner=rule.escalate_to_role or "Unassigned",
             value=rule.description,
             deadline=rule.escalate_after_hours,
@@ -681,6 +682,7 @@ def workspace_data(financial_year_id=None, user=None):
                 "route_id": rule.route_id,
                 "approval_level_id": rule.approval_level_id,
                 "notify_delegator": rule.notify_delegator,
+                "transfer_approval": rule.transfer_approval,
             },
         )
         for rule in EscalationRule.objects.all()
@@ -810,6 +812,7 @@ def workspace_data(financial_year_id=None, user=None):
         "approval_levels": list(
             ApprovalLevel.objects.filter(is_active=True).values("id", "name", "role")
         ),
+        "approval_required_tabs": sorted(APPROVAL_REQUIRED_TABS),
         "notification_events": [
             {"id": code, "name": label} for code, label in NotificationEvent.choices
         ],
@@ -1014,6 +1017,8 @@ def _payload(tab, record, target):
     if prefix == "escalation":
         return {
             **base,
+            "scope": scope,
+            "transfer_approval": details.get("transfer_approval", True),
             "route": details.get("route_id"),
             "approval_level": details.get("approval_level_id"),
             "escalate_after_hours": record.get("deadline", 24),
@@ -1226,14 +1231,38 @@ def _validate_policy(tab, details):
             ).run_validation(details[key])
 
 
+APPROVAL_REQUIRED_TABS = frozenset({
+    "Catalogue & categories", "Schools & departments", "Cost centres", "Budget lines",
+})
+
+
+def configuration_requires_approval(tab):
+    return tab in APPROVAL_REQUIRED_TABS
+
+
 def configuration_reviewers(change):
     """Resolve real recipients from the proposal's school assignments."""
     User = get_user_model()
     if change.tab == "Catalogue & categories":
         from catalogue.services import finance_users
         return finance_users().exclude(pk=change.proposed_by_id)
+    if change.tab in {"Cost centres", "Budget lines"}:
+        from requisitions.services import is_budget_holder
+        details = change.record.get("details", {})
+        if change.tab == "Budget lines":
+            allocation = BudgetAllocation.objects.select_related("cost_center__owner").filter(pk=details.get("allocation_id")).first()
+            owner = allocation.cost_center.owner if allocation else None
+        else:
+            owner_id = details.get("owner_id")
+            owner = User.objects.filter(pk=owner_id).first()
+        if not is_budget_holder(owner):
+            raise ValidationError({"approval": "Assign an active Budget Holder to this cost centre before sending."})
+        if owner.pk == change.proposed_by_id:
+            raise ValidationError({"approval": "The assigned Budget Holder cannot approve their own change."})
+        change.record["owner"] = _name(owner)
+        return User.objects.filter(pk=owner.pk)
     if change.tab != "Schools & departments":
-        return User.objects.filter(is_active=True, is_staff=True).exclude(pk=change.proposed_by_id)
+        return User.objects.none()
     if change.record.get("kind") == "School":
         return User.objects.filter(
             is_active=True, groups__name__iregex=r"^(cfo|chief financial officer)$"
@@ -1254,13 +1283,21 @@ def can_review_configuration(change, user):
         return False
     if change.proposed_by_id == user.pk or change.approvals.filter(pk=user.pk).exists():
         return False
-    if change.tab == "Catalogue & categories":
-        from catalogue.services import is_finance
-        return is_finance(user)
+    if not configuration_requires_approval(change.tab):
+        return False
     if change.required_reviewers.exists():
-        return change.required_reviewers.filter(pk=user.pk).exists()
-    # Compatibility for proposals submitted before reviewer routing existed.
-    return bool(change.tab != "Schools & departments" and (user.is_staff or user.is_superuser))
+        return any(actor.pk == user.pk for _, actor, _ in configuration_cover(change))
+    if change.tab == "Catalogue & categories":
+        from catalogue.services import finance_users
+        from approvals.routing import covered_reviewers
+        return user in covered_reviewers(finance_users(), area='catalogue', excluded=[change.proposed_by_id])
+    return False
+
+
+def configuration_cover(change):
+    from approvals.routing import covered_assignments
+    return covered_assignments(change.required_reviewers.exclude(pk__in=change.approvals.values_list('pk', flat=True)),
+        school=change.record.get('scope', ''), area='configuration', excluded=[change.proposed_by_id])
 
 
 def assign_configuration_reviewers(change):
@@ -1271,7 +1308,8 @@ def assign_configuration_reviewers(change):
         route = "Chief Financial Officer" if change.record.get("kind") == "School" else "reviewer"
         raise ValidationError({"approval": f"No active {route} is assigned. Configure the approver before sending."})
     change.required_reviewers.set(reviewers)
-    for reviewer in reviewers:
+    from approvals.routing import covered_reviewers
+    for reviewer in covered_reviewers(reviewers, school=change.record.get('scope', ''), area='configuration', excluded=[change.proposed_by_id]):
         notify_user(reviewer, event=NotificationEvent.APPROVAL_REQUEST,
                     title=f"{change.record.get('kind', 'Configuration')} approval required",
                     message=f"{change.record['name']} has been sent for your approval. Effective date: {change.effective}.",
@@ -1300,6 +1338,15 @@ def review_configuration_change(change_id, action, request, note=""):
         raise PermissionDenied(
             "Sign in before submitting or reviewing a configuration change."
         )
+    direct_apply = action in {"submit", "apply"} and not configuration_requires_approval(change.tab)
+    if action == "apply" and not direct_apply:
+        raise PermissionDenied("This change needs approval from its assigned reviewer.")
+    if direct_apply:
+        if not user.is_active or not (user.is_staff or user.is_superuser):
+            raise PermissionDenied("Only a system administrator may apply this change.")
+        if change.status not in {ConfigurationChange.Status.DRAFT, ConfigurationChange.Status.PENDING}:
+            raise ValidationError("This change has already been decided.")
+        action = "apply"
     if action == "submit":
         if change.status != ConfigurationChange.Status.DRAFT:
             raise ValidationError("Only a draft can be submitted.")
@@ -1309,14 +1356,23 @@ def review_configuration_change(change_id, action, request, note=""):
         change.status = ConfigurationChange.Status.PENDING
         assign_configuration_reviewers(change)
     else:
-        if change.status != ConfigurationChange.Status.PENDING:
+        if not direct_apply and change.status != ConfigurationChange.Status.PENDING:
             raise ValidationError("Only a pending change can be reviewed.")
-        if not can_review_configuration(change, user):
+        if not direct_apply and not can_review_configuration(change, user):
             raise PermissionDenied("Only an assigned approver may review this proposal.")
         if action == "reject" and not note.strip():
             raise ValidationError({"note": "Explain why this proposal was rejected."})
-        if action == "approve":
-            change.approvals.add(user)
+        if action in {"approve", "apply"}:
+            if not direct_apply:
+                from approvals.routing import record_cover
+                assignments = configuration_cover(change)
+                record_cover(request, change, assignments)
+                principal = next((principal for principal, actor, _ in assignments if actor.pk == user.pk), None)
+                change.approvals.add(user)
+                if principal:
+                    change.approvals.add(principal)
+            else:
+                change.required_reviewers.clear()
             if (change.tab == "Schools & departments" and change.record.get("kind") == "Department"
                     and change.required_reviewers.exclude(pk__in=change.approvals.values_list("pk", flat=True)).exists()):
                 from notifications.models import Notification
@@ -1441,7 +1497,7 @@ def review_configuration_change(change_id, action, request, note=""):
             if not change.before:
                 change.record["code"] = ""
             change.approvals.clear()
-        change.reviewed_by = user
+        change.reviewed_by = None if direct_apply else user
         change.review_note = note
         change.reviewed_at = timezone.now()
     change.save()
@@ -1451,14 +1507,14 @@ def review_configuration_change(change_id, action, request, note=""):
         Notification.objects.filter(related_type=change._meta.label, related_id=str(change.pk), resolved_at__isnull=True).update(resolved_at=timezone.now())
         if change.proposed_by:
             notify_user(change.proposed_by, event=NotificationEvent.GENERAL,
-                        title=f"{change.record.get('kind', 'Configuration')} {change.status.lower()}",
-                        message=f"{change.record['name']} was {change.status.lower()}. {note}".strip(), related=change)
+                        title=f"{change.record.get('kind', 'Configuration')} {'saved' if direct_apply else change.status.lower()}",
+                        message=f"{change.record['name']} was {'saved' if direct_apply else change.status.lower()}. {note}".strip(), related=change)
     record_audit(
         action=AuditLog.Action.CONFIGURE,
         module="configuration",
         request=request,
         instance=change,
-        details=f"Configuration proposal {change.status.lower()}.",
+        details="Configuration saved directly by administrator." if direct_apply else f"Configuration proposal {change.status.lower()}.",
     )
     return change
 

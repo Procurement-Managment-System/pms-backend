@@ -36,7 +36,10 @@ from .views import (
 )
 
 
+from .messages import RequisitionMessagesView
+
 urlpatterns = [
+    path("<int:pk>/messages/", RequisitionMessagesView.as_view(), name="requisition-messages"),
     path("solicitations/options/", SolicitationOptionsView.as_view(), name="solicitation-options"),
     path("solicitations/batch/", SolicitationBatchView.as_view(), name="solicitation-batch"),
     path("solicitations/batch/publish/", SolicitationBatchPublishView.as_view(), name="solicitation-batch-publish"),

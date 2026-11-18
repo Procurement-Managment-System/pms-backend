@@ -240,8 +240,8 @@ def order_values(order, delivery=None):
 
 def approved_order_document(order, document_type="purchase_order", delivery=None):
     """Select the newest effective approved file for this school, then the global file."""
-    from django.utils import timezone
     from .models import SystemSetting, DocumentTemplateFile
+    from .services import organisation_today
 
     school = (
         order.requisition.department.campus if order.requisition.department_id else ""
@@ -263,7 +263,7 @@ def approved_order_document(order, document_type="purchase_order", delivery=None
         ):
             continue
         effective = details.get("effective_from", "")
-        if effective and effective > timezone.localdate().isoformat():
+        if effective and effective > organisation_today().isoformat():
             continue
         matches.append(
             (scope != "All schools", setting.updated_at, details.get("file_id"))

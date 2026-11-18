@@ -248,7 +248,7 @@ class RequisitionItemSerializer(serializers.ModelSerializer):
         return value
 
     def validate_estimated_unit_cost(self, value):
-        # Optional on a draft; submitting requires it (DH-002).
+        # Pricing is optional when a requester submits a requisition.
         if value is not None and value <= 0:
             raise serializers.ValidationError(
                 "Estimated cost must be greater than zero."
@@ -282,6 +282,22 @@ class ProcurementPaymentTotalsSerializer(serializers.Serializer):
     outstanding_amount = serializers.DecimalField(max_digits=18, decimal_places=2, allow_null=True)
 
 
+class RequestSchoolField(serializers.Field):
+    def to_representation(self, value):
+        return value.name
+
+    def to_internal_value(self, value):
+        from departments.models import School
+        if value in ('', None):
+            return None
+        if not isinstance(value, str):
+            raise serializers.ValidationError('Select your assigned school.')
+        school = School.objects.filter(name__iexact=value.strip(), is_active=True, activation_pending=False).first()
+        if not school:
+            raise serializers.ValidationError('Your school is unavailable. Contact your administrator.')
+        return school
+
+
 class RequisitionSerializer(serializers.ModelSerializer):
     """Serializer for a requisition in any state.
 
@@ -290,6 +306,7 @@ class RequisitionSerializer(serializers.ModelSerializer):
     items can be completed before it is submitted. Submitting enforces them.
     """
 
+    campus = RequestSchoolField(source='school', required=False, allow_null=True)
     single_source_purchase = SingleSourcePurchaseSerializer(read_only=True, default=None)
     attachments = serializers.SerializerMethodField()
     procurement_method = serializers.SerializerMethodField()
@@ -349,6 +366,7 @@ class RequisitionSerializer(serializers.ModelSerializer):
             "title",
             "department",
             "department_name",
+            "campus",
             "request_type",
             "request_type_display",
             "status",
@@ -443,6 +461,13 @@ class RequisitionSerializer(serializers.ModelSerializer):
 
     def validate(self, attrs):
         # Emergency requests must explain why.
+        school = attrs.get('school', getattr(self.instance, 'school', None))
+        department = attrs.get('department', getattr(self.instance, 'department', None))
+        if school and department:
+            matches = (department.campuses.filter(pk=school.pk).exists() if department.campuses.exists()
+                       else department.campus == school.name)
+            if not matches:
+                raise serializers.ValidationError({'campus': 'Choose a school assigned to this department.'})
         is_emergency = attrs.get(
             "is_emergency", getattr(self.instance, "is_emergency", False)
         )
@@ -682,6 +707,7 @@ class RequisitionReviewSerializer(serializers.ModelSerializer):
 
 
 class RequisitionTrackingSerializer(serializers.ModelSerializer):
+    fulfilment = serializers.SerializerMethodField()
     status_display = serializers.CharField(
         source="get_status_display", read_only=True
     )
@@ -695,6 +721,7 @@ class RequisitionTrackingSerializer(serializers.ModelSerializer):
     latest_review = serializers.SerializerMethodField()
     reviews = RequisitionReviewSerializer(many=True, read_only=True)
     pending_approvers = serializers.SerializerMethodField()
+    approval_stages = serializers.SerializerMethodField()
 
     class Meta:
         model = Requisition
@@ -707,6 +734,8 @@ class RequisitionTrackingSerializer(serializers.ModelSerializer):
             "current_level",
             "current_level_name",
             "pending_approvers",
+            "approval_stages",
+            "fulfilment",
             "workflow_route",
             "workflow_route_name",
             "submitted_at",
@@ -720,6 +749,21 @@ class RequisitionTrackingSerializer(serializers.ModelSerializer):
     def get_latest_review(self, obj):
         reviews = list(obj.reviews.all())
         return RequisitionReviewSerializer(reviews[-1]).data if reviews else None
+
+    def get_fulfilment(self, obj):
+        order = getattr(obj, "purchase_order", None)
+        delivery = getattr(obj, "delivery", None)
+        solicitation = getattr(obj, "solicitation", None)
+        sourcing_link = getattr(obj, "sourcing_document_link", None)
+        return {
+            "sourcing_started": bool(solicitation or sourcing_link or getattr(obj, "single_source_purchase", None)),
+            "order_issued_at": order.dispatched_at if order else None,
+            "delivered_at": delivery.delivered_at if delivery else None,
+            "verified_at": delivery.verified_at if delivery and delivery.verification == "confirmed" else None,
+        }
+
+    def get_approval_stages(self, obj):
+        return ApprovalStageSerializer(approval_stages(obj), many=True).data
 
     @extend_schema_field(PendingApproverSerializer(many=True))
     def get_pending_approvers(self, obj):
