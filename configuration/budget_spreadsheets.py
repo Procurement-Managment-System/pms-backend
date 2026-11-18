@@ -81,6 +81,11 @@ def read_monthly_budget(upload, center_code, allow_unassigned=False):
                 name = str(cached[index][label_column] or "").strip()
                 if not name or name.casefold() in {"weekly", "monthly", "daily", "quantity"}:
                     continue
+                from core.procurement_policy import is_payroll
+                if is_payroll(name):
+                    # A section total can contain payroll even when its own
+                    # label does not. Reject before selecting aggregated totals.
+                    raise ValidationError({'file': 'Remove salaries and allowances before uploading this budget.'})
                 row_number = index + 1
                 names[row_number] = name
                 refs = set()

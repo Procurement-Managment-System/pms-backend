@@ -166,10 +166,28 @@ def extract_rows(upload):
 
 
 def normalize_rows(rows, *, skip_existing=False, report=None):
+    from .identity import clean_name
+    from core.procurement_policy import is_payroll
     if not isinstance(rows, list) or not (0 if skip_existing else 1) <= len(rows) <= 2000:
         raise ValidationError({"rows": "Include between 1 and 2,000 rows."})
     if any(not isinstance(row, dict) for row in rows):
         raise ValidationError({"rows": "Each entry must be a table row."})
+    prepared = []
+    for row in rows:
+        row = dict(row)
+        for key in ('name', 'category'):
+            row[key] = clean_name(row.get(key))
+        if isinstance(row.get('categories'), list):
+            row['categories'] = [clean_name(name) if isinstance(name, str) else name for name in row['categories']]
+        labels = row.get('categories') if isinstance(row.get('categories'), list) else []
+        if is_payroll(row['name'], row['category'], *labels):
+            if skip_existing:
+                if report is not None:
+                    report.append(f"Excluded payroll entry: {row['name'] or row['category']}.")
+                continue
+            raise ValidationError({'rows': 'Salaries and allowances are not procurement items.'})
+        prepared.append(row)
+    rows = prepared
 
     def values(key):
         return {str(row.get(key, "") or "").strip().lower() for row in rows}
@@ -234,6 +252,8 @@ def normalize_rows(rows, *, skip_existing=False, report=None):
         ):
             skipped += 1
             continue
+        from .school_types import validate_school_types
+        school_types = row.get('school_types')
         target = None
         if item_id is not None:
             if (
@@ -270,6 +290,7 @@ def normalize_rows(rows, *, skip_existing=False, report=None):
             clean['availability'] = availability_cache[scope_key]
         elif target:
             clean['availability'] = availability_data(target)
+        clean['school_types'] = validate_school_types(school_types if school_types is not None else target.school_types if target else [])
         clean["type"] = {"": "goods", "good": "goods", "service": "services"}.get(
             clean["type"].lower(), clean["type"].lower()
         )
@@ -317,6 +338,8 @@ def normalize_rows(rows, *, skip_existing=False, report=None):
             if previous.get('unit') and clean['unit'] and previous['unit'] != clean['unit']:
                 raise ValidationError({'rows': f"Row {index}: this item has different units. Review its packaging."})
             previous['unit'] = previous.get('unit') or clean['unit']
+            from .school_types import merge_school_types
+            previous['school_types'] = merge_school_types(previous['school_types'], clean['school_types'])
             if previous.get('availability') and clean.get('availability'):
                 previous['availability'] = list({(entry['school'], entry.get('department')): entry
                     for entry in previous['availability'] + clean['availability']}.values())
@@ -543,7 +566,10 @@ def review_catalogue(request, pk, decision, note):
             for name in row.get('categories', [row['category']]):
                 key = name.casefold()
                 if key not in categories and key not in new_categories:
-                    new_categories[key] = CatalogueCategory(name=name, type=row['type'])
+                    new_categories[key] = CatalogueCategory(name=name, type=row['type'], school_types=row['school_types'])
+                elif key in new_categories:
+                    from .school_types import merge_school_types
+                    new_categories[key].school_types = merge_school_types(new_categories[key].school_types, row['school_types'])
                 if key in new_categories and not row['name']:
                     new_categories[key].description = row['description']
         codes = reserve_record_codes("category", len(new_categories))
@@ -581,6 +607,7 @@ def review_catalogue(request, pk, decision, note):
                     name=row["name"],
                     description=row["description"],
                     unit=row['unit'],
+                    school_types=row['school_types'],
                     code=row["code"],
                     type=row["type"],
                     category=category.name,
@@ -606,6 +633,7 @@ def review_catalogue(request, pk, decision, note):
                     "name",
                     "description",
                     "unit",
+                    "school_types",
                     "code",
                     "type",
                     "category",

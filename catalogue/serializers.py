@@ -34,6 +34,9 @@ class AvailabilityMixin:
 
 
 class CatalogueItemSerializer(AutomaticCodeMixin, AvailabilityMixin, serializers.ModelSerializer):
+    def validate_school_types(self, value):
+        from .school_types import validate_school_types
+        return validate_school_types(value)
     code_kind = "item"
     type_display = serializers.CharField(source="get_type_display", read_only=True)
     categories = serializers.SerializerMethodField()
@@ -78,6 +81,7 @@ class CatalogueItemSerializer(AutomaticCodeMixin, AvailabilityMixin, serializers
             "code",
             "description",
             "unit",
+            "school_types",
             "availability",
             "request_count",
             "requested_quantity",
@@ -93,7 +97,11 @@ class CatalogueItemSerializer(AutomaticCodeMixin, AvailabilityMixin, serializers
         read_only_fields = ["id", "created_at", "updated_at"]
 
     def validate_name(self, value):
-        name = value.strip()
+        from .identity import clean_name
+        from core.procurement_policy import is_payroll
+        name = clean_name(value)
+        if is_payroll(name):
+            raise serializers.ValidationError('Salaries and allowances are not procurement items.')
         if not name:
             raise serializers.ValidationError("Name cannot be blank.")
         matches = CatalogueItem.objects.filter(name__iexact=name)
@@ -106,7 +114,11 @@ class CatalogueItemSerializer(AutomaticCodeMixin, AvailabilityMixin, serializers
         return name
 
     def validate_category(self, value):
-        return value.strip() if value else value
+        from .identity import clean_name
+        from core.procurement_policy import is_payroll
+        if is_payroll(value):
+            raise serializers.ValidationError('Payroll categories are not included.')
+        return clean_name(value) if value else value
 
 
 class CatalogueItemPageSerializer(serializers.Serializer):
@@ -142,6 +154,7 @@ class FrontendCatalogueItemSerializer(CatalogueItemSerializer):
             "name",
             "description",
             "unit",
+            "school_types",
             "availability",
             "request_count",
             "requested_quantity",
@@ -185,6 +198,9 @@ class CategoryStatusField(serializers.ChoiceField):
 
 
 class CatalogueCategorySerializer(AutomaticCodeMixin, AvailabilityMixin, serializers.ModelSerializer):
+    def validate_school_types(self, value):
+        from .school_types import validate_school_types
+        return validate_school_types(value)
     code_kind = "category"
     id = serializers.CharField(read_only=True)
     type = serializers.ChoiceField(choices=["Goods", "Services"])
@@ -194,10 +210,14 @@ class CatalogueCategorySerializer(AutomaticCodeMixin, AvailabilityMixin, seriali
 
     class Meta:
         model = CatalogueCategory
-        fields = ["id", "name", "code", "type", "status", "description", "itemCount", "availability"]
+        fields = ["id", "name", "code", "type", "status", "description", "itemCount", "availability", "school_types"]
 
     def validate_name(self, value):
-        value = value.strip()
+        from .identity import clean_name
+        from core.procurement_policy import is_payroll
+        value = clean_name(value)
+        if is_payroll(value):
+            raise serializers.ValidationError('Payroll categories are not included.')
         matches = CatalogueCategory.objects.filter(name__iexact=value)
         if self.instance:
             matches = matches.exclude(pk=self.instance.pk)

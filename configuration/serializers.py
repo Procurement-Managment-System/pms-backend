@@ -464,6 +464,12 @@ class BudgetLineSerializer(AutomaticCodeMixin, serializers.ModelSerializer):
         model = BudgetLine
         fields = ["id", "allocation", "name", "code", "gl_code", "amount"]
 
+    def validate_name(self, value):
+        from core.procurement_policy import is_payroll
+        if is_payroll(value):
+            raise serializers.ValidationError('Salaries and allowances are not procurement budgets.')
+        return value.strip()
+
     def validate(self, attrs):
         from django.db.models import Sum
 

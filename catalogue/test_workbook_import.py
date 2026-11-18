@@ -44,14 +44,13 @@ class WorkbookImportTests(TestCase):
         self.assertEqual(upload.tell(), 0)
         self.assertTrue(any('reference sheet skipped' in text for text in upload.catalogue_import_report))
 
-    def test_flat_tables_keep_duplicate_validation(self):
+    def test_flat_tables_combine_repeated_items(self):
         book = Workbook()
         book.active.append(['Category', 'Item', 'Type'])
         book.active.append(['Office', 'Pens', 'goods'])
         self.assertEqual(extract_rows(self.upload(book))[0]['name'], 'Pens')
         book.active.append(['Office', 'Pens', 'goods'])
-        with self.assertRaises(ValidationError):
-            extract_rows(self.upload(book))
+        self.assertEqual(len(extract_rows(self.upload(book))), 1)
 
     def test_unstructured_sheet_is_not_treated_as_catalogue(self):
         book = Workbook()

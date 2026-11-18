@@ -522,6 +522,7 @@ def workspace_data(financial_year_id=None, user=None):
                 "address": c.address,
                 "phone": c.phone,
                 "region": c.region,
+                "school_type": c.school_type,
                 "added_by": _name(c.created_by) if c.created_by else "",
                 "effective_from": str(c.effective_from) if c.effective_from else "",
                 "created_at": c.created_at.isoformat(),
@@ -619,7 +620,7 @@ def workspace_data(financial_year_id=None, user=None):
             "category",
             code=category.code,
             value=category.description,
-            details={"type": category.type, "availability": availability_data(category)},
+            details={"type": category.type, "availability": availability_data(category), "school_types": category.school_types},
         )
         for category in CatalogueCategory.objects.prefetch_related('availability')
     ]
@@ -942,6 +943,7 @@ def _payload(tab, record, target):
             "address": record["value"],
             "owner_id": details.get("owner_id"),
             "region": details.get("region", ""),
+            "school_type": details.get("school_type", ""),
             "phone": details.get("phone", ""),
         }
     if prefix == "department":
@@ -995,6 +997,7 @@ def _payload(tab, record, target):
             "code": record.get("code", ""),
             "type": details.get("type", "goods").title(),
             **({'availability': details['availability']} if 'availability' in details else {}),
+            **({'school_types': details['school_types']} if 'school_types' in details else {}),
             "description": record["value"],
         }
     if prefix == "route":

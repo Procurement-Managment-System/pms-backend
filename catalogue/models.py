@@ -36,6 +36,7 @@ class CatalogueItem(models.Model):
     rejection_reason = models.TextField(blank=True)
     description = models.TextField(blank=True)
     unit = models.CharField(max_length=50, blank=True)
+    school_types = models.JSONField(default=list, blank=True)
     type = models.CharField(
         max_length=20,
         choices=ItemType.choices,
@@ -64,6 +65,7 @@ class CatalogueItem(models.Model):
 
 
 class CatalogueCategory(models.Model):
+    school_types = models.JSONField(default=list, blank=True)
     name = models.CharField(max_length=100, unique=True)
     code = models.CharField(max_length=50, unique=True)
     type = models.CharField(max_length=20, choices=CatalogueItem.ItemType.choices)

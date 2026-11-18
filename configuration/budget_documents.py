@@ -93,6 +93,9 @@ def normalize_rows(user, rows, allow_unassigned=False):
             raise ValidationError({"rows": f"Row {index}: use a budget line record."})
         center = centers.get(str(row.get("cost_center_code", "")).strip().casefold())
         name = str(row.get("name", "")).strip()
+        from core.procurement_policy import is_payroll
+        if is_payroll(name):
+            raise ValidationError({'rows': 'Salaries and allowances are not procurement budgets.'})
         unassigned = allow_unassigned and not str(row.get("cost_center_code", "")).strip()
         if (not center and not unassigned) or not name or len(name) > 150:
             raise ValidationError({"rows": f"Row {index}: choose an active cost centre assigned to you and a budget line name (up to 150 characters)."})

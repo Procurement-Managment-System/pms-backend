@@ -75,11 +75,16 @@ def organisation_pairs(user):
 
 
 def _scope_filter(pairs):
-    condition = Q(availability__isnull=True)
+    condition = Q(availability__isnull=True, school_types=[])
+    types = dict(School.objects.filter(pk__in={school for school, _ in pairs}).values_list('pk', 'school_type'))
     for school, department in pairs:
-        condition |= Q(availability__school_id=school, availability__department__isnull=True)
+        scope = Q(availability__isnull=True) | Q(availability__school_id=school, availability__department__isnull=True)
         if department is not None:
-            condition |= Q(availability__school_id=school, availability__department_id=department)
+            scope |= Q(availability__school_id=school, availability__department_id=department)
+        school_type = Q(school_types=[])
+        if types.get(school):
+            school_type |= Q(school_types__contains=[types[school]])
+        condition |= scope & school_type
     return condition
 
 
