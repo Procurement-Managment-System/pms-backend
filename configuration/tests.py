@@ -654,9 +654,9 @@ class ConfigurationWorkspaceTests(APITestCase):
         return ProcurementRule.objects.get(name="Scheduled sourcing method"), tomorrow
 
     def test_future_setting_activates_without_changing_creator(self):
-        from .services import activate_due_configurations
+        from .services import activate_due_configurations, organisation_today
 
-        tomorrow = timezone.localdate() + timedelta(days=1)
+        tomorrow = organisation_today() + timedelta(days=1)
         proposal = self.proposal(
             tab="Contracts",
             effective=tomorrow,
