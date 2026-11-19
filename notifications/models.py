@@ -32,6 +32,11 @@ class NotificationEvent(models.TextChoices):
     SUPPLIER_QUOTE_SUBMITTED = "supplier_quote_submitted", "Supplier Quote Submitted"
     QUOTATION_STATUS_CHANGED = "quotation_status_changed", "Quotation Status Changed"
     AWARD_FINALIZED = "award_finalized", "Award Finalized"
+    BOARD_ATTENTION_REQUIRED = (
+        "board_attention_required",
+        "Board Attention Required",
+    )
+    BOARD_DECISION_RECORDED = "board_decision_recorded", "Board Decision Recorded"
 
 
 class NotificationChannel(models.TextChoices):

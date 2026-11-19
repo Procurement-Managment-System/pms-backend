@@ -11,9 +11,25 @@ from audit.models import AuditLog
 from audit.services import record_audit
 from core.permissions import IsSystemAdmin
 
-from .models import EvaluationAccessToken, EvaluationCommitteeMember, SupplierEvaluation, EvaluationConflictOfInterestDeclaration
+from .models import (
+    EvaluationAccessToken,
+    EvaluationCommitteeMember,
+    SupplierEvaluation,
+    EvaluationConflictOfInterestDeclaration,
+    BoardMember,
+    BoardMeeting,
+    BoardMeetingAgendaItem,
+)
+from .board_services import (
+    board_attention_items,
+    reconcile_board_notifications,
+    record_board_decision,
+)
 from .permissions import (
     EvaluationConflictOfInterestDeclarationPermission,
+    IsBoardAdmin,
+    IsBoardMember,
+    IsBoardMemberOrAdmin,
     IsEvaluationCommitteeMember,
     IsEvaluationCommitteeMemberOrAdmin,
     IsNotSupplierOrStoreManager,
@@ -25,6 +41,11 @@ from .serializers import (  # noqa: F401
     EvaluationConflictOfInterestDeclarationSerializer,
     TechnicalSubmissionScoreSerializer,
     CommercialSubmissionScoreSerializer,
+    BoardMemberSerializer,
+    BoardMeetingSerializer,
+    BoardMeetingAgendaItemSerializer,
+    BoardRequisitionSerializer,
+    BoardDecisionSerializer,
 )
 
 
@@ -618,3 +639,221 @@ class CommercialSubmissionScoreDetailView(generics.RetrieveUpdateAPIView):
             ).get(pk=pk, committee_member=member)
         except CommercialSubmissionScore.DoesNotExist:
             raise NotFound("Commercial submission score not found.")
+
+
+class BoardMemberListCreateView(generics.ListCreateAPIView):
+    """List or create board members (administrators only)."""
+
+    authentication_classes = [SessionAuthentication]
+    permission_classes = [IsBoardAdmin]
+    serializer_class = BoardMemberSerializer
+
+    def get_queryset(self):
+        return BoardMember.objects.select_related("user").order_by(
+            "role", "user__email"
+        )
+
+    def perform_create(self, serializer):
+        member = serializer.save()
+        record_audit(
+            action=AuditLog.Action.CREATE,
+            module="evaluations",
+            request=self.request,
+            instance=member,
+            details="Board member appointed.",
+        )
+
+
+class BoardMemberDetailView(generics.RetrieveUpdateAPIView):
+    """Retrieve or update a board member (administrators only)."""
+
+    authentication_classes = [SessionAuthentication]
+    permission_classes = [IsBoardAdmin]
+    serializer_class = BoardMemberSerializer
+
+    def get_queryset(self):
+        return BoardMember.objects.select_related("user")
+
+    def perform_update(self, serializer):
+        member = serializer.save()
+        record_audit(
+            action=AuditLog.Action.UPDATE,
+            module="evaluations",
+            request=self.request,
+            instance=member,
+            details="Board member updated.",
+        )
+
+
+class BoardMeetingListCreateView(generics.ListCreateAPIView):
+    """List meetings for board members; administrators schedule new ones."""
+
+    authentication_classes = [SessionAuthentication]
+    permission_classes = [IsBoardMemberOrAdmin]
+    serializer_class = BoardMeetingSerializer
+
+    def get_queryset(self):
+        return BoardMeeting.objects.select_related("created_by").order_by("-date")
+
+    def perform_create(self, serializer):
+        meeting = serializer.save(created_by=self.request.user)
+        record_audit(
+            action=AuditLog.Action.CREATE,
+            module="evaluations",
+            request=self.request,
+            instance=meeting,
+            details="Board meeting scheduled.",
+        )
+
+
+class BoardMeetingDetailView(generics.RetrieveUpdateAPIView):
+    """Retrieve a board meeting; administrators may update it."""
+
+    authentication_classes = [SessionAuthentication]
+    permission_classes = [IsBoardMemberOrAdmin]
+    serializer_class = BoardMeetingSerializer
+
+    def get_queryset(self):
+        return BoardMeeting.objects.select_related("created_by")
+
+    def perform_update(self, serializer):
+        meeting = serializer.save()
+        record_audit(
+            action=AuditLog.Action.UPDATE,
+            module="evaluations",
+            request=self.request,
+            instance=meeting,
+            details="Board meeting updated.",
+        )
+
+
+class BoardAgendaItemListCreateView(generics.ListCreateAPIView):
+    """List agenda items for board members; administrators add them."""
+
+    authentication_classes = [SessionAuthentication]
+    permission_classes = [IsBoardMemberOrAdmin]
+    serializer_class = BoardMeetingAgendaItemSerializer
+
+    def get_queryset(self):
+        return BoardMeetingAgendaItem.objects.select_related(
+            "board_meeting", "requisition"
+        ).order_by("-created_at")
+
+    def perform_create(self, serializer):
+        item = serializer.save()
+        record_audit(
+            action=AuditLog.Action.CREATE,
+            module="evaluations",
+            request=self.request,
+            instance=item,
+            details="Board agenda item created.",
+        )
+
+
+class BoardAgendaItemDetailView(generics.RetrieveUpdateAPIView):
+    """Retrieve an agenda item; administrators may update it."""
+
+    authentication_classes = [SessionAuthentication]
+    permission_classes = [IsBoardMemberOrAdmin]
+    serializer_class = BoardMeetingAgendaItemSerializer
+
+    def get_queryset(self):
+        return BoardMeetingAgendaItem.objects.select_related(
+            "board_meeting", "requisition"
+        )
+
+    def perform_update(self, serializer):
+        item = serializer.save()
+        record_audit(
+            action=AuditLog.Action.UPDATE,
+            module="evaluations",
+            request=self.request,
+            instance=item,
+            details="Board agenda item updated.",
+        )
+
+
+class BoardRequisitionsForReviewView(APIView):
+    """List the procurement requests requiring a Board decision (BRD-001).
+
+    Requests appear here when their current approval level is a
+    Board/Committee stage. Board members are notified once per request and
+    submission round, and every call re-checks the queue so alerts stay in
+    sync without duplication.
+    """
+
+    authentication_classes = [SessionAuthentication]
+    permission_classes = [IsBoardMember]
+
+    @extend_schema(
+        tags=["BOARD"],
+        summary="List requisitions requiring Board attention",
+        parameters=[
+            OpenApiParameter(
+                "status",
+                OpenApiTypes.STR,
+                location=OpenApiParameter.QUERY,
+                description="Filter by requisition status (e.g. SUBMITTED).",
+            ),
+        ],
+        responses={200: BoardRequisitionSerializer(many=True)},
+    )
+    def get(self, request):
+        from requisitions.services import approval_request_total
+
+        reconcile_board_notifications()
+
+        status_filter = request.query_params.get("status")
+        items = []
+        for requisition, level in board_attention_items():
+            if status_filter and requisition.status != status_filter:
+                continue
+            requisition.board_level_name = level.name
+            try:
+                requisition.board_total = str(approval_request_total(requisition))
+            except Exception:
+                requisition.board_total = "0.00"
+            items.append(requisition)
+
+        serializer = BoardRequisitionSerializer(items, many=True)
+        return Response(serializer.data)
+
+
+class BoardRequisitionDecisionView(APIView):
+    """Record a Board approve/reject decision for a requisition (BRD-001)."""
+
+    authentication_classes = [SessionAuthentication]
+    permission_classes = [IsBoardMember]
+
+    @extend_schema(
+        tags=["BOARD"],
+        summary="Record a Board decision on a requisition",
+        request=BoardDecisionSerializer,
+        responses={200: OpenApiTypes.OBJECT, 400: OpenApiTypes.OBJECT},
+    )
+    def post(self, request, pk):
+        from requisitions.models import Requisition
+
+        requisition = Requisition.objects.filter(pk=pk).first()
+        if requisition is None:
+            raise NotFound("Requisition not found.")
+
+        serializer = BoardDecisionSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        requisition = record_board_decision(
+            requisition,
+            user=request.user,
+            decision=serializer.validated_data["decision"],
+            comment=serializer.validated_data.get("comment", ""),
+            request=request,
+        )
+
+        return Response(
+            {
+                "id": requisition.pk,
+                "status": requisition.status,
+                "decision": serializer.validated_data["decision"],
+            },
+            status=status.HTTP_200_OK,
+        )

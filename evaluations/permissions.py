@@ -1,6 +1,6 @@
 from rest_framework.permissions import BasePermission, SAFE_METHODS
 
-from core.permissions import IsNotSupplier
+from core.permissions import IsInternalUser, IsNotStoreManager, IsNotSupplier, IsSystemAdmin
 
 
 class IsNotSupplierOrStoreManager(BasePermission):
@@ -127,6 +127,54 @@ class TechnicalSubmissionScorePermission(BasePermission):
         user = request.user
         return bool(
             user and user.is_authenticated and (user.is_staff or user.is_superuser)
+        )
+
+
+class IsBoardMember(BasePermission):
+    """Require an active Board member account.
+
+    Board membership is granted through the ``evaluations.BoardMember``
+    profile linked to a system user. Administrators are treated as board
+    members so they can inspect and manage the board queue.
+    """
+
+    message = "Board member access is required."
+
+    def has_permission(self, request, view):
+        user = request.user
+        if not (user and user.is_authenticated and user.is_active):
+            return False
+        if not IsInternalUser().has_permission(request, view):
+            return False
+        if user.is_staff or user.is_superuser:
+            return True
+        try:
+            member = user.board_member
+        except Exception:
+            return False
+        return bool(member and member.is_active)
+
+
+class IsBoardMemberOrAdmin(BasePermission):
+    """Board members may read; only administrators may change board records."""
+
+    message = "Board member or administrator access is required."
+
+    def has_permission(self, request, view):
+        if request.method in SAFE_METHODS:
+            return IsBoardMember().has_permission(request, view)
+        return IsSystemAdmin().has_permission(request, view)
+
+
+class IsBoardAdmin(BasePermission):
+    """Only administrators may manage board memberships and meetings."""
+
+    message = "Administrator access is required to manage the Board."
+
+    def has_permission(self, request, view):
+        return bool(
+            IsSystemAdmin().has_permission(request, view)
+            and IsNotStoreManager().has_permission(request, view)
         )
 
 
