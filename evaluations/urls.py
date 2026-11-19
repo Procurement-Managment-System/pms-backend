@@ -9,6 +9,8 @@ from .views import (
     EvaluationConflictOfInterestDeclarationListCreateView,
     TechnicalSubmissionScoreListCreateView,
     TechnicalSubmissionScoreDetailView,
+    CommercialSubmissionScoreListCreateView,
+    CommercialSubmissionScoreDetailView,
 )
 
 urlpatterns = [

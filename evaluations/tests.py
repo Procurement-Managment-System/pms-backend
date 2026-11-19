@@ -15,7 +15,7 @@ class TestEvaluationConflictOfInterestDeclaration(TestCase):
     def test_model_creation(self):
         """Test that the COI declaration model can be created with valid data."""
         member = EvaluationCommitteeMember.objects.create(
-            email="test@example.com",
+            email="test_user1@example.com",
             full_name="Test Member",
             phone="1234567890",
             is_active=True,
@@ -38,7 +38,7 @@ class TestEvaluationConflictOfInterestDeclaration(TestCase):
     def test_unique_constraint(self):
         """Test that unique constraint on (committee_member, supplier) works."""
         member = EvaluationCommitteeMember.objects.create(
-            email="test2@example.com",
+            email="test_user2@example.com",
             full_name="Test Member 2",
             phone="1234567890",
             is_active=True,
@@ -64,7 +64,7 @@ class TestEvaluationConflictOfInterestDeclaration(TestCase):
     def test_declaration_choices(self):
         """Test that declaration choices are valid."""
         member = EvaluationCommitteeMember.objects.create(
-            email="test3@example.com",
+            email="test_user3@example.com",
             full_name="Test Member 3",
             phone="1234567890",
             is_active=True,
@@ -111,7 +111,7 @@ class TestEvaluationConflictOfInterestDeclaration(TestCase):
     def test_is_valid_property(self):
         """Test the is_valid property on the model."""
         member = EvaluationCommitteeMember.objects.create(
-            email="test4@example.com",
+            email="test_user4@example.com",
             full_name="Test Member 4",
             phone="1234567890",
             is_active=True,
@@ -137,7 +137,7 @@ class TestEvaluationConflictOfInterestDeclaration(TestCase):
         from rest_framework import status
 
         member = EvaluationCommitteeMember.objects.create(
-            email="serializer@example.com",
+            email="serializer_user1@example.com",
             full_name="Serializer Test",
             phone="1234567890",
             is_active=True,
@@ -164,7 +164,7 @@ class TestEvaluationConflictOfInterestDeclaration(TestCase):
         from rest_framework import status
 
         member = EvaluationCommitteeMember.objects.create(
-            email="readonly@example.com",
+            email="readonly_user@example.com",
             full_name="Read Only Test",
             phone="1234567890",
             is_active=True,
@@ -183,11 +183,13 @@ class TestEvaluationConflictOfInterestDeclaration(TestCase):
         self.assertIsNotNone(instance.declared_at)
         self.assertIsNotNone(instance.created_at)
         self.assertIsNotNone(instance.updated_at)
+        # Read-only fields should not be directly settable
+        self.assertIsNotNone(instance.id)
 
     def test_serializer_validation_duplicate(self):
         """Test that serializer validates duplicate declarations."""
         member = EvaluationCommitteeMember.objects.create(
-            email="dup@example.com",
+            email="dup_user@example.com",
             full_name="Dup Test",
             phone="1234567890",
             is_active=True,
@@ -216,7 +218,7 @@ class TestTechnicalSubmissionScore(TestCase):
     def test_model_creation(self):
         """Test that the technical submission score model can be created with valid data."""
         member = EvaluationCommitteeMember.objects.create(
-            email="test@example.com",
+            email="tech_test_user1@example.com",
             full_name="Test Member",
             phone="1234567890",
             is_active=True,
@@ -229,7 +231,7 @@ class TestTechnicalSubmissionScore(TestCase):
             committee_member=member,
             supplier=supplier,
             technical_score=85,
-            score_choice="good",
+            score_choice="excellent",
         )
         self.assertIsNotNone(score.pk)
         self.assertEqual(score.technical_score, 85)
@@ -237,7 +239,7 @@ class TestTechnicalSubmissionScore(TestCase):
     def test_score_choice_choices(self):
         """Test that score choices are valid."""
         member = EvaluationCommitteeMember.objects.create(
-            email="test2@example.com",
+            email="tech_test_user2@example.com",
             full_name="Test Member 2",
             phone="1234567890",
             is_active=True,
@@ -259,7 +261,7 @@ class TestTechnicalSubmissionScore(TestCase):
         from rest_framework import status
 
         member = EvaluationCommitteeMember.objects.create(
-            email="serializer@example.com",
+            email="tech_serializer_user@example.com",
             full_name="Serializer Test",
             phone="1234567890",
             is_active=True,
@@ -278,14 +280,14 @@ class TestTechnicalSubmissionScore(TestCase):
         instance = serializer.save()
         self.assertEqual(instance.technical_score, 75)
         self.assertEqual(instance.supplier.name, "Serializer Test Supplier")
-        self.assertEqual(instance.committee_member.email, "serializer@example.com")
+        self.assertEqual(instance.committee_member.email, "tech_serializer_user@example.com")
 
     def test_serializer_read_only_fields(self):
         """Test that read-only fields are properly set."""
         from rest_framework import status
 
         member = EvaluationCommitteeMember.objects.create(
-            email="readonly@example.com",
+            email="tech_readonly_user@example.com",
             full_name="Read Only Test",
             phone="1234567890",
             is_active=True,
@@ -306,7 +308,7 @@ class TestTechnicalSubmissionScore(TestCase):
         self.assertIsNotNone(instance.created_at)
         self.assertIsNotNone(instance.updated_at)
         # Read-only fields should not be directly settable
-        self.assertEqual(instance.committee_member.email, "readonly@example.com")
+        self.assertEqual(instance.committee_member.email, "tech_readonly_user@example.com")
         self.assertEqual(instance.supplier.name, "Read Only Supplier")
 
     def test_serializer_validation_score_range(self):
@@ -314,7 +316,7 @@ class TestTechnicalSubmissionScore(TestCase):
         from rest_framework import status
 
         member = EvaluationCommitteeMember.objects.create(
-            email="range@example.com",
+            email="tech_range_user@example.com",
             full_name="Range Test",
             phone="1234567890",
             is_active=True,
@@ -349,7 +351,7 @@ class TestTechnicalSubmissionScore(TestCase):
 
         # Create member and supplier
         member = EvaluationCommitteeMember.objects.create(
-            email="member@example.com",
+            email="member_user1@example.com",
             full_name="Member Test",
             phone="1234567890",
             is_active=True,
@@ -363,7 +365,7 @@ class TestTechnicalSubmissionScore(TestCase):
             committee_member=member,
             supplier=supplier,
             technical_score=80,
-            score_choice="good",
+            score_choice="excellent",
         )
 
         # Create another member and supplier
@@ -404,7 +406,7 @@ class TestTechnicalSubmissionScore(TestCase):
         )
 
         member = EvaluationCommitteeMember.objects.create(
-            email="member@example.com",
+            email="member_user1@example.com",
             full_name="Member Test",
             phone="1234567890",
             is_active=True,
@@ -417,7 +419,7 @@ class TestTechnicalSubmissionScore(TestCase):
             committee_member=member,
             supplier=supplier,
             technical_score=80,
-            score_choice="good",
+            score_choice="excellent",
         )
 
         client = APIClient()
@@ -428,12 +430,13 @@ class TestTechnicalSubmissionScore(TestCase):
         # admin user can be authenticated
         self.assertIsNotNone(admin_user)
 
+
 class TestCommercialSubmissionScore(TestCase):
 
     def test_model_creation(self):
         """Test that the commercial submission score model can be created with valid data."""
         member = EvaluationCommitteeMember.objects.create(
-            email="test@example.com",
+            email="com_test_user1@example.com",
             full_name="Test Member",
             phone="1234567890",
             is_active=True,
@@ -446,7 +449,7 @@ class TestCommercialSubmissionScore(TestCase):
             committee_member=member,
             supplier=supplier,
             commercial_score=85,
-            score_choice="good",
+            score_choice="excellent",
         )
         self.assertIsNotNone(score.pk)
         self.assertEqual(score.commercial_score, 85)
@@ -454,7 +457,7 @@ class TestCommercialSubmissionScore(TestCase):
     def test_score_choice_choices(self):
         """Test that score choices are valid."""
         member = EvaluationCommitteeMember.objects.create(
-            email="test2@example.com",
+            email="com_test_user2@example.com",
             full_name="Test Member 2",
             phone="1234567890",
             is_active=True,
@@ -476,7 +479,7 @@ class TestCommercialSubmissionScore(TestCase):
         from rest_framework import status
 
         member = EvaluationCommitteeMember.objects.create(
-            email="serializer@example.com",
+            email="com_serializer_user@example.com",
             full_name="Serializer Test",
             phone="1234567890",
             is_active=True,
@@ -495,14 +498,14 @@ class TestCommercialSubmissionScore(TestCase):
         instance = serializer.save()
         self.assertEqual(instance.commercial_score, 75)
         self.assertEqual(instance.supplier.name, "Serializer Test Supplier")
-        self.assertEqual(instance.committee_member.email, "serializer@example.com")
+        self.assertEqual(instance.committee_member.email, "com_serializer_user@example.com")
 
     def test_serializer_read_only_fields(self):
         """Test that read-only fields are properly set."""
         from rest_framework import status
 
         member = EvaluationCommitteeMember.objects.create(
-            email="readonly@example.com",
+            email="com_readonly_user@example.com",
             full_name="Read Only Test",
             phone="1234567890",
             is_active=True,
@@ -523,7 +526,7 @@ class TestCommercialSubmissionScore(TestCase):
         self.assertIsNotNone(instance.created_at)
         self.assertIsNotNone(instance.updated_at)
         # Read-only fields should not be directly settable
-        self.assertEqual(instance.committee_member.email, "readonly@example.com")
+        self.assertEqual(instance.committee_member.email, "com_readonly_user@example.com")
         self.assertEqual(instance.supplier.name, "Read Only Supplier")
 
     def test_serializer_validation_score_range(self):
@@ -531,7 +534,7 @@ class TestCommercialSubmissionScore(TestCase):
         from rest_framework import status
 
         member = EvaluationCommitteeMember.objects.create(
-            email="range@example.com",
+            email="com_range_user@example.com",
             full_name="Range Test",
             phone="1234567890",
             is_active=True,
@@ -565,7 +568,7 @@ class TestCommercialSubmissionScore(TestCase):
         from rest_framework.test import APIClient
 
         member = EvaluationCommitteeMember.objects.create(
-            email="member@example.com",
+            email="com_test_member1@example.com",
             full_name="Member Test",
             phone="1234567890",
             is_active=True,
@@ -578,11 +581,11 @@ class TestCommercialSubmissionScore(TestCase):
             committee_member=member,
             supplier=supplier,
             commercial_score=80,
-            score_choice="good",
+            score_choice="excellent",
         )
 
         other_member = EvaluationCommitteeMember.objects.create(
-            email="other@example.com",
+            email="com_test_member2@example.com",
             full_name="Other Test",
             phone="1234567890",
             is_active=True,
@@ -607,7 +610,6 @@ class TestCommercialSubmissionScore(TestCase):
     def test_permission_admin_access(self):
         """Test that admins can access all scores."""
         from rest_framework.test import APIClient
-        from django.contrib.auth.models import User
 
         admin_user = User.objects.create(
             username="admin",
@@ -616,7 +618,7 @@ class TestCommercialSubmissionScore(TestCase):
         )
 
         member = EvaluationCommitteeMember.objects.create(
-            email="member@example.com",
+            email="com_test_member1@example.com",
             full_name="Member Test",
             phone="1234567890",
             is_active=True,
@@ -629,7 +631,7 @@ class TestCommercialSubmissionScore(TestCase):
             committee_member=member,
             supplier=supplier,
             commercial_score=80,
-            score_choice="good",
+            score_choice="excellent",
         )
 
         client = APIClient()
