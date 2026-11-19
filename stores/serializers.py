@@ -134,8 +134,16 @@ class GoodsReceiptWriteSerializer(serializers.ModelSerializer):
     def update(self, instance, validated_data):
         lines = validated_data.pop("lines")
         receipt = super().update(instance, validated_data)
-        receipt.lines.all().delete()
-        GoodsReceiptLine.objects.bulk_create(GoodsReceiptLine(receipt=receipt, **line) for line in lines)
+        existing = {line.po_line_key["requisition_item"]: line.pk for line in receipt.lines.all()}
+        for line in lines:
+            item_id = line["po_line_key"]["requisition_item"]
+            line_id = existing.pop(item_id, None)
+            if line_id is None:
+                receipt.lines.create(**line)
+            else:
+                receipt.lines.filter(pk=line_id).update(**line)
+        if existing:
+            receipt.lines.filter(pk__in=existing.values()).delete()
         return receipt
 
 
