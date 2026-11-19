@@ -1,13 +1,19 @@
 from collections import defaultdict
 
+from django.db import transaction
 from django.db.models import Sum
-from rest_framework.exceptions import ValidationError
+from django.shortcuts import get_object_or_404
+from django.utils import timezone
+from rest_framework.exceptions import APIException, ValidationError
+
+from audit.models import AuditLog
+from audit.services import record_audit
 
 from configuration.models import RecordCodeSequence
-from requisitions.models import RequisitionItem
+from requisitions.models import PurchaseOrder, RequisitionItem
 from requisitions.orders import purchase_order_line_key
 
-from .models import GoodsReceipt, GoodsReceiptLine
+from .models import DeliveryDiscrepancy, GoodsReceipt, GoodsReceiptLine
 
 
 def verified_receipt_totals(order_ids):
@@ -46,19 +52,25 @@ def po_line_progress(purchase_order, received_quantities=None):
         }
 
 
+def is_receivable_status(status):
+    return status in ("DISPATCHED", "ACKNOWLEDGED")
+
+
 def is_receiving_eligible(purchase_order, progress):
-    return purchase_order.status in ("DISPATCHED", "ACKNOWLEDGED") and any(
+    return is_receivable_status(purchase_order.status) and any(
         line["outstanding_qty"] > 0 for line in progress
     )
 
 
-def receipt_line_values(purchase_order, delivery_type, lines):
+def receipt_line_values(purchase_order, delivery_type, lines, *, allow_fully_received=False):
     """Validate draft lines and assemble server-owned snapshot fields."""
     progress = {
         line["po_line_key"]["requisition_item"]: line
         for line in po_line_progress(purchase_order)
     }
-    if not is_receiving_eligible(purchase_order, progress.values()):
+    if not is_receivable_status(purchase_order.status) or (
+        not allow_fully_received and not any(line["outstanding_qty"] for line in progress.values())
+    ):
         messages = {
             "GENERATED": "This purchase order has not been dispatched.",
             "DISPUTED": "This purchase order is disputed.",
@@ -118,3 +130,70 @@ def purchase_order_matches(order, query):
     return any(query in value.casefold() for value in (
         order.reference, order.supplier_name, f"REQ-{order.requisition_id:04d}", order.department_name,
     ))
+
+
+class ReceiptVerificationConflict(APIException):
+    status_code = 409
+    default_detail = "The purchase order status does not allow receiving goods."
+
+
+def lock_receipt_with_order(receipt_id):
+    """All receipt actions that lock both records acquire the PO lock first."""
+    order_id = get_object_or_404(GoodsReceipt.objects.only("purchase_order"), pk=receipt_id).purchase_order_id
+    order = PurchaseOrder.objects.select_for_update().get(pk=order_id)
+    return order, get_object_or_404(GoodsReceipt.objects.select_for_update(), pk=receipt_id)
+
+
+@transaction.atomic
+def verify_receipt(receipt_id, request):
+    order, receipt = lock_receipt_with_order(receipt_id)
+    if receipt.status == GoodsReceipt.Status.VERIFIED:
+        return receipt, True
+    if not is_receivable_status(order.status):
+        raise ReceiptVerificationConflict(f"Purchase order status {order.status} does not allow receiving goods.")
+
+    lines = list(receipt.lines.all())
+    validated_lines = receipt_line_values(order, receipt.delivery_type, [
+        {
+            "po_line_key": line.po_line_key,
+            "received_qty": line.received_qty,
+            "accepted_qty": line.accepted_qty,
+            "rejected_qty": line.rejected_qty,
+        }
+        for line in lines
+    ], allow_fully_received=True)
+    coverage = dict(
+        receipt.discrepancies.filter(type=DeliveryDiscrepancy.Type.OVER_DELIVERED)
+        .exclude(line=None).order_by().values("line_id")
+        .annotate(total=Sum("quantity")).values_list("line_id", "total")
+    )
+    missing = []
+    for line, validated in zip(lines, validated_lines):
+        line.previously_received_qty = validated["previously_received_qty"]
+        outstanding = max(validated["ordered_qty"] - line.previously_received_qty, 0)
+        excess = max(line.received_qty - outstanding, 0)
+        if excess > coverage.get(line.pk, 0):
+            missing.append({
+                "line": line.pk, "excess": excess,
+                "missing_excess": excess - coverage.get(line.pk, 0),
+            })
+    if missing:
+        raise ValidationError({"over_delivery": missing})
+
+    GoodsReceiptLine.objects.bulk_update(lines, ["previously_received_qty"])
+    receipt.status = GoodsReceipt.Status.VERIFIED
+    receipt.verified_by = request.user
+    receipt.verified_at = timezone.now()
+    receipt.save(update_fields=["status", "verified_by", "verified_at", "updated_at"])
+    record_audit(
+        action=AuditLog.Action.UPDATE, module="stores", request=request, instance=receipt,
+        details=f"Verified goods receipt {receipt.number}.",
+        changes={"lines": [
+            {
+                "id": line.pk, "received_qty": line.received_qty, "accepted_qty": line.accepted_qty,
+                "rejected_qty": line.rejected_qty, "previously_received_qty": int(line.previously_received_qty),
+            }
+            for line in lines
+        ]},
+    )
+    return receipt, False
