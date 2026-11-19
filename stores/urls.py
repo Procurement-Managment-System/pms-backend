@@ -9,6 +9,7 @@ from .views import (
     ResolveDeliveryDiscrepancyView,
     StorePurchaseOrderDetailView,
     StorePurchaseOrderListView,
+    VendorScoreView,
     VerifyGoodsReceiptView,
 )
 
@@ -22,4 +23,5 @@ urlpatterns = [
     path("discrepancies/<int:pk>/photos/<int:photo_id>/", DiscrepancyPhotoDownloadView.as_view(), name="stores-discrepancy-photo-download"),
     path("discrepancies/<int:pk>/resolve/", ResolveDeliveryDiscrepancyView.as_view(), name="stores-discrepancy-resolve"),
     path("receipts/<int:pk>/verify/", VerifyGoodsReceiptView.as_view(), name="stores-receipt-verify"),
+    path("receipts/<int:pk>/score/", VendorScoreView.as_view(), name="stores-receipt-score"),
 ]

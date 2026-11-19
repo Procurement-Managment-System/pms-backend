@@ -23,7 +23,7 @@ from notifications.services import notify_users
 from requisitions.models import PurchaseOrder
 from suppliers.services import procurement_notification_recipients
 
-from .models import DeliveryDiscrepancy, DiscrepancyPhoto, GoodsReceipt
+from .models import DeliveryDiscrepancy, DiscrepancyPhoto, GoodsReceipt, VendorScore
 from .serializers import (
     DeliveryDiscrepancyCreateSerializer,
     DeliveryDiscrepancySerializer,
@@ -35,9 +35,12 @@ from .serializers import (
     ResolveDeliveryDiscrepancySerializer,
     StorePurchaseOrderDetailSerializer,
     StorePurchaseOrderSerializer,
+    VendorScoreCreateSerializer,
+    VendorScoreSerializer,
     VerifiedGoodsReceiptSerializer,
 )
 from .services import (
+    calculate_vendor_overall,
     is_receivable_status,
     is_receiving_eligible,
     lock_receipt_with_order,
@@ -326,3 +329,46 @@ class VerifyGoodsReceiptView(GenericAPIView):
         receipt, already_verified = verify_receipt(pk, request)
         receipt.already_verified = already_verified
         return Response(self.get_serializer(receipt).data)
+
+
+class VendorScoreConflict(APIException):
+    status_code = status.HTTP_409_CONFLICT
+
+
+class VendorScoreView(GenericAPIView):
+    permission_classes = [IsReceivingStoreManager]
+    serializer_class = VendorScoreSerializer
+
+    def get_permissions(self):
+        if self.request.method in ("GET", "HEAD"):
+            return [(IsReceivingStoreManager | CanAccessProcurement)()]
+        return super().get_permissions()
+
+    @extend_schema(tags=["STORES"], responses={200: VendorScoreSerializer})
+    def get(self, request, pk):
+        score = get_object_or_404(VendorScore, receipt_id=pk)
+        return Response(self.get_serializer(score).data)
+
+    @extend_schema(
+        tags=["STORES"], request=VendorScoreCreateSerializer,
+        responses={
+            201: VendorScoreSerializer,
+            409: inline_serializer("VendorScoreConflict", fields={"detail": serializers.CharField()}),
+        },
+    )
+    @transaction.atomic
+    def post(self, request, pk):
+        receipt = get_object_or_404(GoodsReceipt.objects.select_for_update(), pk=pk)
+        if receipt.status != GoodsReceipt.Status.VERIFIED:
+            raise VendorScoreConflict("Only verified goods receipts can be scored.")
+        if VendorScore.objects.filter(receipt=receipt).exists():
+            raise VendorScoreConflict("This goods receipt already has a vendor score.")
+
+        serializer = VendorScoreCreateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        score = audited_create(
+            serializer, request, "stores", receipt=receipt,
+            supplier_id=receipt.purchase_order.supplier_id,
+            scored_by=request.user, overall=calculate_vendor_overall(serializer.validated_data),
+        )
+        return Response(self.get_serializer(score).data, status=status.HTTP_201_CREATED)
