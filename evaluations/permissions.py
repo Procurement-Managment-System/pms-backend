@@ -1,5 +1,22 @@
 from rest_framework.permissions import BasePermission, SAFE_METHODS
 
+from core.permissions import IsNotSupplier
+
+
+class IsNotSupplierOrStoreManager(BasePermission):
+    """Keep anonymous token access while excluding internal supplier/store accounts."""
+
+    message = "Supplier and Store Manager accounts cannot access evaluation endpoints."
+
+    def has_permission(self, request, view):
+        user = request.user
+        if not user or not user.is_authenticated:
+            return True
+        return (
+            IsNotSupplier().has_permission(request, view)
+            and not user.groups.filter(name__iexact="Store Manager").exists()
+        )
+
 
 class IsEvaluationCommitteeMember(BasePermission):
     """Require an active evaluation committee member, authenticated by token.

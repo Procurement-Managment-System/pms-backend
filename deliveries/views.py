@@ -6,7 +6,7 @@ from rest_framework.pagination import PageNumberPagination
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
-from core.permissions import IsSystemAdmin
+from core.permissions import IsInternalUser, IsNotStoreManager, IsSystemAdmin
 
 from audit.models import AuditLog
 from audit.services import diff, record_audit, snapshot
@@ -31,7 +31,7 @@ class DeliveryAccessMixin:
     """Scope deliveries to the owner of the requisition unless the caller is
     an administrator."""
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, IsInternalUser, IsNotStoreManager]
 
     def get_queryset(self):
         queryset = Delivery.objects.select_related(

@@ -11,6 +11,7 @@ from rest_framework.exceptions import PermissionDenied, ValidationError
 
 from audit.models import AuditLog
 from audit.services import record_audit
+from configuration.services import organisation_today
 from core.permissions import CanAccessProcurement
 from notifications.services import notify_user
 from suppliers.models import Supplier
@@ -32,6 +33,12 @@ def _check_order_access(request, requisition):
         status__in=[ConflictOfInterestDeclaration.Declaration.DECLARED, ConflictOfInterestDeclaration.Declaration.RECUSED],
     ).exists():
         raise PermissionDenied("A declared conflict of interest prevents placing this order.")
+
+
+def purchase_order_line_key(requisition_item):
+    """Stable goods-receipt key shared by PO lines and later receipt lines."""
+    item_id = getattr(requisition_item, "pk", requisition_item)
+    return {"requisition_item": int(item_id)}
 
 
 @transaction.atomic
@@ -74,7 +81,8 @@ def generate_purchase_order(data, request):
         line_total = price * item.quantity
         total += line_total
         lines.append({
-            "requisition_item": item.pk, "name": item.catalogue_item.name if item.catalogue_item_id else item.custom_name,
+            **purchase_order_line_key(item),
+            "name": item.catalogue_item.name if item.catalogue_item_id else item.custom_name,
             "details": item.catalogue_item.description if item.catalogue_item_id else item.custom_details,
             "quantity": item.quantity, "unit": item.unit, "unit_price": str(price), "total": str(line_total),
         })
@@ -84,10 +92,19 @@ def generate_purchase_order(data, request):
     if quote is not None and total != quote.amount:
         raise ValidationError({"line_prices": "The order total must match the selected supplier quote."})
     expected = data.get("expected_delivery_date")
-    if expected and expected < timezone.localdate():
+    if expected and expected < organisation_today():
         raise ValidationError({"expected_delivery_date": "Delivery date cannot be in the past."})
+    award = None
+    if quote is not None:
+        try:
+            award = quote.award
+            if award.status != award.Status.FINALIZED:
+                award = None
+        except Exception:
+            award = None
     order = PurchaseOrder.objects.create(
         requisition=requisition, supplier=supplier, quote=quote, generated_by=request.user,
+        award=award,
         supplier_name=supplier.name, supplier_email=supplier.email, supplier_address=supplier.address,
         requisition_title=requisition.title, department_name=requisition.department.name if requisition.department_id else "",
         lines=lines, total=total, **data,
@@ -95,6 +112,13 @@ def generate_purchase_order(data, request):
     record_audit(
         action=AuditLog.Action.CREATE, module="requisitions", request=request, instance=order,
         details=f"{order.reference} generated for requisition {requisition.pk}; total {total} UGX.",
+    )
+    notify_user(
+        requisition.requester,
+        title="Purchase Order generated",
+        message=f"{order.reference} was generated for '{requisition.title}'.",
+        related=order,
+        deduplication_key=f"purchase-order-generated:{order.pk}",
     )
     return order
 

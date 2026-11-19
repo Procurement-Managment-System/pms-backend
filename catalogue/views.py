@@ -7,10 +7,18 @@ from rest_framework.pagination import PageNumberPagination
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from core.permissions import IsAdminOrReadOnly, IsActiveUser, IsStrictSystemAdmin
+from core.permissions import (
+    IsActiveUser,
+    IsInternalUser,
+    IsNotStoreManager,
+    IsStoreManagerReadOnly,
+    IsStrictSystemAdmin,
+)
 
 from .models import CatalogueCategory, CatalogueItem
 from .services import published_items, can_review_catalogue, categories_with_item_counts
+from .usage import with_usage
+from .availability import visible_items, manages_catalogue, categories_for, organisation_pairs
 from .serializers import (
     CatalogueCategorySerializer,
     FrontendCatalogueItemSerializer,
@@ -42,9 +50,7 @@ class CataloguePagination(PageNumberPagination):
 class CatalogueItemListView(APIView):
     """List and search the approved catalogue of goods and services."""
 
-    permission_classes = [
-        IsAdminOrReadOnly
-    ]
+    permission_classes = [IsStoreManagerReadOnly]
 
     @extend_schema(
         tags=["CATALOGUE"],
@@ -80,7 +86,7 @@ class CatalogueItemListView(APIView):
         responses={200: CatalogueItemPageSerializer, 400: OpenApiTypes.OBJECT},
     )
     def get(self, request):
-        items = published_items()
+        items = visible_items(published_items(), request)
 
         search = request.query_params.get("search", "").strip()
         if search:
@@ -106,9 +112,9 @@ class CatalogueItemListView(APIView):
         items = items.filter(is_active=is_active).order_by("name", "pk").distinct()
 
         paginator = CataloguePagination()
-        page = paginator.paginate_queryset(items, request, view=self)
+        page = paginator.paginate_queryset(with_usage(items), request, view=self)
         return paginator.get_paginated_response(
-            CatalogueItemSerializer(page, many=True).data
+            CatalogueItemSerializer(page, many=True, context={'request': request}).data
         )
 
     @extend_schema(
@@ -127,13 +133,11 @@ class CatalogueItemListView(APIView):
 
 
 class CatalogueItemDetailView(APIView):
-    permission_classes = [
-        IsAdminOrReadOnly
-    ]
+    permission_classes = [IsStoreManagerReadOnly]
 
     def get_object(self, pk):
         try:
-            return published_items().get(pk=pk)
+            return with_usage(visible_items(published_items(), self.request)).get(pk=pk)
         except CatalogueItem.DoesNotExist:
             raise NotFound()
 
@@ -146,7 +150,7 @@ class CatalogueItemDetailView(APIView):
     )
     def get(self, request, pk):
         item = self.get_object(pk)
-        return Response(CatalogueItemSerializer(item).data, status=status.HTTP_200_OK)
+        return Response(CatalogueItemSerializer(item, context={'request': request}).data, status=status.HTTP_200_OK)
 
     @extend_schema(
         tags=["CATALOGUE"],
@@ -203,28 +207,43 @@ class FinancePublicationRequired:
 
 
 class FrontendCatalogueListView(FinancePublicationRequired, generics.ListAPIView):
-    permission_classes = [IsAdminOrReadOnly]
+    permission_classes = [IsStoreManagerReadOnly]
     serializer_class = FrontendCatalogueItemSerializer
     queryset = published_items().order_by("name", "pk")
 
+    def get_queryset(self):
+        return with_usage(visible_items(super().get_queryset(), self.request))
+
 
 class FrontendCatalogueDetailView(FinancePublicationRequired, generics.RetrieveAPIView):
-    permission_classes = [IsAdminOrReadOnly]
+    permission_classes = [IsStoreManagerReadOnly]
     serializer_class = FrontendCatalogueItemSerializer
     queryset = published_items()
 
+    def get_queryset(self):
+        return with_usage(visible_items(super().get_queryset(), self.request))
+
 
 class CatalogueCategoryListView(FinancePublicationRequired, generics.ListAPIView):
-    permission_classes = [IsAdminOrReadOnly]
+    permission_classes = [IsStoreManagerReadOnly]
     pagination_class = CataloguePagination
     serializer_class = CatalogueCategorySerializer
     queryset = categories_with_item_counts()
 
+    def get_queryset(self):
+        items = visible_items(published_items(), self.request)
+        queryset = categories_with_item_counts(items).prefetch_related('availability')
+        return queryset if manages_catalogue(self.request) else queryset.filter(pk__in=categories_for(organisation_pairs(self.request.user)).values('pk'))
+
 
 class CatalogueCategoryDetailView(FinancePublicationRequired, generics.RetrieveAPIView):
-    permission_classes = [IsAdminOrReadOnly]
+    permission_classes = [IsStoreManagerReadOnly]
     serializer_class = CatalogueCategorySerializer
     queryset = CatalogueCategory.objects.all()
+
+    def get_queryset(self):
+        queryset = super().get_queryset().prefetch_related('availability')
+        return queryset if manages_catalogue(self.request) else queryset.filter(pk__in=categories_for(organisation_pairs(self.request.user)).values('pk'))
 
     def delete(self, request, pk):
         from .services import delete_category
@@ -233,7 +252,7 @@ class CatalogueCategoryDetailView(FinancePublicationRequired, generics.RetrieveA
 
 
 class CatalogueSubmissionView(APIView):
-    permission_classes = [IsActiveUser]
+    permission_classes = [IsActiveUser, IsInternalUser, IsNotStoreManager]
 
     @staticmethod
     def representation(submission, user):
@@ -283,7 +302,7 @@ class CatalogueSubmissionView(APIView):
         import json
         from core.permissions import IsStrictSystemAdmin
         from rest_framework.exceptions import PermissionDenied
-        from .services import extract_rows, normalize_rows, submit_catalogue
+        from .services import extract_rows, normalize_rows, submit_catalogue, skip_saved_items
 
         if not IsStrictSystemAdmin().has_permission(request, self):
             raise PermissionDenied("System administrator access is required.")
@@ -297,10 +316,11 @@ class CatalogueSubmissionView(APIView):
                     {"rows": "Provide a valid list of catalogue rows."}
                 )
         if upload:
+            upload.catalogue_update_existing = str(request.data.get('update_existing', '')).lower() == 'true'
             extracted = extract_rows(upload)
             if rows is None:
                 rows = extracted
-        rows = normalize_rows(rows, skip_existing=bool(upload), report=getattr(upload, 'catalogue_import_report', None))
+        rows = normalize_rows(rows, skip_existing=skip_saved_items(upload), report=getattr(upload, 'catalogue_import_report', None))
         if upload and not rows:
             return Response({'rows': [], 'status': 'No new items', 'source_name': upload.name,
                 'import_report': getattr(upload, 'catalogue_import_report', []) + ['No new items to send for approval.']})

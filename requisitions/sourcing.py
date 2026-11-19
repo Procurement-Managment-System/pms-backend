@@ -1,5 +1,7 @@
 """Competitive sourcing, supplier delivery and deadline enforcement."""
 
+from decimal import Decimal
+
 from django.conf import settings
 from django.core.mail import EmailMessage
 from django.db import transaction
@@ -15,7 +17,7 @@ from core.permissions import CanAccessProcurement
 from notifications.services import notify_user
 from suppliers.models import Supplier
 
-from .models import Requisition, SingleSourcePurchase, Solicitation, SolicitationInvitation, SupplierQuote, SolicitationRequisition, RequisitionAttachment
+from .models import Requisition, SingleSourcePurchase, Solicitation, SolicitationInvitation, SupplierQuote, SupplierQuoteLine, SupplierQuoteStatusChange, SolicitationRequisition, RequisitionAttachment
 
 
 def send_mail(subject, message, from_email, recipient_list, fail_silently=False, attachments=()):
@@ -125,8 +127,25 @@ def publish_solicitation(solicitation, suppliers, request):
     suppliers = list(Supplier.objects.select_for_update().filter(pk__in=ids).order_by("pk"))
     if len(suppliers) < minimum:
         raise ValidationError({"suppliers": f"Invite at least {minimum} suppliers."})
-    if any(item.status != Supplier.Status.ACTIVE or not item.email.strip() for item in suppliers):
-        raise ValidationError({"suppliers": "Every supplier must be active and have an email address."})
+    inactive_suppliers = [
+        f"{item.name} ({item.status})"
+        for item in suppliers
+        if item.status != Supplier.Status.ACTIVE
+    ]
+    if inactive_suppliers:
+        raise ValidationError(
+            {
+                "suppliers": (
+                    "Only ACTIVE suppliers may be invited. "
+                    f"Non-active suppliers: {', '.join(inactive_suppliers)}."
+                )
+            }
+        )
+    suppliers_without_email = [item.name for item in suppliers if not item.email.strip()]
+    if suppliers_without_email:
+        raise ValidationError(
+            {"suppliers": f"Every supplier must have an email address: {', '.join(suppliers_without_email)}."}
+        )
     from .sourcing_documents import document_data
     before = snapshot(solicitation)
     solicitation.requirements = document_data(solicitation)
@@ -138,6 +157,16 @@ def publish_solicitation(solicitation, suppliers, request):
         invitation = SolicitationInvitation.objects.create(solicitation=solicitation, supplier=supplier, email=supplier.email)
         url = invitation_url(invitation)
         transaction.on_commit(lambda pk=invitation.pk, url=url: deliver_invitation(pk, url, request), robust=True)
+        from notifications.models import NotificationEvent
+        from notifications.services import notify_users
+        notify_users(
+            [account.user for account in supplier.accounts.select_related("user").filter(user__is_active=True)],
+            event=NotificationEvent.RFQ_ISSUED,
+            title=f"{solicitation.kind} invitation",
+            message=f"You have been invited to {solicitation.reference}. Closing at {solicitation.closing_at.isoformat()}.",
+            related=solicitation,
+            deduplication_key=f"rfq-issued:{invitation.pk}",
+        )
     record_audit(action=AuditLog.Action.UPDATE, module="requisitions", request=request, instance=solicitation,
         details="Sourcing document published to selected suppliers.",
         changes={**diff(before, snapshot(solicitation)), "suppliers": {"from": [], "to": ids}})
@@ -216,6 +245,22 @@ def supplier_invitation(token):
     return invitation
 
 
+def transition_quote_status(quote, to_status, request=None, note=""):
+    if quote.status == to_status:
+        return quote
+    before = quote.status
+    quote.status = to_status
+    quote.save(update_fields=["status"])
+    SupplierQuoteStatusChange.objects.create(
+        quote=quote,
+        from_status=before,
+        to_status=to_status,
+        changed_by=getattr(request, "user", None) if request else None,
+        note=note,
+    )
+    return quote
+
+
 @transaction.atomic
 def submit_supplier_quote(invitation, data, request):
     solicitation = Solicitation.objects.select_for_update().get(pk=invitation.solicitation_id)
@@ -224,7 +269,43 @@ def submit_supplier_quote(invitation, data, request):
         raise ValidationError("The closing date has passed.")
     if SupplierQuote.objects.filter(invitation=invitation).exists():
         raise ValidationError("A response has already been submitted using this invitation.")
+    data = dict(data)
+    lines = data.pop("lines", [])
+    for line in lines:
+        quantity = line["quantity"]
+        unit_price = line["unit_price"]
+        if quantity <= 0 or unit_price <= 0:
+            raise ValidationError({"lines": "Line quantities and unit prices must be positive."})
+    line_total = sum(
+        (Decimal(str(line["quantity"])) * Decimal(str(line["unit_price"])) for line in lines),
+        Decimal("0.00"),
+    )
+    amount = data.get("amount")
+    if lines and amount is not None and Decimal(str(amount)) != line_total:
+        raise ValidationError({"amount": "The quote amount must equal the sum of the line totals."})
+    if lines and amount is None:
+        data["amount"] = line_total
+    if "amount" not in data:
+        raise ValidationError({"amount": "Provide an amount or quote lines."})
+    if Decimal(str(data["amount"])) <= 0:
+        raise ValidationError({"amount": "Quote amount must be positive."})
+
+    from configuration.models import RecordCodeSequence
+    RecordCodeSequence.objects.get_or_create(prefix="QUO")
+    counter = RecordCodeSequence.objects.select_for_update().get(prefix="QUO")
+    counter.value += 1
+    counter.save(update_fields=["value"])
+    data["reference"] = f"QUO-{counter.value:04d}"
     quote = SupplierQuote.objects.create(invitation=invitation, **data)
+    for line in lines:
+        total = Decimal(str(line["quantity"])) * Decimal(str(line["unit_price"]))
+        SupplierQuoteLine.objects.create(
+            quote=quote,
+            line_key=line["line_key"],
+            quantity=line["quantity"],
+            unit_price=line["unit_price"],
+            line_total=total,
+        )
     record_audit(
         action=AuditLog.Action.CREATE, module="requisitions", request=request, instance=quote,
         details=f"Supplier {invitation.supplier_id} submitted a {solicitation.kind} response.",
@@ -233,5 +314,23 @@ def submit_supplier_quote(invitation, data, request):
         solicitation.published_by, title=f"{solicitation.kind} response received",
         message=f"{invitation.supplier.name} responded to '{solicitation.requisition.title}'.",
         related=solicitation.requisition, deduplication_key=f"supplier-quote:{quote.pk}",
+    )
+    from notifications.models import NotificationEvent
+    from django.contrib.auth import get_user_model
+    from django.db.models import Q
+    User = get_user_model()
+    procurement_users = User.objects.filter(is_active=True).filter(
+        Q(is_staff=True)
+        | Q(is_superuser=True)
+        | Q(groups__name__iregex=r"^(procurement|procurement officer|procurement manager)$")
+    ).distinct()
+    from notifications.services import notify_users
+    notify_users(
+        procurement_users,
+        event=NotificationEvent.SUPPLIER_QUOTE_SUBMITTED,
+        title="Supplier quote submitted",
+        message=f"{invitation.supplier.name} submitted quote {quote.reference} for {solicitation.reference}.",
+        related=quote,
+        deduplication_key=f"supplier-quote-submitted:{quote.pk}",
     )
     return quote

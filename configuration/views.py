@@ -10,12 +10,18 @@ from rest_framework import status
 from rest_framework.generics import GenericAPIView
 from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.authentication import SessionAuthentication
-from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from audit.services import audited_create, audited_delete, audited_update
-from core.permissions import IsAdminOrReadOnly, IsStrictSystemAdmin, IsSystemAdmin, CanAccessProcurement
+from core.permissions import (
+    CanAccessProcurement,
+    IsAdminOrReadOnly,
+    IsInternalUser,
+    IsNotStoreManager,
+    IsStrictSystemAdmin,
+    IsSystemAdmin,
+)
 from requisitions.models import Requisition
 
 from .models import (
@@ -1114,7 +1120,7 @@ class DocumentTemplateGenerateView(ConfigurationActorMixin, APIView):
 
 
 class ConfigurationCodeView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsInternalUser, IsNotStoreManager]
 
     def get(self, request):
         from rest_framework import serializers
@@ -1146,12 +1152,14 @@ class ConfigurationWorkspaceView(APIView):
 
 
 class ConfigurationChangeListView(ConfigurationActorMixin, GenericAPIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsInternalUser, IsNotStoreManager]
     serializer_class = ConfigurationChangeSerializer
     queryset = ConfigurationChange.objects.select_related("proposed_by", "reviewed_by")
 
     def get_permissions(self):
-        return [IsSystemAdmin()] if self.request.method == "POST" else [IsAuthenticated()]
+        if self.request.method == "POST":
+            return [IsSystemAdmin()]
+        return [IsInternalUser(), IsNotStoreManager()]
 
     @extend_schema(
         tags=["PROCUREMENT CONFIGURATION"],
@@ -1220,7 +1228,7 @@ class ConfigurationChangeDetailView(ConfigurationActorMixin, GenericAPIView):
 
 
 class ConfigurationChangeReviewView(ConfigurationActorMixin, GenericAPIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsInternalUser, IsNotStoreManager]
     serializer_class = ConfigurationReviewSerializer
 
     @extend_schema(
