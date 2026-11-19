@@ -303,3 +303,105 @@ class CommercialSubmissionScore(models.Model):
     def __str__(self):
         return f"Commercial score {self.get_score_choice_display()} for {self.supplier.name} by {self.committee_member.email}"
 
+
+class BoardMember(models.Model):
+    """A board member who oversees procurement decisions."""
+    
+    class Role(models.TextChoices):
+        CHAIR = "chair", "Chair"
+        MEMBER = "member", "Member"
+    
+    user = models.OneToOneField(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="board_member",
+    )
+    role = models.CharField(max_length=20, choices=Role.choices, default=Role.MEMBER)
+    email = models.EmailField(unique=True, db_index=True)
+    phone = models.CharField(max_length=40, blank=True)
+    is_active = models.BooleanField(default=True)
+    appointed_at = models.DateTimeField(auto_now_add=True)
+    notes = models.TextField(blank=True)
+
+    class Meta:
+        ordering = ["role", "user__email"]
+        constraints = [
+            models.UniqueConstraint(
+                Lower("email"), name="board_member_email_ci_uniq"
+            )
+        ]
+
+    def __str__(self):
+        return f"{self.get_role_display()} - {self.user.get_full_name() or self.user.username}"
+
+
+class BoardMeeting(models.Model):
+    """A board meeting where procurement items are reviewed."""
+    
+    class Status(models.TextChoices):
+        SCHEDULED = "scheduled", "Scheduled"
+        IN_PROGRESS = "in_progress", "In Progress"
+        COMPLETED = "completed", "Completed"
+    
+    title = models.CharField(max_length=255)
+    description = models.TextField(blank=True)
+    date = models.DateTimeField()
+    status = models.CharField(
+        max_length=20, choices=Status.choices, default=Status.SCHEDULED
+    )
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="created_board_meetings",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-date", "-id"]
+
+    def __str__(self):
+        return f"{self.title} ({self.date:%Y-%m-%d})"
+
+
+class BoardMeetingAgendaItem(models.Model):
+    """An agenda item discussed in a board meeting."""
+    
+    class Status(models.TextChoices):
+        PENDING = "pending", "Pending"
+        DISCUSSED = "discussed", "Discussed"
+        APPROVED = "approved", "Approved"
+        REJECTED = "rejected", "Rejected"
+    
+    board_meeting = models.ForeignKey(
+        BoardMeeting,
+        on_delete=models.CASCADE,
+        related_name="agenda_items",
+    )
+    title = models.CharField(max_length=255)
+    description = models.TextField(blank=True)
+    requisition = models.ForeignKey(
+        "requisitions.Requisition",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="board_agenda_items",
+    )
+    status = models.CharField(
+        max_length=20, choices=Status.choices, default=Status.PENDING
+    )
+    vote_result = models.CharField(max_length=20, blank=True)
+    voted_by = models.ManyToManyField(
+        settings.AUTH_USER_MODEL,
+        related_name="board_votes",
+        blank=True,
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["id"]
+
+    def __str__(self):
+        return f"{self.title} - {self.get_status_display()}"
+

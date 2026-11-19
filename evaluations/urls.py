@@ -11,6 +11,14 @@ from .views import (
     TechnicalSubmissionScoreDetailView,
     CommercialSubmissionScoreListCreateView,
     CommercialSubmissionScoreDetailView,
+    BoardMemberListCreateView,
+    BoardMemberDetailView,
+    BoardMeetingListCreateView,
+    BoardMeetingDetailView,
+    BoardAgendaItemListCreateView,
+    BoardAgendaItemDetailView,
+    BoardRequisitionsForReviewView,
+    BoardRequisitionDecisionView,
 )
 
 urlpatterns = [
@@ -63,5 +71,45 @@ urlpatterns = [
         "<uuid:token>/evaluations/commercial-scores/<int:pk>/",
         CommercialSubmissionScoreDetailView.as_view(),
         name="commercial-submission-score-detail",
+    ),
+    path(
+        "board/members/",
+        BoardMemberListCreateView.as_view(),
+        name="board-member-list",
+    ),
+    path(
+        "board/members/<int:pk>/",
+        BoardMemberDetailView.as_view(),
+        name="board-member-detail",
+    ),
+    path(
+        "board/meetings/",
+        BoardMeetingListCreateView.as_view(),
+        name="board-meeting-list",
+    ),
+    path(
+        "board/meetings/<int:pk>/",
+        BoardMeetingDetailView.as_view(),
+        name="board-meeting-detail",
+    ),
+    path(
+        "board/agenda-items/",
+        BoardAgendaItemListCreateView.as_view(),
+        name="board-agenda-item-list",
+    ),
+    path(
+        "board/agenda-items/<int:pk>/",
+        BoardAgendaItemDetailView.as_view(),
+        name="board-agenda-item-detail",
+    ),
+    path(
+        "board/requisitions-for-review/",
+        BoardRequisitionsForReviewView.as_view(),
+        name="board-requisitions-for-review",
+    ),
+    path(
+        "board/requisitions/<int:pk>/decision/",
+        BoardRequisitionDecisionView.as_view(),
+        name="board-requisition-decision",
     ),
 ]
