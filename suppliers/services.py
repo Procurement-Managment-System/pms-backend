@@ -20,6 +20,14 @@ from .models import Supplier, SupplierAccount, SupplierFollowUp
 User = get_user_model()
 
 
+def procurement_notification_recipients():
+    return User.objects.filter(is_active=True).filter(
+        Q(is_staff=True)
+        | Q(is_superuser=True)
+        | Q(groups__name__iregex=r"^(procurement|procurement officer|procurement manager)$")
+    ).distinct()
+
+
 def get_supplier_for_user(user):
     if not user or not user.is_authenticated or not user.is_active or not user.pk:
         return None
@@ -70,13 +78,8 @@ def create_supplier_user(data, request):
     from notifications.models import NotificationEvent
     from notifications.services import notify_users
 
-    procurement_users = User.objects.filter(is_active=True).filter(
-        Q(is_staff=True)
-        | Q(is_superuser=True)
-        | Q(groups__name__iregex=r"^(procurement|procurement officer|procurement manager)$")
-    ).distinct()
     notify_users(
-        procurement_users,
+        procurement_notification_recipients(),
         event=NotificationEvent.SUPPLIER_REGISTRATION,
         title="New supplier registration",
         message=f"{supplier.name} submitted supplier registration for review.",
