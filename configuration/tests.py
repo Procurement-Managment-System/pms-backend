@@ -495,7 +495,16 @@ class ProcurementConfigurationAPITests(APITestCase):
         call_command("seed_procurement_config", verbosity=0)
         self.assertEqual(ApprovalLevel.objects.count(), 5)
         self.assertEqual(ProcurementRule.objects.count(), 4)
-        self.assertEqual(SystemSetting.objects.count(), 11)
+        self.assertEqual(SystemSetting.objects.count(), 15)
+        self.assertCountEqual(
+            SystemSetting.objects.filter(key__startswith="stores.vendor_score.weight.").values_list(
+                "key", "value", "value_type",
+            ),
+            [
+                (f"stores.vendor_score.weight.{criterion}", "1", SystemSetting.ValueType.DECIMAL)
+                for criterion in ("delivery_timeliness", "quality", "quantity_accuracy", "documentation")
+            ],
+        )
         self.assertEqual(WorkflowRoute.objects.count(), 3)
 
     def test_workflow_route_contains_ordered_stages(self):
