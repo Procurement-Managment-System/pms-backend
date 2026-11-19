@@ -52,4 +52,14 @@ urlpatterns = [
         TechnicalSubmissionScoreDetailView.as_view(),
         name="technical-submission-score-detail",
     ),
+    path(
+        "<uuid:token>/evaluations/commercial-scores/",
+        CommercialSubmissionScoreListCreateView.as_view(),
+        name="commercial-submission-score-list",
+    ),
+    path(
+        "<uuid:token>/evaluations/commercial-scores/<int:pk>/",
+        CommercialSubmissionScoreDetailView.as_view(),
+        name="commercial-submission-score-detail",
+    ),
 ]

@@ -222,3 +222,53 @@ class TechnicalSubmissionScore(models.Model):
 
     def __str__(self):
         return f"Technical score {self.get_score_choice_display()} for {self.supplier.name} by {self.committee_member.email}"
+
+class CommercialSubmissionScore(models.Model):
+    """Model for commercial submission scores (EVA-004)."""
+    
+    class ScoreChoice(models.TextChoices):
+        LOW = "low", "Low Capability"
+        MEDIUM = "medium", "Medium Capability"
+        HIGH = "high", "High Capability"
+        EXCELLENT = "excellent", "Excellent Capability"
+    
+    committee_member = models.ForeignKey(
+        EvaluationCommitteeMember,
+        on_delete=models.PROTECT,
+        related_name="commercial_submission_scores",
+    )
+    supplier = models.ForeignKey(
+        "suppliers.Supplier",
+        on_delete=models.CASCADE,
+        related_name="commercial_submission_scores",
+    )
+    commercial_score = models.DecimalField(
+        max_digits=5,
+        decimal_places=2,
+        help_text="Commercial pricing score out of 100.",
+    )
+    score_choice = models.CharField(
+        max_length=20,
+        choices=ScoreChoice.choices,
+        default=ScoreChoice.MEDIUM,
+    )
+    criteria_assessed = models.TextField(
+        blank=True,
+        help_text="Commercial criteria assessed.",
+    )
+    notes = models.TextField(blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+    
+    class Meta:
+        ordering = ["-created_at"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["committee_member", "supplier"],
+                name="commercial_submission_score_unique",
+            ),
+        ]
+    
+    def __str__(self):
+        return f"Commercial score {self.get_score_choice_display()} for {self.supplier.name} by {self.committee_member.email}"
+
