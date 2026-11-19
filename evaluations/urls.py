@@ -7,6 +7,8 @@ from .views import (
     SupplierEvaluationListCreateView,
     EvaluationConflictOfInterestDeclarationDetailView,
     EvaluationConflictOfInterestDeclarationListCreateView,
+    TechnicalSubmissionScoreListCreateView,
+    TechnicalSubmissionScoreDetailView,
 )
 
 urlpatterns = [
@@ -39,5 +41,15 @@ urlpatterns = [
         "<uuid:token>/evaluations/coi-declarations/<int:pk>/",
         EvaluationConflictOfInterestDeclarationDetailView.as_view(),
         name="evaluation-coi-declaration-detail",
+    ),
+    path(
+        "<uuid:token>/evaluations/technical-scores/",
+        TechnicalSubmissionScoreListCreateView.as_view(),
+        name="technical-submission-score-list",
+    ),
+    path(
+        "<uuid:token>/evaluations/technical-scores/<int:pk>/",
+        TechnicalSubmissionScoreDetailView.as_view(),
+        name="technical-submission-score-detail",
     ),
 ]
