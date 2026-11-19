@@ -83,6 +83,25 @@ class SupplierEvaluation(models.Model):
             ),
         ]
 
+    def calculate_weighted_score(self):
+        """Calculate the overall weighted score from technical and commercial submissions."""
+        from django.db.models import F, DecimalField, Sum
+        from django.db.models.functions import Coalesce
+
+        tech_scores = self.technical_scores.aggregate(
+            total=Coalesce(Sum(F("technical_score") * F("weight") / 100), 0),
+        )
+        comm_scores = self.commercial_scores.aggregate(
+            total=Coalesce(Sum(F("commercial_score") * F("weight") / 100), 0),
+        )
+        total = (tech_scores["total"] or 0) + (comm_scores["total"] or 0)
+        return round(total, 2)
+
+    def save(self, *args, **kwargs):
+        """Override save to calculate weighted score automatically."""
+        self.score = self.calculate_weighted_score()
+        super().save(*args, **kwargs)
+
     def __str__(self):
         return f"Evaluation {self.pk} for {self.supplier.name} by {self.committee_member.email}"
 
@@ -165,3 +184,122 @@ class EvaluationConflictOfInterestDeclaration(models.Model):
             f"COI declaration {self.declaration} for {self.supplier.name} "
             f"by {self.committee_member.email}"
         )
+
+
+class TechnicalSubmissionScore(models.Model):
+    """Technical submission score for supplier capability assessment."""
+    
+    class ScoreChoice(models.TextChoices):
+        LOW = "low", "Low Capability"
+        MEDIUM = "medium", "Medium Capability"
+        HIGH = "high", "High Capability"
+        EXCELLENT = "excellent", "Excellent Capability"
+    
+    committee_member = models.ForeignKey(
+        EvaluationCommitteeMember,
+        on_delete=models.PROTECT,
+        related_name="technical_submission_scores",
+    )
+    supplier = models.ForeignKey(
+        "suppliers.Supplier",
+        on_delete=models.CASCADE,
+        related_name="technical_submission_scores",
+    )
+    evaluation = models.ForeignKey(
+        SupplierEvaluation,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="technical_scores",
+    )
+    technical_score = models.DecimalField(
+        max_digits=5,
+        decimal_places=2,
+        help_text="Technical capability score out of 100.",
+    )
+    weight = models.DecimalField(
+        max_digits=5,
+        decimal_places=2,
+        default=20,
+        help_text="Weight of this technical score towards the overall evaluation (0-100).",
+    )
+    score_choice = models.CharField(
+        max_length=20,
+        choices=ScoreChoice.choices,
+        default=ScoreChoice.MEDIUM,
+    )
+    criteria_assessed = models.TextField(
+        blank=True,
+        help_text="Technical criteria assessed.",
+    )
+    notes = models.TextField(blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["committee_member", "supplier"],
+                name="technical_submission_score_unique",
+            ),
+        ]
+
+    def __str__(self):
+        return f"Technical score {self.get_score_choice_display()} for {self.supplier.name} by {self.committee_member.email}"
+
+class CommercialSubmissionScore(models.Model):
+    """Model for commercial submission scores (EVA-004)."""
+    
+    class ScoreChoice(models.TextChoices):
+        LOW = "low", "Low Capability"
+        MEDIUM = "medium", "Medium Capability"
+        HIGH = "high", "High Capability"
+        EXCELLENT = "excellent", "Excellent Capability"
+    
+    committee_member = models.ForeignKey(
+        EvaluationCommitteeMember,
+        on_delete=models.PROTECT,
+        related_name="commercial_submission_scores",
+    )
+    supplier = models.ForeignKey(
+        "suppliers.Supplier",
+        on_delete=models.CASCADE,
+        related_name="commercial_submission_scores",
+    )
+    commercial_score = models.DecimalField(
+        max_digits=5,
+        decimal_places=2,
+        help_text="Commercial pricing score out of 100.",
+    )
+    weight = models.DecimalField(
+        max_digits=5,
+        decimal_places=2,
+        default=20,
+        help_text="Weight of this commercial score towards the overall evaluation (0-100).",
+    )
+    score_choice = models.CharField(
+        max_length=20,
+        choices=ScoreChoice.choices,
+        default=ScoreChoice.MEDIUM,
+    )
+    criteria_assessed = models.TextField(
+        blank=True,
+        help_text="Commercial criteria assessed.",
+    )
+    notes = models.TextField(blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+    
+    class Meta:
+        ordering = ["-created_at"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["committee_member", "supplier"],
+                name="commercial_submission_score_unique",
+            ),
+        ]
+    
+    def __str__(self):
+        return f"Commercial score {self.get_score_choice_display()} for {self.supplier.name} by {self.committee_member.email}"
+
