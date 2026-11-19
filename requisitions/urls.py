@@ -33,13 +33,26 @@ from .views import (
     SpecificationDelegateView,
     SpecificationDelegationListView,
     TechnicalSpecificationView,
-    
+    RequisitionPurchaseOrderGenerateView,
+    SolicitationClarificationListView,
+    SolicitationClarificationRespondView,
+    SolicitationStartEvaluationView,
+    SolicitationAwardListCreateView,
+    SolicitationAwardDetailView,
+    SolicitationAwardFinalizeView,
 )
 
 
 from .messages import RequisitionMessagesView
 
 urlpatterns = [
+    path("solicitations/<int:pk>/start-evaluation/", SolicitationStartEvaluationView.as_view(), name="solicitation-start-evaluation"),
+    path("solicitations/<int:pk>/awards/", SolicitationAwardListCreateView.as_view(), name="solicitation-award-list"),
+    path("solicitations/<int:pk>/awards/<int:award_id>/", SolicitationAwardDetailView.as_view(), name="solicitation-award-detail"),
+    path("solicitations/<int:pk>/awards/<int:award_id>/finalize/", SolicitationAwardFinalizeView.as_view(), name="solicitation-award-finalize"),
+    path("solicitations/<int:pk>/clarifications/", SolicitationClarificationListView.as_view(), name="solicitation-clarification-list"),
+    path("solicitations/<int:pk>/clarifications/<int:cid>/respond/", SolicitationClarificationRespondView.as_view(), name="solicitation-clarification-respond"),
+    path("<int:pk>/purchase-order/generate/", RequisitionPurchaseOrderGenerateView.as_view(), name="requisition-purchase-order-generate"),
     path("budget-exceptions/", BudgetExceptionQueueView.as_view(), name="budget-exception-queue"),
     path("<int:pk>/budget-exception/", RequestBudgetExceptionView.as_view(), name="requisition-budget-exception"),
     path("<int:pk>/messages/", RequisitionMessagesView.as_view(), name="requisition-messages"),

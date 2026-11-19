@@ -8,6 +8,36 @@ import binascii
 User = get_user_model()
 
 
+def validate_role_assignment(user, group):
+    """Keep supplier identities separate from all internal role groups."""
+    has_supplier_group = bool(
+        user.pk and user.groups.filter(name__iexact="Supplier").exists()
+    )
+    has_supplier_account = False
+    if user.pk:
+        from suppliers.models import SupplierAccount
+
+        has_supplier_account = SupplierAccount.objects.filter(user_id=user.pk).exists()
+
+    if group is not None and group.name.casefold() == "supplier":
+        if user.is_staff or user.is_superuser:
+            raise serializers.ValidationError(
+                {"role": "Staff and superuser accounts cannot be assigned the Supplier role."}
+            )
+        if user.pk and user.groups.exclude(name__iexact="Supplier").exists():
+            raise serializers.ValidationError(
+                {"role": "Remove the existing internal role before assigning Supplier."}
+            )
+    elif group is not None and (has_supplier_group or has_supplier_account):
+        raise serializers.ValidationError(
+            {"role": "Unlink the supplier account and remove the Supplier role before assigning an internal role."}
+        )
+    elif group is None and has_supplier_account:
+        raise serializers.ValidationError(
+            {"role": "Unlink the supplier account before removing the Supplier role."}
+        )
+
+
 class PersonalProfileSerializer(serializers.ModelSerializer):
     full_name = serializers.SerializerMethodField()
     photo_url = serializers.CharField(required=False, allow_blank=True, max_length=300000)
@@ -157,10 +187,22 @@ class UserSerializer(serializers.ModelSerializer):
             return Group.objects.filter(name__iexact=value).first()
         return None
 
+    def validate(self, attrs):
+        if "role" in attrs:
+            role_value = attrs["role"]
+            group = self._resolve_role(role_value)
+            if role_value not in (None, "") and group is None:
+                raise serializers.ValidationError(
+                    {"role": "The selected role does not exist."}
+                )
+            validate_role_assignment(self.instance or User(), group)
+        return attrs
+
     def _assign_role(self, user, role_value):
         group = self._resolve_role(role_value)
         if role_value not in (None, "") and group is None:
             raise serializers.ValidationError({"role": "The selected role does not exist."})
+        validate_role_assignment(user, group)
         if group is not None:
             user.groups.set([group])
         elif user.pk is not None:
@@ -181,6 +223,7 @@ class UserSerializer(serializers.ModelSerializer):
         return user
 
     def update(self, instance, validated_data):
+        role_was_provided = "role" in validated_data
         role_value = validated_data.pop("role", None)
         validated_data.pop("is_staff", None)
         validated_data.pop("is_superuser", None)
@@ -193,5 +236,17 @@ class UserSerializer(serializers.ModelSerializer):
             instance.set_password(password)
 
         instance.save()
-        self._assign_role(instance, role_value)
+        if role_was_provided:
+            self._assign_role(instance, role_value)
+        elif not (
+            instance.groups.filter(name__iexact="Supplier").exists()
+            or self._has_supplier_account(instance)
+        ):
+            self._assign_role(instance, None)
         return instance
+
+    @staticmethod
+    def _has_supplier_account(user):
+        from suppliers.models import SupplierAccount
+
+        return SupplierAccount.objects.filter(user_id=user.pk).exists()

@@ -636,6 +636,8 @@ class ConfigurationWorkspaceTests(APITestCase):
         self.assertEqual(row["added_by"], "Grace Author")
 
     def scheduled_rule(self):
+        from .services import organisation_today
+
         self.client.force_authenticate(self.admin)
         tomorrow = organisation_today() + timedelta(days=1)
         proposal = self.proposal(
@@ -659,7 +661,7 @@ class ConfigurationWorkspaceTests(APITestCase):
         return ProcurementRule.objects.get(name="Scheduled sourcing method"), tomorrow
 
     def test_future_setting_activates_without_changing_creator(self):
-        from .services import activate_due_configurations
+        from .services import activate_due_configurations, organisation_today
 
         tomorrow = organisation_today() + timedelta(days=1)
         proposal = self.proposal(
@@ -685,7 +687,7 @@ class ConfigurationWorkspaceTests(APITestCase):
         self.assertEqual(row["added_by"], self.admin.username)
 
     def test_admin_saved_rule_activates_on_its_effective_date_without_review(self):
-        from .services import activate_due_configurations
+        from .services import activate_due_configurations, organisation_today
 
         tomorrow = organisation_today() + timedelta(days=1)
         proposal = self.proposal(

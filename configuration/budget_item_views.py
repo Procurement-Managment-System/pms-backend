@@ -8,7 +8,7 @@ from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from core.permissions import IsActiveUser
+from core.permissions import IsActiveUser, IsInternalUser, IsNotStoreManager
 from .models import BudgetItem, FinancialPeriod
 from audit.services import record_audit
 
@@ -31,7 +31,7 @@ def visible_items(user):
 
 
 class BudgetItemListView(APIView):
-    permission_classes = [IsActiveUser]
+    permission_classes = [IsActiveUser, IsInternalUser, IsNotStoreManager]
 
     def get(self, request):
         items = visible_items(request.user)

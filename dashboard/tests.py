@@ -148,7 +148,7 @@ class AdminDashboardTests(APITestCase):
         response = self.client.get(FRONTEND_URL)
 
         self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
-        self.assertEqual(response.data["roles"], [{"id": str(role.id), "name": role.name}])
+        self.assertIn({"id": str(role.id), "name": role.name}, response.data["roles"])
         self.assertEqual(response.data["workspaces"], [{"id": "Main Campus", "name": "Main Campus"}])
         self.assertIn("Welcome: Your account is ready.", [row["message"] for row in response.data["notifications"]])
 

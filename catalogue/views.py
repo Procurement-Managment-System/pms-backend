@@ -7,7 +7,13 @@ from rest_framework.pagination import PageNumberPagination
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from core.permissions import IsAdminOrReadOnly, IsActiveUser, IsStrictSystemAdmin
+from core.permissions import (
+    IsActiveUser,
+    IsInternalUser,
+    IsNotStoreManager,
+    IsStoreManagerReadOnly,
+    IsStrictSystemAdmin,
+)
 
 from .models import CatalogueCategory, CatalogueItem
 from .services import published_items, can_review_catalogue, categories_with_item_counts
@@ -44,9 +50,7 @@ class CataloguePagination(PageNumberPagination):
 class CatalogueItemListView(APIView):
     """List and search the approved catalogue of goods and services."""
 
-    permission_classes = [
-        IsAdminOrReadOnly
-    ]
+    permission_classes = [IsStoreManagerReadOnly]
 
     @extend_schema(
         tags=["CATALOGUE"],
@@ -129,9 +133,7 @@ class CatalogueItemListView(APIView):
 
 
 class CatalogueItemDetailView(APIView):
-    permission_classes = [
-        IsAdminOrReadOnly
-    ]
+    permission_classes = [IsStoreManagerReadOnly]
 
     def get_object(self, pk):
         try:
@@ -205,7 +207,7 @@ class FinancePublicationRequired:
 
 
 class FrontendCatalogueListView(FinancePublicationRequired, generics.ListAPIView):
-    permission_classes = [IsAdminOrReadOnly]
+    permission_classes = [IsStoreManagerReadOnly]
     serializer_class = FrontendCatalogueItemSerializer
     queryset = published_items().order_by("name", "pk")
 
@@ -214,7 +216,7 @@ class FrontendCatalogueListView(FinancePublicationRequired, generics.ListAPIView
 
 
 class FrontendCatalogueDetailView(FinancePublicationRequired, generics.RetrieveAPIView):
-    permission_classes = [IsAdminOrReadOnly]
+    permission_classes = [IsStoreManagerReadOnly]
     serializer_class = FrontendCatalogueItemSerializer
     queryset = published_items()
 
@@ -223,7 +225,7 @@ class FrontendCatalogueDetailView(FinancePublicationRequired, generics.RetrieveA
 
 
 class CatalogueCategoryListView(FinancePublicationRequired, generics.ListAPIView):
-    permission_classes = [IsAdminOrReadOnly]
+    permission_classes = [IsStoreManagerReadOnly]
     pagination_class = CataloguePagination
     serializer_class = CatalogueCategorySerializer
     queryset = categories_with_item_counts()
@@ -235,7 +237,7 @@ class CatalogueCategoryListView(FinancePublicationRequired, generics.ListAPIView
 
 
 class CatalogueCategoryDetailView(FinancePublicationRequired, generics.RetrieveAPIView):
-    permission_classes = [IsAdminOrReadOnly]
+    permission_classes = [IsStoreManagerReadOnly]
     serializer_class = CatalogueCategorySerializer
     queryset = CatalogueCategory.objects.all()
 
@@ -250,7 +252,7 @@ class CatalogueCategoryDetailView(FinancePublicationRequired, generics.RetrieveA
 
 
 class CatalogueSubmissionView(APIView):
-    permission_classes = [IsActiveUser]
+    permission_classes = [IsActiveUser, IsInternalUser, IsNotStoreManager]
 
     @staticmethod
     def representation(submission, user):

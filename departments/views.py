@@ -9,7 +9,13 @@ from rest_framework.pagination import PageNumberPagination
 
 from rest_framework.response import Response
 from rest_framework.views import APIView
-from core.permissions import IsActiveUser, IsSystemAdmin
+from core.permissions import (
+    IsActiveUser,
+    IsInternalUser,
+    IsNotStoreManager,
+    IsStoreManager,
+    IsSystemAdmin,
+)
 
 from audit.models import AuditLog
 from audit.services import diff, record_audit, snapshot
@@ -30,7 +36,7 @@ User = get_user_model()
 
 class RequisitionLookupView(APIView):
     """Minimal active directory choices, without granting administration access."""
-    permission_classes = [IsActiveUser]
+    permission_classes = [IsActiveUser, IsInternalUser, IsNotStoreManager]
 
     def get(self, request, kind):
         if kind == "requester":
@@ -100,8 +106,15 @@ class DepartmentListCreateView(APIView):
     permission_classes = [IsSystemAdmin]
 
     def get_permissions(self):
-        permission = IsActiveUser if self.request.method == "POST" else IsSystemAdmin
-        return [permission()]
+        if self.request.method == "GET":
+            return [IsStoreManager()]
+        if self.request.method == "POST":
+            return [
+                IsActiveUser(),
+                IsInternalUser(),
+                IsNotStoreManager(),
+            ]
+        return [IsSystemAdmin()]
     ordering_fields = ("name", "code", "created_at", "updated_at")
 
     @extend_schema(
@@ -188,6 +201,11 @@ class DepartmentDetailView(APIView):
     """Retrieve, update, or deactivate one department."""
 
     permission_classes = [IsSystemAdmin]
+
+    def get_permissions(self):
+        if self.request.method == "GET":
+            return [IsStoreManager()]
+        return [IsSystemAdmin()]
 
     def get_department(self, pk):
         """Look up one department or let Django REST Framework return HTTP 404."""
@@ -424,8 +442,13 @@ class CampusListCreateView(APIView):
     permission_classes = [IsSystemAdmin]
 
     def get_permissions(self):
-        permission = IsActiveUser if self.request.method == "POST" else IsSystemAdmin
-        return [permission()]
+        if self.request.method == "POST":
+            return [
+                IsActiveUser(),
+                IsInternalUser(),
+                IsNotStoreManager(),
+            ]
+        return [IsSystemAdmin()]
 
     @extend_schema(tags=["Organisations"], summary="List campuses", responses=CampusSerializer(many=True))
     def get(self, request):
@@ -602,7 +625,7 @@ class CampusDetailView(APIView):
 class AssignedCostCenterListView(APIView):
     """Read the active cost centres owned by the signed-in account."""
 
-    permission_classes = [IsActiveUser]
+    permission_classes = [IsActiveUser, IsInternalUser, IsNotStoreManager]
 
     @extend_schema(tags=["Organisations"], summary="List my assigned cost centres", responses=CostCenterSerializer(many=True))
     def get(self, request):

@@ -11,7 +11,7 @@ User = get_user_model()
 
 
 def _user_data(user):
-    return {
+    data = {
         "id": str(user.pk),
         "email": user.email,
         "name": user.get_full_name().strip() or user.username,
@@ -19,6 +19,17 @@ def _user_data(user):
             user.groups.order_by("name").values_list("name", flat=True)
         ),
     }
+    if user.groups.filter(name__iexact="Supplier").exists():
+        from suppliers.services import get_supplier_for_user
+
+        supplier = get_supplier_for_user(user)
+        if supplier is not None:
+            data["supplier"] = {
+                "id": supplier.pk,
+                "name": supplier.name,
+                "status": supplier.status,
+            }
+    return data
 
 
 def _session_data(request):

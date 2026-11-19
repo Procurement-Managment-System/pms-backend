@@ -6,6 +6,8 @@ from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework.exceptions import ValidationError
 from django.db import transaction
+from drf_spectacular.types import OpenApiTypes
+from drf_spectacular.utils import OpenApiParameter, extend_schema
 
 from core.permissions import CanAccessProcurement
 from .models import Solicitation, Requisition, RequisitionAttachment
@@ -95,6 +97,14 @@ class SupplierDocumentDownloadView(APIView):
     authentication_classes = []
     permission_classes = [AllowAny]
 
+    @extend_schema(
+        tags=["SUPPLIER RFQS"],
+        parameters=[OpenApiParameter("file_format", str, enum=["pdf", "docx"], default="pdf")],
+        responses={
+            (200, "application/pdf"): OpenApiTypes.BINARY,
+            (200, "application/vnd.openxmlformats-officedocument.wordprocessingml.document"): OpenApiTypes.BINARY,
+        },
+    )
     def get(self, request, token):
         item = supplier_invitation(token).solicitation
         format = request.query_params.get("file_format", "pdf")
@@ -106,6 +116,7 @@ class SupplierAttachmentDownloadView(APIView):
     authentication_classes = []
     permission_classes = [AllowAny]
 
+    @extend_schema(tags=["SUPPLIER RFQS"], responses={(200, "*/*"): OpenApiTypes.BINARY})
     def get(self, request, token, pk):
         item = supplier_invitation(token).solicitation
         allowed = [a["id"] for lot in document_data(item)["lots"] for a in lot["attachments"]]

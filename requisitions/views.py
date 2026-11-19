@@ -7,7 +7,7 @@ from drf_spectacular.utils import OpenApiParameter, extend_schema, extend_schema
 from rest_framework import status
 from rest_framework import generics
 from rest_framework.authentication import SessionAuthentication
-from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
+from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError, APIException
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.parsers import FormParser, MultiPartParser
 from rest_framework.permissions import AllowAny, IsAuthenticated
@@ -15,6 +15,11 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from django.utils import timezone
+
+
+class AwardConflict(APIException):
+    status_code = status.HTTP_409_CONFLICT
+    default_detail = "Award state conflicts with this action."
 
 from approvals.models import ApprovalLevel
 from audit.models import AuditLog
@@ -27,12 +32,21 @@ from audit.services import (
     snapshot,
 )
 from configuration.models import FinancialYear, WorkflowRouteStage
-from core.permissions import CanAccessFinance, CanAccessProcurement, FINANCE_ROLE_PATTERN, IsSystemAdmin
+from core.permissions import (
+    CanAccessFinance,
+    CanAccessProcurement,
+    FINANCE_ROLE_PATTERN,
+    IsInternalUser,
+    IsNotStoreManager,
+    IsSystemAdmin,
+    IsStoreManager,
+)
 from departments.models import Department, DepartmentMembership
+from notifications.services import notify_user
 
 from .budget import available_financial_years, default_financial_year, department_budget, request_budget, validate_finance_budget
-from .models import Requisition, RequisitionPayment, RequisitionReview, RequisitionAttachment, SingleSourcePurchase, SpecificationDelegation, BidEvaluation, ConflictOfInterestDeclaration, ExternalApprovalLink
-from .models import Solicitation, SupplierQuote
+from .models import PurchaseOrder, Requisition, RequisitionPayment, RequisitionReview, RequisitionAttachment, SingleSourcePurchase, SpecificationDelegation, BidEvaluation, ConflictOfInterestDeclaration, ExternalApprovalLink
+from .models import Solicitation, SupplierQuote, Award, SupplierQuoteStatusChange
 from .serializers import (
     ApprovalHistorySerializer,
     SingleSourcePurchaseSerializer,
@@ -66,6 +80,13 @@ from .serializers import (
     RequisitionApproveSerializer,
     FinanceDocumentVerificationSerializer,
     FinanceDocumentDecisionSerializer,
+    PurchaseOrderSerializer,
+    StoreManagerPurchaseOrderSerializer,
+    SolicitationClarificationSerializer,
+    SolicitationClarificationResponseSerializer,
+    AwardCreateSerializer,
+    AwardSerializer,
+    PurchaseOrderDeliveryUpdateSerializer,
 )
 from .sourcing import save_solicitation, publish_solicitation, retry_invitations, supplier_invitation, submit_supplier_quote
 from .services import (
@@ -276,6 +297,22 @@ class BidEvaluationListCreateView(generics.ListCreateAPIView):
             instance=serializer.instance,
             details="Bid evaluation recorded.",
         )
+        from .sourcing import transition_quote_status
+        from notifications.models import NotificationEvent
+        evaluation = serializer.instance
+        solicitation = Solicitation.objects.filter(requisition=evaluation.requisition).first()
+        if solicitation:
+            for quote in SupplierQuote.objects.filter(invitation__solicitation=solicitation):
+                if quote.status == SupplierQuote.Status.SUBMITTED:
+                    transition_quote_status(quote, SupplierQuote.Status.UNDER_EVALUATION, self.request)
+                    notify_user(
+                        quote.invitation.supplier.accounts.first().user,
+                        event=NotificationEvent.QUOTATION_STATUS_CHANGED,
+                        title="Quotation under evaluation",
+                        message=f"{quote.reference} moved to UNDER_EVALUATION.",
+                        related=quote,
+                        deduplication_key=f"quotation-status:{quote.pk}:UNDER_EVALUATION",
+                    )
 
 
 @extend_schema_view(get=extend_schema(tags=["PROCUREMENT"], summary="Review a bid evaluation"))
@@ -361,7 +398,7 @@ class RequisitionAccessMixin:
     """
 
     authentication_classes = [SessionAuthentication]
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, IsInternalUser, IsNotStoreManager]
 
     def get_queryset(self):
         queryset = Requisition.objects.filter(archived_at__isnull=True).select_related(
@@ -1056,7 +1093,7 @@ class RequisitionApproveView(RequisitionAccessMixin, APIView):
 
 class RequisitionFinanceBudgetValidationView(RequisitionAccessMixin, APIView):
     authentication_classes = [SessionAuthentication]
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, IsInternalUser, IsNotStoreManager]
 
     @extend_schema(
         tags=["FINANCE"],
@@ -2132,7 +2169,7 @@ class FinanceReviewDetailView(RequisitionReviewDetailView):
 
 class DepartmentBudgetView(APIView):
     authentication_classes = [SessionAuthentication]
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, IsInternalUser, IsNotStoreManager]
 
     @extend_schema(
         tags=["BUDGETS"],
@@ -2565,3 +2602,409 @@ class ExternalApprovalDecisionView(APIView):
             ExternalApprovalLinkSerializer(link, context={"request": request}).data,
             status=status.HTTP_200_OK,
         )
+
+
+class SolicitationStartEvaluationView(generics.GenericAPIView):
+    permission_classes = [CanAccessProcurement]
+
+    @extend_schema(tags=["RFQ / RFP"], summary="Move submitted quotes to evaluation", request=None, responses={200: OpenApiTypes.OBJECT, 400: OpenApiTypes.OBJECT})
+    def post(self, request, pk):
+        from django.utils import timezone
+        from .sourcing import transition_quote_status
+        from notifications.models import NotificationEvent
+        solicitation = get_object_or_404(Solicitation, pk=pk)
+        if solicitation.status != Solicitation.Status.PUBLISHED or solicitation.closing_at > timezone.now():
+            raise ValidationError({"closing_at": "Evaluation can start only after the solicitation closes."})
+        quotes = SupplierQuote.objects.filter(
+            invitation__solicitation=solicitation,
+            status=SupplierQuote.Status.SUBMITTED,
+        )
+        changed = 0
+        for quote in quotes:
+            transition_quote_status(quote, SupplierQuote.Status.UNDER_EVALUATION, request)
+            changed += 1
+            for account in quote.invitation.supplier.accounts.select_related("user").filter(user__is_active=True):
+                notify_user(
+                    account.user,
+                    event=NotificationEvent.QUOTATION_STATUS_CHANGED,
+                    title="Quotation under evaluation",
+                    message=f"{quote.reference} moved to UNDER_EVALUATION.",
+                    related=quote,
+                    deduplication_key=f"quotation-status:{quote.pk}:UNDER_EVALUATION",
+                )
+            record_audit(
+                action=AuditLog.Action.UPDATE,
+                module="requisitions",
+                request=request,
+                instance=quote,
+                details=f"{quote.reference} moved to UNDER_EVALUATION.",
+            )
+        return Response({"changed": changed})
+
+
+class SolicitationAwardListCreateView(generics.GenericAPIView):
+    permission_classes = [CanAccessProcurement]
+    serializer_class = AwardCreateSerializer
+
+    @extend_schema(tags=["AWARDS"], summary="List draft and finalized awards", responses={200: AwardSerializer(many=True)})
+    def get(self, request, pk):
+        solicitation = get_object_or_404(Solicitation, pk=pk)
+        return Response(AwardSerializer(Award.objects.filter(solicitation=solicitation), many=True).data)
+
+    @extend_schema(tags=["AWARDS"], summary="Create a draft award", request=AwardCreateSerializer, responses={201: AwardSerializer, 400: OpenApiTypes.OBJECT})
+    def post(self, request, pk):
+        solicitation = get_object_or_404(Solicitation, pk=pk)
+        if solicitation.status != Solicitation.Status.PUBLISHED or solicitation.closing_at > timezone.now():
+            raise ValidationError({"solicitation": "Only closed solicitations can receive an award."})
+        serializer = AwardCreateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        quote = serializer.validated_data["winning_quote"]
+        if quote.invitation.solicitation_id != solicitation.pk:
+            raise ValidationError({"winning_quote": "The quote must belong to this solicitation."})
+        if not BidEvaluation.objects.filter(
+            requisition=solicitation.requisition,
+            recommendation=BidEvaluation.Recommendation.AWARD,
+        ).exists():
+            raise ValidationError({"bid_evaluation": "An award recommendation is required."})
+        evaluation = serializer.validated_data.get("bid_evaluation")
+        if evaluation and evaluation.requisition_id != solicitation.requisition_id:
+            raise ValidationError({"bid_evaluation": "The bid evaluation must belong to this requisition."})
+        from configuration.models import RecordCodeSequence
+        RecordCodeSequence.objects.get_or_create(prefix="AWD")
+        counter = RecordCodeSequence.objects.select_for_update().get(prefix="AWD")
+        counter.value += 1
+        counter.save(update_fields=["value"])
+        award = Award.objects.create(
+            solicitation=solicitation,
+            requisition=solicitation.requisition,
+            winning_quote=quote,
+            bid_evaluation=evaluation,
+            justification=serializer.validated_data["justification"],
+            awarded_by=request.user,
+            reference=f"AWD-{counter.value:04d}",
+        )
+        record_audit(
+            action=AuditLog.Action.CREATE,
+            module="requisitions",
+            request=request,
+            instance=award,
+            details=f"Award draft {award.reference} created.",
+        )
+        return Response(AwardSerializer(award).data, status=status.HTTP_201_CREATED)
+
+
+class SolicitationAwardDetailView(generics.GenericAPIView):
+    permission_classes = [CanAccessProcurement]
+    serializer_class = AwardSerializer
+
+    @extend_schema(tags=["AWARDS"], summary="Retrieve an award", responses={200: AwardSerializer, 404: OpenApiTypes.OBJECT})
+    def get(self, request, pk, award_id):
+        award = get_object_or_404(Award, pk=award_id, solicitation_id=pk)
+        return Response(AwardSerializer(award).data)
+
+
+class SolicitationAwardFinalizeView(generics.GenericAPIView):
+    permission_classes = [CanAccessProcurement]
+    serializer_class = AwardSerializer
+
+    @extend_schema(tags=["AWARDS"], summary="Finalize an award", request=None, responses={200: AwardSerializer, 409: OpenApiTypes.OBJECT})
+    def post(self, request, pk, award_id):
+        from .sourcing import transition_quote_status
+        from notifications.models import NotificationEvent
+        with transaction.atomic():
+            award = Award.objects.select_for_update().select_related("winning_quote", "solicitation").get(pk=award_id, solicitation_id=pk)
+            if award.status == Award.Status.FINALIZED:
+                raise AwardConflict("Award has already been finalized.")
+            award.status = Award.Status.FINALIZED
+            award.finalized_at = timezone.now()
+            award.save(update_fields=["status", "finalized_at"])
+            transition_quote_status(award.winning_quote, SupplierQuote.Status.AWARDED, request)
+            winning_user_ids = set(
+                award.winning_quote.invitation.supplier.accounts.values_list("user_id", flat=True)
+            )
+            for quote in SupplierQuote.objects.filter(invitation__solicitation=award.solicitation).exclude(pk=award.winning_quote_id):
+                transition_quote_status(quote, SupplierQuote.Status.NOT_SELECTED, request)
+                for account in quote.invitation.supplier.accounts.select_related("user").filter(user__is_active=True):
+                    notify_user(
+                        account.user,
+                        event=NotificationEvent.AWARD_FINALIZED,
+                        title="Quotation outcome",
+                        message=f"Your quotation {quote.reference} was not selected.",
+                        related=award,
+                        deduplication_key=f"award-not-selected:{award.pk}:{quote.pk}",
+                    )
+            record_audit(
+                action=AuditLog.Action.UPDATE,
+                module="requisitions",
+                request=request,
+                instance=award,
+                details=f"Award {award.reference} finalized.",
+            )
+        for account in award.winning_quote.invitation.supplier.accounts.select_related("user").filter(user__is_active=True):
+            notify_user(
+                account.user,
+                event=NotificationEvent.AWARD_FINALIZED,
+                title="Quotation awarded",
+                message=f"You won {award.reference}.",
+                related=award,
+                deduplication_key=f"award-winner:{award.pk}",
+            )
+        return Response(AwardSerializer(award).data)
+
+
+class PurchaseOrderDeliveryUpdateListView(generics.GenericAPIView):
+    permission_classes = [CanAccessProcurement | IsStoreManager]
+    serializer_class = PurchaseOrderDeliveryUpdateSerializer
+
+    def get_permissions(self):
+        if self.request.method == "OPTIONS":
+            return [CanAccessProcurement()]
+        return super().get_permissions()
+
+    @extend_schema(tags=["PURCHASE ORDER DELIVERY"], summary="List purchase-order delivery updates", responses={200: PurchaseOrderDeliveryUpdateSerializer(many=True)})
+    def get(self, request, pk):
+        order = get_object_or_404(PurchaseOrder, pk=pk)
+        from .models import PurchaseOrderDeliveryUpdate
+        return Response(PurchaseOrderDeliveryUpdateSerializer(
+            PurchaseOrderDeliveryUpdate.objects.filter(purchase_order=order),
+            many=True,
+        ).data)
+
+
+class SolicitationClarificationListView(generics.GenericAPIView):
+    permission_classes = [CanAccessProcurement]
+    serializer_class = SolicitationClarificationSerializer
+
+    @extend_schema(tags=["RFQ CLARIFICATIONS"], summary="List RFQ clarifications", responses={200: SolicitationClarificationSerializer(many=True)})
+    def get(self, request, pk):
+        from .models import Solicitation, SolicitationClarification
+
+        solicitation = get_object_or_404(Solicitation, pk=pk)
+        return Response(
+            SolicitationClarificationSerializer(
+                SolicitationClarification.objects.filter(solicitation=solicitation),
+                many=True,
+            ).data
+        )
+
+
+class SolicitationClarificationRespondView(generics.GenericAPIView):
+    permission_classes = [CanAccessProcurement]
+    serializer_class = SolicitationClarificationResponseSerializer
+
+    @extend_schema(tags=["RFQ CLARIFICATIONS"], summary="Respond to an RFQ clarification", request=SolicitationClarificationResponseSerializer, responses={200: SolicitationClarificationSerializer, 400: OpenApiTypes.OBJECT})
+    def patch(self, request, pk, cid):
+        from .models import Solicitation, SolicitationClarification
+        from notifications.models import NotificationEvent
+        from notifications.services import notify_users, notify_user
+
+        solicitation = get_object_or_404(Solicitation, pk=pk)
+        clarification = get_object_or_404(
+            SolicitationClarification.objects.select_for_update(),
+            pk=cid,
+            solicitation=solicitation,
+        )
+        serializer = SolicitationClarificationResponseSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        with transaction.atomic():
+            clarification.answer = serializer.validated_data["answer"]
+            clarification.answered_by = request.user
+            clarification.answered_at = timezone.now()
+            clarification.published_at = timezone.now()
+            clarification.shared_with_all_invitees = serializer.validated_data["shared_with_all_invitees"]
+            clarification.save(
+                update_fields=[
+                    "answer",
+                    "answered_by",
+                    "answered_at",
+                    "published_at",
+                    "shared_with_all_invitees",
+                ]
+            )
+            record_audit(
+                action=AuditLog.Action.UPDATE,
+                module="requisitions",
+                request=request,
+                instance=clarification,
+                details=f"{solicitation.reference} clarification answered.",
+            )
+        notify_user(
+            clarification.asked_by,
+            event=NotificationEvent.RFQ_CLARIFICATION_ANSWER,
+            title="RFQ clarification answered",
+            message=f"GreenHill answered your clarification on {solicitation.reference}.",
+            related=clarification,
+            deduplication_key=f"rfq-clarification-answer:{clarification.pk}",
+        )
+        if clarification.shared_with_all_invitees:
+            supplier_users = []
+            for invitation in solicitation.invitations.select_related("supplier").all():
+                supplier_users.extend(
+                    account.user for account in invitation.supplier.accounts.select_related("user").filter(user__is_active=True)
+                )
+            notify_users(
+                supplier_users,
+                event=NotificationEvent.RFQ_CLARIFICATION_ANSWER,
+                title="Shared RFQ clarification answer",
+                message=f"A clarification answer was published for {solicitation.reference}.",
+                related=clarification,
+                deduplication_key=f"rfq-clarification-shared:{clarification.pk}",
+            )
+        return Response(SolicitationClarificationSerializer(clarification).data)
+
+
+class PurchaseOrderListView(generics.GenericAPIView):
+    permission_classes = [CanAccessProcurement | IsStoreManager]
+    serializer_class = PurchaseOrderSerializer
+
+    def get_permissions(self):
+        if self.request.method != "GET":
+            return [CanAccessProcurement()]
+        return super().get_permissions()
+
+    @extend_schema(
+        tags=["PURCHASE ORDERS"],
+        summary="List purchase orders",
+        responses={200: PurchaseOrderSerializer(many=True)},
+    )
+    def get(self, request):
+        orders = PurchaseOrder.objects.select_related(
+            "requisition", "supplier", "quote", "generated_by", "dispatched_by"
+        )
+        supplier = request.query_params.get("supplier", "").strip()
+        if supplier:
+            if not supplier.isdecimal():
+                raise ValidationError({"supplier": "Choose a valid supplier."})
+            orders = orders.filter(supplier_id=int(supplier))
+        department = request.query_params.get("department", "").strip()
+        if department:
+            if not department.isdecimal():
+                raise ValidationError({"department": "Choose a valid department."})
+            orders = orders.filter(requisition__department_id=int(department))
+        date_from = request.query_params.get("date_from", "").strip()
+        date_to = request.query_params.get("date_to", "").strip()
+        if date_from:
+            try:
+                orders = orders.filter(generated_at__date__gte=date_from)
+            except Exception:
+                raise ValidationError({"date_from": "Use a valid ISO date (YYYY-MM-DD)."})
+        if date_to:
+            try:
+                orders = orders.filter(generated_at__date__lte=date_to)
+            except Exception:
+                raise ValidationError({"date_to": "Use a valid ISO date (YYYY-MM-DD)."})
+        search = request.query_params.get("search", "").strip()
+        if search:
+            po_number = None
+            if search.upper().startswith("PO-"):
+                try:
+                    po_number = int(search[3:].strip())
+                except ValueError:
+                    po_number = None
+            search_filter = Q(supplier_name__icontains=search)
+            if po_number is not None:
+                search_filter |= Q(pk=po_number)
+            search_filter |= Q(requisition__title__icontains=search)
+            orders = orders.filter(search_filter)
+        status_filter = request.query_params.get("status", "").strip().upper()
+        if status_filter:
+            if status_filter == "DISPUTED":
+                orders = orders.filter(disputed_at__isnull=False)
+            elif status_filter == "ACKNOWLEDGED":
+                orders = orders.filter(acknowledged_at__isnull=False)
+            elif status_filter == "DISPATCHED":
+                orders = orders.filter(
+                    delivery_status=PurchaseOrder.DeliveryStatus.SENT,
+                    acknowledged_at__isnull=True,
+                    disputed_at__isnull=True,
+                )
+            elif status_filter == "GENERATED":
+                orders = orders.filter(
+                    delivery_status__in=[
+                        PurchaseOrder.DeliveryStatus.PENDING,
+                        PurchaseOrder.DeliveryStatus.FAILED,
+                    ],
+                    acknowledged_at__isnull=True,
+                    disputed_at__isnull=True,
+                )
+            else:
+                raise ValidationError(
+                    {"status": "Choose GENERATED, DISPATCHED, ACKNOWLEDGED, or DISPUTED."}
+                )
+        paginator = PageNumberPagination()
+        paginator.page_size_query_param = "page_size"
+        paginator.max_page_size = 100
+        page = paginator.paginate_queryset(orders, request, view=self)
+        if CanAccessProcurement().has_permission(request, self):
+            serializer = PurchaseOrderSerializer(page, many=True, context={"request": request})
+        else:
+            serializer = StoreManagerPurchaseOrderSerializer(page, many=True, context={"request": request})
+        return paginator.get_paginated_response(serializer.data)
+
+
+class PurchaseOrderDetailView(generics.GenericAPIView):
+    permission_classes = [CanAccessProcurement | IsStoreManager]
+    serializer_class = PurchaseOrderSerializer
+
+    def get_permissions(self):
+        if self.request.method != "GET":
+            return [CanAccessProcurement()]
+        return super().get_permissions()
+
+    @extend_schema(
+        tags=["PURCHASE ORDERS"],
+        summary="Retrieve a purchase order",
+        responses={200: PurchaseOrderSerializer, 404: RequisitionErrorSerializer},
+    )
+    def get(self, request, pk):
+        order = get_object_or_404(
+            PurchaseOrder.objects.select_related(
+                "requisition", "supplier", "quote", "generated_by", "dispatched_by"
+            ),
+            pk=pk,
+        )
+        if CanAccessProcurement().has_permission(request, self):
+            data = PurchaseOrderSerializer(order, context={"request": request}).data
+        else:
+            data = StoreManagerPurchaseOrderSerializer(order, context={"request": request}).data
+        return Response(data, status=status.HTTP_200_OK)
+
+
+class RequisitionPurchaseOrderGenerateView(generics.GenericAPIView):
+    permission_classes = [CanAccessProcurement]
+    serializer_class = PurchaseOrderSerializer
+
+    @extend_schema(
+        tags=["PURCHASE ORDERS"],
+        summary="Generate a purchase order for a requisition",
+        request=PurchaseOrderSerializer,
+        responses={201: PurchaseOrderSerializer, 400: OpenApiTypes.OBJECT},
+    )
+    def post(self, request, pk):
+        from .orders import generate_purchase_order
+
+        data = dict(request.data)
+        data["requisition"] = pk
+        serializer = PurchaseOrderSerializer(data=data)
+        serializer.is_valid(raise_exception=True)
+        order = generate_purchase_order(serializer.validated_data, request)
+        return Response(PurchaseOrderSerializer(order).data, status=status.HTTP_201_CREATED)
+
+
+class PurchaseOrderDispatchView(generics.GenericAPIView):
+    permission_classes = [CanAccessProcurement]
+    serializer_class = PurchaseOrderSerializer
+
+    @extend_schema(
+        tags=["PURCHASE ORDERS"],
+        summary="Dispatch a purchase order",
+        request=None,
+        responses={200: PurchaseOrderSerializer, 400: OpenApiTypes.OBJECT},
+    )
+    def post(self, request, pk):
+        from .orders import dispatch_purchase_order
+
+        order = get_object_or_404(PurchaseOrder, pk=pk)
+        dispatch_purchase_order(order, request)
+        order.refresh_from_db()
+        return Response(PurchaseOrderSerializer(order).data, status=status.HTTP_200_OK)
