@@ -2,6 +2,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from django.conf import settings
+from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
 from django.utils import timezone
 from suppliers.models import supplier_document_storage
@@ -122,3 +123,28 @@ class DiscrepancyPhoto(models.Model):
 
     class Meta:
         ordering = ["pk"]
+
+
+class VendorScore(models.Model):
+    receipt = models.OneToOneField(GoodsReceipt, on_delete=models.PROTECT, related_name="vendor_score")
+    supplier = models.ForeignKey("suppliers.Supplier", on_delete=models.PROTECT, related_name="vendor_scores")
+    delivery_timeliness = models.PositiveSmallIntegerField(validators=[MinValueValidator(1), MaxValueValidator(5)])
+    quality = models.PositiveSmallIntegerField(validators=[MinValueValidator(1), MaxValueValidator(5)])
+    quantity_accuracy = models.PositiveSmallIntegerField(validators=[MinValueValidator(1), MaxValueValidator(5)])
+    documentation = models.PositiveSmallIntegerField(validators=[MinValueValidator(1), MaxValueValidator(5)])
+    overall = models.DecimalField(max_digits=3, decimal_places=2)
+    comment = models.TextField(blank=True)
+    scored_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    scored_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(
+                    delivery_timeliness__range=(1, 5), quality__range=(1, 5),
+                    quantity_accuracy__range=(1, 5), documentation__range=(1, 5),
+                    overall__range=(1, 5),
+                ),
+                name="stores_vendor_score_range",
+            ),
+        ]
