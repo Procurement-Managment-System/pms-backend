@@ -133,7 +133,7 @@ class DraftGoodsReceiptTests(APITestCase):
     def test_str_02_client_cannot_override_purchase_order_snapshots(self):
         item = RequisitionItem.objects.get(pk=self.order.lines[0]["requisition_item"])
         category = CatalogueCategory.objects.create(code="CAT-RECEIPTS", name="Receipt category")
-        catalogue_item = CatalogueItem.objects.create(code="ITM-RECEIPTS", name="Catalogue item", category=category)
+        catalogue_item = CatalogueItem.objects.create(code="ITM-RECEIPTS", name="Catalogue item", category_record=category)
         item.catalogue_item = catalogue_item
         item.save(update_fields=["catalogue_item"])
         response = self.post([self.line(
