@@ -197,6 +197,16 @@ class SupplierQuotationDetailView(generics.GenericAPIView):
         return Response(SupplierQuotationSerializer(quote).data)
 
 
+def _non_winning_award(award):
+    return {
+        "id": award.pk,
+        "reference": award.reference,
+        "status": award.status,
+        "finalized_at": award.finalized_at,
+        "outcome": "NOT_SELECTED",
+    }
+
+
 class SupplierAwardListView(generics.GenericAPIView):
     permission_classes = [IsActiveSupplier]
     serializer_class = AwardSerializer
@@ -213,10 +223,10 @@ class SupplierAwardListView(generics.GenericAPIView):
         visible = []
         for award in awards:
             if award.winning_quote.invitation.supplier_id == request.supplier.pk:
-                visible.append(award)
+                visible.append(AwardSerializer(award).data)
             elif award.solicitation.invitations.filter(supplier=request.supplier, quote__isnull=False).exists():
-                visible.append(award)
-        return Response(AwardSerializer(visible, many=True).data)
+                visible.append(_non_winning_award(award))
+        return Response(visible)
 
 
 class SupplierAwardDetailView(generics.GenericAPIView):
@@ -239,13 +249,7 @@ class SupplierAwardDetailView(generics.GenericAPIView):
         if not is_invited:
             raise NotFound("Award not found.")
         if award.winning_quote.invitation.supplier_id != request.supplier.pk:
-            return Response({
-                "id": award.pk,
-                "reference": award.reference,
-                "status": award.status,
-                "finalized_at": award.finalized_at,
-                "outcome": "NOT_SELECTED",
-            })
+            return Response(_non_winning_award(award))
         data = AwardSerializer(award).data
         po = award.purchase_orders.first()
         data["purchase_order"] = (
