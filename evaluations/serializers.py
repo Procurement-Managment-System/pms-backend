@@ -223,9 +223,16 @@ class CommercialSubmissionScoreSerializer(serializers.ModelSerializer):
         source="committee_member.email", read_only=True
     )
     supplier_name = serializers.CharField(source="supplier.name", read_only=True)
-    commercial_score = serializers.CharField(
-        source="get_score_choice_display", read_only=True
+    commercial_score = serializers.DecimalField(
+        max_digits=5,
+        decimal_places=2,
+        help_text="Commercial pricing score out of 100.",
     )
+
+    def validate_commercial_score(self, value):
+        if value is None or value < 0 or value > 100:
+            raise serializers.ValidationError("Commercial score must be between 0 and 100.")
+        return value
 
     class Meta:
         model = CommercialSubmissionScore
@@ -245,7 +252,6 @@ class CommercialSubmissionScoreSerializer(serializers.ModelSerializer):
             "id",
             "committee_member_email",
             "supplier_name",
-            "commercial_score",
             "created_at",
             "updated_at",
         ]
