@@ -13,6 +13,7 @@ from rest_framework.views import APIView
 
 from audit.models import AuditLog
 from audit.services import record_audit
+from core.permissions import IsInternalUser, IsNotStoreManager
 from departments.models import Campus, Department
 from configuration.models import FinancialYear
 from requisitions.budget import finance_budget_dashboard
@@ -28,6 +29,7 @@ from .serializers import (
     FrontendDashboardFilterSerializer,
 )
 from .services import build_dashboard, build_department_dashboard, system_activity
+from users.serializers import validate_role_assignment
 
 User = get_user_model()
 
@@ -263,6 +265,7 @@ class AdminUserRoleAssignmentView(APIView):
         serializer.is_valid(raise_exception=True)
         target_user = get_object_or_404(get_user_model(), pk=user_id)
         role = serializer.validated_data["role"]
+        validate_role_assignment(target_user, role)
 
         previous_roles = list(target_user.groups.values_list("name", flat=True))
         target_user.groups.set([role])
@@ -279,7 +282,7 @@ class AdminUserRoleAssignmentView(APIView):
 
 class DepartmentDashboardView(APIView):
     authentication_classes = [SessionAuthentication]
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, IsInternalUser, IsNotStoreManager]
 
     @extend_schema(
         tags=["DEPARTMENT DASHBOARD"],

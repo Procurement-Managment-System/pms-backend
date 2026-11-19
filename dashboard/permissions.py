@@ -1,15 +1,11 @@
-from core.permissions import CanAccessFinance as CanViewFinanceBudget
-from rest_framework.permissions import BasePermission
+from core.permissions import (
+    CanAccessFinance as CanViewFinanceBudget,
+    IsSystemAdmin as CoreIsSystemAdmin,
+)
 
 
-class IsSystemAdmin(BasePermission):
-    # Temporary admin check. Replaced with the real role check when auth is built.
-
-    def has_permission(self, request, view):
-        user = request.user
-        return bool(
-            user and user.is_authenticated and (user.is_staff or user.is_superuser)
-        )
+class IsSystemAdmin(CoreIsSystemAdmin):
+    pass
 
 class CanViewWorkspace(IsSystemAdmin):
     """Temporary workspace access; role mutation retains the admin check."""

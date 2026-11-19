@@ -10,6 +10,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from audit.services import record_audit, snapshot
+from core.permissions import IsNotStoreManager, IsNotSupplier
 from .models import (
     Contract,
     ContractChange,
@@ -33,11 +34,21 @@ class ContractAccess(BasePermission):
 
     def has_permission(self, request, view):
         if settings.PMS_OPEN_ACCESS:
-            return True
+            return bool(
+                IsNotSupplier().has_permission(request, view)
+                and (
+                    not request.user.is_authenticated
+                    or not request.user.groups.filter(
+                        name__iexact="Store Manager"
+                    ).exists()
+                )
+            )
         user = request.user
         return bool(
             user.is_authenticated
             and user.is_active
+            and IsNotSupplier().has_permission(request, view)
+            and IsNotStoreManager().has_permission(request, view)
             and (
                 user.is_staff
                 or user.is_superuser

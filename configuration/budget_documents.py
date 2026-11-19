@@ -14,7 +14,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from core.document_tables import read_document_table
-from core.permissions import IsActiveUser
+from core.permissions import IsActiveUser, IsInternalUser, IsNotStoreManager
 from departments.models import CostCenter, School
 from notifications.models import Notification
 from audit.services import record_audit
@@ -209,14 +209,14 @@ def notify(item, users, message):
 
 
 class BudgetDocumentOptionsView(APIView):
-    permission_classes = [IsActiveUser]
+    permission_classes = [IsActiveUser, IsInternalUser, IsNotStoreManager]
 
     def get(self, request):
         return Response(options(request.user))
 
 
 class BudgetDocumentExtractView(APIView):
-    permission_classes = [IsActiveUser]
+    permission_classes = [IsActiveUser, IsInternalUser, IsNotStoreManager]
 
     def post(self, request):
         require_budget_holder(request.user)
@@ -225,7 +225,7 @@ class BudgetDocumentExtractView(APIView):
 
 
 class BudgetSubmissionListView(APIView):
-    permission_classes = [IsActiveUser]
+    permission_classes = [IsActiveUser, IsInternalUser, IsNotStoreManager]
 
     def get(self, request):
         return Response([data(item, request.user) for item in visible(request.user)[:100]])
@@ -274,7 +274,7 @@ class BudgetSubmissionListView(APIView):
 
 
 class BudgetSubmissionReviewView(APIView):
-    permission_classes = [IsActiveUser]
+    permission_classes = [IsActiveUser, IsInternalUser, IsNotStoreManager]
 
     @transaction.atomic
     def post(self, request, pk):
@@ -328,7 +328,7 @@ class BudgetSubmissionReviewView(APIView):
 
 
 class BudgetSubmissionDownloadView(APIView):
-    permission_classes = [IsActiveUser]
+    permission_classes = [IsActiveUser, IsInternalUser, IsNotStoreManager]
 
     def get(self, request, pk):
         item = get_object_or_404(visible(request.user), pk=pk)

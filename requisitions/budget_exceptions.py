@@ -6,7 +6,12 @@ from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from core.permissions import IsActiveUser
+from core.permissions import (
+    CanAccessFinance,
+    IsActiveUser,
+    IsInternalUser,
+    IsNotStoreManager,
+)
 from audit.services import record_audit
 from configuration.budget_documents import FINANCE, reviewers
 from notifications.models import Notification
@@ -16,7 +21,7 @@ from .services import approval_level_for_user, is_budget_holder_level
 
 
 class BudgetExceptionQueueView(APIView):
-    permission_classes = [IsActiveUser]
+    permission_classes = [CanAccessFinance]
 
     def get(self, request):
         from core.permissions import CanAccessFinance
@@ -33,7 +38,7 @@ class BudgetExceptionQueueView(APIView):
 
 
 class RequestBudgetExceptionView(APIView):
-    permission_classes = [IsActiveUser]
+    permission_classes = [IsActiveUser, IsInternalUser, IsNotStoreManager]
 
     @transaction.atomic
     def post(self, request, pk):

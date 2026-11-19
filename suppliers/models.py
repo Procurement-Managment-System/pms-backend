@@ -1,10 +1,23 @@
 from django.conf import settings
 from django.db import models
 from django.db.models.functions import Lower
+from django.core.files.storage import FileSystemStorage
+from pathlib import Path
+from uuid import uuid4
+
+
+def supplier_document_storage():
+    return FileSystemStorage(location=settings.PRIVATE_MEDIA_ROOT)
+
+
+def supplier_document_path(instance, filename):
+    return f"supplier-documents/{instance.supplier_id}/{uuid4().hex}{Path(filename).suffix.lower()}"
 
 
 class Supplier(models.Model):
     class Status(models.TextChoices):
+        PENDING = "PENDING", "Pending"
+        REJECTED = "REJECTED", "Rejected"
         ACTIVE = "ACTIVE", "Active"
         INACTIVE = "INACTIVE", "Inactive"
         SUSPENDED = "SUSPENDED", "Suspended"
@@ -14,6 +27,17 @@ class Supplier(models.Model):
         max_length=100, blank=True, null=True, unique=True
     )
     tax_id = models.CharField(max_length=100, blank=True)
+    business_type = models.CharField(max_length=100, blank=True)
+    website = models.URLField(max_length=255, blank=True)
+    country = models.CharField(max_length=100, blank=True)
+    city = models.CharField(max_length=100, blank=True)
+    postal_code = models.CharField(max_length=20, blank=True)
+    incorporation_date = models.DateField(null=True, blank=True)
+    categories = models.ManyToManyField(
+        "catalogue.CatalogueCategory",
+        blank=True,
+        related_name="suppliers",
+    )
     contact_person = models.CharField(max_length=255, blank=True)
     email = models.EmailField(max_length=254)
     phone = models.CharField(max_length=32, blank=True)
@@ -24,6 +48,7 @@ class Supplier(models.Model):
         default=Status.ACTIVE,
     )
     suspension_reason = models.TextField(blank=True)
+    rejection_reason = models.TextField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
     updated_by = models.ForeignKey(
@@ -42,6 +67,71 @@ class Supplier(models.Model):
 
     def __str__(self):
         return self.name
+
+
+class SupplierAccount(models.Model):
+    user = models.OneToOneField(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="supplier_account",
+    )
+    supplier = models.ForeignKey(
+        Supplier,
+        on_delete=models.PROTECT,
+        related_name="accounts",
+    )
+    is_primary = models.BooleanField(default=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    def __str__(self):
+        return f"{self.user} — {self.supplier}"
+
+
+class SupplierDocument(models.Model):
+    class DocumentType(models.TextChoices):
+        REGISTRATION_CERTIFICATE = "REGISTRATION_CERTIFICATE", "Registration Certificate"
+        TAX_CLEARANCE = "TAX_CLEARANCE", "Tax Clearance"
+        TRADING_LICENSE = "TRADING_LICENSE", "Trading License"
+        BANK_LETTER = "BANK_LETTER", "Bank Letter"
+        OTHER = "OTHER", "Other"
+
+    class Status(models.TextChoices):
+        PENDING_REVIEW = "PENDING_REVIEW", "Pending Review"
+        VERIFIED = "VERIFIED", "Verified"
+        REJECTED = "REJECTED", "Rejected"
+
+    supplier = models.ForeignKey(Supplier, on_delete=models.PROTECT, related_name="documents")
+    document_type = models.CharField(max_length=32, choices=DocumentType.choices)
+    file = models.FileField(upload_to=supplier_document_path, storage=supplier_document_storage, max_length=255)
+    original_name = models.CharField(max_length=255)
+    expiry_date = models.DateField(null=True, blank=True)
+    status = models.CharField(max_length=16, choices=Status.choices, default=Status.PENDING_REVIEW)
+    uploaded_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="supplier_documents_uploaded",
+    )
+    uploaded_at = models.DateTimeField(auto_now_add=True)
+    reviewed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="supplier_documents_reviewed",
+    )
+    reviewed_at = models.DateTimeField(null=True, blank=True)
+    review_comment = models.TextField(blank=True)
+
+    class Meta:
+        ordering = ["-uploaded_at", "-pk"]
+
+    @property
+    def effective_status(self):
+        from django.utils import timezone
+
+        if self.expiry_date and self.expiry_date < timezone.localdate():
+            return "EXPIRED"
+        return self.status
 
 
 class SupplierFollowUp(models.Model):
