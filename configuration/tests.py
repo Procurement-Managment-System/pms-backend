@@ -986,18 +986,16 @@ class ConfigurationWorkspaceTests(APITestCase):
 
     def test_approved_school_activates_with_effective_date_retained(self):
         from datetime import timedelta
-        from django.utils import timezone
 
+        effective = organisation_today() + timedelta(days=1)
         change_id = self.submit(self.proposal())
-        ConfigurationChange.objects.filter(pk=change_id).update(
-            effective=organisation_today() + timedelta(days=1)
-        )
+        ConfigurationChange.objects.filter(pk=change_id).update(effective=effective)
         response = self.approve(change_id)
         self.assertEqual(response.status_code, 200, response.data)
         self.campus.refresh_from_db()
         self.assertTrue(self.campus.is_active)
         self.assertFalse(self.campus.activation_pending)
-        self.assertEqual(self.campus.effective_from, organisation_today() + timedelta(days=1))
+        self.assertEqual(self.campus.effective_from, effective)
 
     def test_read_only_identity_area_cannot_create_proposals(self):
         response = self.proposal(tab="User references")
