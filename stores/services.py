@@ -1,6 +1,7 @@
 from collections import defaultdict
 
-from django.db import transaction
+from django.core.exceptions import ValidationError as DjangoValidationError
+from django.db import IntegrityError, transaction
 from django.db.models import Sum
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
@@ -10,7 +11,9 @@ from audit.models import AuditLog
 from audit.services import record_audit
 
 from configuration.models import RecordCodeSequence
-from requisitions.models import PurchaseOrder, RequisitionItem
+from deliveries.models import Delivery
+from deliveries.services import record_delivery
+from requisitions.models import PurchaseOrder, Requisition, RequisitionItem
 from requisitions.orders import purchase_order_line_key
 
 from .models import DeliveryDiscrepancy, GoodsReceipt, GoodsReceiptLine
@@ -159,10 +162,40 @@ def lock_receipt_with_order(receipt_id):
     return order, get_object_or_404(GoodsReceipt.objects.select_for_update(), pk=receipt_id)
 
 
+def _record_completed_delivery(order, receipt):
+    if order.receiving_status != PurchaseOrder.ReceivingStatus.RECEIVED:
+        return False, "The purchase order still has outstanding quantities."
+
+    try:
+        with transaction.atomic():
+            requisition = Requisition.objects.select_for_update().get(pk=order.requisition_id)
+            if Delivery.objects.filter(requisition=requisition).exists():
+                return False, "A delivery has already been recorded for this requisition."
+            if requisition.status != Requisition.Status.RECEIVED:
+                return False, "Only received requisitions can have a delivery recorded."
+            grns = order.goods_receipts.filter(status=GoodsReceipt.Status.VERIFIED).order_by("pk")
+            notes = "Goods receipts: " + ", ".join(grns.values_list("number", flat=True))
+            record_delivery(
+                requisition, recorded_by=receipt.verified_by, delivered_at=receipt.verified_at, notes=notes,
+            )
+    except (DjangoValidationError, ValidationError) as exc:
+        return False, f"The delivery service rejected the requisition: {exc}"
+    except IntegrityError:
+        return False, "The delivery could not be recorded because of a database constraint."
+    return True, "Recorded the requisition delivery."
+
+
 @transaction.atomic
 def verify_receipt(receipt_id, request):
     order, receipt = lock_receipt_with_order(receipt_id)
     if receipt.status == GoodsReceipt.Status.VERIFIED:
+        prior = AuditLog.objects.filter(
+            module="stores", object_type="stores.GoodsReceipt", object_id=str(receipt.pk),
+            action=AuditLog.Action.UPDATE, details=f"Verified goods receipt {receipt.number}.",
+        ).first()
+        changes = prior.changes if prior else {}
+        receipt.delivery_recorded = changes.get("delivery_recorded", False)
+        receipt.delivery_reason = changes.get("delivery_reason", "Delivery outcome was not recorded for this verification.")
         return receipt, True
     if not is_receivable_status(order.status):
         raise ReceiptVerificationConflict(f"Purchase order status {order.status} does not allow receiving goods.")
@@ -201,15 +234,20 @@ def verify_receipt(receipt_id, request):
     receipt.verified_at = timezone.now()
     receipt.save(update_fields=["status", "verified_by", "verified_at", "updated_at"])
     refresh_receiving_status(order)
+    receipt.delivery_recorded, receipt.delivery_reason = _record_completed_delivery(order, receipt)
     record_audit(
         action=AuditLog.Action.UPDATE, module="stores", request=request, instance=receipt,
         details=f"Verified goods receipt {receipt.number}.",
-        changes={"lines": [
+        changes={
+            "delivery_recorded": receipt.delivery_recorded,
+            "delivery_reason": receipt.delivery_reason,
+            "lines": [
             {
                 "id": line.pk, "received_qty": line.received_qty, "accepted_qty": line.accepted_qty,
                 "rejected_qty": line.rejected_qty, "previously_received_qty": int(line.previously_received_qty),
             }
             for line in lines
-        ]},
+            ],
+        },
     )
     return receipt, False

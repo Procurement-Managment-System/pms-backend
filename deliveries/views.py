@@ -1,3 +1,4 @@
+from django.db import transaction
 from django.shortcuts import get_object_or_404
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiParameter, extend_schema
@@ -126,8 +127,10 @@ class DeliveryRecordView(RequisitionAccessMixin, APIView):
             404: DeliveryErrorSerializer,
         },
     )
+    @transaction.atomic
     def post(self, request, pk):
         requisition = self.get_object(pk)
+        requisition = get_object_or_404(Requisition.objects.select_for_update(), pk=requisition.pk)
 
         if requisition.status != Requisition.Status.RECEIVED:
             return Response(
