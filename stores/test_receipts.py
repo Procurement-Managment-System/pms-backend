@@ -45,7 +45,7 @@ class DraftGoodsReceiptTests(APITestCase):
 
     def assert_audit(self, receipt_id, action):
         self.assertTrue(AuditLog.objects.filter(
-            module="stores", object_id=str(receipt_id), action=action, user=self.manager,
+            module="stores", object_id=str(receipt_id), action=action, actor=self.manager,
         ).exists())
 
     def test_str_02_partial_receipt_saves_progress_and_audit(self):
