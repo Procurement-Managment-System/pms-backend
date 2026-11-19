@@ -36,6 +36,15 @@ from .models import Supplier, SupplierAccount, SupplierDocument
 User = get_user_model()
 
 
+def assert_route_access(test, routes, users_and_statuses):
+    for user, statuses in users_and_statuses:
+        test.client.force_authenticate(user)
+        for method, route, args in routes:
+            with test.subTest(user=user, method=method, route=route):
+                response = getattr(test.client, method)(reverse(route, args=args))
+                test.assertIn(response.status_code, statuses)
+
+
 class SupplierAPITests(APITestCase):
     def test_supplier_routes_match_frontend_paths(self):
         self.assertEqual(reverse("supplier-list"), "/api/suppliers/")
@@ -1144,6 +1153,32 @@ class SupplierDocumentAcceptanceTests(APITestCase):
         self.user.groups.add(Group.objects.get(name="Supplier"))
         SupplierAccount.objects.create(user=self.user, supplier=self.supplier)
         self.client.force_authenticate(self.user)
+
+    def test_sup_003_document_route_permissions(self):
+        plain = User.objects.create_user(username="documents-plain")
+        store = User.objects.create_user(username="documents-store")
+        store.groups.add(Group.objects.get(name="Store Manager"))
+        document = SupplierDocument.objects.create(
+            supplier=self.supplier, document_type="OTHER", file="private/document.pdf",
+            original_name="document.pdf", uploaded_by=self.user,
+        )
+        owned = [document.pk]
+        staff = [self.supplier.pk, document.pk]
+        portal_routes = [
+            ("get", "supplier-document-list", []),
+            ("post", "supplier-document-list", []),
+            ("get", "supplier-document-detail", owned),
+            ("delete", "supplier-document-detail", owned),
+            ("get", "supplier-document-download", owned),
+        ]
+        staff_routes = [
+            ("get", "staff-supplier-document-list", [self.supplier.pk]),
+            ("get", "staff-supplier-document-download", staff),
+            ("patch", "staff-supplier-document-review", staff),
+        ]
+        denied = [(None, (401, 403)), (plain, (403,)), (store, (403,))]
+        assert_route_access(self, portal_routes, denied)
+        assert_route_access(self, staff_routes, denied + [(self.user, (403,))])
 
     def test_sup_003_upload_and_valid_document_metadata(self):
         response = self.client.post(
