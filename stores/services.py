@@ -244,11 +244,11 @@ def verify_receipt(receipt_id, request):
             "delivery_recorded": receipt.delivery_recorded,
             "delivery_reason": receipt.delivery_reason,
             "lines": [
-            {
-                "id": line.pk, "received_qty": line.received_qty, "accepted_qty": line.accepted_qty,
-                "rejected_qty": line.rejected_qty, "previously_received_qty": int(line.previously_received_qty),
-            }
-            for line in lines
+                {
+                    "id": line.pk, "received_qty": line.received_qty, "accepted_qty": line.accepted_qty,
+                    "rejected_qty": line.rejected_qty, "previously_received_qty": int(line.previously_received_qty),
+                }
+                for line in lines
             ],
         },
     )
