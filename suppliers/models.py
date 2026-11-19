@@ -127,9 +127,9 @@ class SupplierDocument(models.Model):
 
     @property
     def effective_status(self):
-        from django.utils import timezone
+        from configuration.services import organisation_today
 
-        if self.expiry_date and self.expiry_date < timezone.localdate():
+        if self.expiry_date and self.expiry_date < organisation_today():
             return "EXPIRED"
         return self.status
 

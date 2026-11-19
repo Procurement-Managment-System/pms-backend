@@ -7,7 +7,8 @@ from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import override_settings
 from django.urls import reverse
 from django.utils import timezone
-from datetime import timedelta
+from datetime import datetime, timedelta
+from unittest.mock import patch
 from concurrent.futures import ThreadPoolExecutor
 from django.db import close_old_connections, connection
 from django.test import override_settings
@@ -17,6 +18,7 @@ from rest_framework.test import APITestCase, APIClient, APITransactionTestCase
 
 from audit.models import AuditLog
 from catalogue.models import CatalogueCategory
+from configuration.services import organisation_today
 from notifications.models import Notification, NotificationEvent
 from requisitions.models import (
     PurchaseOrder,
@@ -34,6 +36,14 @@ from requisitions.models import (
 from .models import Supplier, SupplierAccount, SupplierDocument
 
 User = get_user_model()
+
+
+UTC_DATE_CASES = (
+    ("2026-11-18T23:30:00+00:00", "2026-11-19"),
+    ("2026-11-19T00:30:00+00:00", "2026-11-19"),
+    ("2027-06-30T23:30:00+00:00", "2027-07-01"),
+    ("2028-01-01T00:30:00+00:00", "2028-01-01"),
+)
 
 
 def assert_route_access(test, routes, users_and_statuses):
@@ -619,10 +629,11 @@ class SupplierPerformanceTests(APITestCase):
         return order
 
     def test_real_deliveries_drive_metrics_and_missing_dates_do_not_lower_rate(self):
-        from datetime import timedelta
+        from datetime import datetime, timedelta
+from unittest.mock import patch
         from django.utils import timezone
 
-        end = timezone.localdate()
+        end = organisation_today()
         self.order(due=end - timedelta(days=2), delivered=end - timedelta(days=3))
         self.order(
             due=end - timedelta(days=3),
@@ -651,10 +662,11 @@ class SupplierPerformanceTests(APITestCase):
         self.assertEqual(response.data["suppliers"], [])
 
     def test_end_date_excludes_later_deliveries(self):
-        from datetime import timedelta
+        from datetime import datetime, timedelta
+from unittest.mock import patch
         from django.utils import timezone
 
-        end = timezone.localdate() - timedelta(days=10)
+        end = organisation_today() - timedelta(days=10)
         self.order(
             due=end - timedelta(days=1),
             delivered=end + timedelta(days=2),
@@ -667,10 +679,11 @@ class SupplierPerformanceTests(APITestCase):
         self.assertEqual(response.data["summary"]["overdue"], 1)
 
     def test_filters_and_invalid_periods(self):
-        from datetime import timedelta
+        from datetime import datetime, timedelta
+from unittest.mock import patch
         from django.utils import timezone
 
-        end = timezone.localdate()
+        end = organisation_today()
         self.order(due=end)
         other = Supplier.objects.create(
             name="Other measured supplier", email="other@example.test"
@@ -703,7 +716,7 @@ class SupplierPerformanceTests(APITestCase):
             {
                 "supplier": self.supplier.pk,
                 "action": "Confirm replacement delivery",
-                "due_date": timezone.localdate().isoformat(),
+                "due_date": organisation_today().isoformat(),
                 "added_by": "Invented person",
             },
         )
@@ -853,7 +866,7 @@ class SupplierPurchaseOrderAcceptanceTests(APITestCase):
             ],
             total="3000.00",
             delivery_address="PMS Receiving Store",
-            expected_delivery_date=timezone.localdate() + timedelta(days=7),
+            expected_delivery_date=organisation_today() + timedelta(days=7),
             terms="Deliver within the agreed period",
             generated_by=self.procurement,
             delivery_status=PurchaseOrder.DeliveryStatus.SENT,
@@ -1029,6 +1042,36 @@ class SupplierPurchaseOrderAcceptanceTests(APITestCase):
         ids = [item["id"] for item in response.data["results"]]
         self.assertIn(self.order.pk, ids)
 
+    def test_sup_009_po_expected_delivery_uses_business_date(self):
+        requester = User.objects.create_user(username="po-date-requester")
+        self.client.force_authenticate(self.procurement)
+        with timezone.override("UTC"):
+            for instant, expected_day in UTC_DATE_CASES:
+                with self.subTest(instant=instant), patch(
+                    "django.utils.timezone.now", return_value=datetime.fromisoformat(instant),
+                ):
+                    today = organisation_today()
+                    self.assertEqual(today.isoformat(), expected_day)
+                    requisition = Requisition.objects.create(
+                        requester=requester, title="PO business date",
+                        status=Requisition.Status.APPROVED, request_type=Requisition.RequestType.GOODS,
+                    )
+                    RequisitionItem.objects.create(
+                        requisition=requisition, custom_name="Chair", estimated_unit_cost="1000.00",
+                    )
+                    url = reverse("requisition-purchase-order-generate", args=[requisition.pk])
+                    data = {
+                        "supplier": self.supplier.pk, "delivery_address": "Main store",
+                        "terms": "On delivery",
+                        "expected_delivery_date": (today - timedelta(days=1)).isoformat(),
+                    }
+                    rejected = self.client.post(url, data, format="json")
+                    self.assertEqual(rejected.status_code, 400, rejected.data)
+                    self.assertIn("expected_delivery_date", rejected.data)
+                    data["expected_delivery_date"] = today.isoformat()
+                    accepted = self.client.post(url, data, format="json")
+                    self.assertEqual(accepted.status_code, 201, accepted.data)
+
     def test_sup_009_generate_purchase_order_keeps_existing_rules(self):
         requester = User.objects.create_user(username="sup-009-requester")
         requisition = Requisition.objects.create(
@@ -1053,7 +1096,7 @@ class SupplierPurchaseOrderAcceptanceTests(APITestCase):
                 "supplier": self.supplier.pk,
                 "delivery_address": "PMS Receiving Store",
                 "terms": "Deliver as agreed",
-                "expected_delivery_date": (timezone.localdate() + timedelta(days=10)).isoformat(),
+                "expected_delivery_date": (organisation_today() + timedelta(days=10)).isoformat(),
             },
             format="json",
         )
@@ -1154,6 +1197,19 @@ class SupplierDocumentAcceptanceTests(APITestCase):
         SupplierAccount.objects.create(user=self.user, supplier=self.supplier)
         self.client.force_authenticate(self.user)
 
+    def test_sup_003_document_expiry_uses_business_date(self):
+        with timezone.override("UTC"):
+            for instant, expected_day in UTC_DATE_CASES:
+                with self.subTest(instant=instant), patch(
+                    "django.utils.timezone.now", return_value=datetime.fromisoformat(instant),
+                ):
+                    today = organisation_today()
+                    self.assertEqual(today.isoformat(), expected_day)
+                    document = SupplierDocument(expiry_date=today)
+                    self.assertEqual(document.effective_status, document.status)
+                    document.expiry_date = today - timedelta(days=1)
+                    self.assertEqual(document.effective_status, "EXPIRED")
+
     def test_sup_003_document_route_permissions(self):
         plain = User.objects.create_user(username="documents-plain")
         store = User.objects.create_user(username="documents-store")
@@ -1186,7 +1242,7 @@ class SupplierDocumentAcceptanceTests(APITestCase):
             {
                 "document_type": "TAX_CLEARANCE",
                 "file": SimpleUploadedFile("tax.pdf", b"%PDF-1.4\n%test", content_type="application/pdf"),
-                "expiry_date": (timezone.localdate() + timedelta(days=30)).isoformat(),
+                "expiry_date": (organisation_today() + timedelta(days=30)).isoformat(),
             },
             format="multipart",
         )
@@ -1305,7 +1361,7 @@ class SupplierDocumentAcceptanceTests(APITestCase):
             document_type="TRADING_LICENSE",
             file=SimpleUploadedFile("license.pdf", b"%PDF-1.4"),
             original_name="license.pdf",
-            expiry_date=timezone.localdate() - timedelta(days=1),
+            expiry_date=organisation_today() - timedelta(days=1),
             uploaded_by=self.user,
         )
         self.assertEqual(expired.effective_status, "EXPIRED")
@@ -1547,7 +1603,7 @@ class SupplierRFQAcceptanceTests(APITestCase):
             {
                 "amount": "300.00",
                 "response": "We can supply all chairs.",
-                "valid_until": (timezone.localdate() + timedelta(days=30)).isoformat(),
+                "valid_until": (organisation_today() + timedelta(days=30)).isoformat(),
                 "delivery_days": 14,
                 "delivery_terms": "Door-to-door",
                 "payment_terms": "Net 30",
@@ -1667,7 +1723,7 @@ class SupplierDeliveryUpdateAcceptanceTests(APITestCase):
             url,
             {
                 "status": "DELAYED",
-                "expected_date": (timezone.localdate() + timedelta(days=2)).isoformat(),
+                "expected_date": (organisation_today() + timedelta(days=2)).isoformat(),
                 "carrier_or_reference": "Truck 1",
                 "delay_reason": "Road closure",
                 "note": "Supplier delay update",

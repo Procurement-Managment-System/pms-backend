@@ -11,6 +11,7 @@ from rest_framework.exceptions import PermissionDenied, ValidationError
 
 from audit.models import AuditLog
 from audit.services import record_audit
+from configuration.services import organisation_today
 from core.permissions import CanAccessProcurement
 from notifications.services import notify_user
 from suppliers.models import Supplier
@@ -91,7 +92,7 @@ def generate_purchase_order(data, request):
     if quote is not None and total != quote.amount:
         raise ValidationError({"line_prices": "The order total must match the selected supplier quote."})
     expected = data.get("expected_delivery_date")
-    if expected and expected < timezone.localdate():
+    if expected and expected < organisation_today():
         raise ValidationError({"expected_delivery_date": "Delivery date cannot be in the past."})
     award = None
     if quote is not None:
