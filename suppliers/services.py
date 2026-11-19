@@ -13,6 +13,7 @@ from rest_framework.exceptions import ValidationError
 
 from audit.models import AuditLog
 from audit.services import record_audit
+from configuration.services import organisation_today
 from requisitions.models import PurchaseOrder
 from .models import Supplier, SupplierAccount, SupplierFollowUp
 
@@ -87,7 +88,7 @@ def create_supplier_user(data, request):
 
 @timezone.override("Africa/Kampala")
 def supplier_performance(params):
-    today = timezone.localdate()
+    today = organisation_today()
     try:
         end = date.fromisoformat(params.get("to") or today.isoformat())
         start = date.fromisoformat(
