@@ -1,10 +1,15 @@
 from django.urls import path
 
 from .views import (
+    DeliveryDiscrepancyListView,
+    DiscrepancyPhotoDownloadView,
+    DiscrepancyPhotoUploadView,
     GoodsReceiptDetailView,
     GoodsReceiptListView,
+    ResolveDeliveryDiscrepancyView,
     StorePurchaseOrderDetailView,
     StorePurchaseOrderListView,
+    VerifyGoodsReceiptView,
 )
 
 urlpatterns = [
@@ -12,4 +17,9 @@ urlpatterns = [
     path("purchase-orders/<int:pk>/", StorePurchaseOrderDetailView.as_view(), name="stores-purchase-order-detail"),
     path("receipts/", GoodsReceiptListView.as_view(), name="stores-receipt-list"),
     path("receipts/<int:pk>/", GoodsReceiptDetailView.as_view(), name="stores-receipt-detail"),
+    path("receipts/<int:pk>/discrepancies/", DeliveryDiscrepancyListView.as_view(), name="stores-receipt-discrepancies"),
+    path("discrepancies/<int:pk>/photos/", DiscrepancyPhotoUploadView.as_view(), name="stores-discrepancy-photos"),
+    path("discrepancies/<int:pk>/photos/<int:photo_id>/", DiscrepancyPhotoDownloadView.as_view(), name="stores-discrepancy-photo-download"),
+    path("discrepancies/<int:pk>/resolve/", ResolveDeliveryDiscrepancyView.as_view(), name="stores-discrepancy-resolve"),
+    path("receipts/<int:pk>/verify/", VerifyGoodsReceiptView.as_view(), name="stores-receipt-verify"),
 ]

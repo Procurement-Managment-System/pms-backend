@@ -44,6 +44,7 @@ class StorePurchaseOrderSerializer(serializers.Serializer):
 
 class StorePurchaseOrderDetailSerializer(StorePurchaseOrderSerializer):
     requisition = serializers.IntegerField(source="requisition_id")
+    receivable = serializers.BooleanField()
     lines = PurchaseOrderProgressLineSerializer(many=True)
 
 
@@ -260,7 +261,7 @@ class DiscrepancyPhotoUploadSerializer(serializers.Serializer):
             content_type = "image/webp"
         if not valid:
             raise serializers.ValidationError({"file": "The photo content does not match its extension."})
-        attrs.update(original_name=filename, content_type=content_type, size=file.size)
+        attrs.update(original_name=basename, content_type=content_type, size=file.size)
         return attrs
 
 
