@@ -1,8 +1,14 @@
+from pathlib import PurePath
+
+from django.core.exceptions import SuspiciousFileOperation
+from django.utils.text import get_valid_filename
 from rest_framework import serializers
+from rest_framework.reverse import reverse
 
 from requisitions.models import PurchaseOrder
+from requisitions.serializers import MAX_ATTACHMENT_SIZE
 
-from .models import GoodsReceipt, GoodsReceiptLine
+from .models import DeliveryDiscrepancy, DiscrepancyPhoto, GoodsReceipt, GoodsReceiptLine
 from .services import next_grn_number, receipt_line_values
 
 
@@ -123,6 +129,17 @@ class GoodsReceiptWriteSerializer(serializers.ModelSerializer):
                 ))
         attrs["purchase_order"] = order
         attrs["lines"] = receipt_line_values(order, delivery_type, lines)
+        if self.instance:
+            quantities = {line["po_line_key"]["requisition_item"]: line["received_qty"] for line in attrs["lines"]}
+            for discrepancy in self.instance.discrepancies.exclude(line=None).select_related("line"):
+                key = discrepancy.line.po_line_key["requisition_item"]
+                if key not in quantities:
+                    raise serializers.ValidationError({"lines": "A line with a discrepancy cannot be removed."})
+                if discrepancy.type in (DeliveryDiscrepancy.Type.DAMAGED, DeliveryDiscrepancy.Type.WRONG_ITEM):
+                    if quantities[key] < discrepancy.quantity:
+                        raise serializers.ValidationError({
+                            "lines": "Received quantity cannot be below a recorded damage or wrong-item quantity.",
+                        })
         return attrs
 
     def create(self, validated_data):
@@ -160,3 +177,92 @@ class GoodsReceiptFilterSerializer(serializers.Serializer):
         if start and end and start > end:
             raise serializers.ValidationError({"date_to": "The end date must be on or after the start date."})
         return attrs
+
+
+class VerifiedGoodsReceiptSerializer(GoodsReceiptSerializer):
+    already_verified = serializers.BooleanField(read_only=True)
+
+    class Meta(GoodsReceiptSerializer.Meta):
+        fields = [*GoodsReceiptSerializer.Meta.fields, "already_verified"]
+        read_only_fields = fields
+
+
+class DiscrepancyPhotoSerializer(serializers.ModelSerializer):
+    download_url = serializers.SerializerMethodField()
+
+    class Meta:
+        model = DiscrepancyPhoto
+        fields = ["id", "original_name", "size", "download_url"]
+        read_only_fields = fields
+
+    def get_download_url(self, photo) -> str:
+        return reverse("stores-discrepancy-photo-download", args=[photo.discrepancy_id, photo.pk],
+                       request=self.context.get("request"))
+
+
+class DeliveryDiscrepancySerializer(serializers.ModelSerializer):
+    photos = DiscrepancyPhotoSerializer(many=True, read_only=True)
+
+    class Meta:
+        model = DeliveryDiscrepancy
+        fields = [
+            "id", "receipt", "line", "type", "quantity", "description", "status",
+            "resolution_note", "resolved_by", "resolved_at", "reported_by", "created_at", "updated_at", "photos",
+        ]
+        read_only_fields = fields
+
+
+class DeliveryDiscrepancyCreateSerializer(serializers.ModelSerializer):
+    quantity = serializers.IntegerField(min_value=0, max_value=2**63 - 1, default=0)
+
+    class Meta:
+        model = DeliveryDiscrepancy
+        fields = ["line", "type", "quantity", "description"]
+
+    def validate(self, attrs):
+        kind, quantity, line = attrs["type"], attrs["quantity"], attrs.get("line")
+        if line and line.receipt_id != self.context["receipt"].pk:
+            raise serializers.ValidationError({"line": "The line must belong to this receipt."})
+        if kind != DeliveryDiscrepancy.Type.OTHER:
+            if line is None:
+                raise serializers.ValidationError({"line": "This discrepancy type requires a receipt line."})
+            if quantity < 1:
+                raise serializers.ValidationError({"quantity": "Quantity must be at least 1 for this type."})
+        if kind in (DeliveryDiscrepancy.Type.DAMAGED, DeliveryDiscrepancy.Type.WRONG_ITEM):
+            if quantity > line.received_qty:
+                raise serializers.ValidationError({"quantity": "Quantity cannot exceed the line's received quantity."})
+        return attrs
+
+
+class DiscrepancyPhotoUploadSerializer(serializers.Serializer):
+    file = serializers.FileField(allow_empty_file=False, max_length=255)
+
+    def validate(self, attrs):
+        file = attrs["file"]
+        basename = file.name.replace("\\", "/").rsplit("/", 1)[-1]
+        try:
+            filename = get_valid_filename(basename)
+        except SuspiciousFileOperation as exc:
+            raise serializers.ValidationError({"file": "The photo filename is invalid."}) from exc
+        extension = PurePath(filename).suffix.lower()
+        if extension not in (".jpg", ".jpeg", ".png", ".webp"):
+            raise serializers.ValidationError({"file": "Use a JPG, JPEG, PNG or WEBP photo."})
+        if file.size > MAX_ATTACHMENT_SIZE:
+            raise serializers.ValidationError({"file": "Photos can be at most 5 MB."})
+        header = file.read(12)
+        file.seek(0)
+        if extension in (".jpg", ".jpeg"):
+            valid, content_type = header.startswith(b"\xff\xd8\xff"), "image/jpeg"
+        elif extension == ".png":
+            valid, content_type = header.startswith(b"\x89PNG\r\n\x1a\n"), "image/png"
+        else:
+            valid = header.startswith(b"RIFF") and header[8:12] == b"WEBP"
+            content_type = "image/webp"
+        if not valid:
+            raise serializers.ValidationError({"file": "The photo content does not match its extension."})
+        attrs.update(original_name=filename, content_type=content_type, size=file.size)
+        return attrs
+
+
+class ResolveDeliveryDiscrepancySerializer(serializers.Serializer):
+    resolution_note = serializers.CharField()
