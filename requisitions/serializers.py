@@ -9,7 +9,7 @@ from django.db.models import Q
 from django.urls import reverse
 from django.utils import timezone
 from rest_framework import serializers
-from drf_spectacular.utils import extend_schema_field
+from drf_spectacular.utils import extend_schema_field, inline_serializer
 
 from audit.models import AuditLog
 from suppliers.models import Supplier
@@ -134,10 +134,11 @@ class SolicitationSerializer(serializers.ModelSerializer):
         read_only_fields = ["id", "status", "created_by", "created_at", "published_by", "published_at"]
         extra_kwargs = {"requisition": {"validators": [], "required": False}}
 
-    def get_requisition_ids(self, obj):
+    def get_requisition_ids(self, obj) -> list[int]:
         from .sourcing import solicitation_requests
         return [r.pk for r in solicitation_requests(obj)]
 
+    @extend_schema_field(OpenApiTypes.OBJECT)
     def get_document(self, obj):
         from .sourcing_documents import document_data
         return document_data(obj)
@@ -315,17 +316,37 @@ class SupplierSolicitationSerializer(serializers.ModelSerializer):
         model = Solicitation
         fields = ["id", "reference", "kind", "title", "instructions", "technical_specifications", "items", "lots", "opening_at", "closing_at", "effective_status"]
 
-    def get_title(self, obj):
+    def get_title(self, obj) -> str:
         from .sourcing_documents import document_data
         return document_data(obj)["title"]
 
-    def get_technical_specifications(self, obj):
+    def get_technical_specifications(self, obj) -> str:
         return "\n\n".join(lot["specifications"] for lot in self.get_lots(obj) if lot["specifications"])
 
+    @extend_schema_field(inline_serializer(
+        name="SupplierSolicitationLot",
+        many=True,
+        fields={
+            "number": serializers.IntegerField(),
+            "requisition_id": serializers.IntegerField(),
+            "reference": serializers.CharField(),
+            "title": serializers.CharField(),
+            "department": serializers.CharField(),
+            "specifications": serializers.CharField(),
+            "scope": serializers.CharField(),
+            "items": SolicitationItemSerializer(many=True),
+            "attachments": inline_serializer(
+                name="SupplierSolicitationLotAttachment",
+                many=True,
+                fields={"id": serializers.IntegerField(), "name": serializers.CharField()},
+            ),
+        },
+    ))
     def get_lots(self, obj):
         from .sourcing_documents import document_data
         return document_data(obj)["lots"]
 
+    @extend_schema_field(SolicitationItemSerializer(many=True))
     def get_items(self, obj):
         return [item for lot in self.get_lots(obj) for item in lot["items"]]
 

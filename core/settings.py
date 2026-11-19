@@ -229,6 +229,14 @@ REST_FRAMEWORK = {
     'PAGE_SIZE': 20,
 }
 
+SPECTACULAR_SETTINGS = {
+    'ENUM_NAME_OVERRIDES': {
+        'SolicitationKindEnum': 'requisitions.models.Solicitation.Kind',
+        'SupplierDocumentStatusEnum': 'suppliers.models.SupplierDocument.Status',
+        'SupplierQuoteStatusEnum': 'requisitions.models.SupplierQuote.Status',
+    },
+}
+
 
 # Email
 
