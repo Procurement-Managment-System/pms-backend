@@ -1833,6 +1833,229 @@ class SupplierAwardAcceptanceTests(APITestCase):
             reference="QUO-TEST-002",
         )
 
+    def _award_recommendation(self):
+        return BidEvaluation.objects.create(
+            requisition=self.requisition, evaluated_by=self.procurement,
+            criteria="Price", score="90", recommendation=BidEvaluation.Recommendation.AWARD,
+        )
+
+    def _post_award(self, quote, justification="Best offer"):
+        self.client.force_authenticate(self.procurement)
+        return self.client.post(
+            reverse("solicitation-award-list", args=[self.solicitation.pk]),
+            {"winning_quote": quote.pk, "justification": justification},
+            format="json",
+        )
+
+    def _finalize_award(self, award_id):
+        self.client.force_authenticate(self.procurement)
+        return self.client.post(
+            reverse("solicitation-award-finalize", args=[self.solicitation.pk, award_id]),
+            {}, format="json",
+        )
+
+    def test_sup_007_sup_008_sourcing_route_permissions(self):
+        self._award_recommendation()
+        award_id = self._post_award(self.winner_quote).data["id"]
+        self.assertEqual(self._finalize_award(award_id).status_code, 200)
+        plain = User.objects.create_user(username="sourcing-plain")
+        store = User.objects.create_user(username="sourcing-store")
+        store.groups.add(Group.objects.get(name="Store Manager"))
+        outsider = User.objects.create_user(username="sourcing-outsider")
+        outsider.groups.add(Group.objects.get(name="Supplier"))
+        supplier = Supplier.objects.create(
+            name="Uninvited", email="uninvited@example.test", status=Supplier.Status.ACTIVE,
+        )
+        SupplierAccount.objects.create(user=outsider, supplier=supplier)
+        invitation = [self.winner_invitation.pk]
+        solicitation = [self.solicitation.pk]
+        supplier_details = [
+            ("get", "supplier-rfq-detail", invitation),
+            ("get", "supplier-rfq-clarification-list", invitation),
+            ("post", "supplier-rfq-clarification-list", invitation),
+            ("post", "supplier-rfq-quote", invitation),
+            ("post", "supplier-rfq-quote-attachments", invitation),
+            ("get", "supplier-quotation-detail", [self.winner_quote.pk]),
+            ("get", "supplier-award-detail", [award_id]),
+        ]
+        supplier_lists = [
+            ("get", "supplier-rfq-list", []),
+            ("get", "supplier-quotation-list", []),
+            ("get", "supplier-award-list", []),
+        ]
+        denied = [(None, (401, 403)), (plain, (403,)), (store, (403,))]
+        assert_route_access(self, supplier_details + supplier_lists, denied)
+        assert_route_access(self, supplier_details, [(outsider, (404,))])
+        assert_route_access(self, supplier_lists, [(outsider, (200,))])
+        for _, route, _ in supplier_lists:
+            self.assertEqual(self.client.get(reverse(route)).json(), [])
+        staff_routes = [
+            ("get", "solicitation-list", []),
+            ("post", "solicitation-list", []),
+            ("get", "solicitation-detail", solicitation),
+            ("patch", "solicitation-detail", solicitation),
+            ("get", "solicitation-document", solicitation),
+            ("post", "solicitation-publish", solicitation),
+            ("post", "solicitation-retry", solicitation),
+            ("get", "solicitation-clarification-list", solicitation),
+            ("patch", "solicitation-clarification-respond", [*solicitation, 1]),
+            ("get", "solicitation-quotes", solicitation),
+            ("post", "solicitation-start-evaluation", solicitation),
+            ("get", "solicitation-award-list", solicitation),
+            ("post", "solicitation-award-list", solicitation),
+            ("get", "solicitation-award-detail", [*solicitation, award_id]),
+            ("post", "solicitation-award-finalize", [*solicitation, award_id]),
+        ]
+        assert_route_access(self, staff_routes, denied + [(outsider, (403,))])
+
+    def test_sup_007_start_evaluation_before_closing_is_rejected(self):
+        self.solicitation.closing_at = timezone.now() + timedelta(hours=1)
+        self.solicitation.save(update_fields=["closing_at"])
+        self.client.force_authenticate(self.procurement)
+        response = self.client.post(
+            reverse("solicitation-start-evaluation", args=[self.solicitation.pk]),
+        )
+        self.assertEqual(response.status_code, 400, response.data)
+        self.winner_quote.refresh_from_db()
+        self.assertEqual(self.winner_quote.status, SupplierQuote.Status.SUBMITTED)
+        self.assertFalse(self.winner_quote.status_changes.exists())
+
+    def test_sup_007_start_evaluation_audits_each_transition(self):
+        self.client.force_authenticate(self.procurement)
+        response = self.client.post(
+            reverse("solicitation-start-evaluation", args=[self.solicitation.pk]),
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        for quote in (self.winner_quote, self.other_quote):
+            self.assertTrue(AuditLog.objects.filter(
+                module="requisitions", action=AuditLog.Action.UPDATE,
+                object_id=str(quote.pk), details=f"{quote.reference} moved to UNDER_EVALUATION.",
+            ).exists())
+
+    def test_sup_007_first_bid_evaluation_moves_submitted_quotes(self):
+        self.client.force_authenticate(self.procurement)
+        response = self.client.post(reverse("bid-evaluation-list"), {
+            "requisition": self.requisition.pk, "criteria": "Price", "score": "90",
+            "recommendation": BidEvaluation.Recommendation.AWARD,
+        }, format="json")
+        self.assertEqual(response.status_code, 201, response.data)
+        for quote, recipient in (
+            (self.winner_quote, self.winner_user), (self.other_quote, self.other_user),
+        ):
+            quote.refresh_from_db()
+            self.assertEqual(quote.status, SupplierQuote.Status.UNDER_EVALUATION)
+            self.assertTrue(quote.status_changes.filter(to_status=quote.status).exists())
+            self.assertTrue(Notification.objects.filter(
+                recipient=recipient, event=NotificationEvent.QUOTATION_STATUS_CHANGED,
+            ).exists())
+
+    def test_sup_008_award_requires_recommendation(self):
+        response = self._post_award(self.winner_quote)
+        self.assertEqual(response.status_code, 400, response.data)
+        self.assertIn("bid_evaluation", response.data)
+        self.assertFalse(Award.objects.exists())
+
+    def test_sup_008_award_rejects_quote_from_other_solicitation(self):
+        self._award_recommendation()
+        foreign = Solicitation.objects.create(
+            kind="RFQ", title="Other RFQ", instructions="Submit", closing_at=self.solicitation.closing_at,
+            requisition=Requisition.objects.create(requester=self.procurement, title="Other request"),
+            created_by=self.procurement,
+        )
+        self.winner_invitation.solicitation = foreign
+        self.winner_invitation.save(update_fields=["solicitation"])
+        response = self._post_award(self.winner_quote)
+        self.assertEqual(response.status_code, 400, response.data)
+        self.assertIn("winning_quote", response.data)
+
+    def test_sup_008_draft_is_invisible_to_suppliers(self):
+        self._award_recommendation()
+        response = self._post_award(self.winner_quote)
+        self.assertEqual(response.status_code, 201, response.data)
+        self.client.force_authenticate(self.winner_user)
+        self.assertEqual(self.client.get(reverse("supplier-award-list")).json(), [])
+        self.assertEqual(self.client.get(
+            reverse("supplier-award-detail", args=[response.data["id"]]),
+        ).status_code, 404)
+
+    def test_sup_008_second_finalize_changes_nothing(self):
+        self._award_recommendation()
+        award_id = self._post_award(self.winner_quote).data["id"]
+        self.assertEqual(self._finalize_award(award_id).status_code, 200)
+        before = (
+            Award.objects.values().get(pk=award_id),
+            SupplierQuoteStatusChange.objects.count(),
+            Notification.objects.count(),
+            AuditLog.objects.count(),
+        )
+        self.assertEqual(self._finalize_award(award_id).status_code, 409)
+        self.assertEqual(before, (
+            Award.objects.values().get(pk=award_id),
+            SupplierQuoteStatusChange.objects.count(),
+            Notification.objects.count(),
+            AuditLog.objects.count(),
+        ))
+
+    def test_sup_008_non_winner_json_omits_competitor_information(self):
+        self._award_recommendation()
+        response = self._post_award(self.winner_quote, "Winning Supplier bid 100.00 with score 90.")
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertEqual(self._finalize_award(response.data["id"]).status_code, 200)
+        self.client.force_authenticate(self.other_user)
+        routes = (
+            ("supplier-award-list", []),
+            ("supplier-award-detail", [response.data["id"]]),
+            ("supplier-quotation-list", []),
+            ("supplier-quotation-detail", [self.other_quote.pk]),
+        )
+        for route, args in routes:
+            with self.subTest(route=route):
+                result = self.client.get(reverse(route, args=args))
+                self.assertEqual(result.status_code, 200)
+                payload = str(result.json()).lower()
+                for secret in ("winning supplier", "100.00", "score", "quo-test-001"):
+                    self.assertNotIn(secret, payload)
+
+    def test_sup_008_winner_sees_generated_purchase_order(self):
+        self._award_recommendation()
+        award_id = self._post_award(self.winner_quote).data["id"]
+        self.assertEqual(self._finalize_award(award_id).status_code, 200)
+        RequisitionItem.objects.create(
+            requisition=self.requisition, custom_name="Awarded item",
+            quantity=1, unit="each", estimated_unit_cost="100.00",
+        )
+        response = self.client.post(
+            reverse("requisition-purchase-order-generate", args=[self.requisition.pk]),
+            {"supplier": self.winner_supplier.pk, "quote": self.winner_quote.pk,
+             "delivery_address": "Main store", "terms": "On delivery"},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 201, response.data)
+        po = PurchaseOrder.objects.get(pk=response.data["id"])
+        self.assertEqual(po.award_id, award_id)
+        self.client.force_authenticate(self.winner_user)
+        detail = self.client.get(reverse("supplier-award-detail", args=[award_id]))
+        self.assertEqual(detail.status_code, 200)
+        self.assertEqual(detail.json()["purchase_order"]["reference"], po.reference)
+
+    def test_sup_008_award_creation_is_audited(self):
+        self._award_recommendation()
+        response = self._post_award(self.winner_quote)
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertTrue(AuditLog.objects.filter(
+            module="requisitions", action=AuditLog.Action.CREATE,
+            object_id=str(response.data["id"]), details__startswith="Award draft ",
+        ).exists())
+
+    def test_sup_008_award_finalization_is_audited(self):
+        self._award_recommendation()
+        award_id = self._post_award(self.winner_quote).data["id"]
+        self.assertEqual(self._finalize_award(award_id).status_code, 200)
+        self.assertTrue(AuditLog.objects.filter(
+            module="requisitions", action=AuditLog.Action.UPDATE,
+            object_id=str(award_id), details__endswith=" finalized.",
+        ).exists())
+
     def test_sup_007_start_evaluation_moves_submitted_quotes_and_notifies(self):
         self.client.force_authenticate(self.procurement)
         response = self.client.post(
