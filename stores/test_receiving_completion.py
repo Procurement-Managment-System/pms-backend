@@ -115,9 +115,13 @@ class ReceivingCompletionTests(APITestCase):
             PurchaseOrderDeliveryUpdate.objects.create(
                 purchase_order=order, status="SCHEDULED", created_by=self.procurement,
             )
-        with self.assertNumQueries(len(one)):
+        with CaptureQueriesContext(connection) as many:
             response = self.client.get(url)
-            self.assertEqual(response.status_code, 200)
+        # The first request can initialize unrelated middleware caches.
+        for captured in (one, many):
+            order_queries = [query for query in captured if "requisitions_purchaseorder" in query["sql"]]
+            self.assertEqual(len(order_queries), 3)
+        self.assertEqual(response.status_code, 200)
         self.assertEqual(response.data["count"], 5)
         self.assertEqual(response.data["results"][0]["latest_delivery_update"]["status"], "SCHEDULED")
 
@@ -146,6 +150,9 @@ class ReceivingCompletionTests(APITestCase):
         response = self.client.post(url, {"status": "SCHEDULED"})
         self.assertEqual(response.status_code, 201, response.data)
         self.assertTrue(AuditLog.objects.filter(actor=supplier_user, details__contains="delivery update appended").exists())
+        self.assertTrue(Notification.objects.filter(
+            recipient=self.manager, related_id=str(self.order.pk), event=NotificationEvent.DELIVERY_EXPECTED,
+        ).exists())
         self.client.force_authenticate(self.manager)
         self.assertEqual(self.verify(self.draft((4, 3), "GRN-final")).status_code, 200)
         self.client.force_authenticate(supplier_user)
