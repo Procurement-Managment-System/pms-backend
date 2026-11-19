@@ -1,6 +1,10 @@
+from pathlib import Path
+from uuid import uuid4
+
 from django.conf import settings
 from django.db import models
 from django.utils import timezone
+from suppliers.models import supplier_document_storage
 
 
 class GoodsReceipt(models.Model):
@@ -65,3 +69,56 @@ class GoodsReceiptLine(models.Model):
     def over_delivery_qty(self):
         outstanding = max(self.ordered_qty - self.previously_received_qty, 0)
         return max(self.received_qty - outstanding, 0)
+
+
+class DeliveryDiscrepancy(models.Model):
+    class Type(models.TextChoices):
+        DAMAGED = "DAMAGED", "Damaged"
+        WRONG_ITEM = "WRONG_ITEM", "Wrong item"
+        OVER_DELIVERED = "OVER_DELIVERED", "Over-delivered"
+        UNDER_DELIVERED = "UNDER_DELIVERED", "Under-delivered"
+        OTHER = "OTHER", "Other"
+
+    class Status(models.TextChoices):
+        OPEN = "OPEN", "Open"
+        RESOLVED = "RESOLVED", "Resolved"
+
+    receipt = models.ForeignKey(GoodsReceipt, on_delete=models.CASCADE, related_name="discrepancies")
+    line = models.ForeignKey(
+        GoodsReceiptLine, on_delete=models.RESTRICT, null=True, blank=True, related_name="discrepancies",
+    )
+    type = models.CharField(max_length=16, choices=Type.choices)
+    quantity = models.PositiveBigIntegerField(default=0)
+    description = models.TextField()
+    status = models.CharField(max_length=8, choices=Status.choices, default=Status.OPEN)
+    resolution_note = models.TextField(blank=True)
+    resolved_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True, blank=True,
+        related_name="resolved_delivery_discrepancies",
+    )
+    resolved_at = models.DateTimeField(null=True, blank=True)
+    reported_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="reported_delivery_discrepancies",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-created_at", "-pk"]
+
+
+def discrepancy_photo_path(instance, filename):
+    return f"discrepancy-photos/{instance.discrepancy_id}/{uuid4().hex}{Path(filename).suffix.lower()}"
+
+
+class DiscrepancyPhoto(models.Model):
+    discrepancy = models.ForeignKey(DeliveryDiscrepancy, on_delete=models.CASCADE, related_name="photos")
+    file = models.FileField(upload_to=discrepancy_photo_path, storage=supplier_document_storage, max_length=255)
+    original_name = models.CharField(max_length=255)
+    content_type = models.CharField(max_length=32)
+    size = models.PositiveIntegerField()
+    uploaded_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    uploaded_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["pk"]
