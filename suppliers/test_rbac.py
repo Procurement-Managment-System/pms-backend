@@ -603,6 +603,11 @@ class StoreManagerRouteTests(APITestCase):
             "stores-purchase-order-list": ({"get", "options"}, "Store Managers may list eligible purchase orders."),
             "stores-purchase-order-detail": ({"get", "options"}, "Store Managers may inspect dispatched purchase orders."),
             "stores-receipt-list": ({"get", "post", "options"}, "Store Managers may list and create draft receipts."),
+            "stores-receipt-discrepancies": ({"get", "post", "options"}, "Store Managers may list and report discrepancies."),
+            "stores-discrepancy-photos": ({"post", "options"}, "Store Managers may upload discrepancy photos."),
+            "stores-discrepancy-photo-download": ({"get", "options"}, "Store Managers may download discrepancy photos."),
+            "stores-discrepancy-resolve": ({"patch", "options"}, "Store Managers may resolve discrepancies."),
+            "stores-receipt-verify": ({"post", "options"}, "Store Managers may verify receipt drafts."),
             "stores-receipt-detail": ({"get", "patch", "options"}, "Store Managers may review and edit draft receipts."),
             "purchase-order-list": (
                 {"get"},
