@@ -52,8 +52,23 @@ def po_line_progress(purchase_order, received_quantities=None):
         }
 
 
+def refresh_receiving_status(purchase_order):
+    """Refresh the stored aggregate while the verification holds the PO row lock."""
+    statuses = PurchaseOrder.ReceivingStatus
+    if not purchase_order.goods_receipts.filter(status=GoodsReceipt.Status.VERIFIED).exists():
+        receiving_status = statuses.NOT_RECEIVED
+    elif all(line["outstanding_qty"] == 0 for line in po_line_progress(purchase_order)):
+        receiving_status = statuses.RECEIVED
+    else:
+        receiving_status = statuses.PARTIALLY_RECEIVED
+    if purchase_order.receiving_status != receiving_status:
+        purchase_order.receiving_status = receiving_status
+        purchase_order.save(update_fields=["receiving_status"])
+    return receiving_status
+
+
 def is_receivable_status(status):
-    return status in ("DISPATCHED", "ACKNOWLEDGED")
+    return status in ("DISPATCHED", "ACKNOWLEDGED", PurchaseOrder.ReceivingStatus.PARTIALLY_RECEIVED)
 
 
 def is_receiving_eligible(purchase_order, progress):
@@ -185,6 +200,7 @@ def verify_receipt(receipt_id, request):
     receipt.verified_by = request.user
     receipt.verified_at = timezone.now()
     receipt.save(update_fields=["status", "verified_by", "verified_at", "updated_at"])
+    refresh_receiving_status(order)
     record_audit(
         action=AuditLog.Action.UPDATE, module="stores", request=request, instance=receipt,
         details=f"Verified goods receipt {receipt.number}.",
