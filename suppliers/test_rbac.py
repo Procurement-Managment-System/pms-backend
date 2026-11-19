@@ -607,6 +607,7 @@ class StoreManagerRouteTests(APITestCase):
             "stores-discrepancy-photos": ({"post", "options"}, "Store Managers may upload discrepancy photos."),
             "stores-discrepancy-photo-download": ({"get", "options"}, "Store Managers may download discrepancy photos."),
             "stores-discrepancy-resolve": ({"patch", "options"}, "Store Managers may resolve discrepancies."),
+            "stores-receipt-score": ({"get", "post", "options"}, "Store Managers may score verified receipts and read their scores."),
             "stores-receipt-verify": ({"post", "options"}, "Store Managers may verify receipt drafts."),
             "stores-receipt-detail": ({"get", "patch", "options"}, "Store Managers may review and edit draft receipts."),
             "purchase-order-list": (
