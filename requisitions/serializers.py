@@ -38,14 +38,14 @@ class PurchaseOrderSerializer(serializers.ModelSerializer):
     class Meta:
         model = PurchaseOrder
         fields = [
-            "id", "reference", "status", "requisition", "supplier", "quote", "supplier_name", "supplier_email",
+            "id", "reference", "status", "receiving_status", "requisition", "supplier", "quote", "supplier_name", "supplier_email",
             "supplier_address", "requisition_title", "department_name", "lines", "line_prices", "total", "currency",
             "delivery_address", "expected_delivery_date", "terms", "generated_by", "generated_at",
             "delivery_status", "delivery_attempts", "last_error", "dispatched_at", "dispatched_by",
             "latest_delivery_update",
         ]
         read_only_fields = [
-            "id", "supplier_name", "supplier_email", "supplier_address", "requisition_title", "department_name",
+            "id", "receiving_status", "supplier_name", "supplier_email", "supplier_address", "requisition_title", "department_name",
             "lines", "total", "currency", "generated_by", "generated_at", "delivery_status", "delivery_attempts",
             "last_error", "dispatched_at", "dispatched_by",
         ]
@@ -60,7 +60,7 @@ class StoreManagerPurchaseOrderSerializer(serializers.ModelSerializer):
     class Meta:
         model = PurchaseOrder
         fields = [
-            "id", "reference", "status", "requisition_title", "department_name",
+            "id", "reference", "status", "receiving_status", "requisition_title", "department_name",
             "lines", "total", "currency", "delivery_address", "expected_delivery_date",
             "terms", "dispatched_at", "acknowledged_at", "acknowledged_by",
             "acknowledgement_note", "disputed_at", "dispute_reason",
@@ -77,7 +77,7 @@ class SupplierPurchaseOrderSerializer(serializers.ModelSerializer):
     class Meta:
         model = PurchaseOrder
         fields = [
-            "id", "reference", "status", "lines", "total", "currency",
+            "id", "reference", "status", "receiving_status", "lines", "total", "currency",
             "delivery_address", "expected_delivery_date", "terms",
             "acknowledged_at", "acknowledgement_note", "disputed_at", "dispute_reason",
             "latest_delivery_update",
