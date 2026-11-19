@@ -182,9 +182,11 @@ class GoodsReceiptFilterSerializer(serializers.Serializer):
 
 class VerifiedGoodsReceiptSerializer(GoodsReceiptSerializer):
     already_verified = serializers.BooleanField(read_only=True)
+    delivery_recorded = serializers.BooleanField(read_only=True)
+    delivery_reason = serializers.CharField(read_only=True)
 
     class Meta(GoodsReceiptSerializer.Meta):
-        fields = [*GoodsReceiptSerializer.Meta.fields, "already_verified"]
+        fields = [*GoodsReceiptSerializer.Meta.fields, "already_verified", "delivery_recorded", "delivery_reason"]
         read_only_fields = fields
 
 
