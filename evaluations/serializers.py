@@ -6,6 +6,7 @@ from .models import (
     EvaluationAccessToken,
     SupplierEvaluation,
     EvaluationConflictOfInterestDeclaration,
+    TechnicalSubmissionScore,
 )
 
 
