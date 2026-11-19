@@ -600,6 +600,10 @@ class StoreManagerRouteTests(APITestCase):
                 {"post", "options"},
                 "Supplier self-registration and its metadata are public.",
             ),
+            "stores-purchase-order-list": ({"get", "options"}, "Store Managers may list eligible purchase orders."),
+            "stores-purchase-order-detail": ({"get", "options"}, "Store Managers may inspect dispatched purchase orders."),
+            "stores-receipt-list": ({"get", "post", "options"}, "Store Managers may list and create draft receipts."),
+            "stores-receipt-detail": ({"get", "patch", "options"}, "Store Managers may review and edit draft receipts."),
             "purchase-order-list": (
                 {"get"},
                 "Store Managers may read purchase orders.",
