@@ -1689,6 +1689,64 @@ class SupplierDeliveryUpdateAcceptanceTests(APITestCase):
             ).exists()
         )
 
+    def test_sup_010_delivery_update_route_permissions(self):
+        plain = User.objects.create_user(username="delivery-plain")
+        outsider = User.objects.create_user(username="delivery-outsider")
+        outsider.groups.add(Group.objects.get(name="Supplier"))
+        supplier = Supplier.objects.create(
+            name="Outside delivery supplier", email="outside-delivery@example.test",
+            status=Supplier.Status.ACTIVE,
+        )
+        SupplierAccount.objects.create(user=outsider, supplier=supplier)
+        portal = [
+            (method, "supplier-purchase-order-delivery-update-list", [self.order.pk])
+            for method in ("get", "post")
+        ]
+        denied = [(None, (401, 403)), (plain, (403,))]
+        assert_route_access(self, portal, denied + [(self.store, (403,)), (outsider, (404,))])
+        staff = [("get", "purchase-order-delivery-update-list", [self.order.pk])]
+        assert_route_access(self, staff, denied + [(outsider, (403,)), (self.store, (200,))])
+
+    def test_sup_010_delivery_updates_are_append_only(self):
+        self.client.force_authenticate(self.user)
+        url = reverse("supplier-purchase-order-delivery-update-list", args=[self.order.pk])
+        for method in ("put", "patch", "delete"):
+            with self.subTest(method=method):
+                self.assertEqual(getattr(self.client, method)(url).status_code, 405)
+
+    def test_sup_010_unacknowledged_order_rejects_update(self):
+        self.order.acknowledged_at = None
+        self.order.save(update_fields=["acknowledged_at"])
+        self.client.force_authenticate(self.user)
+        url = reverse("supplier-purchase-order-delivery-update-list", args=[self.order.pk])
+        self.assertEqual(self.client.post(url, {"status": "EXPECTED"}).status_code, 404)
+
+    def test_sup_010_undispatched_order_rejects_update(self):
+        self.order.delivery_status = PurchaseOrder.DeliveryStatus.PENDING
+        self.order.dispatched_at = None
+        self.order.dispatched_by = None
+        self.order.acknowledged_at = None
+        self.order.acknowledged_by = None
+        self.order.save(update_fields=[
+            "delivery_status", "dispatched_at", "dispatched_by",
+            "acknowledged_at", "acknowledged_by",
+        ])
+        self.client.force_authenticate(self.user)
+        url = reverse("supplier-purchase-order-delivery-update-list", args=[self.order.pk])
+        self.assertEqual(self.client.post(url, {"status": "EXPECTED"}).status_code, 404)
+
+    def test_sup_010_foreign_order_rejects_update(self):
+        other = Supplier.objects.create(
+            name="Other delivery supplier", email="other-delivery@example.test",
+            status=Supplier.Status.ACTIVE,
+        )
+        self.order.supplier = other
+        self.order.save(update_fields=["supplier"])
+        self.client.force_authenticate(self.user)
+        url = reverse("supplier-purchase-order-delivery-update-list", args=[self.order.pk])
+        self.assertEqual(self.client.get(url).status_code, 404)
+        self.assertEqual(self.client.post(url, {"status": "EXPECTED"}).status_code, 404)
+
     def test_sup_010_own_acknowledged_only_and_staff_store_read(self):
         self.client.force_authenticate(self.user)
         url = reverse("supplier-purchase-order-delivery-update-list", args=[self.order.pk])
