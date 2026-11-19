@@ -7,7 +7,7 @@ from uuid import uuid4
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group
 from django.db import transaction
-from django.db.models import Q
+from django.db.models import Avg, Count, Q
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
@@ -125,6 +125,17 @@ def supplier_performance(params):
             Q(requisition__department__campuses__name=school)
             | Q(requisition__department__campus=school)
         ).distinct()
+    from stores.models import VendorScore
+
+    scores = VendorScore.objects.filter(receipt__purchase_order_id__in=orders.order_by().values("pk"))
+    score_fields = {
+        "average_vendor_score": Avg("overall"),
+        "scored_receipts": Count("pk"),
+    }
+    scores_by_supplier = {
+        row.pop("supplier_id"): row
+        for row in scores.values("supplier_id").annotate(**score_fields)
+    }
     outcomes = Counter()
     verification = Counter()
     suppliers, monthly, details = {}, {}, []
@@ -194,6 +205,7 @@ def supplier_performance(params):
     for row in suppliers.values():
         timed = row["on_time"] + row["late"]
         row["on_time_rate"] = round(100 * row["on_time"] / timed, 1) if timed else None
+        row.update(scores_by_supplier.get(row["id"], {"average_vendor_score": None, "scored_receipts": 0}))
     follow_ups = SupplierFollowUp.objects.exclude(status="RESOLVED")
     # Actions are supplier-wide, independently of the selected dispatch cohort/school.
     if supplier_id:
@@ -213,6 +225,7 @@ def supplier_performance(params):
             "overdue": outcomes["overdue"],
             "disputed": verification["disputed"],
             "open_follow_ups": follow_ups.count(),
+            **scores.aggregate(**score_fields),
         },
         "outcomes": [
             {"key": key, "value": outcomes[key]}
