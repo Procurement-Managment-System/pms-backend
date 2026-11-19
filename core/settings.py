@@ -76,6 +76,7 @@ INSTALLED_APPS = [
     'suppliers',
     'contracts',
     'requisitions',
+    'stores.apps.StoresConfig',
     'catalogue',
     'deliveries',
     'evaluations',
