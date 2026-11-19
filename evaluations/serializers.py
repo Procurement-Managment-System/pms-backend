@@ -179,20 +179,17 @@ class TechnicalSubmissionScoreSerializer(serializers.ModelSerializer):
         source="committee_member.email", read_only=True
     )
     supplier_name = serializers.CharField(source="supplier.name", read_only=True)
-    evaluation_score = serializers.CharField(
-        source="get_score_choice_display", read_only=True
-    )
 
     class Meta:
         model = TechnicalSubmissionScore
         fields = [
-            "evaluation_score",
             "id",
             "committee_member",
             "committee_member_email",
             "supplier",
             "supplier_name",
             "technical_score",
+            "weight",
             "score_choice",
             "criteria_assessed",
             "notes",
@@ -202,7 +199,6 @@ class TechnicalSubmissionScoreSerializer(serializers.ModelSerializer):
             "id",
             "committee_member_email",
             "supplier_name",
-            "evaluation_score",
             "created_at",
             "updated_at",
         ]
@@ -210,6 +206,11 @@ class TechnicalSubmissionScoreSerializer(serializers.ModelSerializer):
     def validate_technical_score(self, value):
         if value is None or value < 0 or value > 100:
             raise serializers.ValidationError("Technical score must be between 0 and 100.")
+        return value
+
+    def validate_weight(self, value):
+        if value is not None and (value < 0 or value > 100):
+            raise serializers.ValidationError("Weight must be between 0 and 100.")
         return value
 
     def validate(self, attrs):
@@ -234,6 +235,11 @@ class CommercialSubmissionScoreSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError("Commercial score must be between 0 and 100.")
         return value
 
+    def validate_weight(self, value):
+        if value is not None and (value < 0 or value > 100):
+            raise serializers.ValidationError("Weight must be between 0 and 100.")
+        return value
+
     class Meta:
         model = CommercialSubmissionScore
         fields = [
@@ -243,6 +249,7 @@ class CommercialSubmissionScoreSerializer(serializers.ModelSerializer):
             "supplier",
             "supplier_name",
             "commercial_score",
+            "weight",
             "score_choice",
             "criteria_assessed",
             "notes",
