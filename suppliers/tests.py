@@ -629,8 +629,7 @@ class SupplierPerformanceTests(APITestCase):
         return order
 
     def test_real_deliveries_drive_metrics_and_missing_dates_do_not_lower_rate(self):
-        from datetime import datetime, timedelta
-from unittest.mock import patch
+        from datetime import timedelta
         from django.utils import timezone
 
         end = organisation_today()
@@ -662,8 +661,7 @@ from unittest.mock import patch
         self.assertEqual(response.data["suppliers"], [])
 
     def test_end_date_excludes_later_deliveries(self):
-        from datetime import datetime, timedelta
-from unittest.mock import patch
+        from datetime import timedelta
         from django.utils import timezone
 
         end = organisation_today() - timedelta(days=10)
@@ -679,8 +677,7 @@ from unittest.mock import patch
         self.assertEqual(response.data["summary"]["overdue"], 1)
 
     def test_filters_and_invalid_periods(self):
-        from datetime import datetime, timedelta
-from unittest.mock import patch
+        from datetime import timedelta
         from django.utils import timezone
 
         end = organisation_today()
