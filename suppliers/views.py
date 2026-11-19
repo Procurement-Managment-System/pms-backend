@@ -652,7 +652,7 @@ class SupplierPurchaseOrderAcknowledgeView(generics.GenericAPIView):
         from requisitions.models import PurchaseOrder
 
         try:
-            return PurchaseOrder.objects.select_for_update().select_related("supplier").get(
+            return PurchaseOrder.objects.select_for_update(of=("self",)).select_related("supplier").get(
                 pk=pk,
                 supplier=request.supplier,
                 delivery_status=PurchaseOrder.DeliveryStatus.SENT,
@@ -673,6 +673,8 @@ class SupplierPurchaseOrderAcknowledgeView(generics.GenericAPIView):
             form.is_valid(raise_exception=True)
             if order.acknowledged_at:
                 raise PurchaseOrderConflict("Purchase Order has already been acknowledged.")
+            if order.disputed_at:
+                raise PurchaseOrderConflict("A disputed Purchase Order cannot be acknowledged.")
             order.acknowledged_at = timezone.now()
             order.acknowledged_by = request.user
             order.acknowledgement_note = form.validated_data.get("note", "")
@@ -719,7 +721,7 @@ class SupplierPurchaseOrderDisputeView(generics.GenericAPIView):
         from requisitions.models import PurchaseOrder
 
         try:
-            return PurchaseOrder.objects.select_for_update().select_related("supplier").get(
+            return PurchaseOrder.objects.select_for_update(of=("self",)).select_related("supplier").get(
                 pk=pk,
                 supplier=request.supplier,
                 delivery_status=PurchaseOrder.DeliveryStatus.SENT,
@@ -738,6 +740,10 @@ class SupplierPurchaseOrderDisputeView(generics.GenericAPIView):
             order = self.get_object(request, pk)
             form = PurchaseOrderDisputeSerializer(data=request.data)
             form.is_valid(raise_exception=True)
+            from stores.models import GoodsReceipt
+
+            if order.goods_receipts.filter(status=GoodsReceipt.Status.VERIFIED).exists():
+                raise PurchaseOrderConflict("Goods were already received against this Purchase Order.")
             if order.acknowledged_at:
                 raise PurchaseOrderConflict("A disputed Purchase Order cannot follow acknowledgement.")
             if order.disputed_at:
@@ -778,18 +784,22 @@ class SupplierPurchaseOrderDeliveryUpdateListView(generics.GenericAPIView):
     permission_classes = [IsActiveSupplier]
     serializer_class = PurchaseOrderDeliveryUpdateSerializer
 
-    def get_order(self, request, pk):
+    def get_order(self, request, pk, *, lock=False):
         from requisitions.models import PurchaseOrder
+        orders = PurchaseOrder.objects.all()
+        if lock:
+            orders = orders.select_for_update()
         try:
-            order = PurchaseOrder.objects.get(
+            order = orders.get(
                 pk=pk,
                 supplier=request.supplier,
                 delivery_status=PurchaseOrder.DeliveryStatus.SENT,
                 acknowledged_at__isnull=False,
+                disputed_at__isnull=True,
             )
         except PurchaseOrder.DoesNotExist:
             raise NotFound("Acknowledged purchase order not found.")
-        if getattr(order, "status", None) == "RECEIVED":
+        if order.receiving_status == PurchaseOrder.ReceivingStatus.RECEIVED:
             raise ValidationError({"purchase_order": "A fully received purchase order cannot be updated."})
         return order
 
@@ -803,9 +813,10 @@ class SupplierPurchaseOrderDeliveryUpdateListView(generics.GenericAPIView):
         ).data)
 
     @extend_schema(tags=["SUPPLIER DELIVERY UPDATES"], summary="Append a purchase-order delivery update", request=PurchaseOrderDeliveryUpdateSerializer, responses={201: PurchaseOrderDeliveryUpdateSerializer, 400: OpenApiTypes.OBJECT})
+    @transaction.atomic
     def post(self, request, pk):
         from requisitions.models import PurchaseOrderDeliveryUpdate
-        order = self.get_order(request, pk)
+        order = self.get_order(request, pk, lock=True)
         serializer = PurchaseOrderDeliveryUpdateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         update = serializer.save(purchase_order=order, created_by=request.user)

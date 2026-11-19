@@ -1,5 +1,5 @@
 from django.db import transaction
-from django.db.models import Exists, F, OuterRef, Q
+from django.db.models import Exists, F, OuterRef, Prefetch, Q
 from django.shortcuts import get_object_or_404
 from django.http import FileResponse
 from drf_spectacular.types import OpenApiTypes
@@ -2868,9 +2868,14 @@ class PurchaseOrderListView(generics.GenericAPIView):
         responses={200: PurchaseOrderSerializer(many=True)},
     )
     def get(self, request):
+        from .models import PurchaseOrderDeliveryUpdate
+
         orders = PurchaseOrder.objects.select_related(
             "requisition", "supplier", "quote", "generated_by", "dispatched_by"
-        )
+        ).prefetch_related(Prefetch(
+            "delivery_updates", queryset=PurchaseOrderDeliveryUpdate.objects.all()[:1],
+            to_attr="_latest_delivery_updates",
+        ))
         supplier = request.query_params.get("supplier", "").strip()
         if supplier:
             if not supplier.isdecimal():
@@ -2908,29 +2913,27 @@ class PurchaseOrderListView(generics.GenericAPIView):
             orders = orders.filter(search_filter)
         status_filter = request.query_params.get("status", "").strip().upper()
         if status_filter:
+            receiving = PurchaseOrder.ReceivingStatus
             if status_filter == "DISPUTED":
                 orders = orders.filter(disputed_at__isnull=False)
-            elif status_filter == "ACKNOWLEDGED":
-                orders = orders.filter(acknowledged_at__isnull=False)
-            elif status_filter == "DISPATCHED":
-                orders = orders.filter(
-                    delivery_status=PurchaseOrder.DeliveryStatus.SENT,
-                    acknowledged_at__isnull=True,
-                    disputed_at__isnull=True,
-                )
-            elif status_filter == "GENERATED":
-                orders = orders.filter(
-                    delivery_status__in=[
-                        PurchaseOrder.DeliveryStatus.PENDING,
-                        PurchaseOrder.DeliveryStatus.FAILED,
-                    ],
-                    acknowledged_at__isnull=True,
-                    disputed_at__isnull=True,
-                )
             else:
-                raise ValidationError(
-                    {"status": "Choose GENERATED, DISPATCHED, ACKNOWLEDGED, or DISPUTED."}
-                )
+                orders = orders.filter(disputed_at__isnull=True)
+                if status_filter in (receiving.PARTIALLY_RECEIVED, receiving.RECEIVED):
+                    orders = orders.filter(receiving_status=status_filter)
+                elif status_filter in ("ACKNOWLEDGED", "DISPATCHED", "GENERATED"):
+                    orders = orders.filter(receiving_status=receiving.NOT_RECEIVED)
+                    if status_filter == "ACKNOWLEDGED":
+                        orders = orders.filter(acknowledged_at__isnull=False)
+                    else:
+                        orders = orders.filter(acknowledged_at__isnull=True)
+                        if status_filter == "DISPATCHED":
+                            orders = orders.filter(delivery_status=PurchaseOrder.DeliveryStatus.SENT)
+                        else:
+                            orders = orders.exclude(delivery_status=PurchaseOrder.DeliveryStatus.SENT)
+                else:
+                    raise ValidationError({
+                        "status": "Choose GENERATED, DISPATCHED, ACKNOWLEDGED, PARTIALLY_RECEIVED, RECEIVED, or DISPUTED.",
+                    })
         paginator = PageNumberPagination()
         paginator.page_size_query_param = "page_size"
         paginator.max_page_size = 100
