@@ -235,6 +235,8 @@ SPECTACULAR_SETTINGS = {
         'SolicitationKindEnum': 'requisitions.models.Solicitation.Kind',
         'SupplierDocumentStatusEnum': 'suppliers.models.SupplierDocument.Status',
         'SupplierQuoteStatusEnum': 'requisitions.models.SupplierQuote.Status',
+        'DeliveryDiscrepancyStatusEnum': 'stores.models.DeliveryDiscrepancy.Status',
+        'DeliveryDiscrepancyTypeEnum': 'stores.models.DeliveryDiscrepancy.Type',
     },
 }
 
