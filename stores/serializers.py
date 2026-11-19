@@ -8,8 +8,8 @@ from rest_framework.reverse import reverse
 from requisitions.models import PurchaseOrder
 from requisitions.serializers import MAX_ATTACHMENT_SIZE
 
-from .models import DeliveryDiscrepancy, DiscrepancyPhoto, GoodsReceipt, GoodsReceiptLine
-from .services import next_grn_number, receipt_line_values
+from .models import DeliveryDiscrepancy, DiscrepancyPhoto, GoodsReceipt, GoodsReceiptLine, VendorScore
+from .services import VENDOR_SCORE_CRITERIA, next_grn_number, receipt_line_values
 
 
 class PurchaseOrderLineKeySerializer(serializers.Serializer):
@@ -269,3 +269,17 @@ class DiscrepancyPhotoUploadSerializer(serializers.Serializer):
 
 class ResolveDeliveryDiscrepancySerializer(serializers.Serializer):
     resolution_note = serializers.CharField()
+
+
+class VendorScoreCreateSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = VendorScore
+        fields = [*VENDOR_SCORE_CRITERIA, "comment"]
+
+
+class VendorScoreSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = VendorScore
+        fields = ["id", "receipt", "supplier", *VendorScoreCreateSerializer.Meta.fields,
+                  "overall", "scored_by", "scored_at"]
+        read_only_fields = fields
