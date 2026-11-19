@@ -7,6 +7,7 @@ from .models import (
     SupplierEvaluation,
     EvaluationConflictOfInterestDeclaration,
     TechnicalSubmissionScore,
+    CommercialSubmissionScore,
 )
 
 
@@ -216,4 +217,38 @@ class TechnicalSubmissionScoreSerializer(serializers.ModelSerializer):
         if request and not self.instance:
             attrs["committee_member"] = request.evaluation_committee_member
         return attrs
+class CommercialSubmissionScoreSerializer(serializers.ModelSerializer):
+    """Serializer for CommercialSubmissionScore model."""
+    committee_member_email = serializers.CharField(
+        source="committee_member.email", read_only=True
+    )
+    supplier_name = serializers.CharField(source="supplier.name", read_only=True)
+    commercial_score = serializers.CharField(
+        source="get_score_choice_display", read_only=True
+    )
+
+    class Meta:
+        model = CommercialSubmissionScore
+        fields = [
+            "id",
+            "committee_member",
+            "committee_member_email",
+            "supplier",
+            "supplier_name",
+            "commercial_score",
+            "score_choice",
+            "criteria_assessed",
+            "notes",
+            "updated_at",
+        ]
+        read_only_fields = [
+            "id",
+            "committee_member_email",
+            "supplier_name",
+            "commercial_score",
+            "created_at",
+            "updated_at",
+        ]
+
+
 
