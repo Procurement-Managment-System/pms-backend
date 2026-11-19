@@ -165,4 +165,5 @@ class DeliveryDiscrepancyTests(APITestCase):
                 with self.subTest(actor=actor, url=url):
                     result = self.client.get(url)
                     self.assertIn(result.status_code, (200,) if actor == self.procurement else expected)
-                    result.close()
+                    if result.streaming:
+                        self.assertEqual(b"".join(result.streaming_content), PNG)
