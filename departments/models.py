@@ -37,6 +37,9 @@ class School(models.Model):
     """A school and the head responsible for it."""
 
     name = models.CharField(max_length=120, unique=True)
+    school_type = models.CharField(max_length=12, blank=True, default='', choices=[
+        ('nursery', 'Nursery'), ('primary', 'Primary'), ('secondary', 'Secondary'),
+    ])
     code = models.CharField(max_length=20, unique=True)
     region = models.CharField(max_length=40, blank=True)
     owner = models.ForeignKey(

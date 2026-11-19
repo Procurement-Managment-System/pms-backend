@@ -1,0 +1,138 @@
+from datetime import timedelta
+from io import BytesIO
+
+from django.contrib.auth import get_user_model
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.utils import timezone
+from openpyxl import Workbook
+from rest_framework.test import APITestCase
+
+from departments.models import Department, DepartmentMembership, School
+from requisitions.models import Requisition, RequisitionItem
+from requisitions.services import submittable_errors
+from .availability import items_for, request_pairs, validate_availability
+from .models import CatalogueCategory, CatalogueItem, CategoryAvailability, ItemAvailability
+from .services import extract_rows, published_items
+from .usage import with_usage
+
+
+class CatalogueStructureTests(APITestCase):
+    def setUp(self):
+        self.user = get_user_model().objects.create_user(username='requester')
+        self.admin = get_user_model().objects.create_user(username='admin', is_staff=True)
+        self.school = School.objects.create(name='Kibuli', code='KIB')
+        self.other = School.objects.create(name='Buwaate', code='BUW')
+        self.department = Department.objects.create(name='Science', code='SCI', campus='Kibuli')
+        self.department.campuses.add(self.school, self.other)
+        DepartmentMembership.objects.create(user=self.user, department=self.department,
+                                            school=self.school, is_primary=True)
+        self.category = CatalogueCategory.objects.create(name='Lab supplies', code='CAT-0001', type='goods')
+        self.item = CatalogueItem.objects.create(name='Beaker', code='ITM-0001', unit='Piece',
+                                                category=self.category.name, category_record=self.category)
+        self.item.categories.add(self.category)
+        self.client.force_authenticate(self.user)
+
+    def test_school_department_pairs_do_not_create_cross_school_access(self):
+        ItemAvailability.objects.create(item=self.item, school=self.other, department=self.department)
+        response = self.client.get('/api/catalogue/items/')
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data['count'], 0)
+        self.assertEqual(self.client.get(f'/api/catalogue/items/{self.item.pk}/').status_code, 404)
+        self.client.force_authenticate(self.admin)
+        self.assertEqual(self.client.get('/api/catalogue/items/').data['count'], 1)
+        self.assertEqual(self.client.get('/api/catalogue/items/?for_request=true').data['count'], 0)
+
+    def test_category_restrictions_inherit_and_shared_categories_are_not_hidden(self):
+        CategoryAvailability.objects.create(category=self.category, school=self.other)
+        self.assertEqual(self.client.get('/api/catalogue/items/').data['count'], 0)
+        self.assertEqual(self.client.get('/api/frontend/categories/').data['count'], 0)
+        shared = CatalogueCategory.objects.create(name='Shared', code='CAT-0002', type='goods')
+        self.item.categories.add(shared)
+        response = self.client.get('/api/catalogue/items/')
+        self.assertEqual(response.data['count'], 1)
+        self.assertEqual(response.data['results'][0]['categories'], ['Shared'])
+
+    def test_direct_request_and_stale_draft_cannot_bypass_availability(self):
+        request = Requisition.objects.create(requester=self.user, department=self.department,
+                                             school=self.school, title='Lab', request_type='goods')
+        RequisitionItem.objects.create(requisition=request, catalogue_item=self.item, quantity=2)
+        ItemAvailability.objects.create(item=self.item, school=self.other)
+        payload = {'title': 'Lab', 'department': self.department.pk, 'campus': self.school.name,
+                   'request_type': 'goods', 'items': [{'catalogue_item': self.item.pk, 'quantity': 2}]}
+        response = self.client.post('/api/requisitions/my/', payload, format='json')
+        self.assertEqual(response.status_code, 400, response.data)
+        self.assertIn('items', response.data)
+        self.assertIn('items', submittable_errors(request))
+
+    def test_units_and_usage_come_from_catalogue_and_submitted_requests(self):
+        now = timezone.now()
+        for index in range(5):
+            request = Requisition.objects.create(requester=self.user, title=f'Request {index}',
+                status='SUBMITTED', submitted_at=now - timedelta(days=index))
+            RequisitionItem.objects.create(requisition=request, catalogue_item=self.item, quantity=3)
+            RequisitionItem.objects.create(requisition=request, catalogue_item=self.item, quantity=2)
+        for status, age in [('DRAFT', 1), ('REJECTED', 1), ('SUBMITTED', 91)]:
+            request = Requisition.objects.create(requester=self.user, title=status, status=status,
+                                                 submitted_at=now - timedelta(days=age))
+            RequisitionItem.objects.create(requisition=request, catalogue_item=self.item, quantity=100)
+        item = with_usage(published_items(), now=now).get(pk=self.item.pk)
+        self.assertEqual((item.request_count, item.requested_quantity), (5, 25))
+        response = self.client.get('/api/catalogue/items/').data['results'][0]
+        self.assertEqual(response['usage'], 'High')
+        self.assertEqual(response['unit'], 'Piece')
+
+    def test_invalid_department_school_pair_is_rejected(self):
+        from rest_framework.exceptions import ValidationError
+        outside = Department.objects.create(name='Outside', code='OUT', campus='Elsewhere')
+        with self.assertRaises(ValidationError):
+            validate_availability([{'school': self.school.pk, 'department': outside.pk}])
+
+    def test_import_reads_units_without_importing_quantities(self):
+        book = Workbook()
+        book.active.append(['Category', 'Item', 'Unit of measure', 'Quantity'])
+        book.active.append(['Lab supplies', 'Test tube', 'Pcs', 500])
+        stream = BytesIO()
+        book.save(stream)
+        rows = extract_rows(SimpleUploadedFile('catalogue.xlsx', stream.getvalue()))
+        self.assertEqual(rows[0]['unit'], 'Piece')
+        self.assertNotIn('quantity', rows[0])
+
+    def test_finance_publication_preserves_units_and_paired_availability(self):
+        from django.contrib.auth.models import Group
+        from rest_framework.test import APIRequestFactory
+        from .services import submit_catalogue, review_catalogue
+        finance = get_user_model().objects.create_user(username='finance')
+        finance.groups.add(Group.objects.create(name='Finance'))
+        factory = APIRequestFactory()
+        request = factory.post('/api/catalogue/submissions/')
+        request.user = self.admin
+        submission = submit_catalogue(request, [
+            {'name': 'Measuring cylinder', 'category': self.category.name, 'type': 'goods', 'unit': 'Pcs',
+             'availability': [{'school': self.school.pk, 'department': self.department.pk}]},
+            {'name': '', 'category': 'School resources', 'type': 'goods',
+             'availability': [{'school': self.school.pk, 'department': None}]},
+        ])
+        self.assertFalse(CatalogueItem.objects.filter(name='Measuring cylinder').exists())
+        request = factory.post('/api/catalogue/submissions/review/')
+        request.user = finance
+        review_catalogue(request, submission.pk, 'approve', '')
+        item = CatalogueItem.objects.get(name='Measuring cylinder')
+        self.assertEqual(item.unit, 'Piece')
+        self.assertTrue(item.code.startswith('ITM-'))
+        self.assertEqual(list(item.availability.values_list('school_id', 'department_id')),
+                         [(self.school.pk, self.department.pk)])
+        category = CatalogueCategory.objects.get(name='School resources')
+        self.assertEqual(list(category.availability.values_list('school_id', 'department_id')),
+                         [(self.school.pk, None)])
+
+    def test_excel_school_columns_keep_multiple_assignments(self):
+        book = Workbook()
+        book.active.append(['Category', 'Item', 'Unit', 'School', 'Department'])
+        book.active.append([self.category.name, 'Test tube', 'Pcs', self.school.code, self.department.code])
+        book.active.append([self.category.name, 'Test tube', 'Pieces', self.other.code, self.department.code])
+        stream = BytesIO()
+        book.save(stream)
+        rows = extract_rows(SimpleUploadedFile('catalogue.xlsx', stream.getvalue()))
+        self.assertEqual(len(rows), 1)
+        self.assertEqual({(row['school'], row['department']) for row in rows[0]['availability']},
+                         {(self.school.pk, self.department.pk), (self.other.pk, self.department.pk)})

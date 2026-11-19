@@ -1,0 +1,148 @@
+"""Item encumbrances and payment attribution, inside existing request locks."""
+from decimal import Decimal, ROUND_DOWN
+
+from django.db.models import Sum
+from django.db import transaction
+from django.utils import timezone
+from rest_framework.exceptions import ValidationError
+
+from configuration.models import BudgetItem
+from .models import ItemBudgetReservation, PaymentItemAllocation
+
+ZERO = Decimal("0.00")
+CENT = Decimal("0.01")
+
+
+@transaction.atomic
+def apply_budget_prices(requisition, *, request=None):
+    """Default missing estimates from one approved, scoped plan; preserve priced lines."""
+    if not requisition.school_id or not requisition.department_id or not requisition.submitted_at:
+        return 0
+    rows = list(requisition.items.select_for_update().filter(estimated_unit_cost__isnull=True, catalogue_item__isnull=False))
+    if not rows:
+        return 0
+    day = timezone.localdate(requisition.submitted_at)
+    plans = list(BudgetItem.objects.filter(school_id=requisition.school_id,
+        line__allocation__cost_center__department_id=requisition.department_id,
+        line__allocation__financial_year__is_closed=False,
+        catalogue_item_id__in=[row.catalogue_item_id for row in rows], start_date__lte=day, end_date__gte=day))
+    changes = {}
+    for row in rows:
+        matches = [plan for plan in plans if plan.catalogue_item_id == row.catalogue_item_id]
+        if len(matches) != 1:
+            continue
+        plan = matches[0]
+        if row.unit and row.unit != plan.unit:
+            continue
+        row.estimated_unit_cost, row.unit = plan.unit_cost, plan.unit
+        row.save(update_fields=["estimated_unit_cost", "unit"])
+        changes[str(row.pk)] = {"from": None, "to": str(plan.unit_cost), "budget_item": plan.pk}
+    if changes:
+        getattr(requisition, "_prefetched_objects_cache", {}).pop("items", None)
+        from audit.services import record_audit
+        record_audit(action="update", module="requisitions", request=request, instance=requisition,
+            details="Item prices filled from the approved budget.", changes={"item_prices": changes})
+    return len(changes)
+
+
+def item_usage(budget):
+    return usage_totals([budget])[budget.pk]
+
+
+def usage_totals(budgets):
+    ids = [budget.pk for budget in budgets]
+    holds = {row["budget_item_id"]: row for row in ItemBudgetReservation.objects.filter(
+        budget_item_id__in=ids, released_at__isnull=True).values("budget_item_id").annotate(amount=Sum("amount"), quantity=Sum("quantity"))}
+    payments = {row["reservation__budget_item_id"]: row["amount"] for row in PaymentItemAllocation.objects.filter(
+        reservation__budget_item_id__in=ids).values("reservation__budget_item_id").annotate(amount=Sum("amount"))}
+    active_payments = {row["reservation__budget_item_id"]: row["amount"] for row in PaymentItemAllocation.objects.filter(
+        reservation__budget_item_id__in=ids, reservation__released_at__isnull=True).values("reservation__budget_item_id").annotate(amount=Sum("amount"))}
+    totals = {}
+    for budget in budgets:
+        hold = holds.get(budget.pk, {})
+        quantity = hold.get("quantity", ZERO)
+        paid = payments.get(budget.pk, ZERO)
+        reserved = max(ZERO, hold.get("amount", ZERO) - active_payments.get(budget.pk, ZERO))
+        used = reserved + paid
+        percent = used / budget.amount * 100 if budget.amount else ZERO
+        totals[budget.pk] = {"spent": paid, "reserved": reserved, "available": budget.amount - used,
+            "quantity_used": quantity, "quantity_available": budget.maximum_quantity - quantity,
+            "usage_percent": percent.quantize(CENT), "remaining": max(ZERO, budget.amount - used),
+            "over_budget": max(ZERO, used - budget.amount),
+            "status": "out_of_budget" if used >= budget.amount or quantity >= budget.maximum_quantity else "high_usage" if percent > 50 else "normal"}
+    return totals
+
+
+def reserve_items(requisition, year, *, persist=True):
+    """Validate every match before writing, so a failed check never leaves holds."""
+    budgets = BudgetItem.objects.filter(
+        line__allocation__cost_center__department_id=requisition.department_id,
+        line__allocation__financial_year=year,
+    ).select_related("catalogue_item").order_by("pk")
+    if persist:
+        budgets = budgets.select_for_update()
+    budgets = list(budgets)
+    if not budgets:
+        return  # Existing aggregate budgets remain usable until item budgets are uploaded.
+    day = timezone.localdate(requisition.submitted_at)
+    existing = {hold.requisition_item_id: hold for hold in requisition.item_budget_reservations.filter(
+        submission_at=requisition.submitted_at, released_at__isnull=True)}
+    pending = []
+    for row in requisition.items.order_by("pk"):
+        matches = [budget for budget in budgets if budget.school_id == requisition.school_id
+                   and budget.catalogue_item_id == row.catalogue_item_id and budget.start_date <= day <= budget.end_date]
+        if not matches:
+            raise ValidationError({"item_budget": f"{row.display_name}: out of budget. Request exception review."})
+        if len(matches) != 1:
+            raise ValidationError({"item_budget": f"{row.display_name}: multiple budget lines match. Ask the Budget Holder to correct them."})
+        budget = matches[0]
+        if row.unit and row.unit != budget.unit:
+            raise ValidationError({"item_budget": "The item unit changed. Ask the Budget Holder to review it."})
+        if row.estimated_unit_cost is None or row.estimated_unit_cost <= ZERO:
+            raise ValidationError({"item_budget": "Complete item prices before budget review."})
+        amount = (row.estimated_unit_cost * row.quantity).quantize(CENT)
+        hold = existing.get(row.pk)
+        if hold:
+            if hold.budget_item_id != budget.pk or hold.amount != amount or hold.quantity != row.quantity:
+                raise ValidationError({"item_budget": "The reserved items changed. Return the request for correction."})
+            continue
+        usage = item_usage(budget)
+        same_budget = [entry for entry in pending if entry.budget_item_id == budget.pk]
+        amount_available = usage["available"] - sum((entry.amount for entry in same_budget), ZERO)
+        quantity_available = usage["quantity_available"] - sum((entry.quantity for entry in same_budget), ZERO)
+        if amount > amount_available or row.quantity > quantity_available:
+            raise ValidationError({"item_budget": f"{row.display_name}: out of budget. Request exception review."})
+        pending.append(ItemBudgetReservation(requisition=requisition, requisition_item=row,
+            budget_item=budget, submission_at=requisition.submitted_at, amount=amount, quantity=row.quantity))
+    if persist:
+        ItemBudgetReservation.objects.bulk_create(pending)
+
+
+def release_items(requisition):
+    requisition.item_budget_reservations.filter(released_at__isnull=True).update(released_at=timezone.now())
+
+
+def allocate_payment(payment, items):
+    """Largest remainder preserves exact payment totals, including partial cents."""
+    if payment.item_allocations.exists():
+        return
+    previous = {entry["requisition_item_id"]: entry["total"] for entry in PaymentItemAllocation.objects.filter(
+        payment__requisition=payment.requisition).exclude(payment=payment).values("requisition_item_id").annotate(total=Sum("amount"))}
+    weights = [(row, max(ZERO, row.estimated_unit_cost * row.quantity - previous.get(row.pk, ZERO)))
+               for row in sorted(items, key=lambda item: item.pk)]
+    total = sum((amount for _, amount in weights), ZERO)
+    if total <= ZERO or payment.amount > total:
+        raise ValidationError({"amount": "Payment exceeds the remaining item values. Review the approved prices."})
+    splits = []
+    for row, weight in weights:
+        exact = payment.amount * weight / total
+        floor = exact.quantize(CENT, rounding=ROUND_DOWN)
+        splits.append([row, floor, exact - floor])
+    remainder = int((payment.amount - sum((entry[1] for entry in splits), ZERO)) / CENT)
+    for entry in sorted(splits, key=lambda entry: (-entry[2], entry[0].pk))[:remainder]:
+        entry[1] += CENT
+    holds = {hold.requisition_item_id: hold for hold in payment.requisition.item_budget_reservations.filter(
+        released_at__isnull=True, submission_at=payment.requisition.submitted_at)}
+    PaymentItemAllocation.objects.bulk_create([PaymentItemAllocation(payment=payment,
+        requisition_item=row, reservation=holds.get(row.pk), amount=amount)
+        for row, amount, _ in splits if amount > ZERO])

@@ -1,0 +1,211 @@
+from datetime import date, timedelta
+from decimal import Decimal
+
+from django.contrib.auth import get_user_model
+from django.contrib.auth.models import Group
+from django.test import TestCase
+from django.utils import timezone
+from rest_framework.exceptions import ValidationError
+from rest_framework.test import APIRequestFactory, force_authenticate
+from rest_framework.test import APIClient
+from approvals.models import ApprovalLevel
+
+from catalogue.models import CatalogueCategory, CatalogueItem
+from configuration.budget_alerts import process_budget_alerts
+from configuration.budget_item_views import BudgetItemListView
+from configuration.models import BudgetAllocation, BudgetItem, BudgetLine, FinancialYear, WorkflowRoute, WorkflowRouteStage
+from departments.models import CostCenter, Department, School
+from notifications.models import Notification
+from .budget import department_budget, reserve_budget
+from .budget_ledger import allocate_payment, item_usage, apply_budget_prices
+from .models import Requisition, RequisitionItem, RequisitionPayment
+from .services import reject_requisition
+
+
+class ItemBudgetAccountingTests(TestCase):
+    def setUp(self):
+        self.user = get_user_model().objects.create_user(username="requester")
+        self.holder = get_user_model().objects.create_user(username="holder")
+        self.holder.groups.add(Group.objects.create(name="Budget Holder"))
+        self.school = School.objects.create(name="Kibuli", code="KIB")
+        self.department = Department.objects.create(name="Catering", code="CAT", campus="Kibuli")
+        self.center = CostCenter.objects.create(name="Food", code="FOOD", department=self.department, owner=self.holder)
+        today = timezone.localdate()
+        self.year = FinancialYear.objects.create(name=str(today.year), start_date=date(today.year, 1, 1), end_date=date(today.year, 12, 31))
+        self.allocation = BudgetAllocation.objects.create(cost_center=self.center, financial_year=self.year, amount=100)
+        line = BudgetLine.objects.create(allocation=self.allocation, code="BL-1", name="Rice", amount=100)
+        category = CatalogueCategory.objects.create(name="Food", code="CAT-1")
+        self.item = CatalogueItem.objects.create(name="Rice", code="ITM-1", unit="kg", category_record=category)
+        self.item.categories.add(category)
+        self.budget = BudgetItem.objects.create(line=line, school=self.school, catalogue_item=self.item, category=category,
+            start_date=self.year.start_date, end_date=self.year.end_date, unit="kg", unit_cost=10, maximum_quantity=10, amount=100)
+
+    def request(self, amount="60.00", quantity=6):
+        item = Requisition.objects.create(requester=self.user, department=self.department, school=self.school,
+            title="Food", request_type="goods", status="SUBMITTED", submitted_at=timezone.now())
+        RequisitionItem.objects.create(requisition=item, catalogue_item=self.item, quantity=quantity,
+            estimated_unit_cost=Decimal(amount) / quantity)
+        return item
+
+    def pay(self, request, amount, reference="PAY-1", day=None):
+        payment = RequisitionPayment.objects.create(requisition=request, supplier_name="Supplier", amount=Decimal(amount),
+            payment_date=day or timezone.localdate(), payment_method="bank_transfer", transaction_reference=reference,
+            evidence="payments/test.pdf", evidence_original_name="test.pdf", evidence_sha256="a" * 64, confirmed_by=self.holder)
+        allocate_payment(payment, list(request.items.all()))
+        return payment
+
+    def test_partial_payment_converts_hold_without_double_deduction(self):
+        request = self.request()
+        reserve_budget(request)
+        request.status = "APPROVED"
+        request.save()
+        self.pay(request, "25.00")
+        summary = department_budget(self.department, self.year)
+        self.assertEqual((summary["spent"], summary["committed"], summary["available"]), (Decimal(25), Decimal(35), Decimal(40)))
+        usage = item_usage(self.budget)
+        self.assertEqual((usage["spent"], usage["reserved"], usage["available"]), (Decimal(25), Decimal(35), Decimal(40)))
+        self.pay(request, "35.00", "PAY-2")
+        self.assertEqual(item_usage(self.budget)["reserved"], Decimal(0))
+        self.assertEqual(item_usage(self.budget)["available"], Decimal(40))
+
+    def test_missing_request_prices_use_the_approved_budget_without_requester_estimates(self):
+        request = self.request()
+        request.items.update(estimated_unit_cost=None)
+        self.assertEqual(apply_budget_prices(request), 1)
+        row = request.items.get()
+        self.assertEqual((row.estimated_unit_cost, row.unit), (Decimal(10), "kg"))
+        self.assertEqual(apply_budget_prices(request), 0)
+        reserve_budget(request)
+        self.assertEqual(item_usage(self.budget)["reserved"], Decimal(60))
+
+    def test_submission_prices_from_budget_before_entering_the_approval_queue(self):
+        from .services import submit_requisition
+        level = ApprovalLevel.objects.create(name="Budget review", role="Budget Holder", order=1)
+        route = WorkflowRoute.objects.create(name="Standard", code="STANDARD", requisition_type="goods")
+        WorkflowRouteStage.objects.create(route=route, name="Budget review", order=1, approval_level=level)
+        request = self.request()
+        request.status, request.submitted_at = "DRAFT", None
+        request.save()
+        request.items.update(estimated_unit_cost=None)
+        submit_requisition(request)
+        request.refresh_from_db()
+        self.assertEqual(request.status, "SUBMITTED")
+        self.assertEqual(request.items.get().estimated_unit_cost, Decimal(10))
+        self.assertTrue(Notification.objects.filter(recipient=self.holder).exists())
+        self.assertIsNone(request.budget_reserved_amount)
+        self.assertFalse(request.item_budget_reservations.exists())
+
+    def test_priced_lines_are_not_overwritten_and_wrong_school_does_not_get_prices(self):
+        request = self.request("30.00", 6)
+        self.assertEqual(apply_budget_prices(request), 0)
+        self.assertEqual(request.items.get().estimated_unit_cost, Decimal(5))
+        request.items.update(estimated_unit_cost=None)
+        request.school = School.objects.create(name="Buwaate", code="BUW")
+        request.save()
+        self.assertEqual(apply_budget_prices(request), 0)
+        self.assertIsNone(request.items.get().estimated_unit_cost)
+
+    def test_quantity_limits_do_not_mix_different_units(self):
+        request = self.request()
+        request.items.update(unit="bag")
+        with self.assertRaises(ValidationError):
+            reserve_budget(request)
+
+    def test_later_request_cannot_use_reserved_funds(self):
+        reserve_budget(self.request())
+        with self.assertRaises(ValidationError):
+            reserve_budget(self.request("50.00", 5))
+        self.assertEqual(self.budget.reservations.count(), 1)
+
+    def test_quantity_ceiling_applies_even_with_low_price(self):
+        with self.assertRaises(ValidationError):
+            reserve_budget(self.request("11.00", 11))
+        self.assertFalse(self.budget.reservations.exists())
+
+    def test_rejection_releases_hold(self):
+        request = self.request()
+        reserve_budget(request)
+        reject_requisition(request, "No longer needed")
+        self.assertEqual(item_usage(self.budget)["available"], Decimal(100))
+        self.assertIsNotNone(self.budget.reservations.get().released_at)
+
+    def test_verification_without_payment_keeps_money_reserved(self):
+        request = self.request()
+        reserve_budget(request)
+        request.status = "VERIFIED"
+        request.save()
+        self.assertEqual(department_budget(self.department, self.year)["spent"], Decimal(0))
+        self.assertEqual(item_usage(self.budget)["reserved"], Decimal(60))
+
+    def test_daily_alert_and_immediate_exhaustion_alert(self):
+        reserve_budget(self.request())
+        self.assertEqual(process_budget_alerts(), 1)
+        self.assertEqual(process_budget_alerts(), 0)
+        reserve_budget(self.request("40.00", 4))
+        self.assertEqual(process_budget_alerts(), 1)
+        self.assertEqual(Notification.objects.filter(title="Out of budget", recipient=self.holder).count(), 1)
+        self.assertEqual(item_usage(self.budget)["status"], "out_of_budget")
+
+    def test_exactly_half_is_not_high_usage(self):
+        reserve_budget(self.request("50.00", 5))
+        self.assertEqual(item_usage(self.budget)["status"], "normal")
+        self.assertEqual(process_budget_alerts(), 0)
+
+    def test_holder_refers_without_returning_and_finance_restarts_exception_review(self):
+        budget_level = ApprovalLevel.objects.create(name="Budget", role="Budget Holder", order=1)
+        finance_level = ApprovalLevel.objects.create(name="Finance", role="Finance", order=2)
+        finance = get_user_model().objects.create_user(username="finance")
+        finance.groups.add(Group.objects.create(name="Finance"))
+        normal = WorkflowRoute.objects.create(name="Normal", code="NORMAL", requisition_type="goods")
+        exceptional = WorkflowRoute.objects.create(name="Exception", code="EXCEPTION", requisition_type="goods", is_exception_path=True)
+        for route in (normal, exceptional):
+            WorkflowRouteStage.objects.create(route=route, name="Budget", order=1, approval_level=budget_level)
+            WorkflowRouteStage.objects.create(route=route, name="Finance", order=2, approval_level=finance_level)
+        item = self.request("110.00", 11)
+        item.workflow_route, item.current_level = normal, budget_level
+        item.save()
+        original_submission = item.submitted_at
+        client = APIClient()
+        client.force_authenticate(self.holder)
+        response = client.post(f"/api/requisitions/{item.pk}/budget-exception/", {"reason": "Additional food is required."}, format="json")
+        self.assertEqual(response.status_code, 200, response.data)
+        item.refresh_from_db()
+        self.assertEqual(item.status, "SUBMITTED")
+        self.assertIsNotNone(item.budget_exception_requested_at)
+        client.force_authenticate(finance)
+        response = client.post(f"/api/requisitions/{item.pk}/authorize-exception/", {"workflow_route": exceptional.pk,
+            "reason": "Review additional food funding."}, format="json")
+        self.assertEqual(response.status_code, 200, response.data)
+        item.refresh_from_db()
+        self.assertGreater(item.submitted_at, original_submission)
+        self.assertEqual(item.workflow_route_id, exceptional.pk)
+        self.assertIsNone(item.budget_exception_requested_at)
+        # Exception routing never grants funds that have not been allocated.
+        with self.assertRaises(ValidationError):
+            reserve_budget(item)
+
+    def test_rolling_totals_use_payment_date(self):
+        request = self.request()
+        reserve_budget(request)
+        request.status = "APPROVED"
+        request.save()
+        self.pay(request, "20.00", day=timezone.localdate() - timedelta(days=130))
+        self.pay(request, "40.00", "PAY-2")
+        api_request = APIRequestFactory().get("/api/budget-items/")
+        force_authenticate(api_request, self.holder)
+        response = BudgetItemListView.as_view()(api_request)
+        row = response.data["results"][0]
+        self.assertIsInstance(row["spent_3_months"], str)
+        self.assertEqual(Decimal(row["spent_3_months"]), Decimal(40))
+        self.assertEqual(Decimal(row["spent_6_months"]), Decimal(60))
+        self.assertEqual(Decimal(row["spent_12_months"]), Decimal(60))
+
+    def test_payment_rounding_never_changes_total(self):
+        request = self.request("0.03", 1)
+        RequisitionItem.objects.create(requisition=request, catalogue_item=self.item, quantity=1, estimated_unit_cost="0.02")
+        first = self.pay(request, "0.01")
+        second = self.pay(request, "0.04", "PAY-2")
+        self.assertEqual(sum((row.amount for row in first.item_allocations.all()), Decimal(0)), Decimal("0.01"))
+        self.assertEqual(sum((row.amount for row in second.item_allocations.all()), Decimal(0)), Decimal("0.04"))
+        for item in request.items.all():
+            self.assertEqual(sum((row.amount for row in item.payment_allocations.all()), Decimal(0)), item.estimated_unit_cost)

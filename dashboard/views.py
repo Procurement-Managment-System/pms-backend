@@ -1,7 +1,6 @@
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group
-from django.db.models import Count, F, Q
-from django.db.models.functions import Coalesce
+from django.db.models import Q
 from django.shortcuts import get_object_or_404
 from drf_spectacular.utils import OpenApiParameter, OpenApiResponse, extend_schema
 from rest_framework import serializers, status
@@ -103,72 +102,17 @@ def _frontend_dashboard_payload(data, user, requested_workspace_id="", activity_
         else (workspaces[0]["id"] if workspaces else "")
     )
 
-    # Apply workspace scope only where the database has an explicit association:
-    # campus owner, department head, or cost centre owner.
+    # The user directory and user counts are system-wide. Only activity is
+    # scoped to the selected campus.
     if current_workspace_id:
         workspace_users = _workspace_users(current_workspace_id)
         workspace_user_ids = list(workspace_users.values_list("id", flat=True))
-        counts = workspace_users.aggregate(
-            total=Count("id", distinct=True),
-            active=Count("id", filter=Q(is_active=True), distinct=True),
-            pending=Count("id", filter=Q(is_active=False, last_login__isnull=True), distinct=True),
-            inactive=Count("id", filter=Q(is_active=False, last_login__isnull=False), distinct=True),
-        )
-        data["stats"] = {
-            **data["stats"],
-            "total_users": counts["total"],
-            "active_users": counts["active"],
-            "pending_activation": counts["pending"],
-            "inactive_users": counts["inactive"],
-        }
-
-        workspace_user_rows = list(
-            workspace_users.annotate(last_seen=Coalesce("last_login", "date_joined"))
-            .prefetch_related("groups")
-            .order_by("-last_seen", "pk")[:3]
-        )
-        data["user_activity"] = {
-            **data["user_activity"],
-            "items": [
-                {
-                    "id": member.pk,
-                    "name": member.get_full_name() or member.get_username(),
-                    "initials": "".join(
-                        part[0].upper()
-                        for part in (member.get_full_name() or member.get_username()).split()[:2]
-                    ),
-                    "email": member.email,
-                    "role": next(iter(member.groups.all()), None).name
-                    if member.groups.all()
-                    else None,
-                    "status": (
-                        "active" if member.is_active
-                        else "pending" if member.last_login is None
-                        else "inactive"
-                    ),
-                    "last_seen": member.last_seen,
-                }
-                for member in workspace_user_rows
-            ],
-        }
         data["system_activity"] = {
             **data["system_activity"],
             **_workspace_activity(workspace_user_ids, data["system_activity"]["days"], **(activity_options or {})),
         }
-        data["recent_admin_activity"] = {
-            **data["recent_admin_activity"],
-            "items": list(
-                AuditLog.objects.filter(actor_id__in=workspace_user_ids)
-                .order_by("-created_at")
-                .values(
-                    "id", "created_at", "action", "module", "details", "status",
-                    performed_by=F("actor__username"),
-                )[:10]
-            ),
-        }
 
-    # Serialize after applying campus filters so the response doesn't reuse the
-    # system-wide user/activity objects assembled before the scope was known.
+    # Keep directory rows system-wide alongside the campus-filtered activity.
     users = []
     for item in data["user_activity"]["items"]:
         user_status = item["status"]
@@ -250,8 +194,8 @@ class FrontendAdminDashboardView(APIView):
             "Returns the camelCase dashboard contract used by the current frontend. "
             "The optional days parameter controls the activity chart. Workspace entries "
             "combine active campus records and legacy department campus names; "
-            "Selected-campus users are those explicitly listed as campus owners, department heads, "
-            "or cost centre owners; activity is limited to actions by those users."
+            "The user directory and user counts include all system users. Activity is limited "
+            "to campus owners, department heads and cost centre owners for the selected campus."
         ),
         parameters=[
             OpenApiParameter("days", int, description="Activity chart length (1 to 366 days)."),
@@ -259,7 +203,7 @@ class FrontendAdminDashboardView(APIView):
             OpenApiParameter("to", str, description="Last included Kampala calendar date (YYYY-MM-DD)."),
             OpenApiParameter("module", str, description="Audit module to include in activity totals."),
             OpenApiParameter("status", str, description="Audit status to include in activity totals."),
-            OpenApiParameter("workspaceId", str, required=False, description="Selected campus name; user and activity metrics are scoped to its assigned owners and department heads."),
+            OpenApiParameter("workspaceId", str, required=False, description="Selected campus name for activity metrics; the user directory remains system-wide."),
         ],
         responses=FrontendDashboardSerializer,
     )
@@ -402,8 +346,8 @@ class FinanceBudgetDashboardView(APIView):
             "Finance and administrators only, including in open-access mode. "
             "Omitted filters include all years, campuses and departments. "
             "Uses the department budget rules: remaining = allocated - committed - spent. "
-            "Spent is the estimated value of verified requisitions, not actual payments; "
-            "financial years and chart months follow submission dates."
+            "Spent uses confirmed payments and payment dates. Unpaid approved amounts "
+            "remain committed; requests charge the financial year of submission."
         ),
         parameters=[FinanceBudgetFilterSerializer],
         responses={

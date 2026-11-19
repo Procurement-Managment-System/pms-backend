@@ -16,7 +16,9 @@ from core.permissions import (
 )
 
 from .models import CatalogueCategory, CatalogueItem
-from .services import published_items, can_review_catalogue
+from .services import published_items, can_review_catalogue, categories_with_item_counts
+from .usage import with_usage
+from .availability import visible_items, manages_catalogue, categories_for, organisation_pairs
 from .serializers import (
     CatalogueCategorySerializer,
     FrontendCatalogueItemSerializer,
@@ -38,6 +40,11 @@ def _parse_bool(value, default):
     if normalized in FALSY:
         return False
     return default
+
+
+class CataloguePagination(PageNumberPagination):
+    page_size_query_param = "page_size"
+    max_page_size = 1000
 
 
 class CatalogueItemListView(APIView):
@@ -79,7 +86,7 @@ class CatalogueItemListView(APIView):
         responses={200: CatalogueItemPageSerializer, 400: OpenApiTypes.OBJECT},
     )
     def get(self, request):
-        items = published_items()
+        items = visible_items(published_items(), request)
 
         search = request.query_params.get("search", "").strip()
         if search:
@@ -102,13 +109,12 @@ class CatalogueItemListView(APIView):
         # The catalogue is an "approved list" used to pick items, so by default
         # only active items are returned.
         is_active = _parse_bool(request.query_params.get("is_active"), default=True)
-        items = items.filter(is_active=is_active).distinct()
+        items = items.filter(is_active=is_active).order_by("name", "pk").distinct()
 
-        paginator = PageNumberPagination()
-        paginator.page_size_query_param = "page_size"
-        page = paginator.paginate_queryset(items, request, view=self)
+        paginator = CataloguePagination()
+        page = paginator.paginate_queryset(with_usage(items), request, view=self)
         return paginator.get_paginated_response(
-            CatalogueItemSerializer(page, many=True).data
+            CatalogueItemSerializer(page, many=True, context={'request': request}).data
         )
 
     @extend_schema(
@@ -131,7 +137,7 @@ class CatalogueItemDetailView(APIView):
 
     def get_object(self, pk):
         try:
-            return published_items().get(pk=pk)
+            return with_usage(visible_items(published_items(), self.request)).get(pk=pk)
         except CatalogueItem.DoesNotExist:
             raise NotFound()
 
@@ -144,7 +150,7 @@ class CatalogueItemDetailView(APIView):
     )
     def get(self, request, pk):
         item = self.get_object(pk)
-        return Response(CatalogueItemSerializer(item).data, status=status.HTTP_200_OK)
+        return Response(CatalogueItemSerializer(item, context={'request': request}).data, status=status.HTTP_200_OK)
 
     @extend_schema(
         tags=["CATALOGUE"],
@@ -205,23 +211,39 @@ class FrontendCatalogueListView(FinancePublicationRequired, generics.ListAPIView
     serializer_class = FrontendCatalogueItemSerializer
     queryset = published_items().order_by("name", "pk")
 
+    def get_queryset(self):
+        return with_usage(visible_items(super().get_queryset(), self.request))
+
 
 class FrontendCatalogueDetailView(FinancePublicationRequired, generics.RetrieveAPIView):
     permission_classes = [IsStoreManagerReadOnly]
     serializer_class = FrontendCatalogueItemSerializer
     queryset = published_items()
 
+    def get_queryset(self):
+        return with_usage(visible_items(super().get_queryset(), self.request))
+
 
 class CatalogueCategoryListView(FinancePublicationRequired, generics.ListAPIView):
     permission_classes = [IsStoreManagerReadOnly]
+    pagination_class = CataloguePagination
     serializer_class = CatalogueCategorySerializer
-    queryset = CatalogueCategory.objects.all()
+    queryset = categories_with_item_counts()
+
+    def get_queryset(self):
+        items = visible_items(published_items(), self.request)
+        queryset = categories_with_item_counts(items).prefetch_related('availability')
+        return queryset if manages_catalogue(self.request) else queryset.filter(pk__in=categories_for(organisation_pairs(self.request.user)).values('pk'))
 
 
 class CatalogueCategoryDetailView(FinancePublicationRequired, generics.RetrieveAPIView):
     permission_classes = [IsStoreManagerReadOnly]
     serializer_class = CatalogueCategorySerializer
     queryset = CatalogueCategory.objects.all()
+
+    def get_queryset(self):
+        queryset = super().get_queryset().prefetch_related('availability')
+        return queryset if manages_catalogue(self.request) else queryset.filter(pk__in=categories_for(organisation_pairs(self.request.user)).values('pk'))
 
     def delete(self, request, pk):
         from .services import delete_category
@@ -280,7 +302,7 @@ class CatalogueSubmissionView(APIView):
         import json
         from core.permissions import IsStrictSystemAdmin
         from rest_framework.exceptions import PermissionDenied
-        from .services import extract_rows, normalize_rows, submit_catalogue
+        from .services import extract_rows, normalize_rows, submit_catalogue, skip_saved_items
 
         if not IsStrictSystemAdmin().has_permission(request, self):
             raise PermissionDenied("System administrator access is required.")
@@ -294,10 +316,11 @@ class CatalogueSubmissionView(APIView):
                     {"rows": "Provide a valid list of catalogue rows."}
                 )
         if upload:
+            upload.catalogue_update_existing = str(request.data.get('update_existing', '')).lower() == 'true'
             extracted = extract_rows(upload)
             if rows is None:
                 rows = extracted
-        rows = normalize_rows(rows, skip_existing=bool(upload), report=getattr(upload, 'catalogue_import_report', None))
+        rows = normalize_rows(rows, skip_existing=skip_saved_items(upload), report=getattr(upload, 'catalogue_import_report', None))
         if upload and not rows:
             return Response({'rows': [], 'status': 'No new items', 'source_name': upload.name,
                 'import_report': getattr(upload, 'catalogue_import_report', []) + ['No new items to send for approval.']})
