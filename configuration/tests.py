@@ -629,8 +629,10 @@ class ConfigurationWorkspaceTests(APITestCase):
         self.assertEqual(row["added_by"], "Grace Author")
 
     def scheduled_rule(self):
+        from .services import organisation_today
+
         self.client.force_authenticate(self.admin)
-        tomorrow = timezone.localdate() + timedelta(days=1)
+        tomorrow = organisation_today() + timedelta(days=1)
         proposal = self.proposal(
             tab="Sourcing thresholds",
             effective=tomorrow,
