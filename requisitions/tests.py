@@ -28,6 +28,7 @@ from approvals.models import ApprovalLevel, ApprovalRule
 from audit.models import AuditLog
 from catalogue.models import CatalogueItem
 from configuration.models import BudgetAllocation, BudgetLine, FinancialYear
+from configuration.services import organisation_today
 from departments.models import CostCenter, Department
 from notifications.models import Notification, NotificationEvent
 
@@ -396,7 +397,7 @@ class SolicitationTests(SolicitationSetup, RequisitionTestBase):
             {
                 "amount": "95.00",
                 "response": "Structured response",
-                "valid_until": "2027-01-31",
+                "valid_until": (organisation_today() + timedelta(days=30)).isoformat(),
                 "delivery_days": 7,
                 "delivery_terms": "Door delivery",
                 "payment_terms": "Net 30",
