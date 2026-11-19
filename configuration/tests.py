@@ -680,9 +680,9 @@ class ConfigurationWorkspaceTests(APITestCase):
         self.assertEqual(row["added_by"], self.admin.username)
 
     def test_admin_saved_rule_activates_on_its_effective_date_without_review(self):
-        from .services import activate_due_configurations
+        from .services import activate_due_configurations, organisation_today
 
-        tomorrow = timezone.localdate() + timedelta(days=1)
+        tomorrow = organisation_today() + timedelta(days=1)
         proposal = self.proposal(
             tab="Contracts",
             effective=tomorrow,
