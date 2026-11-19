@@ -1,7 +1,6 @@
 """Tests for the requisitions app: the shared workflow, emergency escalation
 (REQ-05), a Department Head's own requests (DH-002 / DH-003) and the request
 review (DH-004)."""
-import shutil
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
@@ -10,7 +9,7 @@ from decimal import Decimal
 from threading import Barrier
 from unittest.mock import patch
 
-from core.testing import requires_auth
+from core.testing import TemporaryMediaMixin, requires_auth
 
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group
@@ -53,9 +52,6 @@ REVIEW_BASE = "/api/requisitions/review/"
 BUDGET_BASE = "/api/requisitions/budget/"
 FINANCE_REVIEW_BASE = "/api/finance/review/"
 
-# Uploaded test files are written here and removed when the tests finish.
-MEDIA_TMP = tempfile.mkdtemp()
-
 
 def make_user(name):
     """Create a user using whatever field your User model logs in with."""
@@ -68,7 +64,7 @@ def pdf(name="quote.pdf", content=b"%PDF-1.4 test document"):
     return SimpleUploadedFile(name, content, content_type="application/pdf")
 
 
-class RequisitionTestBase(APITestCase):
+class RequisitionTestBase(TemporaryMediaMixin, APITestCase):
     def setUp(self):
         self.user = make_user("angella")
         self.other_user = make_user("someone")
@@ -2391,7 +2387,6 @@ class StatusTrackingTests(RequisitionTestBase):
 # --------------------------------------------------------------------------
 # Request review (DH-004): a Department Head reviews their department's requests
 # --------------------------------------------------------------------------
-@override_settings(MEDIA_ROOT=MEDIA_TMP)
 class RequestReviewTests(RequisitionTestBase):
     def setUp(self):
         super().setUp()
@@ -2404,11 +2399,6 @@ class RequestReviewTests(RequisitionTestBase):
         self.other_department = Department.objects.create(
             name="Mathematics", code="MAT", head=self.other_head
         )
-
-    @classmethod
-    def tearDownClass(cls):
-        super().tearDownClass()
-        shutil.rmtree(MEDIA_TMP, ignore_errors=True)
 
     def submitted(self, user=None, **overrides):
         requisition = self.make_requisition(user=user)
@@ -2651,7 +2641,7 @@ class RequestReviewTests(RequisitionTestBase):
 # --------------------------------------------------------------------------
 # My requisitions (DH-002 / DH-003): a Department Head's own requests
 # --------------------------------------------------------------------------
-class MyRequisitionTestBase(APITestCase):
+class MyRequisitionTestBase(TemporaryMediaMixin, APITestCase):
     def setUp(self):
         self.user = make_user("depthead")
         self.other_user = make_user("someone")
@@ -3071,13 +3061,7 @@ class MySubmitDraftTests(MyRequisitionTestBase):
 # --------------------------------------------------------------------------
 # Supporting documents (DH-002)
 # --------------------------------------------------------------------------
-@override_settings(MEDIA_ROOT=MEDIA_TMP)
 class MyAttachmentTests(MyRequisitionTestBase):
-    @classmethod
-    def tearDownClass(cls):
-        super().tearDownClass()
-        shutil.rmtree(MEDIA_TMP, ignore_errors=True)
-
     def url(self, requisition):
         return f"{MY_BASE}{requisition.id}/attachments/"
 
