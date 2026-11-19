@@ -171,3 +171,48 @@ class EvaluationConflictOfInterestDeclarationSerializer(serializers.ModelSeriali
                     "A conflict-of-interest declaration already exists for this committee member and supplier."
                 )
         return attrs
+
+class TechnicalSubmissionScoreSerializer(serializers.ModelSerializer):
+    """Serializer for TechnicalSubmissionScore model."""
+    committee_member_email = serializers.CharField(
+        source="committee_member.email", read_only=True
+    )
+    supplier_name = serializers.CharField(source="supplier.name", read_only=True)
+    evaluation_score = serializers.CharField(
+        source="get_score_choice_display", read_only=True
+    )
+
+    class Meta:
+        model = TechnicalSubmissionScore
+        fields = [
+            "id",
+            "committee_member",
+            "committee_member_email",
+            "supplier",
+            "supplier_name",
+            "technical_score",
+            "score_choice",
+            "criteria_assessed",
+            "notes",
+            "updated_at",
+        ]
+        read_only_fields = [
+            "id",
+            "committee_member_email",
+            "supplier_name",
+            "evaluation_score",
+            "created_at",
+            "updated_at",
+        ]
+
+    def validate_technical_score(self, value):
+        if value is None or value < 0 or value > 100:
+            raise serializers.ValidationError("Technical score must be between 0 and 100.")
+        return value
+
+    def validate(self, attrs):
+        request = self.context.get("request")
+        if request and not self.instance:
+            attrs["committee_member"] = request.evaluation_committee_member
+        return attrs
+
