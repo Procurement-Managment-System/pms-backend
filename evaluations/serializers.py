@@ -185,6 +185,7 @@ class TechnicalSubmissionScoreSerializer(serializers.ModelSerializer):
     class Meta:
         model = TechnicalSubmissionScore
         fields = [
+            "evaluation_score",
             "id",
             "committee_member",
             "committee_member_email",

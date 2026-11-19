@@ -19,6 +19,7 @@ from .serializers import (  # noqa: F401
     EvaluationCommitteeMemberSerializer,
     SupplierEvaluationSerializer,
     EvaluationConflictOfInterestDeclarationSerializer,
+    TechnicalSubmissionScoreSerializer,
 )
 
 
@@ -380,3 +381,119 @@ class EvaluationConflictOfInterestDeclarationDetailView(generics.RetrieveUpdateA
             ).get(pk=pk, committee_member=member)
         except EvaluationConflictOfInterestDeclaration.DoesNotExist:
             raise NotFound("COI declaration not found.")
+
+
+class TechnicalSubmissionScoreListCreateView(EvaluationTokenMixin, generics.ListCreateAPIView):
+    """List or create technical submission scores for a committee member.
+
+    The committee member is identified by the access token in the URL.
+    """
+
+    authentication_classes = [SessionAuthentication]
+    permission_classes = [IsEvaluationCommitteeMemberOrAdmin]
+    serializer_class = TechnicalSubmissionScoreSerializer
+    pagination_class = PageNumberPagination
+
+    @extend_schema(
+        tags=["EVALUATIONS"],
+        summary="List technical submission scores (admin) or own scores",
+        parameters=[
+            OpenApiParameter(
+                "token",
+                OpenApiTypes.UUID,
+                location=OpenApiParameter.PATH,
+                description="Secure access token for the committee member.",
+            ),
+        ],
+        responses={
+            200: TechnicalSubmissionScoreSerializer(many=True),
+            403: OpenApiTypes.OBJECT,
+        },
+    )
+    def get(self, request, token):
+        member = self._resolve_member(token)
+        request.evaluation_committee_member = member
+        # If admin, show all; if committee member, show only own
+        if request.user and (request.user.is_staff or request.user.is_superuser):
+            queryset = TechnicalSubmissionScore.objects.select_related(
+                "committee_member", "supplier"
+            ).order_by("-updated_at", "-pk")
+        else:
+            queryset = TechnicalSubmissionScore.objects.filter(
+                committee_member=member
+            ).select_related("committee_member", "supplier")
+        page = self.paginate_queryset(queryset)
+        if page is not None:
+            serializer = self.get_serializer(page, many=True)
+            return self.get_paginated_response(serializer.data)
+        serializer = self.get_serializer(queryset, many=True)
+        return Response(serializer.data, status=status.HTTP_200_OK)
+
+    @extend_schema(
+        tags=["EVALUATIONS"],
+        summary="Create a technical submission score",
+        request=TechnicalSubmissionScoreSerializer,
+        responses={
+            201: TechnicalSubmissionScoreSerializer,
+            400: OpenApiTypes.OBJECT,
+            403: OpenApiTypes.OBJECT,
+        },
+    )
+    def post(self, request, token):
+        member = self._resolve_member(token)
+        request.evaluation_committee_member = member
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        instance = serializer.save()
+        return Response(serializer.data, status=status.HTTP_201_CREATED)
+
+    def get_queryset(self):
+        member = getattr(self.request, "evaluation_committee_member", None)
+        if member is None:
+            return TechnicalSubmissionScore.objects.none()
+        return TechnicalSubmissionScore.objects.filter(
+            committee_member=member
+        ).select_related("committee_member", "supplier")
+
+
+class TechnicalSubmissionScoreDetailView(generics.RetrieveUpdateAPIView):
+    """Retrieve or update a technical submission score."""
+
+    authentication_classes = [SessionAuthentication]
+    permission_classes = [IsEvaluationCommitteeMemberOrAdmin]
+    serializer_class = TechnicalSubmissionScoreSerializer
+
+    @extend_schema(
+        tags=["EVALUATIONS"],
+        summary="Retrieve or update a technical submission score",
+        parameters=[
+            OpenApiParameter(
+                "token",
+                OpenApiTypes.UUID,
+                location=OpenApiParameter.PATH,
+                description="Secure access token for the committee member.",
+            ),
+            OpenApiParameter(
+                "pk",
+                OpenApiTypes.INT,
+                location=OpenApiParameter.PATH,
+                description="Technical Submission Score ID.",
+            ),
+        ],
+        responses={
+            200: TechnicalSubmissionScoreSerializer,
+            403: OpenApiTypes.OBJECT,
+            404: OpenApiTypes.OBJECT,
+        },
+    )
+    def get_object(self):
+        token = self.kwargs.get("token")
+        pk = self.kwargs.get("pk")
+        member = self._resolve_member(token)
+        request.evaluation_committee_member = member
+        try:
+            return TechnicalSubmissionScore.objects.select_related(
+                "committee_member", "supplier"
+            ).get(pk=pk, committee_member=member)
+        except TechnicalSubmissionScore.DoesNotExist:
+            raise NotFound("Technical submission score not found.")
