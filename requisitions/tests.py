@@ -28,6 +28,7 @@ from approvals.models import ApprovalLevel, ApprovalRule
 from audit.models import AuditLog
 from catalogue.models import CatalogueItem
 from configuration.models import BudgetAllocation, BudgetLine, FinancialYear
+from configuration.services import organisation_today
 from departments.models import CostCenter, Department
 from notifications.models import Notification, NotificationEvent
 
@@ -374,6 +375,63 @@ class SolicitationTests(SolicitationSetup, RequisitionTestBase):
         with patch("django.utils.timezone.now", return_value=solicitation.closing_at):
             response = self.client.get(url)
         self.assertEqual(response.status_code, 200, response.data)
+
+    def test_sup_006_staff_quotes_view_returns_structured_fields(self):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        from suppliers.models import SupplierAccount
+
+        solicitation = self.published()
+        invitation = solicitation.invitations.first()
+        supplier = invitation.supplier
+        supplier.status = "ACTIVE"
+        supplier.save(update_fields=["status"])
+        account_user = get_user_model().objects.create_user(
+            username="structured-quote-supplier",
+            email=supplier.email,
+        )
+        account_user.groups.add(Group.objects.get(name="Supplier"))
+        SupplierAccount.objects.create(user=account_user, supplier=supplier)
+        self.client.force_authenticate(account_user)
+        quote_response = self.client.post(
+            reverse("supplier-rfq-quote", args=[invitation.pk]),
+            {
+                "amount": "95.00",
+                "response": "Structured response",
+                "valid_until": (organisation_today() + timedelta(days=30)).isoformat(),
+                "delivery_days": 7,
+                "delivery_terms": "Door delivery",
+                "payment_terms": "Net 30",
+                "notes": "Freight included",
+                "lines": [
+                    {
+                        "line_key": "requisition-item",
+                        "quantity": 1,
+                        "unit_price": "95.00",
+                    }
+                ],
+            },
+            format="json",
+        )
+        self.assertEqual(quote_response.status_code, 201, quote_response.data)
+        attachment = self.client.post(
+            reverse("supplier-rfq-quote-attachments", args=[invitation.pk]),
+            {"file": SimpleUploadedFile("quote.pdf", b"%PDF-1.4")},
+            format="multipart",
+        )
+        self.assertEqual(attachment.status_code, 201, attachment.data)
+        self.client.force_authenticate(self.officer)
+        with patch("django.utils.timezone.now", return_value=solicitation.closing_at):
+            response = self.client.get(
+                f"{self.url}{solicitation.pk}/quotes/"
+            )
+        self.assertEqual(response.status_code, 200, response.data)
+        row = next(item for item in response.data["results"] if item["reference"] == quote_response.data["reference"])
+        self.assertIn("lines", row)
+        self.assertIn("valid_until", row)
+        self.assertIn("delivery_days", row)
+        self.assertIn("delivery_terms", row)
+        self.assertIn("reference", row)
+        self.assertIn("status", row)
 
     def test_publication_audit_failure_rolls_back_and_sends_nothing(self):
         from django.core import mail
@@ -3784,8 +3842,8 @@ class DepartmentBudgetTests(RequisitionTestBase):
 
         response = self.budget()
         self.assertEqual(money(response.data["pending"]), Decimal("100.00"))
-        self.assertEqual(money(response.data["committed"]), Decimal("325.00"))
-        self.assertEqual(money(response.data["spent"]), Decimal("400.00"))
+        self.assertEqual(money(response.data["committed"]), Decimal("725.00"))
+        self.assertEqual(money(response.data["spent"]), Decimal("0.00"))
         self.assertEqual(money(response.data["available"]), Decimal("775.00"))
         self.assertEqual(
             money(response.data["utilization_percent"]), Decimal("48.33")
@@ -4002,13 +4060,14 @@ class DepartmentBudgetTests(RequisitionTestBase):
             money(budget["available_after_request"]), Decimal("1480.00")
         )
 
-    def test_review_without_a_budget_does_not_flag_an_overspend(self):
+    def test_review_without_a_budget_requires_exception_review(self):
         BudgetLine.objects.all().delete()
         BudgetAllocation.objects.all().delete()
         requisition = self.submitted_request()
         budget = self.review(requisition).data["department_budget"]
         self.assertFalse(budget["has_budget"])
-        self.assertFalse(budget["exceeds_available"])
+        self.assertTrue(budget["exceeds_available"])
+        self.assertTrue(budget["requires_exception"])
 
     def test_review_uses_the_year_the_request_was_submitted_in(self):
         requisition = self.submitted_request()

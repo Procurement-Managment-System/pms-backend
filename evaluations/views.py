@@ -4,7 +4,6 @@ from rest_framework import generics, status
 from rest_framework.authentication import SessionAuthentication
 from rest_framework.exceptions import NotFound, PermissionDenied
 from rest_framework.pagination import PageNumberPagination
-from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -13,7 +12,12 @@ from audit.services import record_audit
 from core.permissions import IsSystemAdmin
 
 from .models import EvaluationAccessToken, EvaluationCommitteeMember, SupplierEvaluation, EvaluationConflictOfInterestDeclaration
-from .permissions import IsEvaluationCommitteeMember, EvaluationConflictOfInterestDeclarationPermission, IsEvaluationCommitteeMemberOrAdmin
+from .permissions import (
+    EvaluationConflictOfInterestDeclarationPermission,
+    IsEvaluationCommitteeMember,
+    IsEvaluationCommitteeMemberOrAdmin,
+    IsNotSupplierOrStoreManager,
+)
 from .serializers import (  # noqa: F401
     EvaluationAccessTokenSerializer,
     EvaluationCommitteeMemberSerializer,
@@ -56,7 +60,7 @@ class SupplierEvaluationListCreateView(EvaluationTokenMixin, generics.ListCreate
     """
 
     authentication_classes = [SessionAuthentication]
-    permission_classes = [AllowAny]
+    permission_classes = [IsNotSupplierOrStoreManager]
     serializer_class = SupplierEvaluationSerializer
     pagination_class = PageNumberPagination
 
@@ -139,7 +143,7 @@ class SupplierEvaluationDetailView(EvaluationTokenMixin, generics.RetrieveAPIVie
     """Retrieve a single supplier evaluation owned by the committee member."""
 
     authentication_classes = [SessionAuthentication]
-    permission_classes = [AllowAny]
+    permission_classes = [IsNotSupplierOrStoreManager]
     serializer_class = SupplierEvaluationSerializer
 
     @extend_schema(

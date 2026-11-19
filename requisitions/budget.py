@@ -1,40 +1,22 @@
-"""Budget figures shared by department and Finance dashboards.
+"""Shared budget accounting: allocation minus unpaid holds minus payments.
 
-The budgets themselves are not stored here: an administrator configures them
-as budget allocations (one per cost centre and financial year, in the
-configuration app), so nothing is hard coded and the figures follow any change
-made there. This module only adds up what the department's purchase requests
-have used of that budget.
-
-How a request counts against its department's budget:
-
-* pending   -- submitted before Finance validation (shown, not deducted)
-* reserved  -- Finance-validated requests awaiting later approvals (committed)
-* committed -- approved, received, delivered or disputed (money promised)
-* spent     -- verified (delivery confirmed, so the money is used)
-
-Available = allocated - committed - spent. Requests are placed in a financial
-year by the date they were submitted. The amounts are the estimated costs
-entered on the requests (DH-002); purchase orders and payments will replace
-them in later stories.
-
-A request only carries a department, not a cost centre or budget line, so the
-committed and spent figures are for the whole department. The allocation of
-each cost centre is shown alongside them.
+Requests charge the financial year of submission. Confirmed payments remain
+charged to that budget, even when paid later; monthly spend uses payment dates.
+Delivery verification never turns an unpaid commitment into expenditure.
 """
 
 from datetime import date
 from decimal import Decimal
 
-from django.db.models import Case, CharField, DecimalField, ExpressionWrapper, F, Sum, Value, When
-from django.db.models.functions import TruncMonth
+from django.db.models import Sum
+from django.db import transaction
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
 from configuration.models import BudgetAllocation, FinancialYear
 from departments.models import Campus, Department
 
-from .models import FinanceBudgetValidation, Requisition, RequisitionItem
+from .models import FinanceBudgetValidation, Requisition
 from .services import approval_request_total, requisition_total
 
 ZERO = Decimal("0.00")
@@ -45,8 +27,8 @@ COMMITTED_STATUSES = (
     Requisition.Status.RECEIVED,
     Requisition.Status.DELIVERED,
     Requisition.Status.DISPUTED,
+    Requisition.Status.VERIFIED,
 )
-SPENT_STATUSES = (Requisition.Status.VERIFIED,)
 
 
 def financial_year_on(day):
@@ -84,43 +66,28 @@ def _year_data(year):
     }
 
 
-def budget_activity(departments, year=None):
-    """Costed request lines, scoped once for both budget dashboards."""
-    rows = RequisitionItem.objects.filter(
-        requisition__department__in=departments,
-        requisition__status__in=PENDING_STATUSES + COMMITTED_STATUSES + SPENT_STATUSES,
-        requisition__submitted_at__isnull=False,
-        estimated_unit_cost__isnull=False,
-    )
-    if year is not None:
-        rows = rows.filter(
-            requisition__submitted_at__date__gte=year.start_date,
-            requisition__submitted_at__date__lte=year.end_date,
-        )
-    return rows.order_by().annotate(
-        # Later approvals must not make the same reserved funds available again.
-        budget_status=Case(
-            When(
-                requisition__status=Requisition.Status.SUBMITTED,
-                requisition__budget_reserved_amount__isnull=False,
-                then=Value(Requisition.Status.APPROVED),
-            ),
-            default=F("requisition__status"),
-            output_field=CharField(),
-        ),
-        budget_line_total=ExpressionWrapper(
-            F("estimated_unit_cost") * F("quantity"),
-            output_field=DecimalField(max_digits=18, decimal_places=2),
-        )
-    )
+def accounting_rows(departments, year=None):
+    """Payments are spent; unpaid approved values remain encumbered."""
+    requests = Requisition.objects.filter(department__in=departments, submitted_at__isnull=False)
+    if year:
+        requests = requests.filter(submitted_at__date__gte=year.start_date, submitted_at__date__lte=year.end_date)
+    for request in requests.prefetch_related("items", "payments"):
+        paid = sum((payment.amount for payment in request.payments.all()), ZERO)
+        total = request.budget_reserved_amount
+        if total is None:
+            total = sum(((item.estimated_unit_cost or ZERO) * item.quantity for item in request.items.all()), ZERO)
+        held = request.status in COMMITTED_STATUSES or (
+            request.status == Requisition.Status.SUBMITTED and request.budget_reserved_amount is not None)
+        yield {"request": request, "spent": paid, "committed": max(ZERO, total - paid) if held else ZERO,
+               "pending": total if request.status == Requisition.Status.SUBMITTED and not held else ZERO}
 
 
 def status_totals(department, year):
-    """Estimated totals of the department's requests in ``year``, by status."""
-    rows = budget_activity([department.pk], year).values("budget_status").annotate(
-        total=Sum("budget_line_total")
-    )
-    return {row["budget_status"]: row["total"] or ZERO for row in rows}
+    totals = {"pending": ZERO, "committed": ZERO, "spent": ZERO}
+    for row in accounting_rows([department.pk], year):
+        for key in totals:
+            totals[key] += row[key]
+    return totals
 
 
 def department_budget(department, year):
@@ -139,9 +106,9 @@ def department_budget(department, year):
         totals = status_totals(department, year)
 
     allocated = sum((a.amount for a in allocations), ZERO)
-    pending = sum((totals.get(s, ZERO) for s in PENDING_STATUSES), ZERO)
-    committed = sum((totals.get(s, ZERO) for s in COMMITTED_STATUSES), ZERO)
-    spent = sum((totals.get(s, ZERO) for s in SPENT_STATUSES), ZERO)
+    pending = totals.get("pending", ZERO)
+    committed = totals.get("committed", ZERO)
+    spent = totals.get("spent", ZERO)
     utilization = None
     if allocated > 0:
         utilization = ((committed + spent) / allocated * 100).quantize(
@@ -180,6 +147,7 @@ def department_budget(department, year):
     }
 
 
+@transaction.atomic
 def reserve_budget(requisition):
     """Reserve a department budget inside the locked Finance transaction.
 
@@ -187,6 +155,8 @@ def reserve_budget(requisition):
     the same balance. Allocation rows and the financial year are also locked
     so their values cannot change while the reservation is recorded.
     """
+    if requisition.budget_exception_requested_at:
+        raise ValidationError({"department_budget": "This request is awaiting exception review."})
     if requisition.department_id is None or requisition.submitted_at is None:
         raise ValidationError({"department_budget": "A submitted request needs a department and submission date."})
     department = Department.objects.select_for_update().get(pk=requisition.department_id)
@@ -210,11 +180,15 @@ def reserve_budget(requisition):
             raise ValidationError({"department_budget": "No budget is allocated to this department for the request's financial year."})
         if summary["available"] < ZERO:
             raise ValidationError({"department_budget": "The department budget is no longer sufficient for this reservation."})
+        from .budget_ledger import reserve_items
+        reserve_items(requisition, year)
         return {"financial_year": year, "available_amount": summary["available"] + total}
     if not summary["has_budget"]:
         raise ValidationError({"department_budget": "No budget is allocated to this department for the request's financial year."})
     if total > summary["available"]:
-        raise ValidationError({"department_budget": "The request total exceeds the available department budget."})
+        raise ValidationError({"department_budget": "Out of budget. Request exception review."})
+    from .budget_ledger import reserve_items
+    reserve_items(requisition, year)
     requisition.budget_reserved_amount = total
     requisition.save(update_fields=["budget_reserved_amount", "updated_at"])
     return {"financial_year": year, "available_amount": summary["available"]}
@@ -295,14 +269,23 @@ def request_budget(requisition):
         if requisition.submitted_at
         else date.today()
     )
-    summary = department_budget(department, financial_year_on(day))
+    year = financial_year_on(day)
+    summary = department_budget(department, year)
     total = requisition_total(requisition)
     already_counted = (
-        requisition.status in COMMITTED_STATUSES + SPENT_STATUSES
+        requisition.status in COMMITTED_STATUSES
         or (requisition.status == Requisition.Status.SUBMITTED and requisition.budget_reserved_amount is not None)
     )
     after = summary["available"] if already_counted else summary["available"] - total
 
+    item_issue = ""
+    if year and requisition.submitted_at:
+        from .budget_ledger import reserve_items
+        try:
+            reserve_items(requisition, year, persist=False)
+        except ValidationError as error:
+            item_issue = " ".join(str(message) for messages in error.detail.values() for message in (messages if isinstance(messages, list) else [messages]))
+    exceeds = after < 0 or "out of budget" in item_issue.lower()
     return {
         "financial_year": summary["financial_year"],
         "has_budget": summary["has_budget"],
@@ -313,16 +296,13 @@ def request_budget(requisition):
         "available": summary["available"],
         "request_total": total,
         "available_after_request": after,
-        "exceeds_available": summary["has_budget"] and after < 0,
+        "exceeds_available": exceeds,
+        "item_budget_issue": item_issue,
+        "requires_exception": exceeds,
     }
 
 def finance_budget_dashboard(*, year=None, campus=None, department=None):
-    """Finance totals use the same status rules as department budgets.
-
-    Empty year means all years. Months follow submission dates, matching the
-    existing financial-year attribution; spent means verified estimated value,
-    not a payment ledger. Pending requests do not reduce the remaining balance.
-    """
+    """Finance and department views use identical encumbrance/payment accounting."""
     departments = Department.objects.all()
     campuses = list(Campus.objects.order_by("name"))
     campus_ids = {item.name.casefold(): item.pk for item in campuses}
@@ -343,38 +323,30 @@ def finance_budget_dashboard(*, year=None, campus=None, department=None):
         .values("cost_center__department_id")
         .annotate(total=Sum("amount"))
     }
-    activity = budget_activity(departments, year)
+    activity = list(accounting_rows(departments, year))
     totals = {}
-    department_totals = activity.values(
-        "requisition__department_id", "budget_status"
-    ).annotate(total=Sum("budget_line_total"))
-    for row in department_totals:
-        statuses = totals.setdefault(row["requisition__department_id"], {})
-        statuses[row["budget_status"]] = row["total"]
+    monthly = {}
+    for row in activity:
+        request = row["request"]
+        figures = totals.setdefault(request.department_id, {"committed": ZERO, "spent": ZERO})
+        figures["committed"] += row["committed"]
+        figures["spent"] += row["spent"]
+        month = timezone.localdate(request.submitted_at).replace(day=1)
+        monthly.setdefault(month, {"committed": ZERO, "spent": ZERO})["committed"] += row["committed"]
+        for payment in request.payments.all():
+            month = payment.payment_date.replace(day=1)
+            monthly.setdefault(month, {"committed": ZERO, "spent": ZERO})["spent"] += payment.amount
     department_budgets = []
     for item in departments:
         statuses = totals.get(item.pk, {})
-        committed = sum((statuses.get(status, ZERO) for status in COMMITTED_STATUSES), ZERO)
-        spent = sum((statuses.get(status, ZERO) for status in SPENT_STATUSES), ZERO)
+        committed = statuses.get("committed", ZERO)
+        spent = statuses.get("spent", ZERO)
         allocation = allocated.get(item.pk, ZERO)
         department_budgets.append({
             "id": item.pk, "name": item.name, "campus": item.campus,
             "allocated": allocation, "committed": committed, "spent": spent,
             "remaining": allocation - committed - spent,
         })
-    monthly = {}
-    monthly_totals = (
-        activity.annotate(month=TruncMonth("requisition__submitted_at"))
-        .values("month", "budget_status")
-        .annotate(total=Sum("budget_line_total"))
-    )
-    for row in monthly_totals:
-        key = row["month"].date().replace(day=1)
-        figures = monthly.setdefault(key, {"committed": ZERO, "spent": ZERO})
-        if row["budget_status"] in COMMITTED_STATUSES:
-            figures["committed"] += row["total"]
-        elif row["budget_status"] in SPENT_STATUSES:
-            figures["spent"] += row["total"]
     # Include empty months in a selected financial year, including non-calendar years.
     if year is not None:
         month = year.start_date.replace(day=1)
@@ -396,7 +368,6 @@ def finance_budget_dashboard(*, year=None, campus=None, department=None):
         "department_budgets": department_budgets,
         "monthly_spend": [{"month": month.strftime("%b %Y"), **monthly[month]} for month in sorted(monthly)],
         "calculation_basis": (
-            "Requisition estimated costs; verified requests count as spent. "
-            "Months use submission dates. Requests awaiting budget approval are not deducted."
+            "Spent: confirmed payments by payment date. Reserved: unpaid approved amounts."
         ),
     }

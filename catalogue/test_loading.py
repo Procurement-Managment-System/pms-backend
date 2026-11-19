@@ -24,7 +24,8 @@ class CatalogueLoadingTests(APITestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(len(response.data['results']), 30)
         catalogue_queries = [query['sql'] for query in queries if 'FROM "catalogue_' in query['sql']]
-        self.assertEqual(len(catalogue_queries), 2, catalogue_queries)
+        # Count, annotated categories, and one batched availability lookup.
+        self.assertEqual(len(catalogue_queries), 3, catalogue_queries)
         counts = {row['name']: row['itemCount'] for row in response.data['results']}
         self.assertEqual(counts[categories[0].name], 2)
         self.assertEqual(counts[categories[1].name], 1)
