@@ -83,6 +83,25 @@ class SupplierEvaluation(models.Model):
             ),
         ]
 
+    def calculate_weighted_score(self):
+        """Calculate the overall weighted score from technical and commercial submissions."""
+        from django.db.models import F, DecimalField, Sum
+        from django.db.models.functions import Coalesce
+
+        tech_scores = self.technical_scores.aggregate(
+            total=Coalesce(Sum(F("technical_score") * F("weight") / 100), 0),
+        )
+        comm_scores = self.commercial_scores.aggregate(
+            total=Coalesce(Sum(F("commercial_score") * F("weight") / 100), 0),
+        )
+        total = (tech_scores["total"] or 0) + (comm_scores["total"] or 0)
+        return round(total, 2)
+
+    def save(self, *args, **kwargs):
+        """Override save to calculate weighted score automatically."""
+        self.score = self.calculate_weighted_score()
+        super().save(*args, **kwargs)
+
     def __str__(self):
         return f"Evaluation {self.pk} for {self.supplier.name} by {self.committee_member.email}"
 
@@ -198,6 +217,12 @@ class TechnicalSubmissionScore(models.Model):
         decimal_places=2,
         help_text="Technical capability score out of 100.",
     )
+    weight = models.DecimalField(
+        max_digits=5,
+        decimal_places=2,
+        default=20,
+        help_text="Weight of this technical score towards the overall evaluation (0-100).",
+    )
     score_choice = models.CharField(
         max_length=20,
         choices=ScoreChoice.choices,
@@ -246,6 +271,12 @@ class CommercialSubmissionScore(models.Model):
         max_digits=5,
         decimal_places=2,
         help_text="Commercial pricing score out of 100.",
+    )
+    weight = models.DecimalField(
+        max_digits=5,
+        decimal_places=2,
+        default=20,
+        help_text="Weight of this commercial score towards the overall evaluation (0-100).",
     )
     score_choice = models.CharField(
         max_length=20,
