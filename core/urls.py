@@ -92,6 +92,7 @@ urlpatterns = [
     ),
     path("api/requisitions/", include("requisitions.urls")),
     path("api/", include("deliveries.urls")),
+    path("api/evaluations/", include("evaluations.urls")),
     path("api/admin/dashboard/", include("dashboard.urls")),
     path(
         "api/frontend/dashboard/",

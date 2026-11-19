@@ -110,6 +110,11 @@ def submittable_errors(requisition):
     from catalogue.services import published_items
     if requisition.items.filter(catalogue_item__isnull=False).exclude(catalogue_item__in=published_items()).exists():
         errors["detail"] = "Remove inactive or unpublished catalogue items before submitting."
+    else:
+        from catalogue.availability import items_for, request_pairs
+        allowed = items_for(published_items(), request_pairs(requisition.department, requisition.school))
+        if requisition.items.filter(catalogue_item__isnull=False).exclude(catalogue_item__in=allowed).exists():
+            errors['items'] = ['Remove items unavailable for your school and department.']
 
     if requisition.is_emergency and not requisition.emergency_justification.strip():
         errors["emergency_justification"] = [
@@ -454,6 +459,8 @@ def route_requisition(requisition):
     requisition.exception_reason = ""
     requisition.exception_authorized_amount = None
     requisition.exception_fingerprint = ""
+    requisition.budget_exception_requested_at = None
+    requisition.budget_exception_reason = ""
     requisition.save(
         update_fields=[
             "status",
@@ -462,6 +469,7 @@ def route_requisition(requisition):
             "returned_at",
             "exception_authorized_by", "exception_authorized_at", "exception_reason",
             "exception_authorized_amount", "exception_fingerprint",
+            "budget_exception_requested_at", "budget_exception_reason",
             "updated_at",
         ]
     )
@@ -708,7 +716,8 @@ def authorize_exception_route(requisition, *, route_id, reason, request):
         return requisition, False
     if requisition.status != Requisition.Status.SUBMITTED or requisition.submitted_at is None:
         raise ValidationError({'detail': 'Only a submitted request can be routed through an exception.'})
-    if requisition.budget_reserved_amount is not None or requisition.reviews.filter(created_at__gte=requisition.submitted_at).exists():
+    restarting = bool(requisition.budget_exception_requested_at)
+    if not restarting and (requisition.budget_reserved_amount is not None or requisition.reviews.filter(created_at__gte=requisition.submitted_at).exists()):
         raise ValidationError({'detail': 'Return and resubmit the request before changing a route that already has decisions.'})
     route = WorkflowRoute.objects.select_for_update().filter(pk=route_id).first()
     if route is None:
@@ -728,11 +737,19 @@ def authorize_exception_route(requisition, *, route_id, reason, request):
         raise ValidationError({'workflow_route': 'Assign an active Budget Holder to this department before authorizing an exception.'})
     if budget_holder_departments(request.user).filter(pk=requisition.department_id).exists():
         raise PermissionDenied('Exception authorization and Budget Holder approval require independent users.')
+    from .budget_ledger import apply_budget_prices
+    apply_budget_prices(requisition, request=request)
     total = approval_request_total(requisition)
     try:
         Requisition._meta.get_field("exception_authorized_amount").run_validators(total)
     except ModelValidationError as error:
         raise ValidationError({"items": error.messages})
+    if restarting:
+        from .budget_ledger import release_items
+        release_items(requisition)
+        requisition.submitted_at = timezone.now()
+        requisition.budget_reserved_amount = None
+        requisition.budget_exception_requested_at = None
     fingerprint = exception_request_fingerprint(requisition)
     requisition.current_level = first_level
     requisition.exception_authorized_by = request.user
@@ -743,6 +760,7 @@ def authorize_exception_route(requisition, *, route_id, reason, request):
     requisition.save(update_fields=[
         'workflow_route', 'current_level', 'exception_authorized_by', 'exception_authorized_at',
         'exception_reason', 'exception_authorized_amount', 'exception_fingerprint', 'updated_at',
+        'submitted_at', 'budget_reserved_amount', 'budget_exception_requested_at',
     ])
     resolve_approval_notifications(requisition, reset=before["workflow_route"] != requisition.workflow_route_id)
     record_audit(
@@ -769,6 +787,8 @@ def approve_requisition(requisition, deciding_level=None):
     Returns the level the requisition now waits on (None when it is fully
     approved).
     """
+    if requisition.budget_exception_requested_at:
+        raise ValidationError("This request is awaiting exception review.")
     previous_level = deciding_level or requisition.current_level
     parallel = len(current_approval_levels(requisition)) > 1
     # Configured routes require every stage; matrix bands apply to legacy chains.
@@ -830,6 +850,10 @@ def reject_requisition(requisition, reason):
     and keeps the approver's reason. The requester is told why and, if the need
     still stands, raises a new request.
     """
+    from .budget_ledger import release_items
+    if requisition.payments.exists():
+        raise ValidationError("A paid request cannot be rejected.")
+    release_items(requisition)
     requisition.status = Requisition.Status.REJECTED
     requisition.current_level = None
     requisition.budget_reserved_amount = None
@@ -882,6 +906,10 @@ def return_requisition(requisition, reason):
     correct it. The reason is kept on the request so the requester can see
     exactly what has to change.
     """
+    from .budget_ledger import release_items
+    if requisition.payments.exists():
+        raise ValidationError("A paid request cannot be returned.")
+    release_items(requisition)
     requisition.status = Requisition.Status.RETURNED_FOR_REVISION
     requisition.current_level = None
     requisition.budget_reserved_amount = None
@@ -1011,7 +1039,7 @@ def notify_emergency_approvers(requisition, route):
 
 
 @transaction.atomic
-def submit_requisition(requisition):
+def submit_requisition(requisition, *, request=None):
     """Submit a requisition: set the approval level, the workflow route, and
     tell everyone who needs to know.
 
@@ -1020,9 +1048,11 @@ def submit_requisition(requisition):
     first.
     """
 
+    requisition.submitted_at = timezone.now()
+    from .budget_ledger import apply_budget_prices
+    apply_budget_prices(requisition, request=request)
     route = resolve_workflow_route(requisition)
     requisition.workflow_route = route
-    requisition.submitted_at = timezone.now()
     # Resolve the route before selecting and notifying its first approver.
     route_requisition(requisition)
     requisition.save(
@@ -1165,6 +1195,8 @@ def confirm_completed_payment(data, *, request):
             # UUID path satisfies the nonempty evidence constraint within this transaction.
             payment.evidence.name = payment.evidence.field.generate_filename(payment, data["evidence"].name)
             payment.save(force_insert=True)
+            from .budget_ledger import allocate_payment
+            allocate_payment(payment, items)
             evidence_name = payment.evidence.name
             evidence_name = storage.save(evidence_name, data["evidence"])
             if evidence_name != payment.evidence.name:

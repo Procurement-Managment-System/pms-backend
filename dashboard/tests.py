@@ -152,7 +152,7 @@ class AdminDashboardTests(APITestCase):
         self.assertEqual(response.data["workspaces"], [{"id": "Main Campus", "name": "Main Campus"}])
         self.assertIn("Welcome: Your account is ready.", [row["message"] for row in response.data["notifications"]])
 
-    def test_frontend_dashboard_scopes_users_and_activity_to_selected_campus(self):
+    def test_frontend_directory_is_system_wide_while_activity_is_campus_scoped(self):
         admin = User.objects.create_user(
             username="dashboard-admin", password="pass12345", is_staff=True
         )
@@ -177,15 +177,66 @@ class AdminDashboardTests(APITestCase):
         other_response = self.client.get(FRONTEND_URL, {"days": 7, "workspaceId": "Other Campus"})
 
         self.assertEqual(main_response.status_code, status.HTTP_200_OK, main_response.data)
-        self.assertEqual(main_response.data["stats"]["totalUsers"], 3)
-        self.assertEqual(main_response.data["stats"]["activeUsers"], 3)
+        self.assertEqual(main_response.data["stats"]["totalUsers"], 5)
+        self.assertEqual(main_response.data["stats"]["activeUsers"], 5)
         self.assertEqual(main_response.data["activity"]["total"], 1, main_response.data["activity"])
         self.assertEqual(
             {item["name"] for item in main_response.data["users"]},
-            {"main-owner", "main-head", "main-cost-owner"},
+            {"dashboard-admin", "main-owner", "main-head", "main-cost-owner", "other-owner"},
         )
-        self.assertEqual(other_response.data["stats"]["totalUsers"], 1)
+        self.assertEqual(other_response.data["stats"]["totalUsers"], 5)
+        self.assertEqual(main_response.data["users"], other_response.data["users"])
         self.assertEqual(other_response.data["activity"]["total"], 1)
+
+    def test_directory_preview_tracks_unassigned_users_and_account_changes(self):
+        self.make_admin()
+        Campus.objects.create(name="Kibuli", code="KIB")
+        role = Group.objects.create(name="General User")
+        for index in range(6):
+            member = User.objects.create_user(username=f"member-{index}", is_active=index != 5)
+            member.groups.add(role)
+        response = self.client.get(FRONTEND_URL)
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data["stats"]["totalUsers"], 7)
+        self.assertEqual(len(response.data["users"]), 5)
+        newest = response.data["users"][0]
+        self.assertEqual(newest["name"], "member-5")
+        self.assertEqual(newest["role"], "General User")
+        self.assertEqual(newest["status"], "Pending")
+        User.objects.filter(username="member-5").update(is_active=True, first_name="Anitah")
+        response = self.client.get(FRONTEND_URL)
+        self.assertEqual(response.data["users"][0]["name"], "Anitah")
+        self.assertEqual(response.data["users"][0]["status"], "Active")
+        self.assertEqual(response.data["stats"]["activeUsers"], 7)
+
+    def test_recent_admin_activity_shows_changes_with_names_across_campuses(self):
+        admin = self.make_admin()
+        admin.first_name, admin.last_name = "Angella", "Administrator"
+        admin.save(update_fields=["first_name", "last_name"])
+        member = User.objects.create_user(username="ordinary-member")
+        Campus.objects.create(name="Kibuli", code="KIB")
+        change = AuditLog.objects.create(
+            actor=admin, action="update", module="configuration", details="Updated approval rule.",
+        )
+        AuditLog.objects.create(actor=member, action="create", module="requisitions")
+        for action in ("view", "login", "logout"):
+            AuditLog.objects.create(actor=admin, action=action, module="dashboard")
+        response = self.client.get(FRONTEND_URL, {"workspaceId": "Kibuli"})
+        self.assertEqual(response.status_code, 200, response.data)
+        records = response.data["activity"]["records"]
+        self.assertEqual([row["id"] for row in records], [str(change.pk)])
+        self.assertEqual(records[0]["performedBy"], "Angella Administrator")
+        self.assertEqual(records[0]["details"], "Updated approval rule.")
+        self.assertEqual(AuditLog.objects.count(), 5)
+
+    def test_recent_admin_activity_is_limited_and_newest_first(self):
+        admin = self.make_admin()
+        changes = [AuditLog.objects.create(actor=admin, action="configure", module="configuration")
+                   for _ in range(12)]
+        response = self.client.get(FRONTEND_URL)
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual([row["id"] for row in response.data["activity"]["records"]],
+                         [str(row.pk) for row in reversed(changes[-10:])])
 
     def test_admin_can_assign_existing_group_as_user_role(self):
         admin = User.objects.create_user(
@@ -542,12 +593,12 @@ class FinanceBudgetDashboardTests(APITestCase):
         for request_status in ("SUBMITTED", "APPROVED", "RECEIVED", "DELIVERED", "DISPUTED", "VERIFIED", "DRAFT", "REJECTED", "RETURNED_FOR_REVISION"):
             self.request_line(request_status)
         data = self.get_data(financial_year=self.year.pk, department=self.department.pk)
-        self.assertEqual(data["summary"], {"allocated": "1500.00", "committed": "80.00", "spent": "20.00", "remaining": "1400.00"})
+        self.assertEqual(data["summary"], {"allocated": "1500.00", "committed": "100.00", "spent": "0.00", "remaining": "1400.00"})
         existing = department_budget(self.department, self.year)
         for name in ("allocated", "committed", "spent"):
             self.assertEqual(Decimal(data["summary"][name]), existing[name])
         self.assertEqual(Decimal(data["summary"]["remaining"]), existing["available"])
-        self.assertIn("estimated", data["calculation_basis"])
+        self.assertIn("payments", data["calculation_basis"])
 
     def test_filters_scope_allocations_requests_and_months_together(self):
         self.request_line("APPROVED", cost="12.55", quantity=3)
@@ -567,13 +618,15 @@ class FinanceBudgetDashboardTests(APITestCase):
         self.request_line("VERIFIED", submitted="2025-07-01")
         data = self.get_data()
         self.assertEqual(data["summary"]["allocated"], "2500.00")
-        self.assertEqual(data["summary"]["spent"], "40.00")
+        self.assertEqual(data["summary"]["spent"], "0.00")
+        self.assertEqual(data["summary"]["committed"], "40.00")
         self.assertEqual([row["month"] for row in data["monthly_spend"]], ["Jul 2024", "Jul 2025"])
 
     def test_financial_year_boundaries_and_missing_submission_date(self):
         for submitted in ("2025-06-30", "2025-07-01", "2026-06-30T23:59:59", "2026-07-01", None):
             self.request_line("VERIFIED", submitted=submitted)
-        self.assertEqual(self.get_data(financial_year=self.year.pk)["summary"]["spent"], "40.00")
+        self.assertEqual(self.get_data(financial_year=self.year.pk)["summary"]["committed"], "40.00")
+        self.assertEqual(self.get_data(financial_year=self.year.pk)["summary"]["spent"], "0.00")
 
     def test_null_costs_and_pending_requests_do_not_reduce_remaining(self):
         self.request_line("SUBMITTED", cost="1000.00")

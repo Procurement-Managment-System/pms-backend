@@ -93,6 +93,9 @@ def normalize_rows(user, rows, allow_unassigned=False):
             raise ValidationError({"rows": f"Row {index}: use a budget line record."})
         center = centers.get(str(row.get("cost_center_code", "")).strip().casefold())
         name = str(row.get("name", "")).strip()
+        from core.procurement_policy import is_payroll
+        if is_payroll(name):
+            raise ValidationError({'rows': 'Salaries and allowances are not procurement budgets.'})
         unassigned = allow_unassigned and not str(row.get("cost_center_code", "")).strip()
         if (not center and not unassigned) or not name or len(name) > 150:
             raise ValidationError({"rows": f"Row {index}: choose an active cost centre assigned to you and a budget line name (up to 150 characters)."})
@@ -111,6 +114,8 @@ def normalize_rows(user, rows, allow_unassigned=False):
         clean.append({"cost_center": center.pk if center else None, "cost_center_code": center.code if center else "",
                       "department": center.department.name if center else "", "name": name, "code": code,
                       "gl_code": gl, "amount": str(amount)})
+        from .budget_items import item_fields
+        clean[-1].update(item_fields(row))
         source = row.get("source")
         if source is not None:
             try:
@@ -138,7 +143,11 @@ def extract(user, upload, cost_center_code="", school=None):
     aliases = {"cost centre code": "cost_center_code", "cost center code": "cost_center_code",
                "cost centre": "cost_center_code", "cost center": "cost_center_code",
                "budget line": "name", "budget line name": "name", "line name": "name",
-               "amount (ugx)": "amount", "allocated": "amount", "budget line code": "code", "gl code": "gl_code"}
+               "amount (ugx)": "amount", "allocated": "amount", "budget line code": "code", "gl code": "gl_code",
+               "item code": "item_code", "category code": "category_code", "school code": "school_code",
+               "start date": "start_date", "end date": "end_date", "unit cost": "unit_cost",
+               "unit cost (ugx)": "unit_cost", "unit price": "unit_cost", "unit of measure": "unit", "uom": "unit",
+               "maximum quantity": "maximum_quantity", "max quantity": "maximum_quantity", "max. quantity": "maximum_quantity"}
     headers = [aliases.get(str(cell or "").strip().lower(), str(cell or "").strip().lower()) for cell in table[0]]
     if not {"cost_center_code", "name", "amount"}.issubset(headers):
         if upload and Path(upload.name).suffix.lower() == ".xlsx":
@@ -238,6 +247,8 @@ class BudgetSubmissionListView(APIView):
             raise ValidationError({"financial_year": "Choose an open financial year."})
         year = get_object_or_404(FinancialYear.objects.select_for_update(), pk=year_id, is_closed=False)
         validate_source_year(rows, year)
+        from .budget_items import validate_item_rows
+        validate_item_rows(rows, year, school)
         title = str(request.data.get("title", "")).strip()
         if not title or len(title) > 150:
             raise ValidationError({"title": "Enter a budget title of up to 150 characters."})
@@ -290,6 +301,8 @@ class BudgetSubmissionReviewView(APIView):
             rows = normalize_rows(item.submitted_by, item.rows)
             validate_school_rows(rows, item.school)
             validate_source_year(rows, year)
+            from .budget_items import validate_item_rows, publish_item
+            validate_item_rows(rows, year, item.school)
             for center_id in sorted({r["cost_center"] for r in rows}):
                 if BudgetAllocation.objects.filter(cost_center_id=center_id, financial_year=year).exists():
                     raise ValidationError({"detail": "An allocation was added during review. Reject this submission and upload the corrected budget."})
@@ -298,8 +311,10 @@ class BudgetSubmissionReviewView(APIView):
                 if total >= Decimal("100000000000000"):
                     raise ValidationError({"detail": "The cost centre total exceeds the supported budget limit."})
                 allocation = BudgetAllocation.objects.create(cost_center_id=center_id, financial_year=year, amount=total)
-                BudgetLine.objects.bulk_create([BudgetLine(allocation=allocation, name=r["name"], code=r["code"],
-                    gl_code=r["gl_code"], amount=r["amount"]) for r in lines])
+                for row in lines:
+                    line = BudgetLine.objects.create(allocation=allocation, name=row["name"], code=row["code"],
+                        gl_code=row["gl_code"], amount=Decimal(row["amount"]))
+                    publish_item(row, line)
             item.status = "Approved"
         item.decisions = [*item.decisions, {"user_id": request.user.pk,
             "name": request.user.get_full_name() or request.user.get_username(), "stage": old_status,

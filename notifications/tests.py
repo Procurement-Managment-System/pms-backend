@@ -168,7 +168,15 @@ class FinanceNotificationTests(BudgetHolderApprovalSetup, APITestCase):
         )
         requisition = self.pending()
         self.assertEqual(self.alert(requisition).due_at, requisition.submitted_at + timedelta(hours=6))
-        self.assertEqual(process_finance_notifications(now=requisition.submitted_at + timedelta(hours=2))["created"], 0)
+        # The global SLA expires for Budget Holder before the Finance-specific SLA.
+        self.assertEqual(process_finance_notifications(now=requisition.submitted_at + timedelta(hours=2))["created"], 1)
+        self.assertEqual(Notification.objects.filter(
+            recipient=self.holder, approval_level=self.budget_level,
+            event=NotificationEvent.APPROVAL_OVERDUE,
+        ).count(), 1)
+        self.assertFalse(Notification.objects.filter(
+            recipient=self.finance_user, event=NotificationEvent.APPROVAL_OVERDUE,
+        ).exists())
         self.assertEqual(process_finance_notifications(now=requisition.submitted_at + timedelta(hours=7))["created"], 1)
         self.assertEqual(process_finance_notifications(now=requisition.submitted_at + timedelta(hours=8))["created"], 0)
         self.assertEqual(self.alert(requisition, NotificationEvent.APPROVAL_OVERDUE).delivery_status, "delivered")
@@ -470,11 +478,19 @@ class ConcurrentFinanceNotificationTests(BudgetHolderApprovalSetup, APITransacti
             futures = [pool.submit(run) for _ in range(2)]
             return [future.result(timeout=60) for future in futures]
 
-    def test_two_workers_emit_only_one_overdue_alert(self):
+    def test_two_workers_emit_one_overdue_alert_per_pending_stage(self):
         requisition = self.pending()
         results = self.together(lambda: process_finance_notifications(now=requisition.submitted_at + timedelta(days=3)))
-        self.assertEqual(sorted(result["created"] for result in results), [0, 1])
-        self.assertEqual(Notification.objects.filter(event=NotificationEvent.APPROVAL_OVERDUE).count(), 1)
+        self.assertEqual(sorted(result["created"] for result in results), [0, 2])
+        alerts = Notification.objects.filter(event=NotificationEvent.APPROVAL_OVERDUE)
+        self.assertEqual(alerts.count(), 2)
+        self.assertCountEqual(alerts.values_list("recipient_id", "approval_level_id"), [
+            (self.finance_user.pk, self.finance_level.pk),
+            (self.holder.pk, self.budget_level.pk),
+        ])
+        self.assertEqual(process_finance_notifications(
+            now=requisition.submitted_at + timedelta(days=4),
+        )["created"], 0)
 
     def test_concurrent_producers_deliver_a_keyed_alert_once(self):
         ids = self.together(lambda: notify_user(

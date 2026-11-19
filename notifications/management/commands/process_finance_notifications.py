@@ -45,7 +45,10 @@ class Command(BaseCommand):
 
     def run_once(self, options):
         result = process_finance_notifications(max_attempts=options["max_attempts"])
+        from configuration.budget_alerts import process_budget_alerts
+        budget_alerts = process_budget_alerts()
         self.stdout.write(self.style.SUCCESS(
             f"Finance notifications: {result['created']} created, "
-            f"{result['retried']} deliveries retried, {result['skipped']} invalid workflows skipped."
+            f"{result['retried']} deliveries retried, {result['skipped']} invalid workflows skipped; "
+            f"{budget_alerts} budget alerts created."
         ))

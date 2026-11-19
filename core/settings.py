@@ -78,6 +78,7 @@ INSTALLED_APPS = [
     'requisitions',
     'catalogue',
     'deliveries',
+    'evaluations',
 
     # Keep temporarily until shared-auth migration dependencies are reviewed.
     'shared_auth',

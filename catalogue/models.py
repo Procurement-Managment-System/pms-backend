@@ -35,6 +35,8 @@ class CatalogueItem(models.Model):
     )
     rejection_reason = models.TextField(blank=True)
     description = models.TextField(blank=True)
+    unit = models.CharField(max_length=50, blank=True)
+    school_types = models.JSONField(default=list, blank=True)
     type = models.CharField(
         max_length=20,
         choices=ItemType.choices,
@@ -63,6 +65,7 @@ class CatalogueItem(models.Model):
 
 
 class CatalogueCategory(models.Model):
+    school_types = models.JSONField(default=list, blank=True)
     name = models.CharField(max_length=100, unique=True)
     code = models.CharField(max_length=50, unique=True)
     type = models.CharField(max_length=20, choices=CatalogueItem.ItemType.choices)
@@ -74,6 +77,32 @@ class CatalogueCategory(models.Model):
 
     def __str__(self):
         return self.name
+
+
+class CatalogueAvailability(models.Model):
+    """An explicit school/department pair; no rows means shared availability."""
+
+    school = models.ForeignKey('departments.School', on_delete=models.PROTECT)
+    department = models.ForeignKey('departments.Department', null=True, blank=True, on_delete=models.PROTECT)
+
+    class Meta:
+        abstract = True
+
+
+class ItemAvailability(CatalogueAvailability):
+    item = models.ForeignKey(CatalogueItem, on_delete=models.CASCADE, related_name='availability')
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['item', 'school', 'department'],
+            nulls_distinct=False, name='unique_catalogue_item_availability')]
+
+
+class CategoryAvailability(CatalogueAvailability):
+    category = models.ForeignKey(CatalogueCategory, on_delete=models.CASCADE, related_name='availability')
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['category', 'school', 'department'],
+            nulls_distinct=False, name='unique_catalogue_category_availability')]
 
 
 class CatalogueSubmission(models.Model):
