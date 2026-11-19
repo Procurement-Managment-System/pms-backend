@@ -1,4 +1,5 @@
 from collections import defaultdict
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import IntegrityError, transaction
@@ -11,6 +12,7 @@ from audit.models import AuditLog
 from audit.services import record_audit
 
 from configuration.models import RecordCodeSequence
+from configuration.services import get_setting
 from deliveries.models import Delivery
 from deliveries.services import record_delivery
 from requisitions.models import PurchaseOrder, Requisition, RequisitionItem
@@ -251,3 +253,20 @@ def verify_receipt(receipt_id, request):
         },
     )
     return receipt, False
+
+
+VENDOR_SCORE_CRITERIA = ("delivery_timeliness", "quality", "quantity_accuracy", "documentation")
+
+
+def calculate_vendor_overall(scores):
+    weights = {}
+    for criterion in VENDOR_SCORE_CRITERIA:
+        try:
+            weight = Decimal(get_setting(f"stores.vendor_score.weight.{criterion}", default=1))
+        except (InvalidOperation, ValueError, TypeError):
+            weight = Decimal(1)
+        weights[criterion] = weight if weight.is_finite() and weight > 0 else Decimal(0)
+    if not any(weights.values()):
+        weights = dict.fromkeys(VENDOR_SCORE_CRITERIA, Decimal(1))
+    value = sum(scores[key] * weight for key, weight in weights.items()) / sum(weights.values())
+    return value.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
