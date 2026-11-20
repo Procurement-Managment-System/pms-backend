@@ -3,6 +3,7 @@ from django.db import models
 
 
 class ReportType(models.TextChoices):
+    CONSUMPTION = "consumption", "Stock consumption"
     SYSTEM_ACTIVITY = "system_activity", "System activity"
     PROCUREMENT_ACTIVITY = "procurement_activity", "Procurement activity"
     PROCUREMENT_RULES = "procurement_rules", "Procurement rules"
