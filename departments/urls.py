@@ -1,6 +1,7 @@
 
 from django.urls import path
 from .user_assignments import UserOrganisationAssignmentView
+from .organisation_import import OrganisationImportView
 
 from .views import (
     RequisitionLookupView,
@@ -19,6 +20,7 @@ from .views import (
 )
 
 urlpatterns = [
+    path('organisation-import/', OrganisationImportView.as_view(), name='organisation-import'),
     path("user-organisation-assignments/", UserOrganisationAssignmentView.as_view(), name="user-organisation-assignments"),
     path("user-organisation-assignments/<int:pk>/", UserOrganisationAssignmentView.as_view(), name="user-organisation-assignment"),
     path("requisition-lookups/<str:kind>/", RequisitionLookupView.as_view(), name="requisition-lookup"),

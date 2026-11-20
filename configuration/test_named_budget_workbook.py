@@ -1,0 +1,84 @@
+from datetime import date
+from io import BytesIO
+
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.test import SimpleTestCase, TestCase
+from django.contrib.auth import get_user_model
+from django.contrib.auth.models import Group
+from openpyxl import Workbook
+from rest_framework.exceptions import ValidationError
+
+from .named_budget_workbook import read_named_budget
+from .budget_documents import extract
+from departments.models import CostCenter, Department, School
+from catalogue.models import CatalogueCategory, CatalogueItem
+
+
+class NamedBudgetWorkbookTests(SimpleTestCase):
+    def workbook(self, amount=30):
+        workbook = Workbook()
+        workbook.active.title = 'Summary'
+        sheet = workbook.create_sheet('Budget lines')
+        sheet.append(['School', 'Department', 'Cost centre', 'Item name', 'Unit of measure',
+                      'Unit cost', 'Maximum annual qty', 'Estimated annual amount', 'Period start', 'Period end'])
+        sheet.append(['Nursery', 'Health', 'Medical', 'Bandages', 'Box', 10, 3, amount,
+                      date(2026, 1, 1), date(2026, 12, 31)])
+        stream = BytesIO()
+        workbook.save(stream)
+        return SimpleUploadedFile('budget.xlsx', stream.getvalue())
+
+    def test_reads_named_items_from_budget_lines(self):
+        rows = read_named_budget(self.workbook())
+        self.assertEqual(rows[0]['department'], 'Health')
+        self.assertEqual(rows[0]['cost_center_name'], 'Medical')
+        self.assertEqual(rows[0]['item_name'], 'Bandages')
+        self.assertEqual(rows[0]['amount'], '30')
+
+    def test_rejects_mismatched_amount(self):
+        with self.assertRaises(ValidationError):
+            read_named_budget(self.workbook(amount=25))
+
+
+class NamedBudgetResolutionTests(TestCase):
+    def test_resolves_document_cost_centres_without_owner_assignment(self):
+        user = get_user_model().objects.create_user(username='budget-holder', password='password')
+        user.groups.add(Group.objects.create(name='Budget Holder'))
+        school = School.objects.create(name='Nursery', code='SCH-001')
+        department = Department.objects.create(name='Health', code='DEP-001', campus=school.name)
+        department.campuses.add(school)
+        center = CostCenter.objects.create(name='Medical', code='CC-001', department=department, campus=school.name)
+        category = CatalogueCategory.objects.create(name='Medical', code='CAT-001', type='goods')
+        item = CatalogueItem.objects.create(name='Bandages', code='ITM-001', unit='Box', category_record=category, category=category.name)
+        item.categories.add(category)
+        rows = extract(user, NamedBudgetWorkbookTests().workbook())
+        self.assertEqual(rows[0]['cost_center'], center.pk)
+        self.assertEqual(rows[0]['item_code'], item.code)
+        self.assertEqual(rows[0]['category_code'], category.code)
+
+    def test_multiple_cost_centres_resolve_to_their_departments(self):
+        user = get_user_model().objects.create_user(username='budget-holder-3', password='password')
+        user.groups.add(Group.objects.create(name='Budget Holder'))
+        school = School.objects.create(name='Nursery', code='SCH-003')
+        category = CatalogueCategory.objects.create(name='Supplies', code='CAT-003', type='goods')
+        book = Workbook()
+        sheet = book.active
+        sheet.title = 'Budget lines'
+        sheet.append(['School', 'Department', 'Cost centre', 'Item name', 'Unit of measure', 'Unit cost', 'Maximum annual qty', 'Estimated annual amount', 'Period start', 'Period end'])
+        for index, (department_name, centre_name, item_name) in enumerate([('Health', 'Medical', 'Bandages'), ('Teaching', 'Classroom', 'Paper')], 1):
+            department = Department.objects.create(name=department_name, code=f'DEP-{index}', campus=school.name)
+            department.campuses.add(school)
+            CostCenter.objects.create(name=centre_name, code=f'CC-{index}', department=department, campus=school.name)
+            item = CatalogueItem.objects.create(name=item_name, code=f'ITM-{index}', unit='Box', category_record=category, category=category.name)
+            item.categories.add(category)
+            sheet.append(['Nursery', department_name, centre_name, item_name, 'Box', 10, 3, 30, date(2026, 1, 1), date(2026, 12, 31)])
+        stream = BytesIO()
+        book.save(stream)
+        rows = extract(user, SimpleUploadedFile('budget.xlsx', stream.getvalue()))
+        self.assertEqual([row['cost_center_code'] for row in rows], ['CC-1', 'CC-2'])
+
+    def test_unknown_centre_is_rejected(self):
+        user = get_user_model().objects.create_user(username='budget-holder-2', password='password')
+        user.groups.add(Group.objects.create(name='Budget Holder'))
+        School.objects.create(name='Nursery', code='SCH-002')
+        with self.assertRaisesMessage(ValidationError, 'must match one active cost centre'):
+            extract(user, NamedBudgetWorkbookTests().workbook())
