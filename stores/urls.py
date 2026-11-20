@@ -13,7 +13,16 @@ from .views import (
     VerifyGoodsReceiptView,
 )
 
+from .stock_views import (
+    StockIssueDetailView, StockIssueListView, StockItemDetailView, StockItemListView, StockMovementListView,
+)
+
 urlpatterns = [
+    path("stock/", StockItemListView.as_view(), name="stores-stock-list"),
+    path("stock/<int:pk>/", StockItemDetailView.as_view(), name="stores-stock-detail"),
+    path("stock/<int:pk>/movements/", StockMovementListView.as_view(), name="stores-stock-movements"),
+    path("issues/", StockIssueListView.as_view(), name="stores-issue-list"),
+    path("issues/<int:pk>/", StockIssueDetailView.as_view(), name="stores-issue-detail"),
     path("purchase-orders/", StorePurchaseOrderListView.as_view(), name="stores-purchase-order-list"),
     path("purchase-orders/<int:pk>/", StorePurchaseOrderDetailView.as_view(), name="stores-purchase-order-detail"),
     path("receipts/", GoodsReceiptListView.as_view(), name="stores-receipt-list"),
