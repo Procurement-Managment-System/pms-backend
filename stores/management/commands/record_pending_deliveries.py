@@ -1,6 +1,10 @@
 from collections import Counter
 
 from django.core.management.base import BaseCommand
+from django.db import transaction
+
+from audit.models import AuditLog
+from audit.services import record_audit
 
 from requisitions.models import PurchaseOrder
 from stores.models import GoodsReceipt
@@ -25,9 +29,19 @@ class Command(BaseCommand):
             if not receipt or not receipt.verified_by_id:
                 reasons["The final verified receipt has no recorded verifier."] += 1
                 continue
-            success, _, reason = record_delivery_for_received_po(
-                order, receipt.verified_by, delivered_at=receipt.verified_at,
-            )
+            with transaction.atomic():
+                success, transitioned, reason = record_delivery_for_received_po(
+                    order, receipt.verified_by, delivered_at=receipt.verified_at,
+                )
+                if success:
+                    record_audit(
+                        action=AuditLog.Action.UPDATE, module="stores", instance=order,
+                        details="Recorded pending requisition delivery.",
+                        changes={
+                            "delivery_recorded": success, "requisition_transitioned": transitioned,
+                            "delivery_reason": reason, "receipt_verifier_id": receipt.verified_by_id,
+                        },
+                    )
             if success:
                 recorded += 1
             else:

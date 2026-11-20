@@ -86,6 +86,9 @@ class DeliveryLinkTests(APITestCase):
         call_command("record_pending_deliveries", stdout=output)
         self.assertIn("Processed: 1, recorded: 0, skipped: 1", output.getvalue())
         self.assertEqual(Delivery.objects.get().requisition_id, approved.requisition_id)
+        audit = AuditLog.objects.get(details="Recorded pending requisition delivery.")
+        self.assertTrue(audit.changes["requisition_transitioned"])
+        self.assertEqual(audit.changes["receipt_verifier_id"], self.manager.pk)
         self.assertEqual(Requisition.objects.get(pk=self.order.requisition_id).status, "DRAFT")
 
     def test_str_04_failed_delivery_rolls_back_approved_transition(self):
