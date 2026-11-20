@@ -14,10 +14,11 @@ from .views import (
 )
 
 from .stock_views import (
-    StockIssueDetailView, StockIssueListView, StockItemDetailView, StockItemListView, StockMovementListView,
+    StockAdjustmentView, StockIssueDetailView, StockIssueListView, StockItemDetailView, StockItemListView, StockMovementListView,
 )
 
 urlpatterns = [
+    path("stock/adjustments/", StockAdjustmentView.as_view(), name="stores-stock-adjustments"),
     path("stock/", StockItemListView.as_view(), name="stores-stock-list"),
     path("stock/<int:pk>/", StockItemDetailView.as_view(), name="stores-stock-detail"),
     path("stock/<int:pk>/movements/", StockMovementListView.as_view(), name="stores-stock-movements"),
