@@ -19,6 +19,7 @@ from requisitions.models import PurchaseOrder, Requisition, RequisitionItem
 from requisitions.orders import purchase_order_line_key
 
 from .models import DeliveryDiscrepancy, GoodsReceipt, GoodsReceiptLine
+from .stock import post_receipt_stock
 
 
 def verified_receipt_totals(order_ids):
@@ -236,6 +237,7 @@ def verify_receipt(receipt_id, request):
     receipt.verified_at = timezone.now()
     receipt.save(update_fields=["status", "verified_by", "verified_at", "updated_at"])
     refresh_receiving_status(order)
+    post_receipt_stock(order, receipt, lines)
     receipt.delivery_recorded, receipt.delivery_reason = _record_completed_delivery(order, receipt)
     record_audit(
         action=AuditLog.Action.UPDATE, module="stores", request=request, instance=receipt,
