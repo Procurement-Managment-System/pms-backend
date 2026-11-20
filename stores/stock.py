@@ -134,3 +134,35 @@ def issue_stock(request, data):
     record_audit(action=AuditLog.Action.CREATE, module="stores", request=request, instance=issue,
                  details="Stock issued to department.", changes={"quantities": quantities})
     return issue
+
+
+@transaction.atomic
+def adjust_stock(request, data):
+    item = data.get("stock_item")
+    if item is None:
+        catalogue = data.get("catalogue_item")
+        item = stock_item_for(catalogue.pk, catalogue.name, catalogue.unit) if catalogue else stock_item_for(
+            None, data["item_name"], data["unit"],
+        )
+    item = StockItem.objects.select_for_update().get(pk=item.pk)
+    delta = data["quantity_delta"]
+    if delta > 0:
+        unit_cost = data["unit_cost"]
+        increase_stock(item, delta, unit_cost)
+    else:
+        if item.quantity_on_hand + delta < 0:
+            raise ValidationError({"quantity_delta": f"Only {item.quantity_on_hand} units are available."})
+        unit_cost = item.average_unit_cost
+        item.quantity_on_hand += delta
+        item.save(update_fields=["quantity_on_hand", "updated_at"])
+
+    movement = StockMovement.objects.create(
+        stock_item=item, movement_type=StockMovement.Type.ADJUSTMENT,
+        direction=StockMovement.Direction.IN if delta > 0 else StockMovement.Direction.OUT,
+        quantity=abs(delta), unit_cost=unit_cost, balance_after=item.quantity_on_hand,
+        reference_type=StockMovement.ReferenceType.ADJUSTMENT, reference_id=item.pk,
+        performed_by=request.user, note=data["reason"],
+    )
+    record_audit(action=AuditLog.Action.CREATE, module="stores", request=request, instance=movement,
+                 details="Adjusted stock balance.", changes={"quantity_delta": delta, "reason": data["reason"]})
+    return movement
