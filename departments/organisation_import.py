@@ -80,10 +80,14 @@ def validate_rows(rows):
             raise ValidationError({'file': f"School '{row['school']}' does not match an active school."})
         department = departments.get(row['department'].casefold())
         if department and (not department.is_active or department.activation_pending):
-            raise ValidationError({'file': f"Department '{department.name}' is inactive or pending."})
+            row.update(department=department.name, department_exists=True, cost_center_exists=False,
+                       skip_reason='Existing department is inactive or pending.')
+            continue
         if department and ((department.campuses.exists() and not department.campuses.filter(pk=school.pk).exists())
                            or (not department.campuses.exists() and department.campus != school.name)):
-            raise ValidationError({'file': f"Department '{department.name}' is not assigned to {school.name}."})
+            row.update(department=department.name, department_exists=True, cost_center_exists=False,
+                       skip_reason=f'Existing department is not assigned to {school.name}.')
+            continue
         row['school'] = school.name
         row['department'] = department.name if department else row['department']
         row['department_exists'] = bool(department)
@@ -111,8 +115,11 @@ class OrganisationImportView(APIView):
         if request.data.get('action') != 'import':
             return Response({'rows': rows})
         created_departments = created_centres = 0
+        skipped = [row for row in rows if row.get('skip_reason')]
         created_ids = set()
         for row in rows:
+            if row.get('skip_reason'):
+                continue
             school = School.objects.get(name=row['school'])
             department = Department.objects.filter(name__iexact=row['department']).first()
             if department is None:
@@ -128,4 +135,5 @@ class OrganisationImportView(APIView):
                 center = CostCenter.objects.create(name=row['cost_center'], code=reserve_record_code('costcenter'), department=department, campus=school.name, created_by=request.user)
                 created_centres += 1
         record_audit(action='create', module='departments', request=request, details=f'Imported {created_departments} departments and {created_centres} cost centres.')
-        return Response({'departments_created': created_departments, 'cost_centers_created': created_centres})
+        return Response({'departments_created': created_departments, 'cost_centers_created': created_centres,
+                         'skipped': skipped})
