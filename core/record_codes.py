@@ -59,7 +59,12 @@ def preview_record_codes(kind, count, *, excluded=()):
     pattern = re.compile(rf"^{re.escape(prefix)}-(\d+)$", re.I)
     used.update(int(match[1]) for code in excluded if (match := pattern.match(code or '')))
     codes = []
-    number = 1
+    if kind == 'department':
+        from configuration.models import RecordCodeSequence
+        last = RecordCodeSequence.objects.filter(prefix=prefix).values_list('value', flat=True).first() or 0
+        number = max({last} | used) + 1
+    else:
+        number = 1
     while len(codes) < count:
         if number not in used:
             codes.append(f'{prefix}-{number:04d}')
@@ -79,7 +84,7 @@ def reserve_record_codes(kind, count, *, for_proposal=False):
     counter = RecordCodeSequence.objects.select_for_update().get(prefix=prefix)
     used = _used_numbers(kind)
     numbers = []
-    if for_proposal:
+    if for_proposal and kind != 'department':
         number = 1
         while len(numbers) < count:
             if number not in used:

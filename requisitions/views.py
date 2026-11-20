@@ -2036,6 +2036,15 @@ class RequisitionReviewListView(RequisitionAccessMixin, APIView):
             elif not (user.is_staff or user.is_superuser):
                 # Keep the established Department Head review workspace.
                 requisitions = requisitions.filter(department__head=user).exclude(requester=user)
+        if user and user.is_active and not (user.is_staff or user.is_superuser):
+            # A user can hold another role as well as being an assigned department head.
+            # Keep that role's queue and include submitted requests they head.
+            headed = self.get_queryset().filter(status=Requisition.Status.SUBMITTED,
+                department__head=user, department__is_active=True,
+                department__activation_pending=False).exclude(requester=user)
+            requisitions = self.get_queryset().filter(
+                Q(pk__in=requisitions.values('pk')) | Q(pk__in=headed.values('pk'))
+            )
         from approvals.models import Delegation
         today = timezone.localdate()
         from configuration.models import EscalationRule
