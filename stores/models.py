@@ -4,6 +4,7 @@ from uuid import uuid4
 from django.conf import settings
 from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
+from django.db.models.functions import Lower
 from django.utils import timezone
 from suppliers.models import supplier_document_storage
 
@@ -148,3 +149,101 @@ class VendorScore(models.Model):
                 name="stores_vendor_score_range",
             ),
         ]
+
+
+
+class StockItem(models.Model):
+    catalogue_item = models.ForeignKey("catalogue.CatalogueItem", on_delete=models.PROTECT, null=True, blank=True)
+    item_name = models.CharField(max_length=255)
+    unit = models.CharField(max_length=50, blank=True)
+    quantity_on_hand = models.PositiveBigIntegerField(default=0)
+    average_unit_cost = models.DecimalField(max_digits=16, decimal_places=2, default=0)
+    reorder_level = models.PositiveBigIntegerField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["item_name", "pk"]
+        constraints = [
+            models.UniqueConstraint(fields=["catalogue_item"], condition=models.Q(catalogue_item__isnull=False),
+                                    name="stores_stock_unique_catalogue_item"),
+            models.UniqueConstraint(Lower("item_name"), "unit", condition=models.Q(catalogue_item__isnull=True),
+                                    name="stores_stock_unique_custom_item"),
+            models.CheckConstraint(condition=models.Q(quantity_on_hand__gte=0), name="stores_stock_nonnegative_balance"),
+        ]
+
+    def __str__(self):
+        return self.item_name
+
+
+class StockMovement(models.Model):
+    class Type(models.TextChoices):
+        RECEIPT = "RECEIPT", "Receipt"
+        ISSUE = "ISSUE", "Issue"
+        ADJUSTMENT = "ADJUSTMENT", "Adjustment"
+
+    class Direction(models.TextChoices):
+        IN = "IN", "In"
+        OUT = "OUT", "Out"
+
+    class ReferenceType(models.TextChoices):
+        GRN_LINE = "GRN_LINE", "GRN line"
+        ISSUE_LINE = "ISSUE_LINE", "Issue line"
+        ADJUSTMENT = "ADJUSTMENT", "Adjustment"
+
+    stock_item = models.ForeignKey(StockItem, on_delete=models.PROTECT, related_name="movements")
+    movement_type = models.CharField(max_length=10, choices=Type.choices)
+    direction = models.CharField(max_length=3, choices=Direction.choices)
+    quantity = models.PositiveBigIntegerField()
+    unit_cost = models.DecimalField(max_digits=16, decimal_places=2, null=True, blank=True)
+    balance_after = models.PositiveBigIntegerField()
+    reference_type = models.CharField(max_length=10, choices=ReferenceType.choices)
+    reference_id = models.PositiveBigIntegerField()
+    department = models.ForeignKey("departments.Department", on_delete=models.PROTECT, null=True, blank=True)
+    cost_center = models.ForeignKey("departments.CostCenter", on_delete=models.PROTECT, null=True, blank=True)
+    performed_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    created_at = models.DateTimeField(auto_now_add=True)
+    note = models.TextField(blank=True)
+
+    class Meta:
+        ordering = ["-created_at", "-pk"]
+        constraints = [
+            models.CheckConstraint(condition=models.Q(quantity__gt=0), name="stores_stock_movement_positive_quantity"),
+            models.UniqueConstraint(
+                fields=["reference_type", "reference_id"], condition=models.Q(movement_type__in=["RECEIPT", "ISSUE"]),
+                name="stores_stock_unique_ledger_reference",
+            ),
+        ]
+
+
+class StockIssue(models.Model):
+    number = models.CharField(max_length=32, unique=True, editable=False)
+    department = models.ForeignKey("departments.Department", on_delete=models.PROTECT)
+    cost_center = models.ForeignKey("departments.CostCenter", on_delete=models.PROTECT, null=True, blank=True)
+    requisition = models.ForeignKey("requisitions.Requisition", on_delete=models.PROTECT, null=True, blank=True)
+    issued_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    issued_at = models.DateTimeField(default=timezone.now)
+    notes = models.TextField(blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-issued_at", "-pk"]
+
+    def __str__(self):
+        return self.number
+
+
+class StockIssueLine(models.Model):
+    issue = models.ForeignKey(StockIssue, on_delete=models.PROTECT, related_name="lines")
+    stock_item = models.ForeignKey(StockItem, on_delete=models.PROTECT)
+    quantity = models.PositiveBigIntegerField()
+    unit_cost = models.DecimalField(max_digits=16, decimal_places=2)
+    line_value = models.DecimalField(max_digits=36, decimal_places=2)
+
+    class Meta:
+        ordering = ["pk"]
+        constraints = [
+            models.CheckConstraint(condition=models.Q(quantity__gt=0), name="stores_stock_issue_positive_quantity"),
+            models.UniqueConstraint(fields=["issue", "stock_item"], name="stores_stock_unique_issue_item"),
+        ]
+
