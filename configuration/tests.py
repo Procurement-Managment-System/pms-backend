@@ -2368,16 +2368,18 @@ class BudgetSubmissionTests(APITestCase):
         self.client.force_authenticate(None)
         self.assertEqual(self.client.get("/api/budget-submissions/").status_code, 403)
 
-    def test_changed_ownership_or_closed_year_blocks_final_publication(self):
+    def test_closed_year_blocks_publication_but_changed_ownership_does_not(self):
         pk = self.submit().data["id"]
         self.client.force_authenticate(self.finance)
         self.client.post(f"/api/budget-submissions/{pk}/review/", {"decision": "approve"})
         self.center.owner = self.other; self.center.save()
         self.client.force_authenticate(self.cfo)
-        self.assertEqual(self.client.post(f"/api/budget-submissions/{pk}/review/", {"decision": "approve"}).status_code, 400)
-        self.assertFalse(BudgetAllocation.objects.exists())
         self.year.is_closed = True; self.year.save()
         self.assertEqual(self.client.post(f"/api/budget-submissions/{pk}/review/", {"decision": "approve"}).status_code, 400)
+        self.assertFalse(BudgetAllocation.objects.exists())
+        self.year.is_closed = False; self.year.save()
+        self.assertEqual(self.client.post(f"/api/budget-submissions/{pk}/review/", {"decision": "approve"}).status_code, 200)
+        self.assertTrue(BudgetAllocation.objects.exists())
 
 
     def test_budget_holder_reports_and_request_lookups_use_scoped_reads(self):

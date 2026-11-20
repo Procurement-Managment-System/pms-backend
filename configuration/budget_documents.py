@@ -64,7 +64,7 @@ def visible(user):
 
 def options(user):
     require_budget_holder(user)
-    centers = CostCenter.objects.filter(owner=user, is_active=True, department__is_active=True)
+    centers = CostCenter.objects.filter(is_active=True, activation_pending=False, department__is_active=True, department__activation_pending=False)
     return {
         "cost_centers": [{"id": center.pk, "code": center.code, "name": center.name,
                           "department_id": center.department_id, "department__name": center.department.name,
@@ -86,7 +86,7 @@ def normalize_rows(user, rows, allow_unassigned=False):
     if not isinstance(rows, list) or not 1 <= len(rows) <= 2000:
         raise ValidationError({"rows": "Include between 1 and 2,000 budget lines."})
     centers = {c.code.casefold(): c for c in CostCenter.objects.filter(
-        owner=user, is_active=True, department__is_active=True).select_related("department")}
+        is_active=True, activation_pending=False, department__is_active=True, department__activation_pending=False).select_related("department")}
     clean, seen = [], set()
     for index, row in enumerate(rows, 1):
         if not isinstance(row, dict):
@@ -98,7 +98,7 @@ def normalize_rows(user, rows, allow_unassigned=False):
             raise ValidationError({'rows': 'Salaries and allowances are not procurement budgets.'})
         unassigned = allow_unassigned and not str(row.get("cost_center_code", "")).strip()
         if (not center and not unassigned) or not name or len(name) > 150:
-            raise ValidationError({"rows": f"Row {index}: choose an active cost centre assigned to you and a budget line name (up to 150 characters)."})
+            raise ValidationError({"rows": f"Row {index}: choose an active cost centre and a budget line name (up to 150 characters)."})
         try:
             amount = Decimal(str(row.get("amount", "")).replace(",", "").strip())
             if not amount.is_finite() or amount <= 0 or amount >= Decimal("100000000000000") or amount != amount.quantize(Decimal("0.01")):
@@ -137,8 +137,30 @@ def normalize_rows(user, rows, allow_unassigned=False):
     return clean
 
 
+def validate_excel(upload):
+    from zipfile import ZipFile, BadZipFile
+    if not upload.size or upload.size > 10 * 1024 * 1024:
+        raise ValidationError({'file': 'Choose a workbook smaller than 10 MB.'})
+    try:
+        with ZipFile(upload) as archive:
+            if sum(entry.file_size for entry in archive.infolist()) > 40 * 1024 * 1024:
+                raise ValidationError({'file': 'The workbook is too large when unpacked.'})
+    except BadZipFile as exc:
+        raise ValidationError({'file': 'Choose a valid Excel workbook.'}) from exc
+    finally:
+        upload.seek(0)
+
+
 def extract(user, upload, cost_center_code="", school=None):
     require_budget_holder(user)
+    if upload and Path(upload.name).suffix.lower() == '.xlsx':
+        validate_excel(upload)
+        from .named_budget_workbook import read_named_budget
+        named = read_named_budget(upload)
+        if named is not None:
+            rows = normalize_rows(user, resolve_named_budget(named))
+            validate_school_rows(rows, school)
+            return rows
     table = read_document_table(upload)
     aliases = {"cost centre code": "cost_center_code", "cost center code": "cost_center_code",
                "cost centre": "cost_center_code", "cost center": "cost_center_code",
@@ -159,6 +181,46 @@ def extract(user, upload, cost_center_code="", school=None):
     rows = normalize_rows(user, [dict(zip(headers, row)) for row in table[1:]])
     validate_school_rows(rows, school)
     return rows
+
+
+def resolve_named_budget(rows):
+    """Resolve every named row to existing, active organisational and catalogue records."""
+    from catalogue.models import CatalogueItem
+    from catalogue.units import normalize_unit
+    from catalogue.identity import name_key
+
+    schools = {name_key(s.name): s for s in School.objects.filter(is_active=True, activation_pending=False)}
+    centers = list(CostCenter.objects.filter(is_active=True, activation_pending=False,
+        department__is_active=True, department__activation_pending=False).select_related('department').prefetch_related('department__campuses'))
+    items = {}
+    for item in CatalogueItem.objects.filter(is_active=True, review_status='Approved').select_related('category_record').prefetch_related('categories'):
+        items.setdefault(name_key(item.name), []).append(item)
+    output = []
+    for index, row in enumerate(rows, 1):
+        school = schools.get(name_key(row['school']))
+        if not school:
+            raise ValidationError({'rows': f"Row {index}: school '{row['school']}' is not an active school."})
+        matching = [c for c in centers if name_key(c.name) == name_key(row['cost_center_name'])
+            and name_key(c.department.name) == name_key(row['department'])
+            and (name_key(c.campus) == name_key(school.name) if c.campus else
+                 any(s.pk == school.pk for s in c.department.campuses.all()) or name_key(c.department.campus) == name_key(school.name))]
+        if len(matching) != 1:
+            raise ValidationError({'rows': f"Row {index}: cost centre '{row['cost_center_name']}' in department '{row['department']}' and school '{row['school']}' must match one active cost centre."})
+        matches = items.get(name_key(row['item_name']), [])
+        if len(matches) != 1:
+            raise ValidationError({'rows': f"Row {index}: item '{row['item_name']}' must match one approved catalogue item."})
+        item = matches[0]
+        category = item.category_record if item.category_record_id and item.category_record.is_active else next((c for c in item.categories.all() if c.is_active), None)
+        if not category or not item.code:
+            raise ValidationError({'rows': f"Row {index}: '{item.name}' needs an active category and item code."})
+        unit = normalize_unit(row['unit'])
+        if not item.unit or normalize_unit(item.unit) != unit:
+            raise ValidationError({'rows': f"Row {index}: unit for '{item.name}' must match the catalogue unit ({item.unit or 'not set'})."})
+        output.append({'cost_center_code': matching[0].code, 'name': item.name, 'amount': row['amount'],
+            'item_code': item.code, 'category_code': category.code, 'school_code': school.code,
+            'unit': item.unit, 'unit_cost': row['unit_cost'], 'maximum_quantity': row['maximum_quantity'],
+            'start_date': row['start_date'], 'end_date': row['end_date']})
+    return output
 
 
 def selected_school(value):
@@ -265,7 +327,13 @@ class BudgetSubmissionListView(APIView):
                 raise ValidationError({"rows": "A budget for a selected cost centre is already awaiting approval."})
         upload = request.FILES.get("file")
         if upload:
-            read_document_table(upload)  # Validate the retained original, too.
+            if Path(upload.name).suffix.lower() == '.xlsx':
+                validate_excel(upload)
+                from .named_budget_workbook import read_named_budget
+                if read_named_budget(upload) is None:
+                    read_document_table(upload)
+            else:
+                read_document_table(upload)
         item = BudgetSubmission.objects.create(title=title, financial_year=year, school=school, submitted_by=request.user,
             rows=rows, source_file=upload or "", original_name=Path(upload.name).name[:255] if upload else "")
         notify(item, finance, "A Budget Holder submitted a budget. Review it in your Approval queue; CFO approval follows Finance review.")
