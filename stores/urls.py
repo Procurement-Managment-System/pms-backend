@@ -1,4 +1,5 @@
 from django.urls import path
+from .consumption_views import ConsumptionReportView
 
 from .views import (
     DeliveryDiscrepancyListView,
@@ -18,6 +19,7 @@ from .stock_views import (
 )
 
 urlpatterns = [
+    path("reports/consumption/", ConsumptionReportView.as_view(), name="stores-consumption-report"),
     path("stock/adjustments/", StockAdjustmentView.as_view(), name="stores-stock-adjustments"),
     path("stock/", StockItemListView.as_view(), name="stores-stock-list"),
     path("stock/<int:pk>/", StockItemDetailView.as_view(), name="stores-stock-detail"),

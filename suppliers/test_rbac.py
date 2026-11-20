@@ -608,6 +608,7 @@ class StoreManagerRouteTests(APITestCase):
             "stores-discrepancy-photo-download": ({"get", "options"}, "Store Managers may download discrepancy photos."),
             "stores-discrepancy-resolve": ({"patch", "options"}, "Store Managers may resolve discrepancies."),
             "stores-stock-adjustments": ({"post", "options"}, "Store Managers may record stock adjustments."),
+            "stores-consumption-report": ({"get", "options"}, "Store Managers may generate and export stock consumption reports."),
             "stores-stock-list": ({"get", "options"}, "Store Managers may list stock balances."),
             "stores-stock-detail": ({"get", "patch", "options"}, "Store Managers may read balances and set reorder levels."),
             "stores-stock-movements": ({"get", "options"}, "Store Managers may read the stock ledger."),
