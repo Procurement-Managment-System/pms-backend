@@ -236,6 +236,7 @@ SPECTACULAR_SETTINGS = {
         'SupplierDocumentStatusEnum': 'suppliers.models.SupplierDocument.Status',
         'SupplierQuoteStatusEnum': 'requisitions.models.SupplierQuote.Status',
         'GoodsReceiptStatusEnum': 'stores.models.GoodsReceipt.Status',
+        'SageSyncStatusEnum': 'stores.models.SageSyncRecord.Status',
         'DeliveryDiscrepancyStatusEnum': 'stores.models.DeliveryDiscrepancy.Status',
         'DeliveryDiscrepancyTypeEnum': 'stores.models.DeliveryDiscrepancy.Type',
     },
