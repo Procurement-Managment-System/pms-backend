@@ -1,4 +1,7 @@
+from decimal import Decimal
+
 from rest_framework import serializers
+from catalogue.models import CatalogueItem
 
 from .models import StockIssue, StockIssueLine, StockItem, StockMovement
 from .stock import MAX_QUANTITY
@@ -86,3 +89,31 @@ class StockMovementFilterSerializer(BusinessDateRangeSerializer):
 class StockIssueFilterSerializer(BusinessDateRangeSerializer):
     department = serializers.IntegerField(min_value=1, max_value=MAX_QUANTITY, required=False)
     stock_item = serializers.IntegerField(min_value=1, max_value=MAX_QUANTITY, required=False)
+
+
+class StockAdjustmentSerializer(serializers.Serializer):
+    stock_item = serializers.PrimaryKeyRelatedField(queryset=StockItem.objects.all(), required=False)
+    catalogue_item = serializers.PrimaryKeyRelatedField(queryset=CatalogueItem.objects.all(), required=False)
+    item_name = serializers.CharField(max_length=255, required=False)
+    unit = serializers.CharField(max_length=50, required=False)
+    quantity_delta = serializers.IntegerField(min_value=-MAX_QUANTITY, max_value=MAX_QUANTITY)
+    reason = serializers.CharField()
+    unit_cost = serializers.DecimalField(max_digits=16, decimal_places=2, min_value=Decimal(0), required=False)
+
+    def validate(self, attrs):
+        delta = attrs["quantity_delta"]
+        if not delta:
+            raise serializers.ValidationError({"quantity_delta": "The adjustment cannot be zero."})
+        if delta > 0 and "unit_cost" not in attrs:
+            raise serializers.ValidationError({"unit_cost": "A positive adjustment requires a unit cost."})
+        if "stock_item" in attrs:
+            if any(field in attrs for field in ("catalogue_item", "item_name", "unit")):
+                raise serializers.ValidationError({"stock_item": "Supply either a stock item or an item identity."})
+        elif delta < 0:
+            raise serializers.ValidationError({"stock_item": "A negative adjustment requires an existing stock item."})
+        elif "catalogue_item" in attrs:
+            if "item_name" in attrs or "unit" in attrs:
+                raise serializers.ValidationError({"catalogue_item": "Catalogue items provide their own name and unit."})
+        elif not {"item_name", "unit"} <= attrs.keys():
+            raise serializers.ValidationError({"item_name": "Supply a catalogue item, or both item_name and unit."})
+        return attrs
