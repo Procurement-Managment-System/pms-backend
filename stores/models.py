@@ -246,4 +246,3 @@ class StockIssueLine(models.Model):
             models.CheckConstraint(condition=models.Q(quantity__gt=0), name="stores_stock_issue_positive_quantity"),
             models.UniqueConstraint(fields=["issue", "stock_item"], name="stores_stock_unique_issue_item"),
         ]
-
