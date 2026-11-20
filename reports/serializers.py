@@ -61,6 +61,8 @@ class ReportGenerateSerializer(serializers.Serializer):
     department = serializers.IntegerField(required=False, min_value=1, max_value=2**63 - 1)
     stock_item = serializers.IntegerField(required=False, min_value=1, max_value=2**63 - 1)
     catalogue_item = serializers.IntegerField(required=False, min_value=1, max_value=2**63 - 1)
+    supplier = serializers.IntegerField(required=False, min_value=1, max_value=2**63 - 1)
+    committee_member = serializers.IntegerField(required=False, min_value=1, max_value=2**63 - 1)
     financial_year = serializers.IntegerField(required=False, min_value=1)
     status = serializers.ChoiceField(choices=Requisition.Status.choices, required=False)
 
@@ -77,6 +79,12 @@ class ReportGenerateSerializer(serializers.Serializer):
                 if field in attrs:
                     raise serializers.ValidationError(
                         {field: "This filter is only available for system activity and procurement activity reports."}
+                    )
+        if report_type != ReportType.EVALUATION_RECOMMENDATION:
+            for field in ("supplier", "committee_member"):
+                if field in attrs:
+                    raise serializers.ValidationError(
+                        {field: "This filter is only available for evaluation recommendation reports."}
                     )
         if report_type != ReportType.CONSUMPTION:
             for field in ("stock_item", "catalogue_item"):

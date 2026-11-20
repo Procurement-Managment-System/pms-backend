@@ -656,21 +656,14 @@ def _build_evaluation_recommendation(filters):
     """Build evaluation recommendation report with weighted scores."""
     supplier_id = filters.get("supplier")
     committee_member_id = filters.get("committee_member")
-    date_from = filters.get("date_from")
-    date_to = filters.get("date_to")
-
-    queryset = SupplierEvaluation.objects.select_related(
-        "committee_member", "supplier"
+    queryset = filter_organisation_dates(
+        SupplierEvaluation.objects.select_related("committee_member", "supplier"),
+        "evaluation_date", filters,
     )
-
     if supplier_id:
         queryset = queryset.filter(supplier_id=supplier_id)
     if committee_member_id:
         queryset = queryset.filter(committee_member_id=committee_member_id)
-    if date_from:
-        queryset = queryset.filter(evaluation_date__gte=date_from)
-    if date_to:
-        queryset = queryset.filter(evaluation_date__lte=date_to)
 
     columns = [
         "id",
