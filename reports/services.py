@@ -33,6 +33,7 @@ from django.db.models import Sum
 from .models import DEPARTMENT_REPORT_TYPES, ReportType
 
 MAX_REPORT_ROWS = 10_000
+REPORT_EXPORT_FORMATS = ("csv", "json")
 
 
 
