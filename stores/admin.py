@@ -1,6 +1,6 @@
 from django.contrib import admin
 
-from .models import GoodsReceipt, GoodsReceiptLine
+from .models import GoodsReceipt, GoodsReceiptLine, StockMovement
 
 
 class GoodsReceiptLineInline(admin.TabularInline):
@@ -22,6 +22,21 @@ class GoodsReceiptAdmin(admin.ModelAdmin):
     inlines = [GoodsReceiptLineInline]
 
     def has_add_permission(self, request):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+
+@admin.register(StockMovement)
+class StockMovementAdmin(admin.ModelAdmin):
+    list_display = ("stock_item", "movement_type", "direction", "quantity", "balance_after", "created_at")
+    readonly_fields = [field.name for field in StockMovement._meta.fields]
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
         return False
 
     def has_delete_permission(self, request, obj=None):
