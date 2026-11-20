@@ -1,6 +1,6 @@
 from django.urls import path
 from .consumption_views import ConsumptionReportView
-from .sage_views import SageSyncDetailView, SageSyncListView
+from .sage_views import SageSyncDetailView, SageSyncListView, SageSyncRetryView
 
 from .views import (
     DeliveryDiscrepancyListView,
@@ -38,5 +38,6 @@ urlpatterns = [
     path("discrepancies/<int:pk>/photos/<int:photo_id>/", DiscrepancyPhotoDownloadView.as_view(), name="stores-discrepancy-photo-download"),
     path("discrepancies/<int:pk>/resolve/", ResolveDeliveryDiscrepancyView.as_view(), name="stores-discrepancy-resolve"),
     path("receipts/<int:pk>/verify/", VerifyGoodsReceiptView.as_view(), name="stores-receipt-verify"),
+    path("receipts/<int:pk>/sage/retry/", SageSyncRetryView.as_view(), name="stores-sage-sync-retry"),
     path("receipts/<int:pk>/score/", VendorScoreView.as_view(), name="stores-receipt-score"),
 ]
