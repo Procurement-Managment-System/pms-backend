@@ -616,6 +616,7 @@ class StoreManagerRouteTests(APITestCase):
             "stores-issue-detail": ({"get", "options"}, "Store Managers may read issue details."),
             "stores-receipt-score": ({"get", "post", "options"}, "Store Managers may score verified receipts and read their scores."),
             "stores-sage-sync-list": ({"get", "options"}, "Store Managers may list SAGE sync records."),
+            "stores-sage-sync-export": ({"get", "options"}, "Store Managers may export SAGE sync payloads."),
             "stores-sage-sync-detail": ({"get", "options"}, "Store Managers may read a SAGE sync payload."),
             "stores-sage-sync-mark-synced": ({"post", "options"}, "Store Managers may mark GRNs entered into SAGE manually."),
             "stores-sage-sync-retry": ({"post", "options"}, "Store Managers may retry SAGE sync."),
