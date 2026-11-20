@@ -2478,6 +2478,18 @@ class RequestReviewTests(RequisitionTestBase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual([r["id"] for r in response.data["results"]], [mine.id])
 
+    def test_department_head_with_budget_holder_role_still_sees_department_requests(self):
+        from django.contrib.auth.models import Group
+        self.head.groups.add(Group.objects.get_or_create(name='Budget Holder')[0])
+        mine = self.submitted()
+        self.submitted(department=self.other_department)
+        self.as_head()
+        from unittest.mock import patch
+        with patch('configuration.services.activate_due_configurations'):
+            response = self.client.get(REVIEW_BASE)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual([r['id'] for r in response.data['results']], [mine.pk])
+
     def test_drafts_are_not_listed_for_review(self):
         self.make_requisition()
         self.as_head()
