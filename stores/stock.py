@@ -23,8 +23,11 @@ def stock_item_for(catalogue_item_id, item_name, unit):
         return StockItem.objects.get_or_create(
             catalogue_item_id=catalogue_item_id, defaults={"item_name": item_name, "unit": unit},
         )[0]
-    return StockItem.objects.annotate(normalized_name=Lower("item_name")).get_or_create(
-        catalogue_item=None, normalized_name=Lower(Value(item_name)), unit=unit,
+    matches = StockItem.objects.alias(normalized_name=Lower("item_name")).filter(
+        normalized_name=Lower(Value(item_name)),
+    )
+    return matches.get_or_create(
+        catalogue_item=None, unit=unit,
         defaults={"item_name": item_name},
     )[0]
 
