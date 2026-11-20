@@ -1,3 +1,4 @@
+from django.shortcuts import get_object_or_404
 from drf_spectacular.utils import extend_schema
 from rest_framework.generics import GenericAPIView
 from rest_framework.response import Response
@@ -5,7 +6,7 @@ from rest_framework.response import Response
 from core.permissions import CanAccessProcurement
 
 from .models import SageSyncRecord
-from .sage_serializers import SageSyncFilterSerializer, SageSyncRecordSerializer
+from .sage_serializers import SageSyncDetailSerializer, SageSyncFilterSerializer, SageSyncRecordSerializer
 from .views import IsReceivingStoreManager
 
 
@@ -24,3 +25,13 @@ class SageSyncListView(GenericAPIView):
             records = records.filter(receipt__number__iexact=number)
         page = self.paginate_queryset(records)
         return self.get_paginated_response(self.get_serializer(page, many=True).data)
+
+
+class SageSyncDetailView(GenericAPIView):
+    permission_classes = [IsReceivingStoreManager | CanAccessProcurement]
+    serializer_class = SageSyncDetailSerializer
+
+    @extend_schema(tags=["STORES"], responses=SageSyncDetailSerializer)
+    def get(self, request, pk):
+        record = get_object_or_404(SageSyncRecord.objects.select_related("receipt"), pk=pk)
+        return Response(self.get_serializer(record).data)
