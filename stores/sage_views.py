@@ -6,8 +6,8 @@ from rest_framework.response import Response
 from core.permissions import CanAccessProcurement
 
 from .models import SageSyncRecord
-from .sage import SageNotConfigured, SageStatusConflict, attempt_grn_sync
-from .sage_serializers import SageSyncDetailSerializer, SageSyncErrorSerializer, SageSyncFilterSerializer, SageSyncRecordSerializer
+from .sage import SageNotConfigured, SageStatusConflict, attempt_grn_sync, mark_grn_synced
+from .sage_serializers import SageMarkSyncedSerializer, SageSyncDetailSerializer, SageSyncErrorSerializer, SageSyncFilterSerializer, SageSyncRecordSerializer
 from .views import IsReceivingStoreManager
 
 
@@ -53,3 +53,22 @@ class SageSyncRetryView(GenericAPIView):
         except (SageNotConfigured, SageStatusConflict) as exc:
             return Response({"detail": str(exc)}, status=409)
         return Response(self.get_serializer(record).data)
+
+
+class SageSyncMarkSyncedView(GenericAPIView):
+    permission_classes = [IsReceivingStoreManager]
+    serializer_class = SageMarkSyncedSerializer
+
+    @extend_schema(
+        tags=["STORES"], request=SageMarkSyncedSerializer,
+        responses={200: SageSyncDetailSerializer, 409: SageSyncErrorSerializer},
+    )
+    def post(self, request, pk):
+        record = get_object_or_404(SageSyncRecord.objects.only("pk"), pk=pk)
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            record = mark_grn_synced(record.pk, request=request, **serializer.validated_data)
+        except SageStatusConflict as exc:
+            return Response({"detail": str(exc)}, status=409)
+        return Response(SageSyncDetailSerializer(record).data)
