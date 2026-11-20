@@ -31,6 +31,7 @@ from requisitions.services import requisition_total
 from django.db.models import Sum
 
 from .models import DEPARTMENT_REPORT_TYPES, ReportType
+from evaluations.models import SupplierEvaluation
 
 MAX_REPORT_ROWS = 10_000
 REPORT_EXPORT_FORMATS = ("csv", "json")
@@ -127,6 +128,13 @@ REPORT_CATALOG = [
         ),
         "audience": "department_head",
         "filters": ["department", "date_from", "date_to", "status"],
+    },
+    {
+        "report_type": ReportType.EVALUATION_RECOMMENDATION,
+        "name": "Evaluation recommendation",
+        "description": "Supplier evaluation recommendations and weighted scores for procurement decisions.",
+        "audience": "administrator",
+        "filters": ["supplier", "committee_member", "date_from", "date_to"],
     },
     
     {
@@ -644,6 +652,49 @@ def _build_consumption(filters):
     return columns, rows
 
 
+def _build_evaluation_recommendation(filters):
+    """Build evaluation recommendation report with weighted scores."""
+    supplier_id = filters.get("supplier")
+    committee_member_id = filters.get("committee_member")
+    date_from = filters.get("date_from")
+    date_to = filters.get("date_to")
+
+    queryset = SupplierEvaluation.objects.select_related(
+        "committee_member", "supplier"
+    )
+
+    if supplier_id:
+        queryset = queryset.filter(supplier_id=supplier_id)
+    if committee_member_id:
+        queryset = queryset.filter(committee_member_id=committee_member_id)
+    if date_from:
+        queryset = queryset.filter(evaluation_date__gte=date_from)
+    if date_to:
+        queryset = queryset.filter(evaluation_date__lte=date_to)
+
+    columns = [
+        "id",
+        "supplier_name",
+        "committee_member_email",
+        "score",
+        "recommendation",
+        "evaluation_date",
+    ]
+
+    rows = [
+        {
+            "id": row.pk,
+            "supplier_name": row.supplier.name,
+            "committee_member_email": row.committee_member.email,
+            "score": str(row.score) if row.score is not None else None,
+            "recommendation": row.get_recommendation_display() if row.recommendation else None,
+            "evaluation_date": row.evaluation_date.isoformat() if row.evaluation_date else None,
+        }
+        for row in queryset.order_by("-evaluation_date", "-pk")[: MAX_REPORT_ROWS + 1]
+    ]
+    return columns, rows
+
+
 BUILDERS = {
     ReportType.CONSUMPTION: _build_consumption,
     ReportType.SYSTEM_ACTIVITY: _build_system_activity,
@@ -656,6 +707,7 @@ BUILDERS = {
     ReportType.DEPARTMENT_REQUESTS: _build_department_requests,
     ReportType.DEPARTMENT_SPENDING: _build_department_spending,
     ReportType.DEPARTMENT_PROCUREMENT: _build_department_procurement,
+    ReportType.EVALUATION_RECOMMENDATION: _build_evaluation_recommendation,
     
     ReportType.FINANCE_BUDGET_VALIDATIONS: _build_finance_budget_validations,
     ReportType.FINANCE_PAYMENTS: _build_finance_payments,

@@ -195,6 +195,10 @@ PRIVATE_MEDIA_ROOT = Path(
     )
 )
 
+# Supporting attachments use Django's default storage. Keep them with the
+# other private documents, never relative to the process working directory.
+MEDIA_ROOT = PRIVATE_MEDIA_ROOT
+
 STORAGES = {
     'default': {
         'BACKEND': 'django.core.files.storage.FileSystemStorage',
