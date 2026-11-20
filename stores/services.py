@@ -1,3 +1,4 @@
+import logging
 from collections import defaultdict
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
@@ -17,9 +18,12 @@ from deliveries.models import Delivery
 from deliveries.services import record_delivery
 from requisitions.models import PurchaseOrder, Requisition, RequisitionItem
 from requisitions.orders import purchase_order_line_key
+from requisitions.services import receive_requisition
 
 from .models import DeliveryDiscrepancy, GoodsReceipt, GoodsReceiptLine
 from .stock import post_receipt_stock
+
+logger = logging.getLogger(__name__)
 
 
 def verified_receipt_totals(order_ids):
@@ -165,27 +169,39 @@ def lock_receipt_with_order(receipt_id):
     return order, get_object_or_404(GoodsReceipt.objects.select_for_update(), pk=receipt_id)
 
 
-def _record_completed_delivery(order, receipt):
-    if order.receiving_status != PurchaseOrder.ReceivingStatus.RECEIVED:
-        return False, "The purchase order still has outstanding quantities."
-
+def record_delivery_for_received_po(purchase_order, actor, *, delivered_at=None):
+    """Link a completed PO to the requester delivery workflow in a savepoint."""
     try:
         with transaction.atomic():
+            order = PurchaseOrder.objects.select_for_update().get(pk=purchase_order.pk)
+            if order.receiving_status != PurchaseOrder.ReceivingStatus.RECEIVED:
+                return False, False, "The purchase order still has outstanding quantities."
+
             requisition = Requisition.objects.select_for_update().get(pk=order.requisition_id)
             if Delivery.objects.filter(requisition=requisition).exists():
-                return False, "A delivery has already been recorded for this requisition."
-            if requisition.status != Requisition.Status.RECEIVED:
-                return False, "Only received requisitions can have a delivery recorded."
+                return False, False, "A delivery has already been recorded for this requisition."
+            if requisition.status in (
+                Requisition.Status.DELIVERED, Requisition.Status.VERIFIED, Requisition.Status.DISPUTED,
+            ):
+                return False, False, f"The requisition is already {requisition.status}."
+
+            transitioned = requisition.status != Requisition.Status.RECEIVED
+            if transitioned:
+                if requisition.status != Requisition.Status.APPROVED:
+                    return False, False, f"Requisition status {requisition.status} does not allow receiving."
+                receive_requisition(requisition, notify_requester=False)
+
             grns = order.goods_receipts.filter(status=GoodsReceipt.Status.VERIFIED).order_by("pk")
             notes = "Goods receipts: " + ", ".join(grns.values_list("number", flat=True))
-            record_delivery(
-                requisition, recorded_by=receipt.verified_by, delivered_at=receipt.verified_at, notes=notes,
-            )
+            record_delivery(requisition, recorded_by=actor, delivered_at=delivered_at, notes=notes)
     except (DjangoValidationError, ValidationError) as exc:
-        return False, f"The delivery service rejected the requisition: {exc}"
+        return False, False, f"The delivery service rejected the requisition: {exc}"
     except IntegrityError:
-        return False, "The delivery could not be recorded because of a database constraint."
-    return True, "Recorded the requisition delivery."
+        return False, False, "The delivery could not be recorded because of a database constraint."
+    except Exception:
+        logger.exception("Could not record delivery for purchase order %s", purchase_order.pk)
+        return False, False, "An unexpected error prevented delivery recording."
+    return True, transitioned, "Recorded the requisition delivery."
 
 
 @transaction.atomic
@@ -198,6 +214,7 @@ def verify_receipt(receipt_id, request):
         ).first()
         changes = prior.changes if prior else {}
         receipt.delivery_recorded = changes.get("delivery_recorded", False)
+        receipt.requisition_transitioned = changes.get("requisition_transitioned", False)
         receipt.delivery_reason = changes.get("delivery_reason", "Delivery outcome was not recorded for this verification.")
         return receipt, True
     if not is_receivable_status(order.status):
@@ -238,12 +255,15 @@ def verify_receipt(receipt_id, request):
     receipt.save(update_fields=["status", "verified_by", "verified_at", "updated_at"])
     refresh_receiving_status(order)
     post_receipt_stock(order, receipt, lines)
-    receipt.delivery_recorded, receipt.delivery_reason = _record_completed_delivery(order, receipt)
+    (
+        receipt.delivery_recorded, receipt.requisition_transitioned, receipt.delivery_reason,
+    ) = record_delivery_for_received_po(order, receipt.verified_by, delivered_at=receipt.verified_at)
     record_audit(
         action=AuditLog.Action.UPDATE, module="stores", request=request, instance=receipt,
         details=f"Verified goods receipt {receipt.number}.",
         changes={
             "delivery_recorded": receipt.delivery_recorded,
+            "requisition_transitioned": receipt.requisition_transitioned,
             "delivery_reason": receipt.delivery_reason,
             "lines": [
                 {

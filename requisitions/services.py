@@ -940,10 +940,14 @@ def return_requisition(requisition, reason):
     )
 
 
-def receive_requisition(requisition):
+def receive_requisition(requisition, *, notify_requester=True):
     """Mark an approved requisition as received and awaiting delivery."""
+    if requisition.status != Requisition.Status.APPROVED:
+        raise ValidationError("Only approved requisitions can be received.")
     requisition.status = Requisition.Status.RECEIVED
     requisition.save(update_fields=["status", "updated_at"])
+    if not notify_requester:
+        return
     notify_user(
         requisition.requester,
         event=NotificationEvent.GENERAL,
