@@ -13,8 +13,9 @@ from audit.services import audited_update
 from core.permissions import CanAccessProcurement
 
 from .models import StockIssue, StockIssueLine, StockItem, StockMovement
-from .stock import issue_stock
+from .stock import adjust_stock, issue_stock
 from .stock_serializers import (
+    StockAdjustmentSerializer,
     StockFilterSerializer,
     StockIssueCreateSerializer,
     StockIssueFilterSerializer,
@@ -135,3 +136,15 @@ class StockIssueDetailView(GenericAPIView):
     @extend_schema(tags=["STORES"], responses=StockIssueSerializer)
     def get(self, request, pk):
         return Response(self.get_serializer(get_object_or_404(_issues(), pk=pk)).data)
+
+
+class StockAdjustmentView(GenericAPIView):
+    permission_classes = [IsReceivingStoreManager]
+    serializer_class = StockAdjustmentSerializer
+
+    @extend_schema(tags=["STORES"], request=StockAdjustmentSerializer, responses={201: StockMovementSerializer})
+    def post(self, request):
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        movement = adjust_stock(request, serializer.validated_data)
+        return Response(StockMovementSerializer(movement).data, status=status.HTTP_201_CREATED)
