@@ -1514,8 +1514,10 @@ class RequisitionReceiveView(RequisitionAccessMixin, APIView):
             404: RequisitionErrorSerializer,
         },
     )
+    @transaction.atomic
     def post(self, request, pk):
         requisition = self.get_object(pk)
+        requisition = get_object_or_404(Requisition.objects.select_for_update(), pk=requisition.pk)
 
         if requisition.status != Requisition.Status.APPROVED:
             return Response(
