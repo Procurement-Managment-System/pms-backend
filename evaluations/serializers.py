@@ -6,6 +6,8 @@ from .models import (
     EvaluationAccessToken,
     SupplierEvaluation,
     EvaluationConflictOfInterestDeclaration,
+    TechnicalSubmissionScore,
+    CommercialSubmissionScore,
 )
 
 
@@ -170,3 +172,96 @@ class EvaluationConflictOfInterestDeclarationSerializer(serializers.ModelSeriali
                     "A conflict-of-interest declaration already exists for this committee member and supplier."
                 )
         return attrs
+
+class TechnicalSubmissionScoreSerializer(serializers.ModelSerializer):
+    """Serializer for TechnicalSubmissionScore model."""
+    committee_member_email = serializers.CharField(
+        source="committee_member.email", read_only=True
+    )
+    supplier_name = serializers.CharField(source="supplier.name", read_only=True)
+
+    class Meta:
+        model = TechnicalSubmissionScore
+        fields = [
+            "id",
+            "committee_member",
+            "committee_member_email",
+            "supplier",
+            "supplier_name",
+            "technical_score",
+            "weight",
+            "score_choice",
+            "criteria_assessed",
+            "notes",
+            "updated_at",
+        ]
+        read_only_fields = [
+            "id",
+            "committee_member_email",
+            "supplier_name",
+            "created_at",
+            "updated_at",
+        ]
+
+    def validate_technical_score(self, value):
+        if value is None or value < 0 or value > 100:
+            raise serializers.ValidationError("Technical score must be between 0 and 100.")
+        return value
+
+    def validate_weight(self, value):
+        if value is not None and (value < 0 or value > 100):
+            raise serializers.ValidationError("Weight must be between 0 and 100.")
+        return value
+
+    def validate(self, attrs):
+        request = self.context.get("request")
+        if request and not self.instance:
+            attrs["committee_member"] = request.evaluation_committee_member
+        return attrs
+class CommercialSubmissionScoreSerializer(serializers.ModelSerializer):
+    """Serializer for CommercialSubmissionScore model."""
+    committee_member_email = serializers.CharField(
+        source="committee_member.email", read_only=True
+    )
+    supplier_name = serializers.CharField(source="supplier.name", read_only=True)
+    commercial_score = serializers.DecimalField(
+        max_digits=5,
+        decimal_places=2,
+        help_text="Commercial pricing score out of 100.",
+    )
+
+    def validate_commercial_score(self, value):
+        if value is None or value < 0 or value > 100:
+            raise serializers.ValidationError("Commercial score must be between 0 and 100.")
+        return value
+
+    def validate_weight(self, value):
+        if value is not None and (value < 0 or value > 100):
+            raise serializers.ValidationError("Weight must be between 0 and 100.")
+        return value
+
+    class Meta:
+        model = CommercialSubmissionScore
+        fields = [
+            "id",
+            "committee_member",
+            "committee_member_email",
+            "supplier",
+            "supplier_name",
+            "commercial_score",
+            "weight",
+            "score_choice",
+            "criteria_assessed",
+            "notes",
+            "updated_at",
+        ]
+        read_only_fields = [
+            "id",
+            "committee_member_email",
+            "supplier_name",
+            "created_at",
+            "updated_at",
+        ]
+
+
+

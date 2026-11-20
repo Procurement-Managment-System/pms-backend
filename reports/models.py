@@ -17,6 +17,8 @@ class ReportType(models.TextChoices):
     DEPARTMENT_SPENDING = "department_spending", "Department spending"
     DEPARTMENT_PROCUREMENT = "department_procurement", "Department procurement activity"
     
+    EVALUATION_RECOMMENDATION = "evaluation_recommendation", "Evaluation recommendation"
+    
     FINANCE_BUDGET_VALIDATIONS = (
         "finance_budget_validations",
         "Finance budget validations",
