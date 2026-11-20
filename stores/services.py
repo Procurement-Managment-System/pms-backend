@@ -256,7 +256,7 @@ def verify_receipt(receipt_id, request):
     receipt.save(update_fields=["status", "verified_by", "verified_at", "updated_at"])
     refresh_receiving_status(order)
     post_receipt_stock(order, receipt, lines)
-    enqueue_verified_receipt(receipt)
+    sage_record = enqueue_verified_receipt(receipt)
     (
         receipt.delivery_recorded, receipt.requisition_transitioned, receipt.delivery_reason,
     ) = record_delivery_for_received_po(order, receipt.verified_by, delivered_at=receipt.verified_at)
@@ -267,6 +267,7 @@ def verify_receipt(receipt_id, request):
             "delivery_recorded": receipt.delivery_recorded,
             "requisition_transitioned": receipt.requisition_transitioned,
             "delivery_reason": receipt.delivery_reason,
+            "sage_sync_record": sage_record.pk,
             "lines": [
                 {
                     "id": line.pk, "received_qty": line.received_qty, "accepted_qty": line.accepted_qty,

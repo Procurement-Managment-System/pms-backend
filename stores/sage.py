@@ -1,4 +1,5 @@
 from abc import ABC, abstractmethod
+from copy import deepcopy
 from decimal import Decimal
 
 from django.conf import settings
@@ -43,6 +44,10 @@ def get_sage_client():
 
 
 def build_grn_payload(receipt):
+    stored = SageSyncRecord.objects.filter(receipt=receipt).values_list("payload", flat=True).first()
+    if stored is not None:
+        return stored
+
     order = receipt.purchase_order
     supplier = order.supplier
     snapshot = {line["requisition_item"]: line for line in order.lines}
@@ -91,6 +96,7 @@ def enqueue_verified_receipt(receipt):
     )
     if configured:
         transaction.on_commit(lambda: attempt_grn_sync(record.pk), robust=True)
+    return record
 
 
 @transaction.atomic
@@ -101,6 +107,7 @@ def attempt_grn_sync(record_id, *, client=None, request=None):
     if record.status not in RETRYABLE_STATUSES:
         raise SageStatusConflict("Only pending or failed records can be synced.")
 
+    attempted_at = timezone.now()
     try:
         if client is None:
             client = get_sage_client()
@@ -108,7 +115,7 @@ def attempt_grn_sync(record_id, *, client=None, request=None):
             raise SageNotConfigured(NOT_CONFIGURED)
         record.status = SageSyncRecord.Status.IN_PROGRESS
         record.save(update_fields=["status", "updated_at"])
-        reference = client.push_grn(record.payload, record.idempotency_key)
+        reference = client.push_grn(deepcopy(record.payload), record.idempotency_key)
         if not isinstance(reference, str) or not reference.strip() or len(reference.strip()) > 255:
             raise ValueError("SAGE client must return a valid external reference.")
     except SageNotConfigured:
@@ -126,7 +133,7 @@ def attempt_grn_sync(record_id, *, client=None, request=None):
         record.last_message = "Synced to SAGE."
 
     record.attempts += 1
-    record.last_attempt_at = timezone.now()
+    record.last_attempt_at = attempted_at
     record.save()
     record_audit(
         action=AuditLog.Action.UPDATE, module="stores", request=request, instance=record,
