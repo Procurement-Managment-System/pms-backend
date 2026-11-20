@@ -36,6 +36,39 @@ class OrganisationImportParsingTests(SimpleTestCase):
 
 
 class OrganisationImportTests(TestCase):
+    def test_existing_department_at_another_school_is_reported_without_blocking_other_rows(self):
+        user = get_user_model().objects.create_superuser(username='importadmin3', email='import3@example.com', password='password')
+        School.objects.create(name='Nursery', code='SCH-003')
+        Department.objects.create(name='Health', code='DEP-011', campus='Another school')
+        request = APIRequestFactory().post('/api/organisation-import/', {
+            'file': OrganisationImportParsingTests().upload([
+                ['School', 'Department', 'Cost centre'],
+                ['Nursery', 'Health', 'Medical'], ['Nursery', 'Teaching', 'Classroom'],
+            ]), 'action': 'import'}, format='multipart')
+        force_authenticate(request, user=user)
+        response = OrganisationImportView.as_view()(request)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(len(response.data['skipped']), 1)
+        self.assertTrue(CostCenter.objects.filter(department__name='Teaching', name='Classroom').exists())
+
+    def test_existing_department_is_reused_and_other_departments_import(self):
+        user = get_user_model().objects.create_superuser(username='importadmin2', email='import2@example.com', password='password')
+        school = School.objects.create(name='Nursery', code='SCH-002')
+        existing = Department.objects.create(name='Health', code='DEP-010', campus=school.name)
+        existing.campuses.add(school)
+        request = APIRequestFactory().post('/api/organisation-import/', {
+            'file': OrganisationImportParsingTests().upload([
+                ['School', 'Department', 'Cost centre'],
+                ['Nursery', 'health', 'Medical'], ['Nursery', 'Teaching', 'Classroom'],
+            ]), 'action': 'import'}, format='multipart')
+        force_authenticate(request, user=user)
+        response = OrganisationImportView.as_view()(request)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data['departments_created'], 1)
+        self.assertEqual(response.data['cost_centers_created'], 2)
+        self.assertEqual(Department.objects.filter(name__iexact='Health').count(), 1)
+        self.assertTrue(CostCenter.objects.filter(department=existing, name='Medical').exists())
+
     def test_preview_then_import_is_idempotent(self):
         user = get_user_model().objects.create_superuser(username='importadmin', email='import@example.com', password='password')
         School.objects.create(name='Nursery', code='SCH-001')
