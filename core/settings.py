@@ -296,3 +296,5 @@ PMS_OPEN_ACCESS = config(
     cast=bool,
     default=False,
 )
+SAGE_ENABLED = config("SAGE_ENABLED", cast=bool, default=False)
+SAGE_CLIENT_CLASS = config("SAGE_CLIENT_CLASS", default="")
