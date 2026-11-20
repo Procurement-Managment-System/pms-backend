@@ -78,7 +78,7 @@ def build_grn_payload(receipt):
             "ordered_qty": sum(line["ordered_qty"] for line in lines),
             "accepted_qty": sum(line["accepted_qty"] for line in lines),
             "rejected_qty": sum(line["rejected_qty"] for line in lines),
-            "po_total": format(order.total, "f"),
+            "po_total": format(Decimal(order.total), "f"),
             "accepted_amount": format(sum(
                 (Decimal(line["unit_price"]) * line["accepted_qty"] for line in lines), Decimal(0),
             ), "f"),
