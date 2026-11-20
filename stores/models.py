@@ -246,3 +246,45 @@ class StockIssueLine(models.Model):
             models.CheckConstraint(condition=models.Q(quantity__gt=0), name="stores_stock_issue_positive_quantity"),
             models.UniqueConstraint(fields=["issue", "stock_item"], name="stores_stock_unique_issue_item"),
         ]
+
+
+class SageSyncRecord(models.Model):
+    class Status(models.TextChoices):
+        PENDING = "PENDING", "Pending"
+        IN_PROGRESS = "IN_PROGRESS", "In progress"
+        SYNCED = "SYNCED", "Synced"
+        FAILED = "FAILED", "Failed"
+
+    class SyncMethod(models.TextChoices):
+        API = "API", "API"
+        MANUAL = "MANUAL", "Manual"
+
+    receipt = models.ForeignKey(
+        GoodsReceipt, on_delete=models.PROTECT, related_name="sage_sync_records",
+    )
+    status = models.CharField(max_length=11, choices=Status.choices, default=Status.PENDING, db_index=True)
+    sync_method = models.CharField(max_length=6, choices=SyncMethod.choices, blank=True)
+    attempts = models.PositiveIntegerField(default=0)
+    last_message = models.TextField(blank=True)
+    last_error = models.TextField(blank=True)
+    last_attempt_at = models.DateTimeField(null=True, blank=True)
+    external_reference = models.CharField(max_length=255, blank=True)
+    payload = models.JSONField()
+    payload_version = models.PositiveIntegerField(default=1)
+    idempotency_key = models.CharField(max_length=32, unique=True)
+    synced_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="sage_sync_records",
+        null=True, blank=True,
+    )
+    synced_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-pk"]
+        constraints = [
+            models.UniqueConstraint(fields=["receipt"], name="stores_unique_sage_receipt"),
+        ]
+
+    def __str__(self):
+        return self.idempotency_key
