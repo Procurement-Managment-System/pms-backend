@@ -1,6 +1,3 @@
-from datetime import date, datetime, time, timedelta
-from zoneinfo import ZoneInfo
-
 from django.db import transaction
 from django.db.models import F, Prefetch, Q
 from django.shortcuts import get_object_or_404
@@ -11,6 +8,7 @@ from rest_framework.response import Response
 
 from audit.services import audited_update
 from core.permissions import CanAccessProcurement
+from configuration.services import filter_organisation_dates
 
 from .models import StockIssue, StockIssueLine, StockItem, StockMovement
 from .stock import adjust_stock, issue_stock
@@ -26,15 +24,6 @@ from .stock_serializers import (
     StockReorderSerializer,
 )
 from .views import IsReceivingStoreManager
-
-
-def business_date_filter(queryset, field, filters):
-    kampala = ZoneInfo("Africa/Kampala")
-    if start := filters.get("date_from"):
-        queryset = queryset.filter(**{f"{field}__gte": datetime.combine(start, time.min, kampala)})
-    if (end := filters.get("date_to")) and end < date.max:
-        queryset = queryset.filter(**{f"{field}__lt": datetime.combine(end + timedelta(days=1), time.min, kampala)})
-    return queryset
 
 
 def _parameters(request, serializer_class):
@@ -96,7 +85,7 @@ class StockMovementListView(GenericAPIView):
     def get(self, request, pk):
         item = get_object_or_404(StockItem, pk=pk)
         filters = _parameters(request, StockMovementFilterSerializer)
-        movements = business_date_filter(item.movements.all(), "created_at", filters)
+        movements = filter_organisation_dates(item.movements.all(), "created_at", filters)
         if "movement_type" in filters:
             movements = movements.filter(movement_type=filters["movement_type"])
         return self.get_paginated_response(self.get_serializer(self.paginate_queryset(movements), many=True).data)
@@ -114,7 +103,7 @@ class StockIssueListView(GenericAPIView):
     @extend_schema(tags=["STORES"], parameters=[StockIssueFilterSerializer], responses=StockIssueSerializer(many=True))
     def get(self, request):
         filters = _parameters(request, StockIssueFilterSerializer)
-        issues = business_date_filter(_issues(), "issued_at", filters)
+        issues = filter_organisation_dates(_issues(), "issued_at", filters)
         if "department" in filters:
             issues = issues.filter(department_id=filters["department"])
         if "stock_item" in filters:
