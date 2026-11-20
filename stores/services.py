@@ -21,6 +21,7 @@ from requisitions.orders import purchase_order_line_key
 from requisitions.services import receive_requisition
 
 from .models import DeliveryDiscrepancy, GoodsReceipt, GoodsReceiptLine
+from .sage import enqueue_verified_receipt
 from .stock import post_receipt_stock
 
 logger = logging.getLogger(__name__)
@@ -255,6 +256,7 @@ def verify_receipt(receipt_id, request):
     receipt.save(update_fields=["status", "verified_by", "verified_at", "updated_at"])
     refresh_receiving_status(order)
     post_receipt_stock(order, receipt, lines)
+    enqueue_verified_receipt(receipt)
     (
         receipt.delivery_recorded, receipt.requisition_transitioned, receipt.delivery_reason,
     ) = record_delivery_for_received_po(order, receipt.verified_by, delivered_at=receipt.verified_at)
