@@ -87,6 +87,8 @@ def normalize_rows(user, rows, allow_unassigned=False):
         raise ValidationError({"rows": "Include between 1 and 2,000 budget lines."})
     centers = {c.code.casefold(): c for c in CostCenter.objects.filter(
         is_active=True, activation_pending=False, department__is_active=True, department__activation_pending=False).select_related("department")}
+    from .budget_items import budget_lookups, item_fields
+    lookups = budget_lookups(rows)
     clean, seen = [], set()
     for index, row in enumerate(rows, 1):
         if not isinstance(row, dict):
@@ -114,8 +116,7 @@ def normalize_rows(user, rows, allow_unassigned=False):
         clean.append({"cost_center": center.pk if center else None, "cost_center_code": center.code if center else "",
                       "department": center.department.name if center else "", "name": name, "code": code,
                       "gl_code": gl, "amount": str(amount)})
-        from .budget_items import item_fields
-        clean[-1].update(item_fields(row))
+        clean[-1].update(item_fields(row, lookups))
         source = row.get("source")
         if source is not None:
             try:
