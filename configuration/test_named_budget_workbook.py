@@ -108,6 +108,24 @@ class NamedBudgetResolutionTests(TestCase):
         with self.assertRaisesMessage(ValidationError, 'does not match the selected school'):
             resolve_named_budget([{'school': 'Green Hill Academy Nursery', 'campus': 'Kibuli'}], other)
 
+    def test_unmatched_centre_is_reported_and_other_budget_lines_are_kept(self):
+        school = School.objects.create(name='Nursery', code='SCH-EX')
+        department = Department.objects.create(name='Health', code='DEP-EX', campus=school.name)
+        department.campuses.add(school)
+        CostCenter.objects.create(name='Medical', code='CC-EX', department=department, campus=school.name)
+        category = CatalogueCategory.objects.create(name='Medical', code='CAT-EX', type='goods')
+        item = CatalogueItem.objects.create(name='Bandages', code='ITM-EX', unit='Box', category_record=category, category=category.name)
+        item.categories.add(category)
+        base = {'school': 'Nursery', 'campus': '', 'department': 'Health', 'cost_center_name': 'Medical',
+            'item_name': 'Bandages', 'unit': 'Box', 'unit_cost': '10', 'maximum_quantity': '3',
+            'amount': '30', 'start_date': '2026-01-01', 'end_date': '2026-12-31'}
+        skipped = []
+        resolved = resolve_named_budget([base, {**base, 'department': 'Sports', 'cost_center_name': 'Awards', 'amount': '40'}], skipped=skipped)
+        self.assertEqual(len(resolved), 1)
+        self.assertEqual(resolved[0]['amount'], '30')
+        self.assertEqual(skipped[0]['cost_center'], 'Awards')
+        self.assertEqual(skipped[0]['amount'], '40')
+
     def test_unknown_centre_is_rejected(self):
         user = get_user_model().objects.create_user(username='budget-holder-2', password='password')
         user.groups.add(Group.objects.create(name='Budget Holder'))

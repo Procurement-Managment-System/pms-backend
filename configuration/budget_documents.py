@@ -151,14 +151,17 @@ def validate_excel(upload):
         upload.seek(0)
 
 
-def extract(user, upload, cost_center_code="", school=None):
+def extract(user, upload, cost_center_code="", school=None, skipped=None):
     require_budget_holder(user)
     if upload and Path(upload.name).suffix.lower() == '.xlsx':
         validate_excel(upload)
         from .named_budget_workbook import read_named_budget
         named = read_named_budget(upload)
         if named is not None:
-            rows = normalize_rows(user, resolve_named_budget(named, school))
+            resolved = resolve_named_budget(named, school, skipped=skipped)
+            if not resolved:
+                raise ValidationError({'rows': 'No budget lines match an active cost centre. Check the departments and cost centres in the document.'})
+            rows = normalize_rows(user, resolved)
             validate_school_rows(rows, school)
             return rows
     table = read_document_table(upload)
@@ -183,7 +186,7 @@ def extract(user, upload, cost_center_code="", school=None):
     return rows
 
 
-def resolve_named_budget(rows, selected=None):
+def resolve_named_budget(rows, selected=None, skipped=None):
     """Resolve every named row to existing, active organisational and catalogue records."""
     from catalogue.models import CatalogueItem
     from catalogue.units import normalize_unit
@@ -217,7 +220,11 @@ def resolve_named_budget(rows, selected=None):
             and (name_key(c.campus) == name_key(school.name) if c.campus else
                  any(s.pk == school.pk for s in c.department.campuses.all()) or name_key(c.department.campus) == name_key(school.name))]
         if len(matching) != 1:
-            raise ValidationError({'rows': f"Row {index}: cost centre '{row['cost_center_name']}' in department '{row['department']}' and school '{row['school']}' must match one active cost centre."})
+            if len(matching) == 0 and skipped is not None:
+                skipped.append({'row': index, 'school': school.name, 'department': row['department'],
+                    'cost_center': row['cost_center_name'], 'item': row['item_name'], 'amount': row['amount']})
+                continue
+            raise ValidationError({'rows': f"Row {index}: cost centre '{row['cost_center_name']}' in department '{row['department']}' and school '{school.name}' must match one active cost centre."})
         matches = items.get(name_key(row['item_name']), [])
         if len(matches) != 1:
             raise ValidationError({'rows': f"Row {index}: item '{row['item_name']}' must match one approved catalogue item."})
@@ -295,7 +302,9 @@ class BudgetDocumentExtractView(APIView):
     def post(self, request):
         require_budget_holder(request.user)
         school = selected_school(request.data.get("school"))
-        return Response({"rows": extract(request.user, request.FILES.get("file"), request.data.get("cost_center_code", ""), school)})
+        skipped = []
+        rows = extract(request.user, request.FILES.get("file"), request.data.get("cost_center_code", ""), school, skipped=skipped)
+        return Response({"rows": rows, "skipped": skipped})
 
 
 class BudgetSubmissionListView(APIView):
