@@ -158,10 +158,10 @@ class OrganisationImportSubmitView(APIView):
         kind, school = context(request.data, lock=True)
         effective = serializers.DateField().run_validation(request.data.get('effective', str(organisation_today())))
         rows = normalize(request.data.get('rows'), kind, school)
-        sent, skipped = [], 0
+        sent, skipped_rows = [], []
         for row in rows:
             if row['skip_reason']:
-                skipped += 1
+                skipped_rows.append(row)
                 continue
             record = {'id': str(uuid4()), 'name': row['department'] if kind == 'departments' else row['cost_centre'],
                 'scope': school.name, 'owner': row['owner'] or row['head'] or 'Unassigned',
@@ -178,4 +178,4 @@ class OrganisationImportSubmitView(APIView):
             change = audited_create(serializer, request, 'configuration', proposed_by=request.user)
             review_configuration_change(change.pk, 'submit', request)
             sent.append(change.pk)
-        return Response({'sent': len(sent), 'skipped': skipped, 'changes': sent}, status=201)
+        return Response({'sent': len(sent), 'skipped': len(skipped_rows), 'skipped_rows': skipped_rows, 'changes': sent}, status=201)
