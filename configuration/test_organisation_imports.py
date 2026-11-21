@@ -101,6 +101,29 @@ class OrganisationImportTests(APITestCase):
         self.assertEqual(result.data['sent'], 1)
         self.assertEqual(result.data['skipped'], 1)
 
+    def test_existing_and_unmatched_cost_centres_are_skipped_while_new_ones_are_sent(self):
+        CostCenter.objects.create(name='Existing', code='EXIST', department=self.department, campus=self.school.name)
+        preview = self.preview(b'Cost centre,Department\nExisting,Science\nNew,Science\nMissing,Catering\n', kind='cost-centres', owner='budget-holder')
+        self.assertEqual(preview.status_code, 200, preview.data)
+        self.assertEqual(preview.data['rows'][0]['skip_reason'], 'Already exists')
+        self.assertIn('not found', preview.data['rows'][2]['skip_reason'])
+        result = self.submit(preview.data['rows'], kind='cost-centres')
+        self.assertEqual(result.status_code, 201, result.data)
+        self.assertEqual(result.data['sent'], 1)
+        self.assertEqual(result.data['skipped'], 2)
+        self.assertEqual([r['cost_centre'] for r in result.data['skipped_rows']], ['Existing', 'Missing'])
+        self.assertEqual(ConfigurationChange.objects.count(), 1)
+        self.assertEqual(CostCenter.objects.count(), 1)
+
+    def test_submit_reports_cost_centre_created_after_preview(self):
+        preview = self.preview(b'Cost centre,Department\nLab,Science\nNew,Science\n', kind='cost-centres', owner='budget-holder')
+        CostCenter.objects.create(name='Lab', code='LAB', department=self.department, campus=self.school.name)
+        result = self.submit(preview.data['rows'], kind='cost-centres')
+        self.assertEqual(result.status_code, 201, result.data)
+        self.assertEqual(result.data['sent'], 1)
+        self.assertEqual(result.data['skipped_rows'][0]['cost_centre'], 'Lab')
+        self.assertEqual(result.data['skipped_rows'][0]['skip_reason'], 'Already exists')
+
     def test_preview_exposes_school_assignments_for_budget_holder(self):
         from departments.models import DepartmentMembership
         DepartmentMembership.objects.create(user=self.holder, department=self.department, school=self.school)
