@@ -158,7 +158,7 @@ def extract(user, upload, cost_center_code="", school=None):
         from .named_budget_workbook import read_named_budget
         named = read_named_budget(upload)
         if named is not None:
-            rows = normalize_rows(user, resolve_named_budget(named))
+            rows = normalize_rows(user, resolve_named_budget(named, school))
             validate_school_rows(rows, school)
             return rows
     table = read_document_table(upload)
@@ -183,13 +183,17 @@ def extract(user, upload, cost_center_code="", school=None):
     return rows
 
 
-def resolve_named_budget(rows):
+def resolve_named_budget(rows, selected=None):
     """Resolve every named row to existing, active organisational and catalogue records."""
     from catalogue.models import CatalogueItem
     from catalogue.units import normalize_unit
     from catalogue.identity import name_key
 
-    schools = {name_key(s.name): s for s in School.objects.filter(is_active=True, activation_pending=False)}
+    import re
+    def school_key(value):
+        return re.sub(r'[^\w]+', '', name_key(value))
+
+    schools = list(School.objects.filter(is_active=True, activation_pending=False))
     centers = list(CostCenter.objects.filter(is_active=True, activation_pending=False,
         department__is_active=True, department__activation_pending=False).select_related('department').prefetch_related('department__campuses'))
     items = {}
@@ -197,9 +201,17 @@ def resolve_named_budget(rows):
         items.setdefault(name_key(item.name), []).append(item)
     output = []
     for index, row in enumerate(rows, 1):
-        school = schools.get(name_key(row['school']))
-        if not school:
-            raise ValidationError({'rows': f"Row {index}: school '{row['school']}' is not an active school."})
+        document_school = row['school']
+        campus = row.get('campus', '')
+        full_name = f'{document_school} {campus}'.strip()
+        matches = [candidate for candidate in schools if school_key(candidate.name) == school_key(full_name)]
+        if not matches and campus and school_key(document_school).endswith(school_key(campus)):
+            matches = [candidate for candidate in schools if school_key(candidate.name) == school_key(document_school)]
+        if len(matches) != 1:
+            raise ValidationError({'rows': f"Row {index}: school '{document_school}'{f' / {campus}' if campus else ''} must match one active school. Check the school and campus names."})
+        school = matches[0]
+        if selected and school.pk != selected.pk:
+            raise ValidationError({'rows': f"Row {index}: the document school '{school.name}' does not match the selected school '{selected.name}'."})
         matching = [c for c in centers if name_key(c.name) == name_key(row['cost_center_name'])
             and name_key(c.department.name) == name_key(row['department'])
             and (name_key(c.campus) == name_key(school.name) if c.campus else

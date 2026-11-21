@@ -47,6 +47,7 @@ def read_named_budget(upload):
                 ('item_name', 'item name'), ('unit', 'unit of measure'))}
             if not all(record.values()):
                 raise ValidationError({'file': f'Budget lines row {row_number}: school, department, cost centre, item and unit are required.'})
+            record['campus'] = str(value('campus') or '').strip() if 'campus' in header else ''
             record.update(unit_cost=str(cost), maximum_quantity=str(quantity), amount=str(amount),
                           start_date=start.isoformat(), end_date=end.isoformat())
             result.append(record)
