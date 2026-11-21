@@ -5,7 +5,7 @@ from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import SimpleTestCase, TestCase
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group
-from openpyxl import Workbook
+from openpyxl import Workbook, load_workbook
 from rest_framework.exceptions import ValidationError
 
 from .named_budget_workbook import read_named_budget
@@ -34,12 +34,32 @@ class NamedBudgetWorkbookTests(SimpleTestCase):
         self.assertEqual(rows[0]['item_name'], 'Bandages')
         self.assertEqual(rows[0]['amount'], '30')
 
+    def test_downloadable_template_is_accepted_by_the_named_budget_reader(self):
+        from .budget_template import budget_template
+        workbook = load_workbook(budget_template())
+        workbook['Budget lines'].append(['Nursery', '', 'Health', 'Medical', 'Bandages', 'Box', 10, 3, 30, date(2026, 1, 1), date(2026, 12, 31)])
+        stream = BytesIO(); workbook.save(stream); workbook.close()
+        rows = read_named_budget(SimpleUploadedFile('budget.xlsx', stream.getvalue()))
+        self.assertEqual(rows[0]['item_name'], 'Bandages')
+        self.assertEqual(rows[0]['amount'], '30')
+
     def test_rejects_mismatched_amount(self):
         with self.assertRaises(ValidationError):
             read_named_budget(self.workbook(amount=25))
 
 
 class NamedBudgetResolutionTests(TestCase):
+    def test_budget_holder_can_download_excel_template(self):
+        user = get_user_model().objects.create_user(username='template-holder')
+        user.groups.add(Group.objects.create(name='Budget Holder'))
+        self.client.force_login(user)
+        response = self.client.get('/api/budget-submissions/template/')
+        self.assertEqual(response.status_code, 200)
+        workbook = load_workbook(BytesIO(b''.join(response.streaming_content)))
+        self.assertIn('Budget lines', workbook.sheetnames)
+        self.assertIn('Instructions', workbook.sheetnames)
+        workbook.close()
+
     def test_resolves_document_cost_centres_without_owner_assignment(self):
         user = get_user_model().objects.create_user(username='budget-holder', password='password')
         user.groups.add(Group.objects.create(name='Budget Holder'))

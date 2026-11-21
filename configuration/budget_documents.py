@@ -296,6 +296,17 @@ class BudgetDocumentOptionsView(APIView):
         return Response(options(request.user))
 
 
+class BudgetDocumentTemplateView(APIView):
+    permission_classes = [IsActiveUser, IsInternalUser, IsNotStoreManager]
+
+    def get(self, request):
+        require_budget_holder(request.user)
+        from .budget_template import budget_template
+        return FileResponse(budget_template(), as_attachment=True,
+            filename='budget-upload-template.xlsx',
+            content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+
+
 class BudgetDocumentExtractView(APIView):
     permission_classes = [IsActiveUser, IsInternalUser, IsNotStoreManager]
 
