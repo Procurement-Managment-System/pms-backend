@@ -66,6 +66,10 @@ def normalize(rows, kind, school, default_department='', default_owner=''):
     if not isinstance(rows, list) or not rows or len(rows) > 500:
         raise ValidationError({'rows': 'Include between 1 and 500 rows.'})
     results, seen = [], set()
+    sole_holder = None
+    if kind == 'cost-centres' and not default_owner and any(not text(row.get('owner')) for row in rows if isinstance(row, dict)):
+        holders = [u for u in User.objects.filter(is_active=True).prefetch_related('groups') if is_budget_holder(u)]
+        sole_holder = holders[0] if len(holders) == 1 else None
     for index, row in enumerate(rows, 1):
         if not isinstance(row, dict):
             raise ValidationError({'rows': f'Row {index}: check the row details.'})
@@ -77,13 +81,15 @@ def normalize(rows, kind, school, default_department='', default_owner=''):
             raise ValidationError({'rows': prefix + 'The school must match the school selected above.'})
         department, owner, head = None, None, None
         if kind == 'cost-centres':
-            department_name = text(row.get('department') or default_department)
+            department_name = text(default_department or row.get('department'))
             department = Department.objects.filter(name__iexact=department_name, is_active=True, activation_pending=False).first()
             if not department or not (department.campuses.filter(pk=school.pk).exists()
                     or (not department.campuses.exists() and department.campus == school.name)):
-                raise ValidationError({'rows': prefix + 'Select an approved department in this school. Approve new departments before importing their cost centres.'})
+                raise ValidationError({'rows': prefix + f'Department "{department_name}" for cost centre "{name}" was not found as an active, approved department in {school.name}. Check the department name, school and approval status.'})
             username = text(row.get('owner') or default_owner)
-            owner = User.objects.filter(username__iexact=username, is_active=True).first()
+            owner = User.objects.filter(username__iexact=username, is_active=True).first() if username else None
+            if not username:
+                owner = sole_holder
             if not owner or not is_budget_holder(owner):
                 raise ValidationError({'rows': prefix + 'Enter an active Budget Holder’s username or select a default Budget Holder.'})
         elif text(row.get('head')):
