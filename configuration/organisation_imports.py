@@ -12,7 +12,7 @@ from rest_framework.views import APIView
 from audit.services import audited_create
 from core.document_tables import read_document_table
 from core.permissions import IsStrictSystemAdmin
-from departments.models import School, Department, CostCenter
+from departments.models import School, Department, CostCenter, DepartmentMembership
 from requisitions.services import is_budget_holder
 from .models import ConfigurationChange
 from .serializers import ConfigurationChangeSerializer
@@ -66,10 +66,6 @@ def normalize(rows, kind, school, default_department='', default_owner=''):
     if not isinstance(rows, list) or not rows or len(rows) > 500:
         raise ValidationError({'rows': 'Include between 1 and 500 rows.'})
     results, seen = [], set()
-    sole_holder = None
-    if kind == 'cost-centres' and not default_owner and any(not text(row.get('owner')) for row in rows if isinstance(row, dict)):
-        holders = [u for u in User.objects.filter(is_active=True).prefetch_related('groups') if is_budget_holder(u)]
-        sole_holder = holders[0] if len(holders) == 1 else None
     for index, row in enumerate(rows, 1):
         if not isinstance(row, dict):
             raise ValidationError({'rows': f'Row {index}: check the row details.'})
@@ -85,11 +81,13 @@ def normalize(rows, kind, school, default_department='', default_owner=''):
             department = Department.objects.filter(name__iexact=department_name, is_active=True, activation_pending=False).first()
             if not department or not (department.campuses.filter(pk=school.pk).exists()
                     or (not department.campuses.exists() and department.campus == school.name)):
-                raise ValidationError({'rows': prefix + f'Department "{department_name}" for cost centre "{name}" was not found as an active, approved department in {school.name}. Check the department name, school and approval status.'})
-            username = text(row.get('owner') or default_owner)
+                results.append({'department': department_name, 'cost_centre': name, 'owner': '', 'head': '',
+                    'description': text(row.get('description')), 'school': school.name,
+                    'skip_reason': 'Department not found as active and approved for this school. Check its name and approval.',
+                    'department_id': None, 'owner_id': None, 'head_id': None})
+                continue
+            username = text(default_owner or row.get('owner'))
             owner = User.objects.filter(username__iexact=username, is_active=True).first() if username else None
-            if not username:
-                owner = sole_holder
             if not owner or not is_budget_holder(owner):
                 raise ValidationError({'rows': prefix + 'Enter an active Budget Holder’s username or select a default Budget Holder.'})
         elif text(row.get('head')):
@@ -135,13 +133,19 @@ class OrganisationImportPreviewView(APIView):
             'schools': list(School.objects.filter(is_active=True, activation_pending=False).values('id', 'name')),
             'departments': [{'id': d.pk, 'name': d.name, 'campus': d.campus,
                 'school_ids': [school.pk for school in d.campuses.all()]} for d in departments],
-            'owners': [{'id': u.pk, 'username': u.get_username(), 'name': u.get_full_name() or u.get_username()}
+            'owners': [{'id': u.pk, 'username': u.get_username(), 'name': u.get_full_name() or u.get_username(),
+                'school_ids': sorted(set(DepartmentMembership.objects.filter(user=u, is_active=True, school__isnull=False).values_list('school_id', flat=True)) |
+                    set(School.objects.filter(is_active=True, name__in=CostCenter.objects.filter(owner=u, is_active=True, activation_pending=False).exclude(campus='').values_list('campus', flat=True)).values_list('id', flat=True)))}
                 for u in users if is_budget_holder(u)],
         })
 
     def post(self, request):
         kind, school = context(request.data)
-        rows = normalize(extract(request.FILES.get('file'), kind), kind, school,
+        extracted = extract(request.FILES.get('file'), kind)
+        if kind == 'cost-centres':
+            for row in extracted:
+                row['owner'] = ''  # The reviewer is selected in the form, never from the document.
+        rows = normalize(extracted, kind, school,
             request.data.get('department', ''), request.data.get('owner', ''))
         return Response({'rows': rows, 'school': school.pk, 'kind': kind})
 
