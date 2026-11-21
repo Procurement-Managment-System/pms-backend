@@ -76,6 +76,28 @@ class OrganisationImportTests(APITestCase):
         self.assertEqual(CostCenter.objects.filter(owner=self.holder, department=self.department, campus='Kibuli').count(), 2)
         self.assertFalse(BudgetAllocation.objects.exists())
 
+    def test_cost_centres_read_departments_and_select_single_reviewer_automatically(self):
+        other = Department.objects.create(name='Catering', code='CAT', campus=self.school.name)
+        other.campuses.add(self.school)
+        preview = self.preview(b'Cost centre,Department\nLab,Science\nKitchen,Catering\n', kind='cost-centres')
+        self.assertEqual(preview.status_code, 200, preview.data)
+        self.assertEqual([r['department'] for r in preview.data['rows']], ['Science', 'Catering'])
+        self.assertTrue(all(r['owner'] == self.holder.username for r in preview.data['rows']))
+        result = self.submit(preview.data['rows'], kind='cost-centres')
+        self.assertEqual(result.status_code, 201, result.data)
+        self.assertEqual(result.data['sent'], 2)
+
+    def test_selected_department_overrides_document_department(self):
+        preview = self.preview(b'Cost centre,Department\nLab,Catering\n', kind='cost-centres', department='Science')
+        self.assertEqual(preview.status_code, 200, preview.data)
+        self.assertEqual(preview.data['rows'][0]['department'], 'Science')
+
+    def test_unknown_department_error_names_department_and_cost_centre(self):
+        preview = self.preview(b'Cost centre,Department\nKitchen,Catering\n', kind='cost-centres')
+        self.assertEqual(preview.status_code, 400)
+        self.assertIn('Catering', str(preview.data))
+        self.assertIn('Kitchen', str(preview.data))
+
     def test_resubmitting_skips_pending_rows_and_never_edits_existing_records(self):
         rows = self.preview(b'Department\nCatering\nScience\nCatering\n').data['rows']
         first = self.submit(rows)
