@@ -91,6 +91,7 @@ class ProcurementRule(models.Model):
     )
     requires_rfq = models.BooleanField(default=False)
     minimum_quotes = models.PositiveSmallIntegerField(default=1)
+    minimum_evaluation_committee_members = models.PositiveSmallIntegerField(default=3)
     requires_board_approval = models.BooleanField(default=False)
     currency = models.CharField(max_length=8, default="UGX")
     is_active = models.BooleanField(default=True)
