@@ -6,10 +6,12 @@ from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework.generics import GenericAPIView
 from rest_framework.response import Response
 
+from configuration.services import filter_organisation_dates
 from core.permissions import CanAccessFinance, CanAccessProcurement
 
+from .finance import filter_requisition_reference, finance_audit_queryset
 from .models import AuditLog, PROCUREMENT_MODULES
-from .serializers import AuditLogSerializer
+from .serializers import AuditLogSerializer, FinanceAuditDetailSerializer, FinanceAuditFilterSerializer
 
 
 # -------------------------------------------------------------- Audit logs
@@ -126,23 +128,47 @@ class AuditLogDetailView(AuditLogBase, GenericAPIView):
         return Response(self.get_serializer(instance).data)
 
 
-class FinanceAuditLogListView(AuditLogBase, GenericAPIView):
-    """Finance-only audit history."""
-
+class FinanceAuditLogListView(GenericAPIView):
     permission_classes = [CanAccessFinance]
-    module_scope = {"finance"}
+    serializer_class = AuditLogSerializer
 
     @extend_schema(
         summary="List finance audit logs",
+        description="Lists allowlisted financial events across the organisation, newest first. Date filters include whole Kampala business days.",
+        parameters=[FinanceAuditFilterSerializer],
         responses=AuditLogSerializer(many=True),
         tags=["FINANCE"],
     )
     def get(self, request):
-        queryset = self.get_queryset()
+        query = FinanceAuditFilterSerializer(data=request.query_params)
+        query.is_valid(raise_exception=True)
+        filters = query.validated_data
+        queryset = filter_organisation_dates(finance_audit_queryset(), "created_at", filters)
+        for field in ("action", "module", "object_type", "object_id"):
+            if field in filters:
+                queryset = queryset.filter(**{field: filters[field]})
+        if "actor" in filters:
+            queryset = queryset.filter(actor_id=filters["actor"])
+        if "search" in filters:
+            text = filters["search"]
+            queryset = queryset.filter(Q(object_repr__icontains=text) | Q(details__icontains=text))
+        if "requisition_reference" in filters:
+            queryset = filter_requisition_reference(queryset, filters["requisition_reference"])
+
         page = self.paginate_queryset(queryset)
+        return self.get_paginated_response(self.get_serializer(page, many=True).data)
 
-        if page is not None:
-            serializer = self.get_serializer(page, many=True)
-            return self.get_paginated_response(serializer.data)
 
-        return Response(self.get_serializer(queryset, many=True).data)
+class FinanceAuditLogDetailView(GenericAPIView):
+    permission_classes = [CanAccessFinance]
+    serializer_class = FinanceAuditDetailSerializer
+
+    @extend_schema(
+        summary="Get a finance audit entry",
+        description="Returns an allowlisted event and its requisition summary when linked.",
+        responses=FinanceAuditDetailSerializer,
+        tags=["FINANCE"],
+    )
+    def get(self, request, pk):
+        entry = get_object_or_404(finance_audit_queryset(), pk=pk)
+        return Response(self.get_serializer(entry).data)
