@@ -17,6 +17,7 @@ from configuration.models import (
     WorkflowRoute,
     WorkflowRouteStage,
 )
+from invoices.services import DEFAULT_TOLERANCE, TOLERANCE_SETTING
 from notifications.models import (
     NotificationEvent,
     NotificationRule,
@@ -40,6 +41,12 @@ SETTINGS = [
     ("security.mfa_enabled", "Enable MFA (optional)", "false", "boolean", "security"),
     ("security.password_min_length", "Password Minimum Length", "8", "integer", "security"),
 ]
+
+INVOICE_SETTINGS = (
+    (TOLERANCE_SETTING, "Invoice match tolerance percent", str(DEFAULT_TOLERANCE), SystemSetting.ValueType.DECIMAL),
+    ("invoices.enforce_separation_of_duties", "Require an independent invoice verifier", "true", SystemSetting.ValueType.BOOLEAN),
+    ("payments.require_verified_invoice", "Require verified invoices for payment confirmation", "false", SystemSetting.ValueType.BOOLEAN),
+)
 
 APPROVAL_LEVELS = [
     ("Budget Holder", 1, "Budget Holder"),
@@ -187,7 +194,15 @@ class Command(BaseCommand):
                 "description": "JSON array of [module, action] pairs for the Finance audit trail.",
             },
         )
-        self.stdout.write(f"  settings: {len(SETTINGS) + 1}")
+        for key, label, value, value_type in INVOICE_SETTINGS:
+            SystemSetting.objects.get_or_create(
+                key=key,
+                defaults={
+                    "label": label, "value": value, "value_type": value_type,
+                    "group": SystemSetting.Group.FINANCE,
+                },
+            )
+        self.stdout.write(f"  settings: {len(SETTINGS) + len(INVOICE_SETTINGS) + 1}")
 
     def _seed_financial_periods(self):
         years = [

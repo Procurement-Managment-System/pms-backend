@@ -143,6 +143,19 @@ class SystemSettingSerializer(serializers.ModelSerializer):
         )
         if value is not None:
             self._validate_value(value, value_type)
+        from invoices.services import TOLERANCE_SETTING
+
+        if attrs.get("key", getattr(instance, "key", None)) == TOLERANCE_SETTING:
+            from decimal import Decimal, InvalidOperation
+
+            if value_type != SystemSetting.ValueType.DECIMAL:
+                raise serializers.ValidationError({"value_type": "Invoice tolerance must use a decimal setting."})
+            try:
+                tolerance = Decimal(value if value is not None else getattr(instance, "value", ""))
+            except (InvalidOperation, TypeError, ValueError):
+                tolerance = None
+            if tolerance is None or not tolerance.is_finite() or tolerance < 0:
+                raise serializers.ValidationError({"value": "Enter a finite nonnegative tolerance percentage."})
         return attrs
 
 
