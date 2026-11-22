@@ -239,6 +239,8 @@ SPECTACULAR_SETTINGS = {
     'ENUM_NAME_OVERRIDES': {
         'SolicitationKindEnum': 'requisitions.models.Solicitation.Kind',
         'SupplierDocumentStatusEnum': 'suppliers.models.SupplierDocument.Status',
+        'SupplierInvoiceStatusEnum': 'invoices.models.SupplierInvoice.Status',
+        'RequisitionPaymentStatusEnum': 'requisitions.models.RequisitionPayment.Status',
         'SupplierQuoteStatusEnum': 'requisitions.models.SupplierQuote.Status',
         'GoodsReceiptStatusEnum': 'stores.models.GoodsReceipt.Status',
         'SageSyncStatusEnum': 'stores.models.SageSyncRecord.Status',
