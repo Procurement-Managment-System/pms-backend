@@ -2,8 +2,15 @@ from datetime import timedelta
 
 from django.test import TestCase
 from django.utils import timezone
+from rest_framework.test import APITestCase
 
-from evaluations.models import EvaluationCommitteeMember, EvaluationConflictOfInterestDeclaration, TechnicalSubmissionScore, CommercialSubmissionScore
+from evaluations.models import (
+    BoardMember,
+    CommercialSubmissionScore,
+    EvaluationCommitteeMember,
+    EvaluationConflictOfInterestDeclaration,
+    TechnicalSubmissionScore,
+)
 from users.models import User
 from suppliers.models import Supplier
 
@@ -639,3 +646,154 @@ class TestCommercialSubmissionScore(TestCase):
 
         # Admin can access all scores
         self.assertIsNotNone(admin_user)
+
+
+class BoardMemberTests(APITestCase):
+    """BRD-001: board members see and decide procurement items for the Board."""
+
+    base = "/api/evaluations/board"
+
+    def setUp(self):
+        from approvals.models import ApprovalLevel
+        from requisitions.models import Requisition, RequisitionItem
+
+        self.board_level = ApprovalLevel.objects.create(
+            name="Board review", order=10, role="Board"
+        )
+        self.board_user = User.objects.create_user(
+            username="board-member", email="board@example.com", password="pass12345"
+        )
+        self.board_member = BoardMember.objects.create(
+            user=self.board_user,
+            email=self.board_user.email,
+            role=BoardMember.Role.MEMBER,
+            is_active=True,
+        )
+        self.other_user = User.objects.create_user(
+            username="procurement-user", email="proc@example.com", password="pass12345"
+        )
+        self.admin = User.objects.create_user(
+            username="board-admin", email="admin@example.com",
+            password="pass12345", is_staff=True,
+        )
+        self.requester = User.objects.create_user(
+            username="requester", email="req@example.com", password="pass12345"
+        )
+        self.requisition = Requisition.objects.create(
+            requester=self.requester,
+            title="Office chairs",
+            request_type=Requisition.RequestType.GOODS,
+            status=Requisition.Status.SUBMITTED,
+            submitted_at=timezone.now(),
+            current_level=self.board_level,
+        )
+        RequisitionItem.objects.create(
+            requisition=self.requisition,
+            custom_name="Office chair",
+            quantity=2,
+            estimated_unit_cost=50,
+        )
+
+    def test_board_member_sees_items_requiring_attention(self):
+        self.client.force_authenticate(self.board_user)
+        response = self.client.get(f"{self.base}/requisitions-for-review/")
+        self.assertEqual(response.status_code, 200, response.data)
+        ids = [row["id"] for row in response.data]
+        self.assertIn(self.requisition.pk, ids)
+        self.assertEqual(response.data[0]["board_level"], "Board review")
+
+    def test_non_board_member_is_denied(self):
+        self.client.force_authenticate(self.other_user)
+        response = self.client.get(f"{self.base}/requisitions-for-review/")
+        self.assertEqual(response.status_code, 403)
+
+    def test_listing_notifies_board_members_once(self):
+        from notifications.models import Notification, NotificationEvent
+
+        self.client.force_authenticate(self.board_user)
+        self.assertEqual(self.client.get(f"{self.base}/requisitions-for-review/").status_code, 200)
+        self.assertEqual(self.client.get(f"{self.base}/requisitions-for-review/").status_code, 200)
+        alerts = Notification.objects.filter(
+            recipient=self.board_user,
+            event=NotificationEvent.BOARD_ATTENTION_REQUIRED,
+        )
+        self.assertEqual(alerts.count(), 1)
+
+    def test_board_approval_advances_and_audits(self):
+        from audit.models import AuditLog
+        from requisitions.models import Requisition, RequisitionReview
+
+        self.client.force_authenticate(self.board_user)
+        response = self.client.post(
+            f"{self.base}/requisitions/{self.requisition.pk}/decision/",
+            {"decision": "approved"},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        self.requisition.refresh_from_db()
+        self.assertEqual(self.requisition.status, Requisition.Status.APPROVED)
+        review = RequisitionReview.objects.get(requisition=self.requisition)
+        self.assertEqual(review.decision, RequisitionReview.Decision.APPROVED)
+        self.assertEqual(review.level_id, self.board_level.pk)
+        self.assertTrue(
+            AuditLog.objects.filter(
+                action=AuditLog.Action.APPROVE, object_id=str(self.requisition.pk)
+            ).exists()
+        )
+
+    def test_board_rejection_requires_reason(self):
+        from requisitions.models import Requisition, RequisitionReview
+
+        self.client.force_authenticate(self.board_user)
+        missing = self.client.post(
+            f"{self.base}/requisitions/{self.requisition.pk}/decision/",
+            {"decision": "rejected"},
+            format="json",
+        )
+        self.assertEqual(missing.status_code, 400)
+
+        response = self.client.post(
+            f"{self.base}/requisitions/{self.requisition.pk}/decision/",
+            {"decision": "rejected", "comment": "Over budget"},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        self.requisition.refresh_from_db()
+        self.assertEqual(self.requisition.status, Requisition.Status.REJECTED)
+        self.assertEqual(self.requisition.rejection_reason, "Over budget")
+        self.assertTrue(
+            RequisitionReview.objects.filter(
+                requisition=self.requisition,
+                decision=RequisitionReview.Decision.REJECTED,
+            ).exists()
+        )
+
+    def test_board_member_cannot_decide_own_requisition(self):
+        self.requisition.requester = self.board_user
+        self.requisition.save(update_fields=["requester"])
+
+        self.client.force_authenticate(self.board_user)
+        response = self.client.post(
+            f"{self.base}/requisitions/{self.requisition.pk}/decision/",
+            {"decision": "approved"},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 403)
+
+    def test_only_admins_manage_board_members(self):
+        self.client.force_authenticate(self.other_user)
+        denied = self.client.post(
+            f"{self.base}/members/",
+            {"user": self.other_user.pk, "email": self.other_user.email},
+            format="json",
+        )
+        self.assertEqual(denied.status_code, 403)
+
+        self.client.force_authenticate(self.admin)
+        created = self.client.post(
+            f"{self.base}/members/",
+            {"user": self.other_user.pk, "email": self.other_user.email},
+            format="json",
+        )
+        self.assertEqual(created.status_code, 201, created.data)
+        self.assertTrue(BoardMember.objects.filter(user=self.other_user).exists())

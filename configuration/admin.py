@@ -32,6 +32,7 @@ class ProcurementRuleAdmin(admin.ModelAdmin):
         "min_amount",
         "max_amount",
         "requires_rfq",
+        "minimum_evaluation_committee_members",
         "requires_board_approval",
         "is_active",
     )

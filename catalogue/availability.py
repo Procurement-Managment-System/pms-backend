@@ -71,7 +71,9 @@ def organisation_pairs(user):
         if not department.campuses.exists():
             schools = School.objects.filter(name=department.campus, is_active=True, activation_pending=False)
         pairs.update((school.pk, department.pk) for school in schools)
-    return sorted(pairs)
+    pairs.update((school.pk, None) for school in School.objects.filter(
+        owner=user, is_active=True, activation_pending=False))
+    return sorted(pairs, key=lambda pair: (pair[0], pair[1] or 0))
 
 
 def _scope_filter(pairs):
@@ -93,15 +95,22 @@ def categories_for(pairs):
 
 
 def items_for(items, pairs):
-    categories = categories_for(pairs)
-    eligible = items.filter(_scope_filter(pairs)).filter(
+    def category_scope(categories):
+        return (
         Q(categories__in=categories)
         | Q(categories__isnull=True, category_record__in=categories)
         | Q(categories__isnull=True, category_record__isnull=True, category='')
         | Q(categories__isnull=True, category_record__isnull=True, category__in=categories.values('name'))
         | (Q(categories__isnull=True, category_record__isnull=True)
            & ~Q(category__in=CatalogueCategory.objects.values('name')))
-    )
+        )
+    # An item's school and its category's school must match the same
+    # assignment; two unrelated assignments must not grant cross-school access.
+    scopes = Q(pk__in=[])
+    for pair in pairs or [None]:
+        scope = [pair] if pair else []
+        scopes |= _scope_filter(scope) & category_scope(categories_for(scope))
+    eligible = items.filter(scopes)
     return items.filter(pk__in=eligible.values('pk'))
 
 
@@ -110,9 +119,10 @@ def manages_catalogue(request):
     if request.query_params.get('for_request', '').lower() in {'1', 'true'}:
         return False
     if not hasattr(request, '_catalogue_management_access'):
-        request._catalogue_management_access = bool(user.is_staff or user.is_superuser or user.groups.filter(
+        has_management_role = bool(user.is_staff or user.is_superuser or user.groups.filter(
             Q(name__iregex=FINANCE_ROLE_PATTERN) | Q(name__iregex=PROCUREMENT_ROLE_PATTERN),
         ).exists())
+        request._catalogue_management_access = has_management_role and not organisation_pairs(user)
     return request._catalogue_management_access
 
 
