@@ -169,11 +169,7 @@ REPORT_CATALOG = [
 
 
 def _date_filter(queryset, filters, field="created_at"):
-    if filters.get("date_from"):
-        queryset = queryset.filter(**{f"{field}__date__gte": filters["date_from"]})
-    if filters.get("date_to"):
-        queryset = queryset.filter(**{f"{field}__date__lte": filters["date_to"]})
-    return queryset
+    return filter_organisation_dates(queryset, field, filters)
 
 
 def _plain(value):
@@ -394,10 +390,7 @@ def _build_department_procurement(filters, department):
         .exclude(requisition__status=Requisition.Status.DRAFT)
         .select_related("requisition", "requisition__requester", "catalogue_item")
     )
-    if filters.get("date_from"):
-        items = items.filter(requisition__submitted_at__date__gte=filters["date_from"])
-    if filters.get("date_to"):
-        items = items.filter(requisition__submitted_at__date__lte=filters["date_to"])
+    items = filter_organisation_dates(items, "requisition__submitted_at", filters)
     if filters.get("status"):
         items = items.filter(requisition__status=filters["status"])
 
