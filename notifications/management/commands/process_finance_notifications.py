@@ -47,8 +47,10 @@ class Command(BaseCommand):
         result = process_finance_notifications(max_attempts=options["max_attempts"])
         from configuration.budget_alerts import process_budget_alerts
         budget_alerts = process_budget_alerts()
+        from evaluations.committee_api import process_committee_reminders
+        committee_reminders = process_committee_reminders()
         self.stdout.write(self.style.SUCCESS(
             f"Finance notifications: {result['created']} created, "
             f"{result['retried']} deliveries retried, {result['skipped']} invalid workflows skipped; "
-            f"{budget_alerts} budget alerts created."
+            f"{budget_alerts} budget alerts created; {committee_reminders} committee reminders sent."
         ))

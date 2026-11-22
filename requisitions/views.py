@@ -1,3 +1,5 @@
+import mimetypes
+
 from django.db import transaction
 from django.db.models import Exists, F, OuterRef, Prefetch, Q
 from django.shortcuts import get_object_or_404
@@ -1915,6 +1917,44 @@ class MyRequisitionAttachmentListCreateView(MyRequisitionAccessMixin, APIView):
             details=f"Supporting document '{attachment.original_name}' added.",
         )
         return Response(serializer.data, status=status.HTTP_201_CREATED)
+
+
+class RequisitionAttachmentFileView(RequisitionAccessMixin, APIView):
+    """Stream a private supporting document for a visible requisition."""
+
+    @extend_schema(
+        tags=["REQUISITIONS"],
+        summary="Open a supporting document of a purchase request",
+        operation_id="requisition_attachment_file",
+        request=None,
+        responses={
+            (200, "application/octet-stream"): OpenApiTypes.BINARY,
+            404: RequisitionErrorSerializer,
+        },
+    )
+    def get(self, request, pk, attachment_id):
+        requisition = self.get_object(pk)
+        attachment = get_object_or_404(requisition.attachments, pk=attachment_id)
+        try:
+            handle = attachment.file.open("rb")
+        except FileNotFoundError as exc:
+            raise NotFound("The stored document could not be found.") from exc
+
+        content_type = (
+            mimetypes.guess_type(attachment.original_name)[0]
+            or "application/octet-stream"
+        )
+        response = FileResponse(
+            handle,
+            as_attachment=content_type
+            not in {"application/pdf", "image/png", "image/jpeg"},
+            filename=attachment.original_name,
+            content_type=content_type,
+        )
+        response["Cache-Control"] = "private, no-store"
+        response["X-Content-Type-Options"] = "nosniff"
+        response["Content-Security-Policy"] = "sandbox"
+        return response
 
 
 class MyRequisitionAttachmentDetailView(MyRequisitionAccessMixin, APIView):

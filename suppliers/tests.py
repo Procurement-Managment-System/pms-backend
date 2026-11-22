@@ -1,6 +1,9 @@
+import re
+
 from core.testing import requires_auth
 
 from django.contrib.auth import get_user_model
+from django.contrib.auth.hashers import check_password
 from django.contrib.auth.models import Group
 from django.core.cache import caches
 from django.core.files.uploadedfile import SimpleUploadedFile
@@ -33,7 +36,12 @@ from requisitions.models import (
     PurchaseOrderDeliveryUpdate,
 )
 
-from .models import Supplier, SupplierAccount, SupplierDocument
+from .models import (
+    Supplier,
+    SupplierAccount,
+    SupplierDocument,
+    SupplierOnboardingCode,
+)
 
 User = get_user_model()
 
@@ -370,6 +378,85 @@ class SupplierRegistrationTests(APITestCase):
         response = self.client.post(self.url, second, format="json")
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertIn("registration_number", response.data)
+
+
+class SupplierOnboardingOTPTests(APITestCase):
+    """Supplier self-onboarding with an emailed one-time verification code."""
+
+    def setUp(self):
+        caches["default"].clear()
+        self.request_url = reverse("supplier-register-request-code")
+        self.verify_url = reverse("supplier-register-verify")
+        self.payload = {
+            "name": "OTP Supplier Ltd",
+            "registration_number": "OTP-REG-1",
+            "contact_person": "Rita Kamya",
+            "email": "otp-supplier@example.test",
+            "phone": "+256 700 123456",
+            "password": "N0rth-Ridge!Secure-Password",
+            "password_confirm": "N0rth-Ridge!Secure-Password",
+        }
+
+    def request_code(self):
+        with patch("suppliers.services.send_mail") as mail:
+            response = self.client.post(
+                self.request_url, {"email": self.payload["email"]}, format="json"
+            )
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
+        self.assertTrue(mail.called)
+        return mail.call_args.kwargs["message"]
+
+    def test_request_code_emails_and_stores_expiring_code(self):
+        message = self.request_code()
+        code = re.search(r"\b(\d{6})\b", message).group(1)
+        record = SupplierOnboardingCode.objects.get(email=self.payload["email"])
+        self.assertFalse(record.is_used)
+        self.assertGreater(record.expires_at, timezone.now())
+        self.assertTrue(check_password(code, record.code_hash))
+
+    def test_verify_creates_pending_supplier_and_consumes_code(self):
+        code = re.search(r"\b(\d{6})\b", self.request_code()).group(1)
+        response = self.client.post(
+            self.verify_url, {**self.payload, "code": code}, format="json"
+        )
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED, response.data)
+        supplier = Supplier.objects.get(email=self.payload["email"])
+        self.assertEqual(supplier.status, Supplier.Status.PENDING)
+        self.assertTrue(
+            SupplierOnboardingCode.objects.get(email=self.payload["email"]).is_used
+        )
+
+    def test_wrong_code_is_rejected_and_counted(self):
+        self.request_code()
+        response = self.client.post(
+            self.verify_url, {**self.payload, "code": "000000"}, format="json"
+        )
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("code", response.data)
+        self.assertEqual(
+            SupplierOnboardingCode.objects.get(email=self.payload["email"]).attempts, 1
+        )
+
+    def test_expired_code_is_rejected(self):
+        code = re.search(r"\b(\d{6})\b", self.request_code()).group(1)
+        SupplierOnboardingCode.objects.filter(email=self.payload["email"]).update(
+            expires_at=timezone.now() - timedelta(minutes=1)
+        )
+        response = self.client.post(
+            self.verify_url, {**self.payload, "code": code}, format="json"
+        )
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("code", response.data)
+
+    def test_request_code_rejects_existing_email(self):
+        Supplier.objects.create(
+            name="Existing Supplier", email=self.payload["email"]
+        )
+        response = self.client.post(
+            self.request_url, {"email": self.payload["email"]}, format="json"
+        )
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("email", response.data)
 
 
 class SupplierProfileTests(APITestCase):
