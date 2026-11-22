@@ -12,6 +12,7 @@ from rest_framework.exceptions import PermissionDenied, ValidationError
 from audit.models import AuditLog
 from audit.services import record_audit
 from configuration.services import organisation_today
+from core.email import email_transport_configured
 from core.permissions import CanAccessProcurement
 from notifications.services import notify_user
 from suppliers.models import Supplier
@@ -163,7 +164,10 @@ def deliver_purchase_order(order_id, request):
         return
     order.delivery_attempts += 1
     order.last_error = ""
+    delivery_configured = email_transport_configured()
     try:
+        if not delivery_configured:
+            raise ValueError("Email delivery is not configured.")
         _check_order_access(request, order.requisition)
         if order.supplier.status != Supplier.Status.ACTIVE:
             raise ValueError("The supplier is no longer active.")
@@ -183,7 +187,11 @@ def deliver_purchase_order(order_id, request):
             raise ValueError("Email backend did not accept the order.")
     except Exception:
         order.delivery_status = PurchaseOrder.DeliveryStatus.FAILED
-        order.last_error = "Dispatch failed; check email configuration and order eligibility before retrying."
+        order.last_error = (
+            "Dispatch failed; check email configuration and order eligibility before retrying."
+            if delivery_configured
+            else "Email delivery is not configured."
+        )
     else:
         order.delivery_status = PurchaseOrder.DeliveryStatus.SENT
         order.dispatched_at = timezone.now()

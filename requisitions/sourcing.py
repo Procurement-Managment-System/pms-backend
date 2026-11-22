@@ -13,6 +13,7 @@ from rest_framework.exceptions import PermissionDenied, ValidationError
 from audit.models import AuditLog
 from audit.services import diff, record_audit, snapshot
 from configuration.services import get_setting
+from core.email import email_transport_configured
 from core.permissions import CanAccessProcurement
 from notifications.services import notify_user
 from suppliers.models import Supplier
@@ -188,7 +189,7 @@ def deliver_invitation(invitation_id, url, request):
     solicitation = invitation.solicitation
     invitation.delivery_attempts += 1
     invitation.last_error = ""
-    delivery_configured = not settings.EMAIL_BACKEND.endswith(("console.EmailBackend", "dummy.EmailBackend", "filebased.EmailBackend"))
+    delivery_configured = email_transport_configured()
     try:
         if not delivery_configured:
             raise ValueError("Outgoing email is not configured.")

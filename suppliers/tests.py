@@ -1258,6 +1258,66 @@ class SupplierPurchaseOrderAcceptanceTests(APITestCase):
             ).exists()
         )
 
+    @override_settings(PMS_OPEN_ACCESS=False)
+    def test_hardening_po_dispatch_fails_without_email_transport(self):
+        requisition = self.order.requisition
+        requisition.requester = User.objects.create_user(username="hardening-po-requester")
+        requisition.status = Requisition.Status.APPROVED
+        requisition.request_type = Requisition.RequestType.GOODS
+        requisition.save(update_fields=["requester", "status", "request_type"])
+
+        order = self.order
+        order.delivery_status = PurchaseOrder.DeliveryStatus.PENDING
+        order.dispatched_at = None
+        order.dispatched_by = None
+        order.lines[0]["details"] = "Standard laptop"
+        order.save(update_fields=["delivery_status", "dispatched_at", "dispatched_by", "lines"])
+        dispatch_url = reverse("purchase-order-dispatch", args=[order.pk])
+        self.client.force_authenticate(self.procurement)
+        with override_settings(EMAIL_BACKEND="django.core.mail.backends.console.EmailBackend"):
+            with self.captureOnCommitCallbacks(execute=True):
+                response = self.client.post(dispatch_url)
+        self.assertEqual(response.status_code, 200, response.data)
+        order.refresh_from_db()
+        self.assertEqual(order.delivery_status, PurchaseOrder.DeliveryStatus.FAILED)
+        self.assertEqual(order.status, "GENERATED")
+        self.assertEqual(order.last_error, "Email delivery is not configured.")
+        self.assertIsNone(order.dispatched_at)
+        self.assertTrue(AuditLog.objects.filter(
+            object_type=order._meta.label,
+            object_id=str(order.pk),
+            details="Purchase Order supplier dispatch: FAILED.",
+        ).exists())
+
+        self.client.force_authenticate(self.supplier_user)
+        response = self.client.get(reverse("supplier-purchase-order-list"))
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data["results"], [])
+
+        finance = User.objects.create_user(username="hardening-po-finance")
+        finance.groups.add(Group.objects.get_or_create(name="Finance")[0])
+        self.client.force_authenticate(finance)
+        response = self.client.post(reverse("finance-invoice-list"), {
+            "purchase_order": order.pk,
+            "invoice_number": "HARDENING-PO",
+            "invoice_date": organisation_today(),
+            "amount": "100.00",
+            "document": SimpleUploadedFile("invoice.pdf", b"%PDF-1.7", content_type="application/pdf"),
+        }, format="multipart")
+        self.assertEqual(response.status_code, 400, response.data)
+        self.assertIn("purchase_order", response.data)
+
+        self.client.force_authenticate(self.procurement)
+        with override_settings(EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend"):
+            with self.captureOnCommitCallbacks(execute=True):
+                response = self.client.post(dispatch_url)
+        self.assertEqual(response.status_code, 200, response.data)
+        order.refresh_from_db()
+        self.assertEqual(order.delivery_status, PurchaseOrder.DeliveryStatus.SENT)
+        self.assertEqual(order.status, "DISPATCHED")
+        self.assertEqual(order.delivery_attempts, 2)
+        self.assertEqual(order.last_error, "")
+
 
 class SupplierDocumentAcceptanceTests(APITestCase):
     def setUp(self):
