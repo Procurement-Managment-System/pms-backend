@@ -281,6 +281,35 @@ class SupplierRegistrationSerializer(SupplierSerializer):
         return attrs
 
 
+class SupplierOnboardingRequestSerializer(serializers.Serializer):
+    """Request an email verification code before supplier registration."""
+
+    email = serializers.EmailField()
+
+    def validate_email(self, value):
+        email = value.strip().lower()
+        if (
+            Supplier.objects.filter(email__iexact=email).exists()
+            or User.objects.filter(email__iexact=email).exists()
+        ):
+            raise serializers.ValidationError(
+                "An account with this email already exists."
+            )
+        return email
+
+
+class SupplierOnboardingVerifySerializer(SupplierRegistrationSerializer):
+    """Complete supplier registration by confirming the emailed code."""
+
+    code = serializers.RegexField(
+        r"^\d{6}$",
+        error_messages={"invalid": "Enter the 6-digit verification code."},
+    )
+
+    class Meta(SupplierRegistrationSerializer.Meta):
+        fields = SupplierRegistrationSerializer.Meta.fields + ["code"]
+
+
 class SupplierPortalAccessField(serializers.ChoiceField):
     labels = {
         "PENDING": "Pending",
