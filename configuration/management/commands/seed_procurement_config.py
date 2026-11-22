@@ -1,6 +1,9 @@
+import json
+
 from django.core.management.base import BaseCommand
 from django.db import transaction
 
+from audit.finance import DEFAULT_FINANCE_AUDIT_PAIRS, FINANCE_AUDIT_SETTING
 from approvals.models import (
     ApprovalLevel,
     ApprovalRule,
@@ -174,7 +177,17 @@ class Command(BaseCommand):
                     "group": group,
                 },
             )
-        self.stdout.write(f"  settings: {len(SETTINGS)}")
+        SystemSetting.objects.get_or_create(
+            key=FINANCE_AUDIT_SETTING,
+            defaults={
+                "label": "Finance audit event allowlist",
+                "value": json.dumps(DEFAULT_FINANCE_AUDIT_PAIRS),
+                "value_type": SystemSetting.ValueType.JSON,
+                "group": SystemSetting.Group.FINANCE,
+                "description": "JSON array of [module, action] pairs for the Finance audit trail.",
+            },
+        )
+        self.stdout.write(f"  settings: {len(SETTINGS) + 1}")
 
     def _seed_financial_periods(self):
         years = [
