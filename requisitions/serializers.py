@@ -1,6 +1,5 @@
 import hashlib
 import re
-from pathlib import Path
 from decimal import Decimal
 from drf_spectacular.types import OpenApiTypes
 from django.contrib.auth import get_user_model
@@ -13,6 +12,7 @@ from drf_spectacular.utils import extend_schema_field, inline_serializer
 
 from audit.models import AuditLog
 from configuration.services import organisation_date, organisation_today
+from core.payment_evidence import validate_evidence_file
 from suppliers.models import Supplier
 from .models import Solicitation, SolicitationInvitation, SupplierQuote, SupplierQuoteLine, SupplierQuoteAttachment, SolicitationClarification, SupplierQuoteStatusChange, Award
 from .models import PurchaseOrder
@@ -1445,20 +1445,7 @@ class PaymentConfirmationSerializer(serializers.Serializer):
         return value
 
     def validate_evidence(self, value):
-        if value.size > 10 * 1024 * 1024:
-            raise serializers.ValidationError("Payment evidence must be 10 MB or smaller.")
-        formats = {
-            ".pdf": ("application/pdf", b"%PDF-"),
-            ".jpg": ("image/jpeg", b"\xff\xd8\xff"),
-            ".jpeg": ("image/jpeg", b"\xff\xd8\xff"),
-            ".png": ("image/png", b"\x89PNG\r\n\x1a\n"),
-        }
-        expected = formats.get(Path(value.name).suffix.lower())
-        header = value.read(8)
-        value.seek(0)
-        if expected is None or value.content_type != expected[0] or not header.startswith(expected[1]):
-            raise serializers.ValidationError("Upload a PDF, JPG or PNG file with matching content and file type.")
-        return value
+        return validate_evidence_file(value)
 
     def validate(self, attrs):
         # Compare evidence content on retries without storing duplicate uploads.
