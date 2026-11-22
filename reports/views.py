@@ -162,8 +162,9 @@ class ReportTypeListView(APIView):
         operation_id="reports_types_list",
         description=(
             "Returns report choices, available filters, and supported export "
-            "formats. Each report has an audience: administrator reports are "
-            "for administrators, department_head reports for Department Heads."
+            "formats. The audience identifies administrator, department_head, "
+            "and finance report types. Finance report types require Finance access. "
+            "Report generation applies the authorization rules for the selected type."
         ),
         responses=ReportTypeSerializer(many=True),
     )
