@@ -328,7 +328,7 @@ def approval_level_for_user(user, requisition):
         if user.pk in excluded_approver_ids(level, requisition):
             continue
         approvers = get_approvers(level, requisition)
-        eligible = user in approvers if approvers else bool(user.is_staff or user.is_superuser)
+        eligible = user in approvers if approvers else bool(not requisition.workflow_route_id and (user.is_staff or user.is_superuser))
         if eligible:
             return level
     return None
@@ -372,10 +372,19 @@ def base_approvers(level, requisition):
         ).exclude(pk__in=excluded_approver_ids(level, requisition)).distinct())
     if first_level is None:
         return []
-    if is_finance_level(level) or level.pk != first_level.pk or (
+    if requisition.workflow_route_id and level.role.strip().lower().replace('_', ' ').replace('-', ' ') in {'department head', 'head of department'}:
+        head = requisition.department.head if requisition.department_id and requisition.department.is_active else None
+        return [head] if head and head.is_active and head.pk != requisition.requester_id else []
+    if requisition.workflow_route_id or is_finance_level(level) or level.pk != first_level.pk or (
         requisition.workflow_route_id and requisition.workflow_route.is_emergency_path
     ):
-        role_filter = Q(groups__name__iregex=FINANCE_ROLE_PATTERN) if is_finance_level(level) else Q(groups__name=level.role)
+        role = level.role.strip().lower()
+        if requisition.workflow_route_id and role in {'finance', 'finance officer'}:
+            role_filter = Q(groups__name__iregex=r'^(finance|finance officer)$')
+        elif requisition.workflow_route_id and role in {'cfo', 'chief financial officer'}:
+            role_filter = Q(groups__name__iregex=r'^(cfo|chief financial officer)$')
+        else:
+            role_filter = Q(groups__name__iregex=FINANCE_ROLE_PATTERN) if is_finance_level(level) else Q(groups__name__iexact=level.role)
         return list(User.objects.filter(role_filter, is_active=True).exclude(
             pk__in=excluded_approver_ids(level, requisition),
         ).distinct())
@@ -1062,9 +1071,6 @@ def submit_requisition(requisition, *, request=None):
     requisition.save(
         update_fields=["workflow_route", "submitted_at", "updated_at"]
     )
-
-    if requisition.is_emergency:
-        notify_emergency_approvers(requisition, route)
 
     return route
 
