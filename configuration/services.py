@@ -48,7 +48,7 @@ def active_retention_policy(record_type=RetentionPolicy.RecordType.REQUISITION):
 def evaluate_requisition_archive(requisition, policy=None, today=None):
     """Return the AD-010 eligibility decision for one requisition."""
 
-    today = today or timezone.localdate()
+    today = today or organisation_today()
     policy = policy if policy is not None else active_retention_policy()
     reasons = []
 
@@ -71,7 +71,7 @@ def evaluate_requisition_archive(requisition, policy=None, today=None):
     age_days = None
     eligible_on = None
     if last_activity_at is not None:
-        last_activity_date = timezone.localtime(last_activity_at).date()
+        last_activity_date = organisation_date(last_activity_at)
         age_days = max((today - last_activity_date).days, 0)
         if retention_days is not None:
             eligible_on = last_activity_date + timedelta(days=retention_days)
@@ -455,7 +455,11 @@ ORGANISATION_TIME_ZONE = ZoneInfo("Africa/Kampala")
 
 
 def organisation_today():
-    return timezone.localdate(timezone=ORGANISATION_TIME_ZONE)
+    return organisation_date(timezone.now())
+
+
+def organisation_date(value):
+    return timezone.localtime(value, ORGANISATION_TIME_ZONE).date()
 
 
 def filter_organisation_dates(queryset, field, filters):
@@ -505,7 +509,7 @@ def workspace_data(financial_year_id=None, user=None):
         if year is None:
             raise ValidationError({"financial_year": "Unknown financial year."})
     else:
-        today = timezone.localdate()
+        today = organisation_today()
         year = years.filter(
             start_date__lte=today, end_date__gte=today, is_closed=False
         ).first()

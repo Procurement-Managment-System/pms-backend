@@ -2046,7 +2046,9 @@ class RequisitionReviewListView(RequisitionAccessMixin, APIView):
                 Q(pk__in=requisitions.values('pk')) | Q(pk__in=headed.values('pk'))
             )
         from approvals.models import Delegation
-        today = timezone.localdate()
+        from configuration.services import organisation_today
+
+        today = organisation_today()
         from configuration.models import EscalationRule
         if user and (Delegation.objects.filter(delegate=user, is_active=True, start_date__lte=today, end_date__gte=today).exists()
                 or EscalationRule.objects.filter(is_active=True, transfer_approval=True).exists()):

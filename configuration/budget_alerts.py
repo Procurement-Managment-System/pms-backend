@@ -4,6 +4,8 @@ from datetime import timedelta
 from django.db import transaction
 from django.utils import timezone
 
+from configuration.services import organisation_date
+
 from notifications.models import Notification
 from requisitions.budget_ledger import usage_totals
 from .models import BudgetItem, BudgetUsageAlert
@@ -11,7 +13,7 @@ from .models import BudgetItem, BudgetUsageAlert
 
 def process_budget_alerts():
     now = timezone.now()
-    items = BudgetItem.objects.filter(end_date__gte=timezone.localdate(),
+    items = BudgetItem.objects.filter(end_date__gte=organisation_date(now),
         line__allocation__financial_year__is_closed=False,
         line__allocation__cost_center__owner__is_active=True,
         line__allocation__cost_center__owner__groups__name__iregex=r"^budget[ _-]holder$").select_related(

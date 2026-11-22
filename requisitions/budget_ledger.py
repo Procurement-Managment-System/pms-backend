@@ -7,6 +7,7 @@ from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
 from configuration.models import BudgetItem
+from configuration.services import organisation_date
 from .models import ItemBudgetReservation, PaymentItemAllocation
 
 ZERO = Decimal("0.00")
@@ -21,7 +22,7 @@ def apply_budget_prices(requisition, *, request=None):
     rows = list(requisition.items.select_for_update().filter(estimated_unit_cost__isnull=True, catalogue_item__isnull=False))
     if not rows:
         return 0
-    day = timezone.localdate(requisition.submitted_at)
+    day = organisation_date(requisition.submitted_at)
     plans = list(BudgetItem.objects.filter(school_id=requisition.school_id,
         line__allocation__cost_center__department_id=requisition.department_id,
         line__allocation__financial_year__is_closed=False,
@@ -84,7 +85,7 @@ def reserve_items(requisition, year, *, persist=True):
     budgets = list(budgets)
     if not budgets:
         return  # Existing aggregate budgets remain usable until item budgets are uploaded.
-    day = timezone.localdate(requisition.submitted_at)
+    day = organisation_date(requisition.submitted_at)
     existing = {hold.requisition_item_id: hold for hold in requisition.item_budget_reservations.filter(
         submission_at=requisition.submitted_at, released_at__isnull=True)}
     pending = []

@@ -1,4 +1,3 @@
-from datetime import date
 from decimal import Decimal, ROUND_HALF_UP
 
 from django.conf import settings
@@ -140,7 +139,9 @@ class FinancialPeriod(models.Model):
 
     @property
     def status(self):
-        today = date.today()
+        from .services import organisation_today
+
+        today = organisation_today()
         if self.is_closed or self.end_date < today:
             return "closed"
         if self.start_date > today:
