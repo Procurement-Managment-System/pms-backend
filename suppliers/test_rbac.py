@@ -374,6 +374,8 @@ class SupplierApiNoLeakTests(APITestCase):
             "supplier-solicitation-document",
             "supplier-solicitation-attachment",
             "supplier-register",  # Public supplier self-registration.
+            "supplier-register-request-code",  # Public onboarding code request.
+            "supplier-register-verify",  # Public onboarding code verification.
             "supplier-profile",  # The linked supplier's own profile.
             "supplier-document-list",  # Active and pending linked suppliers may manage own documents.
             "supplier-document-detail",  # Linked suppliers may access their own documents.
@@ -599,6 +601,14 @@ class StoreManagerRouteTests(APITestCase):
             "supplier-register": (
                 {"post", "options"},
                 "Supplier self-registration and its metadata are public.",
+            ),
+            "supplier-register-request-code": (
+                {"post", "options"},
+                "Supplier onboarding code requests are public.",
+            ),
+            "supplier-register-verify": (
+                {"post", "options"},
+                "Supplier onboarding code verification is public.",
             ),
             "purchase-order-list": (
                 {"get"},
