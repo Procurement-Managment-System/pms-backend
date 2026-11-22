@@ -1420,7 +1420,7 @@ class ApprovalDecisionTests(RequisitionTestBase):
         self.admin = make_user("admin")
         self.admin.is_staff = True
         self.admin.save()
-        today = timezone.localdate()
+        today = organisation_today()
         self.year = FinancialYear.objects.create(
             name="Approval test year",
             start_date=today.replace(month=1, day=1),
@@ -3526,7 +3526,7 @@ class ConfiguredApprovalTests(RequisitionTestBase):
         self.finance_level = ApprovalLevel.objects.create(name="Finance", order=5, role="Finance")
         self.finance = make_user("finance")
         self.finance.groups.add(Group.objects.create(name="Finance"))
-        today = timezone.localdate()
+        today = organisation_today()
         year = FinancialYear.objects.create(
             name="Configured approval year",
             start_date=today.replace(month=1, day=1),
@@ -3728,7 +3728,7 @@ class DepartmentBudgetTests(RequisitionTestBase):
 
     def setUp(self):
         super().setUp()
-        today = timezone.localdate()
+        today = organisation_today()
         self.year = FinancialYear.objects.create(
             name="FY current",
             start_date=today - timedelta(days=100),
@@ -3918,7 +3918,7 @@ class DepartmentBudgetTests(RequisitionTestBase):
         self.assertEqual(response.data["financial_year"]["id"], self.year.pk)
 
     def test_the_most_recent_year_is_used_when_none_is_current(self):
-        today = timezone.localdate()
+        today = organisation_today()
         FinancialYear.objects.all().update(
             end_date=today - timedelta(days=10), start_date=today - timedelta(days=300)
         )
@@ -4274,7 +4274,7 @@ class NonCatalogueItemTests(RequisitionTestBase):
 class BudgetReservationAccountingTests(RequisitionTestBase):
     def setUp(self):
         super().setUp()
-        today = timezone.localdate()
+        today = organisation_today()
         self.year = FinancialYear.objects.create(
             name="Reservation year", start_date=today.replace(month=1, day=1),
             end_date=today.replace(month=12, day=31),
@@ -4304,7 +4304,7 @@ class BudgetReservationAccountingTests(RequisitionTestBase):
         self.assertEqual(department["committed"], Decimal("20.00"))
         self.assertEqual(department["available"], Decimal("80.00"))
         self.assertEqual(finance["summary"]["committed"], Decimal("20.00"))
-        self.assertEqual(finance["monthly_spend"][timezone.localdate().month - 1]["committed"], Decimal("20.00"))
+        self.assertEqual(finance["monthly_spend"][organisation_today().month - 1]["committed"], Decimal("20.00"))
         self.assertEqual(request_budget(requisition)["available_after_request"], Decimal("80.00"))
 
     def test_final_approval_and_verification_do_not_double_count_the_reservation(self):
@@ -4351,7 +4351,7 @@ class BudgetHolderApprovalSetup:
         self.route = WorkflowRoute.objects.create(name="Budget route", code="BUDGET", requisition_type="goods")
         WorkflowRouteStage.objects.create(route=self.route, name="Budget approval", order=1, approval_level=self.budget_level)
         WorkflowRouteStage.objects.create(route=self.route, name="Finance approval", order=2, approval_level=self.finance_level)
-        today = timezone.localdate()
+        today = organisation_today()
         self.year = FinancialYear.objects.create(
             name="Budget approval year", start_date=today.replace(month=1, day=1),
             end_date=today.replace(month=12, day=31),
@@ -5566,7 +5566,7 @@ class PaymentRecordModelTests(RequisitionTestBase):
         values = {
             "requisition": requisition or self.make_requisition(),
             "supplier_name": "Test supplier", "amount": "20.00", "currency": "UGX",
-            "payment_date": timezone.localdate(), "payment_method": "bank_transfer",
+            "payment_date": organisation_today(), "payment_method": "bank_transfer",
             "transaction_reference": "BANK-001", "evidence": "payments/test.pdf",
             "evidence_original_name": "receipt.pdf", "evidence_sha256": "a" * 64,
             "confirmed_by": self.head,
@@ -5637,7 +5637,7 @@ class PaymentConfirmationTests(RequisitionTestBase):
 
     def payment_data(self, **overrides):
         data = dict(procurement_reference=f'REQ-{self.req.pk:04d}', supplier_name='Supplier',
-                    amount='20.00', currency='UGX', payment_date=str(timezone.localdate()),
+                    amount='20.00', currency='UGX', payment_date=str(organisation_today()),
                     payment_method='bank_transfer', transaction_reference='BANK-001',
                     evidence=pdf('receipt.pdf'), notes='Completed transfer')
         data.update(overrides)
@@ -5701,7 +5701,7 @@ class PaymentConfirmationTests(RequisitionTestBase):
                    dict(currency='USD'), dict(payment_method='invalid'),
                    dict(transaction_reference=' '), dict(procurement_reference='PO-001'),
                    dict(procurement_reference='REQ-0'), dict(procurement_reference='REQ-99999999999999999999'),
-                   dict(payment_date=str(timezone.localdate() + timedelta(days=1)))]
+                   dict(payment_date=str(organisation_today() + timedelta(days=1)))]
         for fields in invalid:
             with self.subTest(fields=fields):
                 self.assertEqual(self.confirm(**fields).status_code, 400)

@@ -1579,7 +1579,7 @@ class ConfigurationWorkspaceTests(APITestCase):
 
 class FinancialPeriodTests(APITestCase):
     def setUp(self):
-        self.today = date.today()
+        self.today = organisation_today()
         self.admin = User.objects.create_user(
             username="financial-period-admin", password="test-pass", is_staff=True
         )

@@ -18,6 +18,7 @@ from rest_framework.test import APITestCase
 from audit.models import AuditLog
 from catalogue.models import CatalogueItem
 from configuration.models import BudgetAllocation, BudgetLine, FinancialYear
+from configuration.services import organisation_today
 from departments.models import CostCenter, Department
 from requisitions.models import Requisition, RequisitionItem
 
@@ -377,7 +378,7 @@ class DepartmentReportsAPITests(APITestCase):
 
     def test_the_date_filters_narrow_the_report(self):
         self.make_request(title="Today")
-        today = timezone.localdate()
+        today = organisation_today()
 
         inside = self.generate(date_from=str(today - timedelta(days=1)))
         self.assertEqual([r["title"] for r in self.rows(inside)], ["Today"])
@@ -412,7 +413,7 @@ class DepartmentReportsAPITests(APITestCase):
 
     # ---------------------------------------------- the other department reports
     def test_the_spending_report_shows_the_budget_and_what_was_used(self):
-        today = timezone.localdate()
+        today = organisation_today()
         year = FinancialYear.objects.create(
             name="FY current",
             start_date=today - timedelta(days=100),
@@ -466,7 +467,7 @@ class DepartmentReportsAPITests(APITestCase):
         )
 
     def test_the_spending_report_can_use_another_financial_year(self):
-        today = timezone.localdate()
+        today = organisation_today()
         FinancialYear.objects.create(
             name="FY current",
             start_date=today - timedelta(days=100),

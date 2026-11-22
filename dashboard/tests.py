@@ -623,7 +623,7 @@ class FinanceBudgetDashboardTests(APITestCase):
         self.assertEqual([row["month"] for row in data["monthly_spend"]], ["Jul 2024", "Jul 2025"])
 
     def test_financial_year_boundaries_and_missing_submission_date(self):
-        for submitted in ("2025-06-30", "2025-07-01", "2026-06-30T23:59:59", "2026-07-01", None):
+        for submitted in ("2025-06-30T20:59:59", "2025-06-30T21:00:00", "2026-06-30T20:59:59", "2026-06-30T21:00:00", None):
             self.request_line("VERIFIED", submitted=submitted)
         self.assertEqual(self.get_data(financial_year=self.year.pk)["summary"]["committed"], "40.00")
         self.assertEqual(self.get_data(financial_year=self.year.pk)["summary"]["spent"], "0.00")
