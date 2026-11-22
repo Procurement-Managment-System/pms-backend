@@ -1,4 +1,4 @@
-from datetime import datetime, time, timedelta
+from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 from django.apps import apps
@@ -24,6 +24,7 @@ from audit.models import AuditLog
 from audit.services import record_audit
 from departments.models import Department
 from configuration.models import WorkflowRouteStage
+from configuration.services import ORGANISATION_TIME_ZONE, filter_organisation_dates, organisation_today
 from requisitions.models import Requisition
 from requisitions.services import get_first_level
 
@@ -294,10 +295,7 @@ def _filtered_requests(filters, use_dates=True):
         return None
     qs = model.objects.all()
     if use_dates:
-        if filters.get("date_from"):
-            qs = qs.filter(**{f"{REQUEST_DATE}__date__gte": filters["date_from"]})
-        if filters.get("date_to"):
-            qs = qs.filter(**{f"{REQUEST_DATE}__date__lte": filters["date_to"]})
+        qs = filter_organisation_dates(qs, REQUEST_DATE, filters)
     if filters.get("project"):
         qs = qs.filter(**{f"{REQUEST_PROJECT}_id": filters["project"]})
     if filters.get("department"):
@@ -332,13 +330,14 @@ def request_stats(filters):
 
 def expense_analytics(filters):
     # Expense per month for one year (the line chart).
-    year = filters.get("year") or timezone.localdate().year
+    year = filters.get("year") or organisation_today().year
     qs = _filtered_requests(filters, use_dates=False)
     if qs is None:
         return {"available": False, "year": year, "series": []}
+    qs = filter_organisation_dates(qs, REQUEST_DATE, {"date_from": date(year, 1, 1), "date_to": date(year, 12, 31)})
     rows = (
-        qs.filter(**{f"{REQUEST_DATE}__year": year, f"{REQUEST_STATUS}__in": APPROVED_STATUSES})
-        .annotate(month=TruncMonth(REQUEST_DATE))
+        qs.filter(**{f"{REQUEST_STATUS}__in": APPROVED_STATUSES})
+        .annotate(month=TruncMonth(REQUEST_DATE, tzinfo=ORGANISATION_TIME_ZONE))
         .values("month")
         .annotate(total=Sum(REQUEST_AMOUNT))
     )
@@ -364,14 +363,14 @@ def expense_by_department(filters):
 
 def monthly_order_overview(filters):
     # Items ordered per month (the bar chart) and number of categories.
-    year = filters.get("year") or timezone.localdate().year
+    year = filters.get("year") or organisation_today().year
     items = _filtered_items(filters)
     if items is None:
         return {"available": False, "items_category": 0, "series": []}
     request_date = f"{ITEM_REQUEST}__{REQUEST_DATE}"
+    items_in_year = filter_organisation_dates(items, request_date, {"date_from": date(year, 1, 1), "date_to": date(year, 12, 31)})
     rows = (
-        items.filter(**{f"{request_date}__year": year})
-        .annotate(month=TruncMonth(request_date))
+        items_in_year.annotate(month=TruncMonth(request_date, tzinfo=ORGANISATION_TIME_ZONE))
         .values("month")
         .annotate(total=Sum(ITEM_QUANTITY))
     )
