@@ -73,11 +73,16 @@ class BudgetItemTests(TestCase):
     def test_batch_validation_does_not_query_each_budget_item(self):
         from django.db import connection
         from django.test.utils import CaptureQueriesContext
-        rows = []
-        for index in range(20):
-            item = CatalogueItem.objects.create(name=f"Item {index}", code=f"BATCH-{index}", unit="kg", category_record=self.category)
-            item.categories.add(self.category)
-            rows.append(self.row(item_code=item.code))
+        CatalogueItem.objects.bulk_create([
+            CatalogueItem(name=f"Item {index}", code=f"BATCH-{index}", unit="kg", category_record=self.category)
+            for index in range(600)
+        ])
+        items = list(CatalogueItem.objects.filter(code__startswith="BATCH-"))
+        CatalogueItem.categories.through.objects.bulk_create([
+            CatalogueItem.categories.through(catalogueitem_id=item.pk, cataloguecategory_id=self.category.pk)
+            for item in items
+        ])
+        rows = [self.row(item_code=item.code) for item in items]
         with CaptureQueriesContext(connection) as queries:
             validate_item_rows(rows, self.year, self.school)
         self.assertLess(len(queries), 25, f"Batch validation used {len(queries)} queries")
