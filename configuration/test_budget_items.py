@@ -70,6 +70,18 @@ class BudgetItemTests(TestCase):
         self.assertEqual((budget.catalogue_item_id, budget.school_id, budget.category_id), (self.item.pk, self.school.pk, self.category.pk))
         self.assertEqual(budget.amount, Decimal("10000.00"))
 
+    def test_batch_validation_does_not_query_each_budget_item(self):
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+        rows = []
+        for index in range(20):
+            item = CatalogueItem.objects.create(name=f"Item {index}", code=f"BATCH-{index}", unit="kg", category_record=self.category)
+            item.categories.add(self.category)
+            rows.append(self.row(item_code=item.code))
+        with CaptureQueriesContext(connection) as queries:
+            validate_item_rows(rows, self.year, self.school)
+        self.assertLess(len(queries), 25, f"Batch validation used {len(queries)} queries")
+
     def test_wrong_school_rejected(self):
         School.objects.create(name="Buwaate", code="BUW")
         with self.assertRaises(ValidationError):
