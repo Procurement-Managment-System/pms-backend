@@ -85,6 +85,21 @@ def validate_item_rows(rows, year, school=None):
     lookups = budget_lookups(rows)
     from departments.models import CostCenter
     centers = {c.pk: c for c in CostCenter.objects.filter(pk__in={r["cost_center"] for r in rows if r.get("item_code")}).select_related("department")}
+    from collections import defaultdict
+    from catalogue.availability import items_for, categories_for
+    from departments.models import Department
+    departments = {c.department_id for c in centers.values()}
+    campuses = {d.pk: {school.pk for school in d.campuses.all()} for d in Department.objects.filter(pk__in=departments).prefetch_related("campuses")}
+    item_ids = {item.pk for item in lookups["item_code"].values()}
+    pairs = {(lookups["school_code"][r["school_code"]].pk, centers[r["cost_center"]].department_id)
+             for r in rows if r.get("item_code") and r.get("school_code") in lookups["school_code"]}
+    availability = {pair: (set(items_for(CatalogueItem.objects.filter(pk__in=item_ids, is_active=True, review_status="Approved"), [pair]).values_list("pk", flat=True)),
+                           set(categories_for([pair]).values_list("pk", flat=True))) for pair in pairs}
+    item_categories = set(CatalogueItem.categories.through.objects.filter(catalogueitem_id__in=item_ids).values_list("catalogueitem_id", "cataloguecategory_id"))
+    overlaps = defaultdict(list)
+    for department_id, school_id, item_id, start, end in BudgetItem.objects.filter(line__allocation__financial_year=year, line__allocation__cost_center__department_id__in=departments, catalogue_item_id__in=item_ids).values_list("line__allocation__cost_center__department_id", "school_id", "catalogue_item_id", "start_date", "end_date"):
+        overlaps[(department_id, school_id, item_id)].append((start, end))
+    cache = {"campuses": campuses, "availability": availability, "item_categories": item_categories, "overlaps": overlaps}
     for row in rows:
         if not row.get("item_code"):
             continue
@@ -95,6 +110,7 @@ def validate_item_rows(rows, year, school=None):
         item = build_item(row, line, lookups)
         if school and item.school_id != school.pk:
             raise serializers.ValidationError("Use the selected school for each item.")
+        item._budget_validation_cache = cache
         try:
             item.clean()
         except ModelValidationError as exc:

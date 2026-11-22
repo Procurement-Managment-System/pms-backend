@@ -403,30 +403,42 @@ class BudgetItem(models.Model):
         if self.start_date < year.start_date or self.end_date > year.end_date:
             raise ValidationError("Choose dates within the financial year.")
         center = self.line.allocation.cost_center
-        schools = set(center.department.campuses.values_list("pk", flat=True))
+        cache = getattr(self, "_budget_validation_cache", None)
+        schools = cache["campuses"].get(center.department_id, set()) if cache is not None else set(center.department.campuses.values_list("pk", flat=True))
         matches = center.campus == self.school.name if center.campus else self.school_id in schools or center.department.campus == self.school.name
         if not matches:
             raise ValidationError("Choose a school belonging to this cost centre.")
         from catalogue.availability import items_for, categories_for
         from catalogue.models import CatalogueItem
         pairs = [(self.school_id, center.department_id)]
-        available = items_for(CatalogueItem.objects.filter(is_active=True, review_status="Approved"), pairs)
-        if (not self.school.is_active
-                or not available.filter(pk=self.catalogue_item_id).exists()
-                or not categories_for(pairs).filter(pk=self.category_id).exists()):
+        if cache is None:
+            available = items_for(CatalogueItem.objects.filter(is_active=True, review_status="Approved"), pairs)
+            item_available = available.filter(pk=self.catalogue_item_id).exists()
+            category_available = categories_for(pairs).filter(pk=self.category_id).exists()
+            category_contains = self.catalogue_item.categories.filter(pk=self.category_id).exists()
+        else:
+            item_available, category_available = cache["availability"][(self.school_id, center.department_id)]
+            item_available = self.catalogue_item_id in item_available
+            category_available = self.category_id in category_available
+            category_contains = (self.catalogue_item_id, self.category_id) in cache["item_categories"]
+        if not self.school.is_active or not item_available or not category_available:
             raise ValidationError("This item is unavailable for this school and department.")
-        if not self.catalogue_item.categories.filter(pk=self.category_id).exists() and self.catalogue_item.category_record_id != self.category_id:
+        if not category_contains and self.catalogue_item.category_record_id != self.category_id:
             raise ValidationError("Choose a category containing this item.")
         if is_payroll(self.catalogue_item.name, self.category.name, self.line.name):
             raise ValidationError("Salaries and allowances are excluded.")
         if self.amount != (self.unit_cost * self.maximum_quantity).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP):
             raise ValidationError("Amount must equal unit cost × maximum quantity.")
-        overlaps = BudgetItem.objects.filter(
-            line__allocation__financial_year=year, line__allocation__cost_center__department=center.department,
-            school_id=self.school_id, catalogue_item_id=self.catalogue_item_id,
-            start_date__lte=self.end_date, end_date__gte=self.start_date,
-        ).exclude(pk=self.pk)
-        if overlaps.exists():
+        if cache is None:
+            overlaps = BudgetItem.objects.filter(
+                line__allocation__financial_year=year, line__allocation__cost_center__department=center.department,
+                school_id=self.school_id, catalogue_item_id=self.catalogue_item_id,
+                start_date__lte=self.end_date, end_date__gte=self.start_date,
+            ).exclude(pk=self.pk).exists()
+        else:
+            overlaps = any(start <= self.end_date and end >= self.start_date
+                           for start, end in cache["overlaps"].get((center.department_id, self.school_id, self.catalogue_item_id), ()))
+        if overlaps:
             raise ValidationError("This item already has a budget for these dates.")
         from django.db.models import Sum
         total = (self.line.items.exclude(pk=self.pk).aggregate(total=Sum("amount"))["total"] or 0) if self.line_id else 0
