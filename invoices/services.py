@@ -264,3 +264,44 @@ def decide_invoice(pk, status, *, reason, request):
             related=invoice,
         )
     return invoice
+
+
+def payment_invoice_check(requisition_id, paid_total_after):
+    order = PurchaseOrder.objects.filter(requisition_id=requisition_id).first()
+    verified_total = ZERO
+    if order is None:
+        status = "NO_PURCHASE_ORDER"
+    else:
+        verified_total = order.invoices.filter(status=SupplierInvoice.Status.VERIFIED).aggregate(
+            total=Sum("amount", default=ZERO),
+        )["total"]
+        if verified_total == ZERO:
+            status = "NO_VERIFIED_INVOICE"
+        elif paid_total_after > verified_total:
+            status = "EXCEEDS_VERIFIED_INVOICES"
+        else:
+            status = "OK"
+    return {
+        "verified_invoice_total": _money(verified_total),
+        "paid_total_after": _money(paid_total_after),
+        "status": status,
+    }
+
+
+def purchase_order_payment_readiness(order):
+    ordered, received, _, ordered_errors, received_errors = purchase_order_values(order)
+    invoices = list(order.invoices.all())
+    recorded = sum((invoice.amount for invoice in invoices if invoice.status != SupplierInvoice.Status.REJECTED), ZERO)
+    verified = sum((invoice.amount for invoice in invoices if invoice.status == SupplierInvoice.Status.VERIFIED), ZERO)
+    paid = order.requisition.payments.aggregate(total=Sum("amount", default=ZERO))["total"]
+    return {
+        "ordered_total": _money(ordered),
+        "received_value": _money(received),
+        "invoiced_total_recorded": _money(recorded),
+        "invoiced_total_verified": _money(verified),
+        "paid_total": _money(paid),
+        "remaining_payable": _money(max(verified - paid, ZERO)),
+        "invoices": invoices,
+        "receiving_status": order.receiving_status,
+        "valuation_warnings": ordered_errors + received_errors,
+    }

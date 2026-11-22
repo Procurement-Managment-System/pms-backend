@@ -1146,6 +1146,15 @@ def _existing_payment_confirmation(payment, requisition_id, data):
     )
     if payment.requisition_id != requisition_id or any(getattr(payment, field) != data[field] for field in fields):
         raise PaymentConflict()
+    if not payment.invoice_check:
+        from invoices.services import payment_invoice_check
+
+        earlier_payments = payment.requisition.payments.filter(
+            Q(confirmed_at__lt=payment.confirmed_at)
+            | Q(confirmed_at=payment.confirmed_at, pk__lte=payment.pk),
+        )
+        paid = sum((record.amount for record in earlier_payments), Decimal("0.00"))
+        payment.invoice_check = payment_invoice_check(requisition_id, paid)
     return payment, False
 
 
@@ -1158,6 +1167,9 @@ def confirm_completed_payment(data, *, request):
     """
     if not CanAccessFinance().has_permission(request, None):
         raise PermissionDenied("Finance access is required.")
+    from invoices.services import payment_invoice_check
+    from configuration.services import get_setting
+
     requisition_id = int(data["procurement_reference"][4:])
     evidence_name = None
     storage = RequisitionPayment._meta.get_field("evidence").storage
@@ -1185,6 +1197,15 @@ def confirm_completed_payment(data, *, request):
             totals = payment_summary(requisition)
             if data["amount"] > totals["outstanding_amount"]:
                 raise ValidationError({"amount": "The payment exceeds the remaining approved procurement amount."})
+            paid = totals["paid_amount"] + data["amount"]
+            invoice_check = payment_invoice_check(requisition_id, paid)
+            if get_setting("payments.require_verified_invoice", False) and invoice_check["status"] != "OK":
+                message = {
+                    "NO_PURCHASE_ORDER": "A purchase order is required before confirming this payment.",
+                    "NO_VERIFIED_INVOICE": "Verify an invoice for the purchase order before confirming payment.",
+                    "EXCEEDS_VERIFIED_INVOICES": "The cumulative payment would exceed the verified invoice total.",
+                }[invoice_check["status"]]
+                raise ValidationError({"invoice_check": {**invoice_check, "detail": message}})
             before = snapshot(requisition)
             fields = (
                 "supplier_name", "amount", "currency", "payment_date", "payment_method",
@@ -1192,7 +1213,7 @@ def confirm_completed_payment(data, *, request):
             )
             payment = RequisitionPayment(
                 requisition=requisition, confirmed_by=request.user,
-                evidence_original_name=data["evidence"].name,
+                evidence_original_name=data["evidence"].name, invoice_check=invoice_check,
                 **{field: data[field] for field in fields},
             )
             # Claim the transaction reference before writing any file. The planned
@@ -1206,7 +1227,6 @@ def confirm_completed_payment(data, *, request):
             if evidence_name != payment.evidence.name:
                 payment.evidence.name = evidence_name
                 payment.save(update_fields=["evidence"])
-            paid = totals["paid_amount"] + payment.amount
             requisition.payment_status = (
                 Requisition.PaymentStatus.PAID if paid == totals["approved_amount"]
                 else Requisition.PaymentStatus.PARTIALLY_PAID
@@ -1219,6 +1239,7 @@ def confirm_completed_payment(data, *, request):
                     "amount": str(payment.amount), "currency": payment.currency,
                     "transaction_reference": payment.transaction_reference,
                     "evidence_sha256": payment.evidence_sha256,
+                    "invoice_check": invoice_check,
                 },
             )
             record_audit(
