@@ -6,6 +6,7 @@ from django.db.models.functions import Cast
 from approvals.models import ApprovalLevel
 from configuration.models import ConfigurationChange, EscalationRule, SystemSetting
 from core.permissions import FINANCE_ROLE_PATTERN
+from invoices.models import SupplierInvoice
 from reports.models import FINANCE_REPORT_TYPES, ReportRun
 from requisitions.models import (
     FinanceBudgetValidation,
@@ -33,7 +34,7 @@ DEFAULT_FINANCE_AUDIT_PAIRS = (
     ("requisitions", "update"),
 )
 
-REQUISITION_LINKS = (RequisitionAttachment, RequisitionPayment, FinanceBudgetValidation)
+REQUISITION_LINKS = (RequisitionAttachment, RequisitionPayment, FinanceBudgetValidation, SupplierInvoice)
 
 
 def _configured_pairs():

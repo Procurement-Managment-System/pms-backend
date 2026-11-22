@@ -1,6 +1,15 @@
 from decimal import Decimal, InvalidOperation
 
+from django.db import transaction
 from django.db.models import Sum
+from django.shortcuts import get_object_or_404
+from django.utils import timezone
+from rest_framework.exceptions import APIException, PermissionDenied, ValidationError
+
+from audit.services import record_audit
+from notifications.models import NotificationEvent
+from notifications.services import notify_user
+from requisitions.models import PurchaseOrder
 
 from configuration.services import get_setting
 
@@ -126,3 +135,132 @@ def compute_match(invoice):
         "this_invoice": _money(amount),
         "remaining_receivable": _money(max(received - attempted, ZERO)),
     }
+
+
+def record_invoice(data, *, request):
+    """Record the matched snapshot and private document as one logical operation."""
+    from django.db import IntegrityError
+
+    from core.record_codes import reserve_record_code
+
+    from .models import DUPLICATE_INVOICE_MESSAGE
+
+    storage = SupplierInvoice._meta.get_field("document").storage
+    saved_name = None
+    try:
+        with transaction.atomic():
+            order = PurchaseOrder.objects.select_for_update().get(pk=data["purchase_order"].pk)
+            if order.delivery_status != PurchaseOrder.DeliveryStatus.SENT:
+                raise ValidationError({"purchase_order": "Dispatch the purchase order before recording an invoice."})
+            if data.get("currency", order.currency) != order.currency:
+                raise ValidationError({"currency": "Use the purchase order currency."})
+            number = data["invoice_number"]
+            if SupplierInvoice.objects.filter(supplier_id=order.supplier_id, invoice_number=number).exclude(
+                status=SupplierInvoice.Status.REJECTED,
+            ).exists():
+                raise ValidationError({"invoice_number": DUPLICATE_INVOICE_MESSAGE})
+            invoice = SupplierInvoice(
+                number=reserve_record_code("invoice"), invoice_number=number, purchase_order=order,
+                requisition_id=order.requisition_id, supplier_id=order.supplier_id, currency=order.currency,
+                invoice_date=data["invoice_date"], due_date=data.get("due_date"),
+                amount=data["amount"], tax_amount=data.get("tax_amount"), recorded_by=request.user,
+            )
+            match = compute_match(invoice)
+            invoice.match_status = match["match_status"]
+            invoice.match_details = match
+            document = data["document"]
+            invoice.document.name = invoice.document.field.generate_filename(invoice, document.name)
+            invoice.save(force_insert=True)
+            saved_name = invoice.document.name
+            saved_name = storage.save(saved_name, document)
+            if saved_name != invoice.document.name:
+                invoice.document.name = saved_name
+                invoice.save(update_fields=["document"])
+            record_audit(
+                module="finance", action="create", request=request, instance=invoice,
+                details="Supplier invoice recorded.",
+                changes={"match_status": invoice.match_status, "purchase_order": order.pk},
+            )
+            return invoice
+    except Exception as error:
+        if saved_name is not None:
+            storage.delete(saved_name)
+        if isinstance(error, IntegrityError) and getattr(
+            getattr(error.__cause__, "diag", None), "constraint_name", "",
+        ) == "invoice_unique_active_supplier_number":
+            raise ValidationError({"invoice_number": DUPLICATE_INVOICE_MESSAGE}) from error
+        raise
+
+
+class InvoiceConflict(APIException):
+    status_code = 409
+    default_detail = "This invoice has already been decided."
+
+
+def _lock_open_invoice(pk):
+    reference = get_object_or_404(SupplierInvoice.objects.only("purchase_order_id"), pk=pk)
+    order = get_object_or_404(PurchaseOrder.objects.select_for_update(), pk=reference.purchase_order_id)
+    invoice = get_object_or_404(SupplierInvoice.objects.select_for_update(), pk=pk)
+    invoice.purchase_order = order
+    if invoice.status not in (SupplierInvoice.Status.RECORDED, SupplierInvoice.Status.ON_HOLD):
+        raise InvoiceConflict()
+    return invoice
+
+
+def _refresh_match(invoice):
+    invoice.match_details = compute_match(invoice)
+    invoice.match_status = invoice.match_details["match_status"]
+
+
+@transaction.atomic
+def recheck_invoice(pk, *, request):
+    invoice = _lock_open_invoice(pk)
+    previous = invoice.match_status
+    _refresh_match(invoice)
+    invoice.save(update_fields=["match_status", "match_details", "updated_at"])
+    record_audit(
+        module="finance", action="update", request=request, instance=invoice,
+        details="Supplier invoice match rechecked.",
+        changes={"match_status": {"from": previous, "to": invoice.match_status}},
+    )
+    return invoice
+
+
+@transaction.atomic
+def decide_invoice(pk, status, *, reason, request):
+    invoice = _lock_open_invoice(pk)
+    previous = invoice.status
+    if status == SupplierInvoice.Status.VERIFIED:
+        if get_setting("invoices.enforce_separation_of_duties", True) and request.user.pk == invoice.recorded_by_id:
+            raise PermissionDenied("An independent Finance user must verify this invoice.")
+        _refresh_match(invoice)
+        if invoice.match_status == SupplierInvoice.MatchStatus.MISMATCH:
+            if len(reason) < 10:
+                raise ValidationError({"override_reason": "Enter at least 10 characters to override a mismatch."})
+        else:
+            reason = ""
+    invoice.status = status
+    invoice.decided_by = request.user
+    invoice.decided_at = timezone.now()
+    invoice.decision_reason = reason
+    invoice.save(update_fields=[
+        "status", "decided_by", "decided_at", "decision_reason",
+        "match_details", "match_status", "updated_at",
+    ])
+    record_audit(
+        module="finance", action="update", request=request, instance=invoice,
+        details=f"Supplier invoice {invoice.get_status_display().lower()}.",
+        changes={
+            "status": {"from": previous, "to": status},
+            "match_status": invoice.match_status,
+            "decision_reason": reason,
+        },
+    )
+    if invoice.recorded_by_id != request.user.pk:
+        notify_user(
+            invoice.recorded_by, event=NotificationEvent.INVOICE_DECISION,
+            title=f"Invoice {invoice.get_status_display().lower()}",
+            message=f"{invoice.number} was marked {invoice.get_status_display().lower()}. {reason}".strip(),
+            related=invoice,
+        )
+    return invoice
