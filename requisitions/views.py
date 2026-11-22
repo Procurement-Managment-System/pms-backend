@@ -2286,19 +2286,27 @@ class DepartmentBudgetView(APIView):
             DepartmentBudgetSerializer(summary).data, status=status.HTTP_200_OK
         )
 
-class FinanceDocumentVerificationListView(APIView):
+class FinanceDocumentVerificationListView(generics.GenericAPIView):
     authentication_classes = [SessionAuthentication]
     permission_classes = [CanAccessFinance]
+    serializer_class = FinanceDocumentVerificationSerializer
 
     @extend_schema(
         tags=["FINANCE"],
         summary="List requisition documents for Finance verification",
-        description="Lists requisition attachments across all verification statuses by default. Filter by status to return only pending, verified, or rejected documents.",
+        description=(
+            "Lists attachments for requests at a Finance approval step, approved by Finance in the "
+            "current round, or in a post-approval state. Filter by document verification status."
+        ),
         operation_id="finance_document_verification_list",
         responses={200: FinanceDocumentVerificationSerializer(many=True)},
     )
     def get(self, request):
-        queryset = RequisitionAttachment.objects.select_related(
+        from .finance_documents import finance_document_requisitions
+
+        attached = RequisitionAttachment.objects.order_by().values("requisition_id")
+        eligible = finance_document_requisitions(Requisition.objects.filter(pk__in=attached))
+        queryset = RequisitionAttachment.objects.filter(requisition__in=eligible).select_related(
             "requisition",
             "uploaded_by",
             "reviewed_by",
@@ -2327,33 +2335,48 @@ class FinanceDocumentVerificationListView(APIView):
         )
         return Response(serializer.data)
     
-class FinanceDocumentVerificationDecisionView(APIView):
+class FinanceDocumentVerificationDecisionView(generics.GenericAPIView):
     authentication_classes = [SessionAuthentication]
     permission_classes = [CanAccessFinance]
+    serializer_class = FinanceDocumentVerificationSerializer
 
     @extend_schema(
         tags=["FINANCE"],
         summary="Verify or reject a requisition document",
+        description=(
+            "Applies the Finance document list's requisition scope. "
+            "Requesters cannot decide on their own requisition's documents."
+        ),
         operation_id="finance_document_verification_decision",
         request=FinanceDocumentDecisionSerializer,
         responses={
             200: FinanceDocumentVerificationSerializer,
             400: OpenApiTypes.OBJECT,
+            403: RequisitionErrorSerializer,
             404: RequisitionErrorSerializer,
         },
     )
     def post(self, request, pk):
-        serializer = FinanceDocumentDecisionSerializer(data=request.data)
-        serializer.is_valid(raise_exception=True)
-
-        decision = serializer.validated_data["decision"]
-        comment = serializer.validated_data.get("comment", "").strip()
+        from .finance_documents import finance_document_requisitions
 
         with transaction.atomic():
-            attachment = get_object_or_404(
-                RequisitionAttachment.objects.select_for_update(),
-                pk=pk,
+            reference = get_object_or_404(
+                RequisitionAttachment.objects.only("requisition_id"), pk=pk,
             )
+            requisition = get_object_or_404(
+                Requisition.objects.select_for_update(), pk=reference.requisition_id,
+            )
+            if not finance_document_requisitions(Requisition.objects.filter(pk=requisition.pk)).exists():
+                raise NotFound("This document is outside the Finance verification scope.")
+            if requisition.requester_id == request.user.pk:
+                raise PermissionDenied("You cannot verify or reject documents on your own requisition.")
+            attachment = get_object_or_404(
+                RequisitionAttachment.objects.select_for_update(), pk=pk, requisition=requisition,
+            )
+            serializer = FinanceDocumentDecisionSerializer(data=request.data)
+            serializer.is_valid(raise_exception=True)
+            decision = serializer.validated_data["decision"]
+            comment = serializer.validated_data.get("comment", "").strip()
 
             if (
                 attachment.verification_status
