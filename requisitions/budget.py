@@ -70,8 +70,11 @@ def accounting_rows(departments, year=None):
     """Payments are spent; unpaid approved values remain encumbered."""
     requests = Requisition.objects.filter(department__in=departments, submitted_at__isnull=False)
     if year:
+        # A just-created model instance may still hold ISO strings for DateFields.
+        start = FinancialYear._meta.get_field("start_date").to_python(year.start_date)
+        end = FinancialYear._meta.get_field("end_date").to_python(year.end_date)
         requests = filter_organisation_dates(
-            requests, "submitted_at", {"date_from": year.start_date, "date_to": year.end_date},
+            requests, "submitted_at", {"date_from": start, "date_to": end},
         )
     for request in requests.prefetch_related("items", "payments"):
         paid = sum((payment.amount for payment in request.payments.all()), ZERO)
