@@ -5129,6 +5129,12 @@ class FinanceDecisionTests(BudgetHolderApprovalSetup, APITestCase):
 class FinanceDocumentVerificationTests(BudgetHolderApprovalSetup, APITestCase):
     LIST_URL = "/api/finance/document-verifications/"
 
+    def finance_pending(self):
+        requisition = self.pending()
+        requisition.current_level = self.finance_level
+        requisition.save(update_fields=["current_level"])
+        return requisition
+
     def attach(self, requisition, name="invoice.pdf"):
         return RequisitionAttachment.objects.create(
             requisition=requisition,
@@ -5153,7 +5159,7 @@ class FinanceDocumentVerificationTests(BudgetHolderApprovalSetup, APITestCase):
         )
 
     def test_finance_can_list_pending_documents(self):
-        requisition = self.pending()
+        requisition = self.finance_pending()
         attachment = self.attach(requisition)
 
         response = self.list_documents()
@@ -5163,7 +5169,7 @@ class FinanceDocumentVerificationTests(BudgetHolderApprovalSetup, APITestCase):
         self.assertEqual(response.data[0]["id"], attachment.pk)
 
     def test_finance_can_filter_documents_by_status(self):
-        requisition = self.pending()
+        requisition = self.finance_pending()
         pending = self.attach(requisition, "pending.pdf")
         verified = self.attach(requisition, "verified.pdf")
         verified.verification_status = RequisitionAttachment.VerificationStatus.VERIFIED
@@ -5183,7 +5189,7 @@ class FinanceDocumentVerificationTests(BudgetHolderApprovalSetup, APITestCase):
         self.assertEqual(response.status_code, 400)
 
     def test_finance_can_verify_a_pending_document(self):
-        requisition = self.pending()
+        requisition = self.finance_pending()
         attachment = self.attach(requisition)
 
         response = self.decide_document(
@@ -5206,7 +5212,7 @@ class FinanceDocumentVerificationTests(BudgetHolderApprovalSetup, APITestCase):
         )
 
     def test_finance_can_reject_a_document_with_a_reason(self):
-        requisition = self.pending()
+        requisition = self.finance_pending()
         attachment = self.attach(requisition)
 
         response = self.decide_document(
@@ -5229,7 +5235,7 @@ class FinanceDocumentVerificationTests(BudgetHolderApprovalSetup, APITestCase):
         self.assertEqual(attachment.reviewed_by, self.finance_user)
 
     def test_rejection_requires_a_comment(self):
-        requisition = self.pending()
+        requisition = self.finance_pending()
         attachment = self.attach(requisition)
 
         response = self.decide_document(
@@ -5247,7 +5253,7 @@ class FinanceDocumentVerificationTests(BudgetHolderApprovalSetup, APITestCase):
         )
 
     def test_document_cannot_be_reviewed_twice(self):
-        requisition = self.pending()
+        requisition = self.finance_pending()
         attachment = self.attach(requisition)
 
         first = self.decide_document(
@@ -5264,7 +5270,7 @@ class FinanceDocumentVerificationTests(BudgetHolderApprovalSetup, APITestCase):
         self.assertEqual(second.status_code, 400)
 
     def test_non_finance_user_cannot_list_or_decide_documents(self):
-        requisition = self.pending()
+        requisition = self.finance_pending()
         attachment = self.attach(requisition)
 
         self.client.force_authenticate(self.holder)
@@ -5288,6 +5294,88 @@ class FinanceDocumentVerificationTests(BudgetHolderApprovalSetup, APITestCase):
             RequisitionAttachment.VerificationStatus.PENDING,
         )
 
+    def test_fin_004_finance_document_scope_excludes_requests_before_finance(self):
+        early = self.pending()
+        current = self.finance_pending()
+        approved = self.make_requisition(status=Requisition.Status.APPROVED)
+        draft = self.make_requisition(status=Requisition.Status.DRAFT)
+        returned = self.make_requisition(status=Requisition.Status.RETURNED_FOR_REVISION)
+        outside = [self.attach(request) for request in (early, draft, returned)]
+        inside = [self.attach(request) for request in (current, approved)]
+
+        response = self.list_documents()
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual({row["id"] for row in response.data}, {attachment.pk for attachment in inside})
+        for attachment in outside:
+            with self.subTest(status=attachment.requisition.status):
+                response = self.decide_document(attachment, "verified")
+                self.assertEqual(response.status_code, 404, response.data)
+        for attachment in inside:
+            response = self.decide_document(attachment, "verified")
+            self.assertEqual(response.status_code, 200, response.data)
+            self.assertTrue(AuditLog.objects.filter(
+                module="finance", action="update", object_type="requisitions.RequisitionAttachment",
+                object_id=str(attachment.pk), actor=self.finance_user,
+            ).exists())
+
+    def test_fin_004_document_scope_includes_parallel_finance_and_current_round_approval(self):
+        later_level = ApprovalLevel.objects.create(name="Procurement review", role="Procurement Officer", order=20)
+        WorkflowRouteStage.objects.create(route=self.route, name="Procurement", order=3, approval_level=later_level)
+        reviewed, stale = (self.pending() for _ in range(2))
+        for requisition in (reviewed, stale):
+            requisition.current_level = later_level
+            requisition.save(update_fields=["current_level"])
+        RequisitionReview.objects.create(
+            requisition=reviewed, reviewer=self.finance_user, level=self.finance_level,
+            decision=RequisitionReview.Decision.APPROVED,
+        )
+        with patch("django.utils.timezone.now", return_value=stale.submitted_at - timedelta(seconds=1)):
+            RequisitionReview.objects.create(
+                requisition=stale, reviewer=self.finance_user, level=self.finance_level,
+                decision=RequisitionReview.Decision.APPROVED,
+            )
+        self.route.stages.filter(approval_level__in=[self.budget_level, self.finance_level]).update(is_parallel=True)
+        parallel = self.pending()
+        self.assertEqual(parallel.current_level, self.budget_level)
+        reviewed_document, parallel_document, stale_document = [
+            self.attach(requisition) for requisition in (reviewed, parallel, stale)
+        ]
+
+        response = self.list_documents()
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual({row["id"] for row in response.data}, {reviewed_document.pk, parallel_document.pk})
+        self.assertEqual(self.decide_document(stale_document, "verified").status_code, 404)
+        self.assertEqual(self.decide_document(parallel_document, "verified").status_code, 200)
+
+    def test_fin_004_requester_cannot_decide_their_own_document(self):
+        requisition = self.finance_pending()
+        requisition.requester = self.finance_user
+        requisition.save(update_fields=["requester"])
+        attachment = self.attach(requisition)
+        self.assertIn(attachment.pk, {row["id"] for row in self.list_documents().data})
+        for decision in ("verified", "rejected"):
+            response = self.decide_document(attachment, decision)
+            self.assertEqual(response.status_code, 403, response.data)
+            self.assertIn("own requisition", str(response.data))
+        attachment.refresh_from_db()
+        self.assertEqual(attachment.verification_status, "pending")
+        self.assertFalse(AuditLog.objects.filter(module="finance", object_type="requisitions.RequisitionAttachment").exists())
+
+    def test_fin_004_document_verification_denies_anonymous_and_wrong_roles(self):
+        attachment = self.attach(self.finance_pending())
+        denied = [None]
+        for index, name in enumerate(("Supplier", "Store Manager", "General User", "Procurement Officer")):
+            user = make_user(f"finance-document-denied-{index}")
+            user.groups.add(Group.objects.get_or_create(name=name)[0])
+            denied.append(user)
+        for user in denied:
+            with self.subTest(user=user):
+                self.client.force_authenticate(user)
+                self.assertEqual(self.client.get(self.LIST_URL).status_code, 403)
+                response = self.client.post(f"{self.LIST_URL}{attachment.pk}/decision/", {"decision": "verified"}, format="json")
+                self.assertEqual(response.status_code, 403, response.data)
+        attachment.refresh_from_db()
+        self.assertEqual(attachment.verification_status, "pending")
 
 
 @unittest.skipUnless(connection.vendor == "postgresql", "Verifies PostgreSQL budget row locking.")
