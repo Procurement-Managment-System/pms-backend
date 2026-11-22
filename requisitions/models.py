@@ -834,6 +834,7 @@ class RequisitionPayment(models.Model):
     confirmed_by = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="payments_confirmed",
     )
+    invoice_check = models.JSONField(default=dict, blank=True, editable=False)
     confirmed_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
