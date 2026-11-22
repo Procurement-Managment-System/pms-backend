@@ -1,7 +1,7 @@
 """Read approved item budgets within the viewer's budget authority."""
 from django.db.models import Q
 from django.db.models import Sum
-from django.utils import timezone
+from configuration.services import organisation_today
 from calendar import monthrange
 from decimal import Decimal
 from rest_framework.exceptions import PermissionDenied, ValidationError
@@ -71,7 +71,7 @@ class BudgetItemListView(APIView):
         from requisitions.budget_ledger import usage_totals
         from requisitions.models import PaymentItemAllocation
         usage = usage_totals(page)
-        today = timezone.localdate()
+        today = organisation_today()
         spending = {}
         for months in (3, 6, 12):
             month_index = today.year * 12 + today.month - 1 - months

@@ -1,5 +1,3 @@
-from datetime import date
-
 from django.conf import settings
 from django.db import IntegrityError, transaction
 from django.db.models import Q
@@ -51,6 +49,7 @@ from .serializers import (
     RequisitionArchiveRequestSerializer,
 )
 from .services import (
+    organisation_today,
     archive_requisition,
     attach_archive_evaluation,
     configuration_overview,
@@ -83,18 +82,19 @@ class FinancialPeriodListCreateView(GenericAPIView):
             queryset = queryset.filter(start_date__year=year)
         status = self.request.query_params.get("status")
         if status:
+            today = organisation_today()
             queryset = queryset.filter(start_date__lte="9999-12-31")
             if status == "active":
                 queryset = queryset.filter(
-                    start_date__lte=date.today(), end_date__gte=date.today()
+                    start_date__lte=today, end_date__gte=today
                 )
                 queryset = queryset.exclude(is_closed=True)
             elif status == "closed":
                 queryset = queryset.filter(is_closed=True) | queryset.filter(
-                    end_date__lt=date.today()
+                    end_date__lt=today
                 )
             elif status == "upcoming":
-                queryset = queryset.filter(start_date__gt=date.today())
+                queryset = queryset.filter(start_date__gt=today)
         kind = self.request.query_params.get("kind")
         if kind:
             queryset = queryset.filter(kind=kind)

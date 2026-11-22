@@ -10,10 +10,10 @@ from decimal import Decimal
 
 from django.db.models import Sum
 from django.db import transaction
-from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
 from configuration.models import BudgetAllocation, FinancialYear
+from configuration.services import filter_organisation_dates, organisation_date, organisation_today
 from departments.models import Campus, Department
 
 from .models import FinanceBudgetValidation, Requisition
@@ -42,7 +42,7 @@ def financial_year_on(day):
 
 def default_financial_year():
     """The year containing today, else the most recent one, else None."""
-    return financial_year_on(date.today()) or FinancialYear.objects.order_by(
+    return financial_year_on(organisation_today()) or FinancialYear.objects.order_by(
         "-start_date"
     ).first()
 
@@ -70,7 +70,9 @@ def accounting_rows(departments, year=None):
     """Payments are spent; unpaid approved values remain encumbered."""
     requests = Requisition.objects.filter(department__in=departments, submitted_at__isnull=False)
     if year:
-        requests = requests.filter(submitted_at__date__gte=year.start_date, submitted_at__date__lte=year.end_date)
+        requests = filter_organisation_dates(
+            requests, "submitted_at", {"date_from": year.start_date, "date_to": year.end_date},
+        )
     for request in requests.prefetch_related("items", "payments"):
         paid = sum((payment.amount for payment in request.payments.all()), ZERO)
         total = request.budget_reserved_amount
@@ -162,7 +164,7 @@ def reserve_budget(requisition):
     department = Department.objects.select_for_update().get(pk=requisition.department_id)
     if not department.is_active:
         raise ValidationError({"department_budget": "The request's department is inactive."})
-    year = financial_year_on(timezone.localdate(requisition.submitted_at))
+    year = financial_year_on(organisation_date(requisition.submitted_at))
     if year is None:
         raise ValidationError({"department_budget": "No financial year covers the request's submission date."})
     year = FinancialYear.objects.select_for_update().get(pk=year.pk)
@@ -209,7 +211,7 @@ def validate_finance_budget(requisition, validated_by):
     try:
         reservation = reserve_budget(requisition)
     except ValidationError as error:
-        year = financial_year_on(timezone.localdate(requisition.submitted_at))
+        year = financial_year_on(organisation_date(requisition.submitted_at))
         if requisition.department_id and year is not None:
             available = department_budget(requisition.department, year)["available"]
             if requisition.budget_reserved_amount is not None:
@@ -265,9 +267,9 @@ def request_budget(requisition):
         return None
 
     day = (
-        timezone.localdate(requisition.submitted_at)
+        organisation_date(requisition.submitted_at)
         if requisition.submitted_at
-        else date.today()
+        else organisation_today()
     )
     year = financial_year_on(day)
     summary = department_budget(department, year)
@@ -331,7 +333,7 @@ def finance_budget_dashboard(*, year=None, campus=None, department=None):
         figures = totals.setdefault(request.department_id, {"committed": ZERO, "spent": ZERO})
         figures["committed"] += row["committed"]
         figures["spent"] += row["spent"]
-        month = timezone.localdate(request.submitted_at).replace(day=1)
+        month = organisation_date(request.submitted_at).replace(day=1)
         monthly.setdefault(month, {"committed": ZERO, "spent": ZERO})["committed"] += row["committed"]
         for payment in request.payments.all():
             month = payment.payment_date.replace(day=1)
@@ -353,7 +355,7 @@ def finance_budget_dashboard(*, year=None, campus=None, department=None):
         while month <= year.end_date:
             monthly.setdefault(month, {"committed": ZERO, "spent": ZERO})
             month = date(month.year + (month.month == 12), month.month % 12 + 1, 1)
-    today = timezone.localdate()
+    today = organisation_today()
     return {
         "financial_years": [
             {"id": item.pk, "name": item.name, "is_current": item.start_date <= today <= item.end_date}

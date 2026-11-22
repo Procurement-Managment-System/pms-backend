@@ -1,5 +1,7 @@
 """Temporary, scoped approval cover; never changes a user's permanent role."""
 from django.utils import timezone
+
+from configuration.services import organisation_date, organisation_today
 from .models import Delegation
 
 
@@ -41,7 +43,7 @@ def escalation_recipients(requisition, level, *, now=None):
 
 
 def covered_assignments(principals, *, school='', area='requests', excluded=(), now=None):
-    today = timezone.localdate(now) if now else timezone.localdate()
+    today = organisation_date(now) if now else organisation_today()
     excluded = set(excluded)
     principals = [u for u in principals if u.is_active and u.pk not in excluded]
     scopes = {'', 'all', 'all schools', 'all approvals'}
