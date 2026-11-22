@@ -8,10 +8,12 @@ from .views import (
     InvoiceRecheckView,
     InvoiceRejectView,
     InvoiceVerifyView,
+    PurchaseOrderPaymentReadinessView,
 )
 
 
 urlpatterns = [
+    path("purchase-orders/<int:pk>/payment-readiness/", PurchaseOrderPaymentReadinessView.as_view(), name="finance-po-payment-readiness"),
     path("invoices/", InvoiceListView.as_view(), name="finance-invoice-list"),
     path("invoices/<int:pk>/", InvoiceDetailView.as_view(), name="finance-invoice-detail"),
     path("invoices/<int:pk>/document/", InvoiceDocumentView.as_view(), name="finance-invoice-document"),

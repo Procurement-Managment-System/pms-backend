@@ -53,6 +53,7 @@ from .serializers import (
     ExceptionRouteAuthorizationSerializer,
     PaymentConfirmationSerializer,
     PaymentSerializer,
+    PaymentConfirmationResponseSerializer,
     PaymentPageSerializer,
     PaymentFilterSerializer,
     DepartmentBudgetSerializer,
@@ -2422,11 +2423,13 @@ class PaymentConfirmView(FinancePaymentAccessMixin, APIView):
             "record (200); conflicting reuse returns 409. Records, status, notifications and audits "
             "commit together; failed confirmations remove newly stored evidence. "
             "Use the requisition's REQ reference for payment confirmation. "
-            "The separate purchase-order routes use PO references."
+            "The separate purchase-order routes use PO references. The response includes "
+            "verified invoice coverage for the cumulative paid amount. If verified invoices "
+            "are required, confirmation rejects insufficient coverage."
         ),
         request={"multipart/form-data": PaymentConfirmationSerializer},
         responses={
-            201: PaymentSerializer, 200: PaymentSerializer,
+            201: PaymentConfirmationResponseSerializer, 200: PaymentConfirmationResponseSerializer,
             400: OpenApiTypes.OBJECT, 403: RequisitionErrorSerializer,
             404: RequisitionErrorSerializer, 409: RequisitionErrorSerializer,
         },
@@ -2436,7 +2439,7 @@ class PaymentConfirmView(FinancePaymentAccessMixin, APIView):
         form.is_valid(raise_exception=True)
         payment, created = confirm_completed_payment(form.validated_data, request=request)
         return Response(
-            PaymentSerializer(payment, context={"request": request}).data,
+            PaymentConfirmationResponseSerializer(payment, context={"request": request}).data,
             status=status.HTTP_201_CREATED if created else status.HTTP_200_OK,
         )
 
