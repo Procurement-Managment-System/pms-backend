@@ -1,8 +1,10 @@
 """Tests for the requisitions app: the shared workflow, emergency escalation
 (REQ-05), a Department Head's own requests (DH-002 / DH-003) and the request
 review (DH-004)."""
+import shutil
 import tempfile
 import unittest
+from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from decimal import Decimal
@@ -21,7 +23,12 @@ from django.urls import reverse
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.exceptions import ValidationError
-from rest_framework.test import APIClient, APITestCase, APITransactionTestCase
+from rest_framework.test import (
+    APIClient,
+    APIRequestFactory,
+    APITestCase,
+    APITransactionTestCase,
+)
 
 from approvals.models import ApprovalLevel, ApprovalRule
 from audit.models import AuditLog
@@ -44,6 +51,7 @@ from .models import (
     RequisitionReview,
     SpecificationDelegation,
 )
+from .serializers import RequisitionAttachmentSerializer
 
 User = get_user_model()
 
@@ -53,6 +61,12 @@ REVIEW_BASE = "/api/requisitions/review/"
 BUDGET_BASE = "/api/requisitions/budget/"
 FINANCE_REVIEW_BASE = "/api/finance/review/"
 
+# Uploaded test files are written here and removed when the tests finish.
+# Keep them under the ignored private media folder so Windows test runners can
+# write to them even when the system temporary directory is restricted.
+TEST_MEDIA_ROOT = Path(__file__).resolve().parent / "private_media" / "test-media"
+MEDIA_TMP = str(TEST_MEDIA_ROOT / "requisitions")
+ATTACHMENT_FILE_MEDIA_TMP = str(TEST_MEDIA_ROOT / "requisition-attachments")
 
 def make_user(name):
     """Create a user using whatever field your User model logs in with."""
@@ -3264,6 +3278,147 @@ class MyAttachmentTests(MyRequisitionTestBase):
         response = self.client.delete(f"{BASE}{mine.id}/")
         self.assertEqual(response.status_code, 204)
         self.assertEqual(RequisitionAttachment.objects.count(), 0)
+
+
+@override_settings(MEDIA_ROOT=ATTACHMENT_FILE_MEDIA_TMP)
+class RequisitionAttachmentFileTests(MyRequisitionTestBase):
+    @classmethod
+    def tearDownClass(cls):
+        super().tearDownClass()
+        shutil.rmtree(ATTACHMENT_FILE_MEDIA_TMP, ignore_errors=True)
+
+    def file_url(self, requisition, attachment):
+        return reverse(
+            "requisition-attachment-file",
+            kwargs={"pk": requisition.pk, "attachment_id": attachment.pk},
+        )
+
+    def attach(self, requisition, name, content):
+        return RequisitionAttachment.objects.create(
+            requisition=requisition,
+            file=SimpleUploadedFile(name, content),
+            original_name=name,
+            uploaded_by=self.user,
+        )
+
+    def test_requester_can_open_a_draft_pdf_inline(self):
+        requisition = self.make_request()
+        content = b"%PDF-1.4 private attachment"
+        attachment = self.attach(requisition, "quote.pdf", content)
+
+        response = self.client.get(self.file_url(requisition, attachment))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(b"".join(response.streaming_content), content)
+        self.assertEqual(response["Content-Type"], "application/pdf")
+        self.assertTrue(response["Content-Disposition"].startswith("inline;"))
+        self.assertEqual(response["Content-Length"], str(len(content)))
+        self.assertEqual(response["Cache-Control"], "private, no-store")
+        self.assertEqual(response["X-Content-Type-Options"], "nosniff")
+        self.assertEqual(response["Content-Security-Policy"], "sandbox")
+
+    def test_department_head_can_open_submitted_request_image(self):
+        requisition = self.make_request(request_status=Requisition.Status.SUBMITTED)
+        approver = make_user("attachment-reviewer")
+        self.department.head = approver
+        self.department.save(update_fields=["head"])
+        content = b"\x89PNG\r\nprivate image"
+        attachment = self.attach(requisition, "receipt.png", content)
+        self.client.force_authenticate(approver)
+
+        response = self.client.get(self.file_url(requisition, attachment))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(b"".join(response.streaming_content), content)
+        self.assertEqual(response["Content-Type"], "image/png")
+        self.assertTrue(response["Content-Disposition"].startswith("inline;"))
+
+    def test_word_document_is_sent_as_an_attachment(self):
+        requisition = self.make_request()
+        attachment = self.attach(requisition, "quote.docx", b"word document")
+
+        response = self.client.get(self.file_url(requisition, attachment))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response["Content-Disposition"].startswith("attachment;"))
+        self.assertEqual(
+            response["Content-Type"],
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        )
+        response.close()
+
+    def test_another_user_cannot_open_a_draft_or_returned_request(self):
+        for request_status in (
+            Requisition.Status.DRAFT,
+            Requisition.Status.RETURNED_FOR_REVISION,
+        ):
+            with self.subTest(status=request_status):
+                requisition = self.make_request(
+                    user=self.other_user, request_status=request_status
+                )
+                attachment = self.attach(requisition, "private.pdf", b"private")
+                response = self.client.get(self.file_url(requisition, attachment))
+                self.assertEqual(response.status_code, 404)
+
+    def test_store_manager_is_forbidden(self):
+        requisition = self.make_request()
+        attachment = self.attach(requisition, "quote.pdf", b"private")
+        manager = make_user("attachment-store-manager")
+        manager.groups.add(Group.objects.get_or_create(name="Store Manager")[0])
+        self.client.force_authenticate(manager)
+
+        response = self.client.get(self.file_url(requisition, attachment))
+
+        self.assertEqual(response.status_code, 403)
+
+    def test_anonymous_user_is_rejected(self):
+        requisition = self.make_request()
+        attachment = self.attach(requisition, "quote.pdf", b"private")
+        self.client.force_authenticate(None)
+
+        response = self.client.get(self.file_url(requisition, attachment))
+
+        self.assertIn(response.status_code, (401, 403))
+
+    def test_attachment_from_another_requisition_is_not_exposed(self):
+        requisition = self.make_request()
+        other_requisition = self.make_request()
+        attachment = self.attach(other_requisition, "other.pdf", b"private")
+
+        response = self.client.get(self.file_url(requisition, attachment))
+
+        self.assertEqual(response.status_code, 404)
+
+    def test_missing_stored_file_returns_404(self):
+        requisition = self.make_request()
+        attachment = self.attach(requisition, "missing.pdf", b"private")
+        attachment.file.storage.delete(attachment.file.name)
+
+        response = self.client.get(self.file_url(requisition, attachment))
+
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(
+            response.data["detail"], "The stored document could not be found."
+        )
+
+    def test_serializer_returns_file_endpoint_urls_with_or_without_request(self):
+        requisition = self.make_request()
+        attachment = self.attach(requisition, "quote.pdf", b"private")
+        path = self.file_url(requisition, attachment)
+
+        serializer_without_request = RequisitionAttachmentSerializer(attachment)
+        self.assertEqual(serializer_without_request.data["download_url"], path)
+        self.assertEqual(serializer_without_request.data["file"], path)
+
+        request = APIRequestFactory().get("/")
+        serializer_with_request = RequisitionAttachmentSerializer(
+            attachment, context={"request": request}
+        )
+        self.assertEqual(serializer_with_request.data["download_url"], path)
+        self.assertEqual(
+            serializer_with_request.data["file"],
+            request.build_absolute_uri(path),
+        )
 
 
 class MyAdminOverrideTests(MyRequisitionTestBase):

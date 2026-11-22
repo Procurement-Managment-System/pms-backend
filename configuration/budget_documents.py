@@ -6,6 +6,7 @@ from datetime import date
 
 from django.contrib.auth import get_user_model
 from django.db import transaction
+from django.db.models import Q
 from django.http import FileResponse
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
@@ -81,12 +82,17 @@ def require_budget_holder(user):
         raise PermissionDenied("Only a Budget Holder can upload or submit a budget.")
 
 
-def normalize_rows(user, rows, allow_unassigned=False):
+def normalize_rows(user, rows, allow_unassigned=False, check_owner=True):
     require_budget_holder(user)
     if not isinstance(rows, list) or not 1 <= len(rows) <= 2000:
         raise ValidationError({"rows": "Include between 1 and 2,000 budget lines."})
-    centers = {c.code.casefold(): c for c in CostCenter.objects.filter(
-        is_active=True, activation_pending=False, department__is_active=True, department__activation_pending=False).select_related("department")}
+    center_queryset = CostCenter.objects.filter(
+        is_active=True, activation_pending=False, department__is_active=True,
+        department__activation_pending=False,
+    )
+    if check_owner:
+        center_queryset = center_queryset.filter(Q(owner=user) | Q(owner__isnull=True))
+    centers = {c.code.casefold(): c for c in center_queryset.select_related("department")}
     from .budget_items import budget_lookups, item_fields
     lookups = budget_lookups(rows)
     clean, seen = [], set()
@@ -399,7 +405,7 @@ class BudgetSubmissionReviewView(APIView):
             year = FinancialYear.objects.select_for_update().get(pk=item.financial_year_id)
             if year.is_closed:
                 raise ValidationError({"detail": "This financial year is closed."})
-            rows = normalize_rows(item.submitted_by, item.rows)
+            rows = normalize_rows(item.submitted_by, item.rows, check_owner=False)
             validate_school_rows(rows, item.school)
             validate_source_year(rows, year)
             from .budget_items import validate_item_rows, budget_lookups, build_item

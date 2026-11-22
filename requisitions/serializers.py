@@ -1094,10 +1094,33 @@ ALLOWED_ATTACHMENT_EXTENSIONS = (
 
 
 class RequisitionAttachmentSerializer(serializers.ModelSerializer):
+    file = serializers.SerializerMethodField()
+    download_url = serializers.SerializerMethodField()
+
     class Meta:
         model = RequisitionAttachment
-        fields = ["id", "file", "original_name", "uploaded_by", "uploaded_at"]
+        fields = [
+            "id",
+            "file",
+            "download_url",
+            "original_name",
+            "uploaded_by",
+            "uploaded_at",
+        ]
         read_only_fields = fields
+
+    def get_download_url(self, obj):
+        return reverse(
+            "requisition-attachment-file",
+            kwargs={"pk": obj.requisition_id, "attachment_id": obj.pk},
+        )
+
+    def get_file(self, obj):
+        download_url = self.get_download_url(obj)
+        request = self.context.get("request")
+        if request is None:
+            return download_url
+        return request.build_absolute_uri(download_url)
 
 
 class RequisitionAttachmentUploadSerializer(serializers.ModelSerializer):
