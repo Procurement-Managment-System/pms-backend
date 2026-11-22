@@ -16,6 +16,7 @@ CODE_MODELS = {
     "item": ("catalogue.CatalogueItem", "ITM"),
     "route": ("configuration.WorkflowRoute", "WF"),
     "period": ("configuration.FinancialPeriod", "PER"),
+    "invoice": ("invoices.SupplierInvoice", "INV"),
 }
 
 
@@ -25,9 +26,10 @@ def _used_numbers(kind):
     model_label, prefix = CODE_MODELS[kind]
     model = apps.get_model(model_label)
     pattern = re.compile(rf"^{re.escape(prefix)}-(\d+)$", re.I)
+    field = "number" if kind == "invoice" else "code"
     codes = list(
-        model.objects.filter(code__istartswith=f"{prefix}-").values_list(
-            "code", flat=True
+        model.objects.filter(**{f"{field}__istartswith": f"{prefix}-"}).values_list(
+            field, flat=True,
         )
     )
     codes += list(
