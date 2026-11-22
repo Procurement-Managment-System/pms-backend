@@ -34,3 +34,49 @@ class SupplierInvoiceCreateSerializer(serializers.Serializer):
         except ModelValidationError as error:
             raise serializers.ValidationError(error.message_dict) from error
         return attrs
+
+
+class SupplierInvoiceSerializer(serializers.ModelSerializer):
+    po_number = serializers.CharField(source="purchase_order.reference", read_only=True)
+
+    class Meta:
+        model = SupplierInvoice
+        fields = (
+            "id", "number", "invoice_number", "purchase_order", "po_number",
+            "requisition", "supplier", "invoice_date", "due_date", "currency",
+            "amount", "tax_amount", "status", "match_status", "match_details",
+            "decided_by", "decided_at", "decision_reason", "recorded_by", "created_at", "updated_at",
+        )
+        read_only_fields = fields
+
+
+class InvoiceListFilterSerializer(serializers.Serializer):
+    status = serializers.ChoiceField(choices=SupplierInvoice.Status.choices, required=False)
+    match_status = serializers.ChoiceField(choices=SupplierInvoice.MatchStatus.choices, required=False)
+    supplier = serializers.IntegerField(min_value=1, max_value=2**63 - 1, required=False)
+    po_number = serializers.RegexField(r"(?i)\APO-[0-9]+\Z", max_length=32, required=False)
+    requisition_reference = serializers.RegexField(r"(?i)\AREQ-[0-9]+\Z", max_length=32, required=False)
+    date_from = serializers.DateField(required=False)
+    date_to = serializers.DateField(required=False)
+    q = serializers.CharField(required=False, allow_blank=True, max_length=255)
+
+    def validate(self, attrs):
+        start = attrs.get("date_from")
+        end = attrs.get("date_to")
+        if start and end and start > end:
+            raise serializers.ValidationError({"date_to": "Use a date on or after the start date."})
+        for field, prefix in (("po_number", "PO-"), ("requisition_reference", "REQ-")):
+            if field in attrs:
+                value = int(attrs[field][len(prefix):])
+                if not 0 < value <= 2**63 - 1:
+                    raise serializers.ValidationError({field: "Use a valid record reference."})
+                attrs[field] = value
+        return attrs
+
+
+class InvoiceVerifySerializer(serializers.Serializer):
+    override_reason = serializers.CharField(max_length=10000, allow_blank=True, default="")
+
+
+class InvoiceReasonSerializer(serializers.Serializer):
+    reason = serializers.CharField(max_length=10000)
