@@ -32,6 +32,8 @@ from .serializers import (
     SupplierProfileSerializer,
     SupplierRejectSerializer,
     SupplierRegistrationSerializer,
+    SupplierOnboardingRequestSerializer,
+    SupplierOnboardingVerifySerializer,
     SupplierAccountLinkRequestSerializer,
     SupplierAccountSerializer,
     SupplierErrorSerializer,
@@ -42,7 +44,11 @@ from .serializers import (
     SupplierDocumentSerializer,
     SupplierDocumentReviewSerializer,
 )
-from .services import create_supplier_user
+from .services import (
+    create_supplier_user,
+    issue_supplier_onboarding_code,
+    verify_supplier_onboarding_code,
+)
 User = get_user_model()
 
 from requisitions.serializers import (
@@ -81,6 +87,58 @@ class SupplierRegistrationView(APIView):
         serializer = SupplierRegistrationSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         supplier, _ = create_supplier_user(serializer.validated_data, request)
+        return Response(
+            SupplierProfileSerializer(supplier).data,
+            status=status.HTTP_201_CREATED,
+        )
+
+
+class SupplierOnboardingRequestCodeView(APIView):
+    """Email a one-time code so a supplier can start onboarding."""
+
+    permission_classes = [AllowAny]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "supplier_registration"
+
+    @extend_schema(
+        tags=["SUPPLIERS"],
+        summary="Request a supplier onboarding verification code",
+        request=SupplierOnboardingRequestSerializer,
+        responses={200: OpenApiTypes.OBJECT, 400: OpenApiTypes.OBJECT},
+    )
+    def post(self, request):
+        serializer = SupplierOnboardingRequestSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        issue_supplier_onboarding_code(serializer.validated_data["email"])
+        return Response(
+            {"detail": "A verification code has been sent to your email."},
+            status=status.HTTP_200_OK,
+        )
+
+
+class SupplierOnboardingVerifyView(APIView):
+    """Confirm the emailed code and create the pending supplier account."""
+
+    permission_classes = [AllowAny]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "supplier_registration"
+
+    @extend_schema(
+        tags=["SUPPLIERS"],
+        summary="Verify the code and complete supplier registration",
+        request=SupplierOnboardingVerifySerializer,
+        responses={
+            201: SupplierProfileSerializer,
+            400: OpenApiTypes.OBJECT,
+        },
+    )
+    def post(self, request):
+        serializer = SupplierOnboardingVerifySerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = dict(serializer.validated_data)
+        code = data.pop("code")
+        verify_supplier_onboarding_code(data["email"], code)
+        supplier, _ = create_supplier_user(data, request)
         return Response(
             SupplierProfileSerializer(supplier).data,
             status=status.HTTP_201_CREATED,
