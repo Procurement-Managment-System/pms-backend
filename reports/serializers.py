@@ -3,6 +3,51 @@ from rest_framework import serializers
 from requisitions.models import Requisition
 
 from .models import DEPARTMENT_REPORT_TYPES, ReportRun, ReportType
+from .services import REPORT_EXPORT_FORMATS, consumption_filters
+
+
+class ConsumptionFilterSerializer(serializers.Serializer):
+    date_from = serializers.DateField(required=False)
+    date_to = serializers.DateField(required=False)
+    department = serializers.IntegerField(required=False, min_value=1, max_value=2**63 - 1)
+    stock_item = serializers.IntegerField(required=False, min_value=1, max_value=2**63 - 1)
+    catalogue_item = serializers.IntegerField(required=False, min_value=1, max_value=2**63 - 1)
+
+    def validate(self, attrs):
+        return consumption_filters(attrs)
+
+
+class ConsumptionRequestSerializer(ConsumptionFilterSerializer):
+    format = serializers.ChoiceField(choices=REPORT_EXPORT_FORMATS, required=False)
+
+
+class ConsumptionQuantitySerializer(serializers.Serializer):
+    quantity = serializers.IntegerField()
+    value = serializers.CharField()
+
+
+class ConsumptionDepartmentSerializer(ConsumptionQuantitySerializer):
+    department_id = serializers.IntegerField()
+    department = serializers.CharField()
+
+
+class ConsumptionItemSerializer(ConsumptionQuantitySerializer):
+    stock_item = serializers.IntegerField()
+    item_name = serializers.CharField()
+    unit = serializers.CharField()
+
+
+class ConsumptionPeriodSerializer(serializers.Serializer):
+    date_from = serializers.DateField()
+    date_to = serializers.DateField()
+
+
+class ConsumptionResponseSerializer(serializers.Serializer):
+    id = serializers.IntegerField()
+    period = ConsumptionPeriodSerializer()
+    total = ConsumptionQuantitySerializer()
+    by_department = ConsumptionDepartmentSerializer(many=True)
+    by_item = ConsumptionItemSerializer(many=True)
 
 
 class ReportGenerateSerializer(serializers.Serializer):
@@ -13,7 +58,11 @@ class ReportGenerateSerializer(serializers.Serializer):
     action = serializers.CharField(required=False, allow_blank=False, max_length=32)
     # Department reports (DH-010). A Department Head always gets their own
     # department; an administrator names one with ``department``.
-    department = serializers.IntegerField(required=False, min_value=1)
+    department = serializers.IntegerField(required=False, min_value=1, max_value=2**63 - 1)
+    stock_item = serializers.IntegerField(required=False, min_value=1, max_value=2**63 - 1)
+    catalogue_item = serializers.IntegerField(required=False, min_value=1, max_value=2**63 - 1)
+    supplier = serializers.IntegerField(required=False, min_value=1, max_value=2**63 - 1)
+    committee_member = serializers.IntegerField(required=False, min_value=1, max_value=2**63 - 1)
     financial_year = serializers.IntegerField(required=False, min_value=1)
     status = serializers.ChoiceField(choices=Requisition.Status.choices, required=False)
 
@@ -31,9 +80,19 @@ class ReportGenerateSerializer(serializers.Serializer):
                     raise serializers.ValidationError(
                         {field: "This filter is only available for system activity and procurement activity reports."}
                     )
+        if report_type != ReportType.EVALUATION_RECOMMENDATION:
+            for field in ("supplier", "committee_member"):
+                if field in attrs:
+                    raise serializers.ValidationError(
+                        {field: "This filter is only available for evaluation recommendation reports."}
+                    )
+        if report_type != ReportType.CONSUMPTION:
+            for field in ("stock_item", "catalogue_item"):
+                if field in attrs:
+                    raise serializers.ValidationError({field: "This filter is only available for consumption reports."})
         if report_type not in DEPARTMENT_REPORT_TYPES:
             for field in ("department", "financial_year", "status"):
-                if field in attrs:
+                if field in attrs and (field != "department" or report_type != ReportType.CONSUMPTION):
                     raise serializers.ValidationError(
                         {field: "This filter is only available for department reports."}
                     )
@@ -46,6 +105,8 @@ class ReportGenerateSerializer(serializers.Serializer):
                 raise serializers.ValidationError(
                     {"status": "This filter is not available for the department spending report."}
                 )
+        if report_type == ReportType.CONSUMPTION:
+            return consumption_filters(attrs)
         return attrs
 
 

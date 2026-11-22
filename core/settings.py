@@ -76,6 +76,7 @@ INSTALLED_APPS = [
     'suppliers',
     'contracts',
     'requisitions',
+    'stores.apps.StoresConfig',
     'catalogue',
     'deliveries',
     'evaluations',
@@ -194,6 +195,10 @@ PRIVATE_MEDIA_ROOT = Path(
     )
 )
 
+# Supporting attachments use Django's default storage. Keep them with the
+# other private documents, never relative to the process working directory.
+MEDIA_ROOT = PRIVATE_MEDIA_ROOT
+
 STORAGES = {
     'default': {
         'BACKEND': 'django.core.files.storage.FileSystemStorage',
@@ -234,6 +239,10 @@ SPECTACULAR_SETTINGS = {
         'SolicitationKindEnum': 'requisitions.models.Solicitation.Kind',
         'SupplierDocumentStatusEnum': 'suppliers.models.SupplierDocument.Status',
         'SupplierQuoteStatusEnum': 'requisitions.models.SupplierQuote.Status',
+        'GoodsReceiptStatusEnum': 'stores.models.GoodsReceipt.Status',
+        'SageSyncStatusEnum': 'stores.models.SageSyncRecord.Status',
+        'DeliveryDiscrepancyStatusEnum': 'stores.models.DeliveryDiscrepancy.Status',
+        'DeliveryDiscrepancyTypeEnum': 'stores.models.DeliveryDiscrepancy.Type',
     },
 }
 
@@ -292,3 +301,5 @@ PMS_OPEN_ACCESS = config(
     cast=bool,
     default=False,
 )
+SAGE_ENABLED = config("SAGE_ENABLED", cast=bool, default=False)
+SAGE_CLIENT_CLASS = config("SAGE_CLIENT_CLASS", default="")

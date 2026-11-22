@@ -143,9 +143,10 @@ def purchase_order_document(order):
 
 @transaction.atomic
 def dispatch_purchase_order(order, request):
+    # Receipt verification may lock the same requisition to record delivery.
+    order = PurchaseOrder.objects.select_for_update().get(pk=order.pk)
     requisition = Requisition.objects.select_for_update().get(pk=order.requisition_id)
     _check_order_access(request, requisition)
-    order = PurchaseOrder.objects.select_for_update().get(pk=order.pk)
     if order.delivery_status == PurchaseOrder.DeliveryStatus.SENT:
         return order
     if not Supplier.objects.filter(pk=order.supplier_id, status=Supplier.Status.ACTIVE).exists():

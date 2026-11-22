@@ -76,6 +76,66 @@ class OrganisationImportTests(APITestCase):
         self.assertEqual(CostCenter.objects.filter(owner=self.holder, department=self.department, campus='Kibuli').count(), 2)
         self.assertFalse(BudgetAllocation.objects.exists())
 
+    def test_cost_centres_read_departments_and_use_selected_reviewer(self):
+        other = Department.objects.create(name='Catering', code='CAT', campus=self.school.name)
+        other.campuses.add(self.school)
+        preview = self.preview(b'Cost centre,Department\nLab,Science\nKitchen,Catering\n', kind='cost-centres', owner='budget-holder')
+        self.assertEqual(preview.status_code, 200, preview.data)
+        self.assertEqual([r['department'] for r in preview.data['rows']], ['Science', 'Catering'])
+        self.assertTrue(all(r['owner'] == self.holder.username for r in preview.data['rows']))
+        result = self.submit(preview.data['rows'], kind='cost-centres')
+        self.assertEqual(result.status_code, 201, result.data)
+        self.assertEqual(result.data['sent'], 2)
+
+    def test_selected_department_overrides_document_department(self):
+        preview = self.preview(b'Cost centre,Department\nLab,Catering\n', kind='cost-centres', department='Science', owner='budget-holder')
+        self.assertEqual(preview.status_code, 200, preview.data)
+        self.assertEqual(preview.data['rows'][0]['department'], 'Science')
+
+    def test_unknown_department_is_skipped_and_valid_rows_can_be_submitted(self):
+        preview = self.preview(b'Cost centre,Department\nKitchen,Catering\nLab,Science\n', kind='cost-centres', owner='budget-holder')
+        self.assertEqual(preview.status_code, 200, preview.data)
+        self.assertIn('not found', preview.data['rows'][0]['skip_reason'])
+        result = self.submit(preview.data['rows'], kind='cost-centres')
+        self.assertEqual(result.status_code, 201, result.data)
+        self.assertEqual(result.data['sent'], 1)
+        self.assertEqual(result.data['skipped'], 1)
+
+    def test_existing_and_unmatched_cost_centres_are_skipped_while_new_ones_are_sent(self):
+        CostCenter.objects.create(name='Existing', code='EXIST', department=self.department, campus=self.school.name)
+        preview = self.preview(b'Cost centre,Department\nExisting,Science\nNew,Science\nMissing,Catering\n', kind='cost-centres', owner='budget-holder')
+        self.assertEqual(preview.status_code, 200, preview.data)
+        self.assertEqual(preview.data['rows'][0]['skip_reason'], 'Already exists')
+        self.assertIn('not found', preview.data['rows'][2]['skip_reason'])
+        result = self.submit(preview.data['rows'], kind='cost-centres')
+        self.assertEqual(result.status_code, 201, result.data)
+        self.assertEqual(result.data['sent'], 1)
+        self.assertEqual(result.data['skipped'], 2)
+        self.assertEqual([r['cost_centre'] for r in result.data['skipped_rows']], ['Existing', 'Missing'])
+        self.assertEqual(ConfigurationChange.objects.count(), 1)
+        self.assertEqual(CostCenter.objects.count(), 1)
+
+    def test_submit_reports_cost_centre_created_after_preview(self):
+        preview = self.preview(b'Cost centre,Department\nLab,Science\nNew,Science\n', kind='cost-centres', owner='budget-holder')
+        CostCenter.objects.create(name='Lab', code='LAB', department=self.department, campus=self.school.name)
+        result = self.submit(preview.data['rows'], kind='cost-centres')
+        self.assertEqual(result.status_code, 201, result.data)
+        self.assertEqual(result.data['sent'], 1)
+        self.assertEqual(result.data['skipped_rows'][0]['cost_centre'], 'Lab')
+        self.assertEqual(result.data['skipped_rows'][0]['skip_reason'], 'Already exists')
+
+    def test_preview_exposes_school_assignments_for_budget_holder(self):
+        from departments.models import DepartmentMembership
+        DepartmentMembership.objects.create(user=self.holder, department=self.department, school=self.school)
+        response = self.client.get(BASE + 'preview/')
+        holder = next(o for o in response.data['owners'] if o['id'] == self.holder.pk)
+        self.assertIn(self.school.pk, holder['school_ids'])
+
+    def test_document_cannot_choose_approval_recipient(self):
+        response = self.preview(b'Cost centre,Department,Budget Holder\nLab,Science,someone-else\n', kind='cost-centres', owner='budget-holder')
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data['rows'][0]['owner'], 'budget-holder')
+
     def test_resubmitting_skips_pending_rows_and_never_edits_existing_records(self):
         rows = self.preview(b'Department\nCatering\nScience\nCatering\n').data['rows']
         first = self.submit(rows)
@@ -90,15 +150,17 @@ class OrganisationImportTests(APITestCase):
     def test_wrong_school_unknown_holder_and_pending_department_are_blocked(self):
         wrong = self.preview(b'Department,School\nCatering,Another school\n')
         self.assertEqual(wrong.status_code, 400)
-        wrong = self.preview(b'Cost centre,Department,Budget Holder\nLab,Science,nobody\n', kind='cost-centres')
+        wrong = self.preview(b'Cost centre,Department\nLab,Science\n', kind='cost-centres', owner='nobody')
         self.assertEqual(wrong.status_code, 400)
-        wrong = self.preview(b'Cost centre,Department,Budget Holder\nKitchen,Catering,budget-holder\n', kind='cost-centres')
-        self.assertEqual(wrong.status_code, 400)
+        wrong = self.preview(b'Cost centre,Department\nKitchen,Catering\n', kind='cost-centres', owner='budget-holder')
+        self.assertEqual(wrong.status_code, 200)
+        self.assertTrue(wrong.data['rows'][0]['skip_reason'])
         self.assertFalse(ConfigurationChange.objects.exists())
 
     def test_failed_later_submission_rolls_back_whole_batch_and_audits(self):
         self.admin.groups.add(Group.objects.get_or_create(name='Budget Holder')[0])
-        rows = self.preview(b'Cost centre,Department,Budget Holder\nLab,Science,budget-holder\nSupplies,Science,import-admin\n', kind='cost-centres').data['rows']
+        rows = self.preview(b'Cost centre,Department\nLab,Science\nSupplies,Science\n', kind='cost-centres', owner='budget-holder').data['rows']
+        rows[1]['owner'] = 'import-admin'
         result = self.submit(rows, kind='cost-centres')
         self.assertEqual(result.status_code, 400, result.data)
         self.assertFalse(ConfigurationChange.objects.exists())

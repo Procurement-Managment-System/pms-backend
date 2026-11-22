@@ -2,7 +2,7 @@ from django.urls import path
 from .budget_item_views import BudgetItemListView
 from .organisation_imports import OrganisationImportPreviewView, OrganisationImportSubmitView
 from .budget_documents import (
-    BudgetDocumentOptionsView, BudgetDocumentExtractView, BudgetSubmissionListView,
+    BudgetDocumentOptionsView, BudgetDocumentExtractView, BudgetDocumentTemplateView, BudgetSubmissionListView,
     BudgetSubmissionReviewView, BudgetSubmissionDownloadView,
 )
 
@@ -45,6 +45,7 @@ urlpatterns = [
     path("configuration/organisation-import/preview/", OrganisationImportPreviewView.as_view(), name="organisation-import-preview"),
     path("configuration/organisation-import/submit/", OrganisationImportSubmitView.as_view(), name="organisation-import-submit"),
     path("budget-submissions/options/", BudgetDocumentOptionsView.as_view(), name="budget-submission-options"),
+    path("budget-submissions/template/", BudgetDocumentTemplateView.as_view(), name="budget-submission-template"),
     path("budget-submissions/extract/", BudgetDocumentExtractView.as_view(), name="budget-submission-extract"),
     path("budget-submissions/", BudgetSubmissionListView.as_view(), name="budget-submission-list"),
     path("budget-submissions/<int:pk>/review/", BudgetSubmissionReviewView.as_view(), name="budget-submission-review"),

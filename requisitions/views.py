@@ -1,5 +1,5 @@
 from django.db import transaction
-from django.db.models import Exists, F, OuterRef, Q
+from django.db.models import Exists, F, OuterRef, Prefetch, Q
 from django.shortcuts import get_object_or_404
 from django.http import FileResponse
 from drf_spectacular.types import OpenApiTypes
@@ -1514,8 +1514,10 @@ class RequisitionReceiveView(RequisitionAccessMixin, APIView):
             404: RequisitionErrorSerializer,
         },
     )
+    @transaction.atomic
     def post(self, request, pk):
         requisition = self.get_object(pk)
+        requisition = get_object_or_404(Requisition.objects.select_for_update(), pk=requisition.pk)
 
         if requisition.status != Requisition.Status.APPROVED:
             return Response(
@@ -2034,6 +2036,15 @@ class RequisitionReviewListView(RequisitionAccessMixin, APIView):
             elif not (user.is_staff or user.is_superuser):
                 # Keep the established Department Head review workspace.
                 requisitions = requisitions.filter(department__head=user).exclude(requester=user)
+        if user and user.is_active and not (user.is_staff or user.is_superuser):
+            # A user can hold another role as well as being an assigned department head.
+            # Keep that role's queue and include submitted requests they head.
+            headed = self.get_queryset().filter(status=Requisition.Status.SUBMITTED,
+                department__head=user, department__is_active=True,
+                department__activation_pending=False).exclude(requester=user)
+            requisitions = self.get_queryset().filter(
+                Q(pk__in=requisitions.values('pk')) | Q(pk__in=headed.values('pk'))
+            )
         from approvals.models import Delegation
         today = timezone.localdate()
         from configuration.models import EscalationRule
@@ -2868,9 +2879,14 @@ class PurchaseOrderListView(generics.GenericAPIView):
         responses={200: PurchaseOrderSerializer(many=True)},
     )
     def get(self, request):
+        from .models import PurchaseOrderDeliveryUpdate
+
         orders = PurchaseOrder.objects.select_related(
             "requisition", "supplier", "quote", "generated_by", "dispatched_by"
-        )
+        ).prefetch_related(Prefetch(
+            "delivery_updates", queryset=PurchaseOrderDeliveryUpdate.objects.all()[:1],
+            to_attr="_latest_delivery_updates",
+        ))
         supplier = request.query_params.get("supplier", "").strip()
         if supplier:
             if not supplier.isdecimal():
@@ -2908,29 +2924,27 @@ class PurchaseOrderListView(generics.GenericAPIView):
             orders = orders.filter(search_filter)
         status_filter = request.query_params.get("status", "").strip().upper()
         if status_filter:
+            receiving = PurchaseOrder.ReceivingStatus
             if status_filter == "DISPUTED":
                 orders = orders.filter(disputed_at__isnull=False)
-            elif status_filter == "ACKNOWLEDGED":
-                orders = orders.filter(acknowledged_at__isnull=False)
-            elif status_filter == "DISPATCHED":
-                orders = orders.filter(
-                    delivery_status=PurchaseOrder.DeliveryStatus.SENT,
-                    acknowledged_at__isnull=True,
-                    disputed_at__isnull=True,
-                )
-            elif status_filter == "GENERATED":
-                orders = orders.filter(
-                    delivery_status__in=[
-                        PurchaseOrder.DeliveryStatus.PENDING,
-                        PurchaseOrder.DeliveryStatus.FAILED,
-                    ],
-                    acknowledged_at__isnull=True,
-                    disputed_at__isnull=True,
-                )
             else:
-                raise ValidationError(
-                    {"status": "Choose GENERATED, DISPATCHED, ACKNOWLEDGED, or DISPUTED."}
-                )
+                orders = orders.filter(disputed_at__isnull=True)
+                if status_filter in (receiving.PARTIALLY_RECEIVED, receiving.RECEIVED):
+                    orders = orders.filter(receiving_status=status_filter)
+                elif status_filter in ("ACKNOWLEDGED", "DISPATCHED", "GENERATED"):
+                    orders = orders.filter(receiving_status=receiving.NOT_RECEIVED)
+                    if status_filter == "ACKNOWLEDGED":
+                        orders = orders.filter(acknowledged_at__isnull=False)
+                    else:
+                        orders = orders.filter(acknowledged_at__isnull=True)
+                        if status_filter == "DISPATCHED":
+                            orders = orders.filter(delivery_status=PurchaseOrder.DeliveryStatus.SENT)
+                        else:
+                            orders = orders.exclude(delivery_status=PurchaseOrder.DeliveryStatus.SENT)
+                else:
+                    raise ValidationError({
+                        "status": "Choose GENERATED, DISPATCHED, ACKNOWLEDGED, PARTIALLY_RECEIVED, RECEIVED, or DISPUTED.",
+                    })
         paginator = PageNumberPagination()
         paginator.page_size_query_param = "page_size"
         paginator.max_page_size = 100

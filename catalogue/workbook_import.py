@@ -31,7 +31,14 @@ def read_workbook(upload):
             if len(workbook.worksheets) > 50:
                 raise ValidationError({'file': 'Use at most 50 worksheets.'})
             total_rows = 0
+            review_catalogue = {'items', 'item schools', 'source review'}.issubset(
+                {sheet.title.strip().casefold() for sheet in workbook.worksheets}
+            )
+            unresolved_school_access = 0
             for sheet in workbook.worksheets:
+                if review_catalogue and sheet.title.strip().casefold() != 'items':
+                    report.append(f'{sheet.title}: supporting review sheet skipped.')
+                    continue
                 total_rows += sheet.max_row or 0
                 if total_rows > 50000:
                     raise ValidationError({'file': 'Use at most 50,000 worksheet rows, including formatted blank rows.'})
@@ -60,7 +67,19 @@ def read_workbook(upload):
                         values = [clean(c.value) for c in row]
                         if [aliases.get(v.lower(), v.lower()) for v in values] == header[1]:
                             continue
-                        rows.append(dict(zip(header[1], values)))
+                        entry = dict(zip(header[1], values))
+                        applicability = entry.pop('school applicability', '').strip()
+                        if applicability:
+                            if applicability.casefold() == 'confirm school access':
+                                unresolved_school_access += 1
+                                continue
+                            if applicability.casefold() == 'all schools':
+                                entry['school_types'] = []
+                            else:
+                                entry['school_types'] = validate_school_types(
+                                    [value.strip().casefold() for value in applicability.split(',') if value.strip()]
+                                )
+                        rows.append(entry)
                 else:
                     category = None
                     headings = []
@@ -155,6 +174,23 @@ def read_workbook(upload):
                     raise ValidationError({'file': 'Use at most 10,000 source item rows.'})
         finally:
             workbook.close()
+        if unresolved_school_access:
+            report.append(f'{unresolved_school_access} items marked Confirm school access were skipped. Confirm their school applicability in the workbook and upload them separately.')
+        if review_catalogue:
+            category_types = {}
+            for row in rows:
+                kind = str(row.get('type') or 'goods').strip().casefold()
+                kind = {'good': 'goods', 'service': 'services'}.get(kind, kind)
+                category_types.setdefault(clean(row.get('category')).casefold(), set()).add(kind)
+            mixed = {key for key, kinds in category_types.items() if len(kinds) > 1}
+            for row in rows:
+                category = clean(row.get('category'))
+                if category.casefold() in mixed:
+                    kind = str(row.get('type') or 'goods').strip().casefold()
+                    suffix = 'Services' if kind in ('service', 'services') else 'Goods'
+                    row['category'] = f'{category} ({suffix})'
+            if mixed:
+                report.append(f'{len(mixed)} mixed goods/services categories were separated by type; review the resulting category names.')
         # Catalogue names are globally unique. Retain every source context when a
         # workbook lists the same item in multiple school budgets.
         unique = {}

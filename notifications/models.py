@@ -10,6 +10,8 @@ class NotificationEvent(models.TextChoices):
     PO_ISSUED = "po_issued", "PO Issued"
     DELIVERY_EXPECTED = "delivery_expected", "Delivery Expected"
     DELIVERY_DELAYED = "delivery_delayed", "Delivery Delayed"
+    DELIVERY_DISCREPANCY = "delivery_discrepancy", "Delivery Discrepancy"
+    LOW_STOCK = "low_stock", "Low Stock"
     DELIVERED = "delivered", "Delivered"
     CONTRACT_EXPIRY = "contract_expiry", "Contract Expiry"
     SUPPLIER_PERFORMANCE = "supplier_performance", "Supplier Performance"

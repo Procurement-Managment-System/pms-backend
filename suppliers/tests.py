@@ -1961,6 +1961,21 @@ class SupplierAwardAcceptanceTests(APITestCase):
         ]
         assert_route_access(self, staff_routes, denied + [(outsider, (403,))])
 
+    def _assert_solicitation_detail_write_denied(self, method):
+        plain = User.objects.create_user(username="solicitation-plain")
+        store = User.objects.create_user(username="solicitation-store")
+        store.groups.add(Group.objects.get(name="Store Manager"))
+        assert_route_access(
+            self, [(method, "solicitation-detail", [self.solicitation.pk])],
+            [(None, (401, 403)), (plain, (403,)), (store, (403,)), (self.other_user, (403,))],
+        )
+
+    def test_sup_004_staff_solicitation_put_rejects_wrong_roles(self):
+        self._assert_solicitation_detail_write_denied("put")
+
+    def test_sup_004_staff_solicitation_delete_rejects_wrong_roles(self):
+        self._assert_solicitation_detail_write_denied("delete")
+
     def test_sup_007_start_evaluation_before_closing_is_rejected(self):
         self.solicitation.closing_at = timezone.now() + timedelta(hours=1)
         self.solicitation.save(update_fields=["closing_at"])

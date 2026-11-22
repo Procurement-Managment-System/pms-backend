@@ -91,6 +91,7 @@ urlpatterns = [
         name="purchase-order-delivery-update-list",
     ),
     path("api/requisitions/", include("requisitions.urls")),
+    path("api/stores/", include("stores.urls")),
     path("api/", include("deliveries.urls")),
     path("api/evaluations/", include("evaluations.urls")),
     path("api/admin/dashboard/", include("dashboard.urls")),

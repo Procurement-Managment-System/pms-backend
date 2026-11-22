@@ -432,6 +432,15 @@ class PurchaseOrder(models.Model):
         SENT = "SENT", "Sent"
         FAILED = "FAILED", "Failed"
 
+    class ReceivingStatus(models.TextChoices):
+        NOT_RECEIVED = "NOT_RECEIVED", "Not received"
+        PARTIALLY_RECEIVED = "PARTIALLY_RECEIVED", "Partially received"
+        RECEIVED = "RECEIVED", "Received"
+
+    receiving_status = models.CharField(
+        max_length=18, choices=ReceivingStatus.choices,
+        default=ReceivingStatus.NOT_RECEIVED, editable=False,
+    )
     requisition = models.OneToOneField(Requisition, on_delete=models.PROTECT, related_name="purchase_order")
     supplier = models.ForeignKey("suppliers.Supplier", on_delete=models.PROTECT, related_name="purchase_orders")
     quote = models.OneToOneField("SupplierQuote", null=True, blank=True, on_delete=models.PROTECT, related_name="purchase_order")
@@ -499,16 +508,20 @@ class PurchaseOrder(models.Model):
     def status(self):
         if self.disputed_at:
             return "DISPUTED"
+        if self.receiving_status != self.ReceivingStatus.NOT_RECEIVED:
+            return self.receiving_status
         if self.acknowledged_at:
             return "ACKNOWLEDGED"
         if self.delivery_status == self.DeliveryStatus.SENT:
             return "DISPATCHED"
-        # PARTIALLY_RECEIVED and RECEIVED can be derived here from goods receipts.
         return "GENERATED"
 
     @property
     def latest_delivery_update(self):
-        update = self.delivery_updates.order_by("-created_at", "-pk").first()
+        if hasattr(self, "_latest_delivery_updates"):
+            update = next(iter(self._latest_delivery_updates), None)
+        else:
+            update = self.delivery_updates.first()
         if not update:
             return None
         return {
