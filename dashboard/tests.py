@@ -586,6 +586,20 @@ class FinanceBudgetDashboardTests(APITestCase):
         self.assertEqual(response.status_code, 200, response.data)
         return response.data
 
+    def test_multi_school_department_filters_to_the_selected_school(self):
+        from configuration.models import BudgetAllocation
+        self.department.campuses.add(self.campus, self.other_campus)
+        self.center.campus = self.campus.name
+        self.center.save(update_fields=['campus'])
+        other = CostCenter.objects.create(name='West science', code='WEST-SCI',
+            campus=self.other_campus.name, department=self.department)
+        BudgetAllocation.objects.create(cost_center=other, financial_year=self.year, amount='250.00')
+        data = self.get_data(financial_year=self.year.pk, campus=self.other_campus.pk, department=self.department.pk)
+        self.assertEqual(data['summary']['allocated'], '250.00')
+        option = next(row for row in data['departments'] if row['id'] == self.department.pk)
+        self.assertEqual(set(option['campus_ids']), {self.campus.pk, self.other_campus.pk})
+        self.assertIn('excluded from this school filter', data['calculation_basis'])
+
     def test_totals_share_department_budget_rules_without_double_counting(self):
         from decimal import Decimal
         from requisitions.budget import department_budget

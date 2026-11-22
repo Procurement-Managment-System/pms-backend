@@ -11,7 +11,7 @@ from rest_framework import serializers
 from drf_spectacular.utils import extend_schema_field, inline_serializer
 
 from audit.models import AuditLog
-from configuration.services import organisation_date, organisation_today
+from configuration.services import organisation_today
 from core.payment_evidence import validate_evidence_file
 from suppliers.models import Supplier
 from .models import Solicitation, SolicitationInvitation, SupplierQuote, SupplierQuoteLine, SupplierQuoteAttachment, SolicitationClarification, SupplierQuoteStatusChange, Award
@@ -436,6 +436,15 @@ class RequisitionItemSerializer(serializers.ModelSerializer):
     def get_item_name(self, obj):
         return obj.display_name
 
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        if instance.estimated_unit_cost is None and instance.catalogue_item_id:
+            from .budget_ledger import matching_budget_items
+            plan = matching_budget_items(instance.requisition).get(instance.pk)
+            if plan is not None:
+                data['estimated_unit_cost'] = str(plan.unit_cost)
+        return data
+
     def validate_catalogue_item(self, item):
         from catalogue.services import published_items
         if item is not None and not published_items().filter(pk=item.pk).exists():
@@ -564,29 +573,15 @@ class RequisitionSerializer(serializers.ModelSerializer):
         return ', '.join(sorted(names))
 
     def _matched_budget_lines(self, obj):
-        # A request can have several items. Only display a line when each item
-        # has exactly one approved budget match for this school and department.
+        # Show the centres for items with unambiguous scoped budget matches.
         if hasattr(obj, "_display_budget_lines"):
             return obj._display_budget_lines
         obj._display_budget_lines = []
         items = list(obj.items.all())
         if not obj.school_id or not obj.department_id or not items:
             return obj._display_budget_lines
-        from configuration.models import BudgetItem
-        day = organisation_date(obj.submitted_at) if obj.submitted_at else organisation_today()
-        plans = BudgetItem.objects.filter(school_id=obj.school_id,
-            line__allocation__cost_center__department_id=obj.department_id,
-            line__allocation__financial_year__start_date__lte=day,
-            line__allocation__financial_year__end_date__gte=day,
-            line__allocation__financial_year__is_closed=False,
-            catalogue_item_id__in={row.catalogue_item_id for row in items},
-            start_date__lte=day, end_date__gte=day).select_related("line__allocation__cost_center")
-        matches = {}
-        for plan in plans:
-            matches.setdefault(plan.catalogue_item_id, []).append(plan)
-        obj._display_budget_lines = [matches[row.catalogue_item_id][0].line for row in items
-            if row.catalogue_item_id and len(matches.get(row.catalogue_item_id, [])) == 1
-            and (not row.unit or row.unit == matches[row.catalogue_item_id][0].unit)]
+        from .budget_ledger import matching_budget_items
+        obj._display_budget_lines = [plan.line for plan in matching_budget_items(obj, items).values()]
         return obj._display_budget_lines
 
     @extend_schema_field(OpenApiTypes.STR)
@@ -1273,9 +1268,9 @@ class RequestBudgetSerializer(serializers.Serializer):
     committed = serializers.DecimalField(max_digits=18, decimal_places=2)
     spent = serializers.DecimalField(max_digits=18, decimal_places=2)
     available = serializers.DecimalField(max_digits=18, decimal_places=2)
-    request_total = serializers.DecimalField(max_digits=18, decimal_places=2)
+    request_total = serializers.DecimalField(max_digits=18, decimal_places=2, allow_null=True)
     available_after_request = serializers.DecimalField(
-        max_digits=18, decimal_places=2
+        max_digits=18, decimal_places=2, allow_null=True
     )
     exceeds_available = serializers.BooleanField()
     requires_exception = serializers.BooleanField()
@@ -1343,23 +1338,11 @@ class RequisitionReviewItemSerializer(RequisitionItemSerializer):
         root = self.root
         if hasattr(root, '_review_item_budgets'):
             return root._review_item_budgets
-        from configuration.models import BudgetItem
-        from django.utils import timezone
+        from .budget_ledger import matching_budget_items
         request = root.instance
         rows = list(request.items.all())
         root._review_budget_rows = rows
-        matches = {}
-        if request.submitted_at and request.school_id and request.department_id:
-            day = timezone.localdate(request.submitted_at)
-            plans = list(BudgetItem.objects.filter(school_id=request.school_id,
-                line__allocation__cost_center__department_id=request.department_id,
-                line__allocation__financial_year__is_closed=False,
-                catalogue_item_id__in=[row.catalogue_item_id for row in rows if row.catalogue_item_id],
-                start_date__lte=day, end_date__gte=day).select_related('line__allocation__cost_center'))
-            for row in rows:
-                candidates = [p for p in plans if p.catalogue_item_id == row.catalogue_item_id]
-                if len(candidates) == 1 and (not row.unit or row.unit == candidates[0].unit):
-                    matches[row.pk] = candidates[0]
+        matches = matching_budget_items(request, rows)
         root._review_item_budgets = matches
         return matches
 
@@ -1430,6 +1413,16 @@ class RequisitionReviewDetailSerializer(RequisitionSerializer):
         data = request_budget(obj)
         if data is None:
             return None
+        total = self.get_estimated_total(obj)
+        if total is None:
+            data['request_total'] = None
+            data['available_after_request'] = None
+        else:
+            data['request_total'] = total
+            if obj.status == Requisition.Status.SUBMITTED and obj.budget_reserved_amount is None:
+                data['available_after_request'] = data['available'] - total
+                data['exceeds_available'] = data['exceeds_available'] or data['available_after_request'] < 0
+                data['requires_exception'] = data['exceeds_available']
         return RequestBudgetSerializer(data).data
 
     @extend_schema_field(ApprovalStageSerializer(many=True))

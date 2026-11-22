@@ -369,7 +369,10 @@ class FinanceBudgetDashboardView(APIView):
             if parameter in query.validated_data:
                 filters[target] = get_object_or_404(model, pk=query.validated_data[parameter])
         if "campus" in filters and "department" in filters:
-            if filters["department"].campus.casefold() != filters["campus"].name.casefold():
+            department, campus = filters["department"], filters["campus"]
+            belongs = (department.campuses.filter(pk=campus.pk).exists() if department.campuses.exists()
+                       else department.campus.casefold() == campus.name.casefold())
+            if not belongs:
                 raise serializers.ValidationError({
                     "department": "This department does not belong to the selected campus."
                 })
