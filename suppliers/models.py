@@ -69,6 +69,28 @@ class Supplier(models.Model):
         return self.name
 
 
+class SupplierOnboardingCode(models.Model):
+    """A one-time email verification code for supplier self-onboarding."""
+
+    MAX_ATTEMPTS = 5
+
+    email = models.EmailField(db_index=True)
+    code_hash = models.CharField(max_length=128)
+    expires_at = models.DateTimeField()
+    attempts = models.PositiveSmallIntegerField(default=0)
+    is_used = models.BooleanField(default=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at", "-pk"]
+        indexes = [
+            models.Index(fields=["email", "is_used"], name="supplier_onboarding_email_idx")
+        ]
+
+    def __str__(self):
+        return f"Onboarding code for {self.email}"
+
+
 class SupplierAccount(models.Model):
     user = models.OneToOneField(
         settings.AUTH_USER_MODEL,

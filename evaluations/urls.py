@@ -11,9 +11,26 @@ from .views import (
     TechnicalSubmissionScoreDetailView,
     CommercialSubmissionScoreListCreateView,
     CommercialSubmissionScoreDetailView,
+    BoardMemberListCreateView,
+    BoardMemberDetailView,
+    BoardMeetingListCreateView,
+    BoardMeetingDetailView,
+    BoardAgendaItemListCreateView,
+    BoardAgendaItemDetailView,
+    BoardRequisitionsForReviewView,
+    BoardRequisitionDecisionView,
+)
+from .committee_api import (
+    CommitteeOverviewView, CommitteeCriteriaView, CommitteeAssignmentCreateView,
+    CommitteeAssignmentActionView, CommitteeRecommendationView, CommitteeMemberView,
+    CommitteeMemberScoresView, CommitteeMemberSubmitView,
 )
 
 urlpatterns = [
+    path("committee/<str:token>/", CommitteeMemberView.as_view(), name="committee-member-detail"),
+    path("committee/<str:token>/declaration/", CommitteeMemberView.as_view(), name="committee-member-declaration"),
+    path("committee/<str:token>/scores/", CommitteeMemberScoresView.as_view(), name="committee-member-scores"),
+    path("committee/<str:token>/submit/", CommitteeMemberSubmitView.as_view(), name="committee-member-submit"),
     path(
         "<uuid:token>/evaluations/",
         SupplierEvaluationListCreateView.as_view(),
@@ -63,5 +80,45 @@ urlpatterns = [
         "<uuid:token>/evaluations/commercial-scores/<int:pk>/",
         CommercialSubmissionScoreDetailView.as_view(),
         name="commercial-submission-score-detail",
+    ),
+    path(
+        "board/members/",
+        BoardMemberListCreateView.as_view(),
+        name="board-member-list",
+    ),
+    path(
+        "board/members/<int:pk>/",
+        BoardMemberDetailView.as_view(),
+        name="board-member-detail",
+    ),
+    path(
+        "board/meetings/",
+        BoardMeetingListCreateView.as_view(),
+        name="board-meeting-list",
+    ),
+    path(
+        "board/meetings/<int:pk>/",
+        BoardMeetingDetailView.as_view(),
+        name="board-meeting-detail",
+    ),
+    path(
+        "board/agenda-items/",
+        BoardAgendaItemListCreateView.as_view(),
+        name="board-agenda-item-list",
+    ),
+    path(
+        "board/agenda-items/<int:pk>/",
+        BoardAgendaItemDetailView.as_view(),
+        name="board-agenda-item-detail",
+    ),
+    path(
+        "board/requisitions-for-review/",
+        BoardRequisitionsForReviewView.as_view(),
+        name="board-requisitions-for-review",
+    ),
+    path(
+        "board/requisitions/<int:pk>/decision/",
+        BoardRequisitionDecisionView.as_view(),
+        name="board-requisition-decision",
     ),
 ]

@@ -374,6 +374,8 @@ class SupplierApiNoLeakTests(APITestCase):
             "supplier-solicitation-document",
             "supplier-solicitation-attachment",
             "supplier-register",  # Public supplier self-registration.
+            "supplier-register-request-code",  # Public onboarding code request.
+            "supplier-register-verify",  # Public onboarding code verification.
             "supplier-profile",  # The linked supplier's own profile.
             "supplier-document-list",  # Active and pending linked suppliers may manage own documents.
             "supplier-document-detail",  # Linked suppliers may access their own documents.
@@ -622,6 +624,14 @@ class StoreManagerRouteTests(APITestCase):
             "stores-sage-sync-retry": ({"post", "options"}, "Store Managers may retry SAGE sync."),
             "stores-receipt-verify": ({"post", "options"}, "Store Managers may verify receipt drafts."),
             "stores-receipt-detail": ({"get", "patch", "options"}, "Store Managers may review and edit draft receipts."),
+            "supplier-register-request-code": (
+                {"post", "options"},
+                "Supplier onboarding code requests are public.",
+            ),
+            "supplier-register-verify": (
+                {"post", "options"},
+                "Supplier onboarding code verification is public.",
+            ),
             "purchase-order-list": (
                 {"get"},
                 "Store Managers may read purchase orders.",
