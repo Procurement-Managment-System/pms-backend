@@ -4558,6 +4558,34 @@ class FinanceParallelReviewTests(BudgetHolderApprovalSetup, APITestCase):
         self.client.force_authenticate(self.finance_user)
         return self.client.get(f"{FINANCE_REVIEW_BASE}{requisition.pk}/")
 
+    def test_configured_head_then_parallel_finance_and_holder_then_cfo(self):
+        head_level = ApprovalLevel.objects.create(name='Head review', role='Department Head', order=0)
+        cfo_level = ApprovalLevel.objects.create(name='CFO review', role='CFO', order=30)
+        WorkflowRouteStage.objects.create(route=self.route, name='Department head', order=0, approval_level=head_level)
+        WorkflowRouteStage.objects.create(route=self.route, name='CFO', order=3, approval_level=cfo_level)
+        cfo = make_user('route-cfo')
+        cfo.groups.add(Group.objects.create(name='CFO'))
+        requisition = self.pending()
+        for actor in (self.finance_user, self.holder, cfo):
+            self.assertIsNone(approval_level_for_user(actor, requisition))
+            self.client.force_authenticate(actor)
+            self.assertNotIn(requisition.pk, [row['id'] for row in self.client.get('/api/requisitions/review/').data['results']])
+        self.client.force_authenticate(cfo)
+        self.assertNotIn(requisition.pk, [row['id'] for row in self.client.get('/api/requisitions/').data['results']])
+        self.assertEqual(self.decide(requisition, self.department.head).status_code, 200)
+        requisition.refresh_from_db()
+        self.assertIsNotNone(approval_level_for_user(self.finance_user, requisition))
+        self.assertIsNotNone(approval_level_for_user(self.holder, requisition))
+        self.assertIsNone(approval_level_for_user(cfo, requisition))
+        self.assertEqual(self.decide(requisition, self.finance_user).status_code, 200)
+        requisition.refresh_from_db()
+        self.assertIsNone(approval_level_for_user(cfo, requisition))
+        self.assertEqual(self.decide(requisition, self.holder).status_code, 200)
+        requisition.refresh_from_db()
+        self.assertEqual(requisition.current_level_id, cfo_level.pk)
+        self.assertIsNotNone(approval_level_for_user(cfo, requisition))
+        self.assertIsNone(approval_level_for_user(self.finance_user, requisition))
+
     def test_finance_validation_is_required_while_budget_holder_is_pending(self):
         requisition = self.pending()
         self.client.force_authenticate(self.finance_user)
@@ -4785,7 +4813,7 @@ class FinanceParallelReviewTests(BudgetHolderApprovalSetup, APITestCase):
 
     def test_finance_role_aliases_use_the_existing_finance_access_policy(self):
         self.finance_user.groups.clear()
-        self.finance_user.groups.add(Group.objects.create(name="CFO"))
+        self.finance_user.groups.add(Group.objects.create(name="Finance Officer"))
         requisition = self.pending()
         self.assertEqual(self.finance_queue().data["count"], 1)
         self.assertEqual(self.finance_detail(requisition).status_code, 200)

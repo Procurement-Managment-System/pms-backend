@@ -414,6 +414,14 @@ class RequisitionAccessMixin:
             return queryset.none()
         if user.is_staff or user.is_superuser:
             return queryset
+        # A CFO should not receive every submitted request through the shared
+        # endpoint before their configured approval stage is reached.
+        if (user.groups.filter(name__iregex=r'^(cfo|chief financial officer)$').exists()
+                and not user.groups.filter(name__iregex=r'^(finance|finance officer|procurement|procurement officer)$').exists()):
+            pending = queryset.filter(status=Requisition.Status.SUBMITTED).exclude(requester=user)
+            eligible = [item.pk for item in pending if approval_level_for_user(user, item) is not None]
+            reviewed = RequisitionReview.objects.filter(reviewer=user).values('requisition_id')
+            return queryset.filter(Q(requester=user) | Q(pk__in=eligible) | Q(pk__in=reviewed))
         return queryset.filter(
             Q(requester=user)
             | ~Q(
@@ -459,6 +467,8 @@ def _can_decide(user, requisition):
     """
     if user is None or not user.is_active or user.pk == requisition.requester_id:
         return False
+    if requisition.workflow_route_id:
+        return can_approve_requisition(user, requisition)
     if len(current_approval_levels(requisition)) > 1:
         return can_approve_requisition(user, requisition)
     if is_budget_holder_level(requisition.current_level):
@@ -475,6 +485,8 @@ def _can_return(user, requisition):
     """Whether ``user`` may return this requisition for revision."""
     if requisition.status != Requisition.Status.SUBMITTED:
         return False
+    if requisition.workflow_route_id:
+        return approval_level_for_user(user, requisition) is not None
     return bool(
         (is_department_head(user, requisition) and not is_delegated_away(user, requisition))
         or is_delegated_department_reviewer(user, requisition)
@@ -2001,10 +2013,7 @@ def _can_review(user, requisition):
     if is_department_head(user, requisition):
         return True
     if is_finance_user(user) and user.pk != requisition.requester_id:
-        if (
-            any(is_finance_level(level) for level in current_approval_levels(requisition))
-            or current_round_reviews(requisition).filter(level__role__iregex=FINANCE_ROLE_PATTERN).exists()
-        ):
+        if current_round_reviews(requisition).filter(reviewer=user, level__role__iregex=FINANCE_ROLE_PATTERN).exists():
             return True
     return bool(
         is_budget_holder(user)
@@ -2104,7 +2113,7 @@ class RequisitionReviewListView(RequisitionAccessMixin, APIView):
         reviews = RequisitionReview.objects.filter(
             requisition_id=OuterRef("pk"), created_at__gte=OuterRef("submitted_at"),
         )
-        return self.get_queryset().filter(
+        candidates = self.get_queryset().filter(
             status=Requisition.Status.SUBMITTED, department__isnull=False,
         ).exclude(requester=user).alias(
             at_parallel_step=Exists(stages.filter(is_parallel=True, approval_level_id=OuterRef("current_level_id"))),
@@ -2120,6 +2129,8 @@ class RequisitionReviewListView(RequisitionAccessMixin, APIView):
             Q(current_level__role__iregex=FINANCE_ROLE_PATTERN, at_parallel_step=False, current_decided=False)
             | Q(at_parallel_step=True, parallel_finance=True, parallel_finance_decided=False),
         ).exclude(at_parallel_step=True, signed_budget=True)
+        eligible = [item.pk for item in candidates if approval_level_for_user(user, item) is not None]
+        return self.get_queryset().filter(pk__in=eligible)
 
 
 class RequisitionReviewDetailView(RequisitionAccessMixin, APIView):
