@@ -95,6 +95,36 @@ class ItemBudgetAccountingTests(TestCase):
         reserve_budget(request)
         self.assertEqual(item_usage(self.budget)["reserved"], Decimal(60))
 
+    def test_review_uses_scoped_budget_for_old_unpriced_request(self):
+        from .serializers import RequisitionReviewDetailSerializer
+        request = self.request()
+        request.items.update(estimated_unit_cost=None)
+        data = RequisitionReviewDetailSerializer(request).data
+        self.assertEqual(Decimal(data['estimated_total']), Decimal('60'))
+        self.assertEqual(Decimal(data['items'][0]['estimated_unit_cost']), Decimal('10'))
+        details = data['items'][0]['budget_details']
+        self.assertEqual(Decimal(details['allocated']), Decimal('100'))
+        self.assertEqual(Decimal(details['projected_remaining']), Decimal('40'))
+        self.assertIsNone(request.items.get().estimated_unit_cost)
+
+    def test_review_does_not_use_another_schools_budget(self):
+        from .serializers import RequisitionReviewDetailSerializer
+        request = self.request()
+        request.items.update(estimated_unit_cost=None)
+        request.school = School.objects.create(name='Other school', code='OTHER')
+        request.save(update_fields=['school'])
+        data = RequisitionReviewDetailSerializer(request).data
+        self.assertIsNone(data['estimated_total'])
+        self.assertIsNone(data['items'][0]['budget_details'])
+
+    def test_review_does_not_deduct_existing_reservation_twice(self):
+        from .serializers import RequisitionReviewDetailSerializer
+        request = self.request()
+        reserve_budget(request)
+        details = RequisitionReviewDetailSerializer(request).data['items'][0]['budget_details']
+        self.assertEqual(Decimal(details['reserved']), Decimal('60'))
+        self.assertEqual(Decimal(details['projected_remaining']), Decimal('40'))
+
     def test_submission_prices_from_budget_before_entering_the_approval_queue(self):
         from .services import submit_requisition
         level = ApprovalLevel.objects.create(name="Budget review", role="Budget Holder", order=1)
