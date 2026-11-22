@@ -9,6 +9,7 @@ from approvals.routing import covered_reviewers
 from audit.models import AuditLog
 from catalogue.models import CatalogueSubmission
 from configuration.models import EscalationRule, WorkflowRoute, WorkflowRouteStage, ConfigurationChange
+from configuration.services import organisation_today
 from departments.models import Department, School
 from notifications.models import Notification, NotificationEvent
 from notifications.services import process_finance_notifications
@@ -41,7 +42,7 @@ class RuntimeRoutingTests(APITestCase):
         self.client.force_authenticate(self.admin)
 
     def delegate(self, **kwargs):
-        today = timezone.localdate()
+        today = organisation_today()
         values = dict(delegator=self.head, delegate=self.cover, scope='Kibuli',
             start_date=today, end_date=today + timedelta(days=2), is_active=True)
         values.update(kwargs)
@@ -71,7 +72,7 @@ class RuntimeRoutingTests(APITestCase):
         self.assertFalse(self.cover.groups.exists())
 
     def test_expired_future_disabled_and_wrong_school_rules_do_not_apply(self):
-        today = timezone.localdate()
+        today = organisation_today()
         for changes in ({'end_date': today - timedelta(days=1)}, {'start_date': today + timedelta(days=1)},
                         {'is_active': False}, {'scope': 'Other school'}):
             rule = self.delegate(**changes)
@@ -89,7 +90,7 @@ class RuntimeRoutingTests(APITestCase):
     def test_school_configuration_queue_and_approval_follow_cover(self):
         self.delegate()
         result = self.client.post('/api/configuration/changes/', {'tab': 'Schools & departments',
-            'effective': str(timezone.localdate()), 'record': {'id': 'new-dept', 'name': 'Catering',
+            'effective': str(organisation_today()), 'record': {'id': 'new-dept', 'name': 'Catering',
             'kind': 'Department', 'scope': 'Kibuli', 'owner': 'Unassigned', 'value': '', 'details': {'campus_ids': [self.school.pk]}}}, format='json')
         self.assertEqual(result.status_code, 201, result.data)
         change_id = result.data['id']
@@ -149,7 +150,7 @@ class RuntimeRoutingTests(APITestCase):
         self.assertEqual(get_approvers(self.level, self.req), [self.head])
 
     def test_admin_saved_delegation_is_immediately_used_and_overlap_rejected(self):
-        today = timezone.localdate()
+        today = organisation_today()
         payload = {'delegator': self.head.pk, 'delegate': self.cover.pk, 'scope': 'Kibuli',
             'start_date': str(today), 'end_date': str(today + timedelta(days=1))}
         result = self.client.post('/api/delegations/', payload, format='json')

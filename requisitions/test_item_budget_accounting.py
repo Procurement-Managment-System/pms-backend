@@ -1,24 +1,31 @@
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
+from unittest.mock import patch
 from decimal import Decimal
 
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group
+from django.db import transaction
 from django.test import TestCase
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 from rest_framework.test import APIRequestFactory, force_authenticate
 from rest_framework.test import APIClient
-from approvals.models import ApprovalLevel
+from approvals.models import ApprovalLevel, Delegation
+from approvals.routing import covered_assignments
 
 from catalogue.models import CatalogueCategory, CatalogueItem
 from configuration.budget_alerts import process_budget_alerts
 from configuration.budget_item_views import BudgetItemListView
-from configuration.models import BudgetAllocation, BudgetItem, BudgetLine, FinancialYear, WorkflowRoute, WorkflowRouteStage
+from configuration.models import BudgetAllocation, BudgetItem, BudgetLine, FinancialPeriod, FinancialYear, WorkflowRoute, WorkflowRouteStage
+from configuration.services import organisation_today
 from departments.models import CostCenter, Department, School
 from notifications.models import Notification
-from .budget import department_budget, reserve_budget
+from reports.models import ReportType
+from reports.services import build_report_summary
+from .budget import default_financial_year, department_budget, finance_budget_dashboard, request_budget, reserve_budget, validate_finance_budget
 from .budget_ledger import allocate_payment, item_usage, apply_budget_prices
 from .models import Requisition, RequisitionItem, RequisitionPayment
+from .serializers import PaymentConfirmationSerializer, RequisitionSerializer
 from .services import reject_requisition
 
 
@@ -30,7 +37,7 @@ class ItemBudgetAccountingTests(TestCase):
         self.school = School.objects.create(name="Kibuli", code="KIB")
         self.department = Department.objects.create(name="Catering", code="CAT", campus="Kibuli")
         self.center = CostCenter.objects.create(name="Food", code="FOOD", department=self.department, owner=self.holder)
-        today = timezone.localdate()
+        today = organisation_today()
         self.year = FinancialYear.objects.create(name=str(today.year), start_date=date(today.year, 1, 1), end_date=date(today.year, 12, 31))
         self.allocation = BudgetAllocation.objects.create(cost_center=self.center, financial_year=self.year, amount=100)
         line = BudgetLine.objects.create(allocation=self.allocation, code="BL-1", name="Rice", amount=100)
@@ -49,7 +56,7 @@ class ItemBudgetAccountingTests(TestCase):
 
     def pay(self, request, amount, reference="PAY-1", day=None):
         payment = RequisitionPayment.objects.create(requisition=request, supplier_name="Supplier", amount=Decimal(amount),
-            payment_date=day or timezone.localdate(), payment_method="bank_transfer", transaction_reference=reference,
+            payment_date=day or organisation_today(), payment_method="bank_transfer", transaction_reference=reference,
             evidence="payments/test.pdf", evidence_original_name="test.pdf", evidence_sha256="a" * 64, confirmed_by=self.holder)
         allocate_payment(payment, list(request.items.all()))
         return payment
@@ -206,7 +213,7 @@ class ItemBudgetAccountingTests(TestCase):
         reserve_budget(request)
         request.status = "APPROVED"
         request.save()
-        self.pay(request, "20.00", day=timezone.localdate() - timedelta(days=130))
+        self.pay(request, "20.00", day=organisation_today() - timedelta(days=130))
         self.pay(request, "40.00", "PAY-2")
         api_request = APIRequestFactory().get("/api/budget-items/")
         force_authenticate(api_request, self.holder)
@@ -226,3 +233,73 @@ class ItemBudgetAccountingTests(TestCase):
         self.assertEqual(sum((row.amount for row in second.item_allocations.all()), Decimal(0)), Decimal("0.04"))
         for item in request.items.all():
             self.assertEqual(sum((row.amount for row in item.payment_allocations.all()), Decimal(0)), item.estimated_unit_cost)
+
+
+    def test_finance_business_dates_use_kampala_at_utc_rollovers(self):
+        instants = (
+            (datetime(2026, 11, 21, 21, 30, tzinfo=UTC), date(2026, 11, 22)),
+            (datetime(2026, 11, 22, 0, 30, tzinfo=UTC), date(2026, 11, 22)),
+            (datetime(2026, 12, 31, 22, 0, tzinfo=UTC), date(2027, 1, 1)),
+            (datetime(2027, 6, 30, 23, 30, tzinfo=UTC), date(2027, 7, 1)),
+        )
+        for instant, day in instants:
+            with self.subTest(instant=instant), transaction.atomic(), patch(
+                "django.utils.timezone.now", return_value=instant
+            ):
+                previous_day = day - timedelta(days=1)
+                FinancialYear.objects.filter(pk=self.year.pk).update(
+                    start_date=previous_day - timedelta(days=365), end_date=previous_day,
+                )
+                self.assertEqual(default_financial_year().pk, self.year.pk)
+                year = FinancialYear.objects.create(
+                    name="Current local year", start_date=day, end_date=day + timedelta(days=364),
+                )
+                BudgetAllocation.objects.filter(pk=self.allocation.pk).update(financial_year=year)
+                BudgetItem.objects.filter(pk=self.budget.pk).update(start_date=day, end_date=day)
+                period = FinancialPeriod(
+                    start_date=day, end_date=day + timedelta(days=1),
+                )
+                self.assertEqual(period.status, "active")
+                Delegation.objects.create(
+                    delegator=self.holder, delegate=self.user, start_date=day, end_date=day,
+                )
+                self.assertEqual(covered_assignments([self.holder])[0][1], self.user)
+                self.assertEqual(covered_assignments([self.holder], now=instant)[0][1], self.user)
+                self.assertEqual(organisation_today(), day)
+                self.assertEqual(default_financial_year(), year)
+
+                serializer = PaymentConfirmationSerializer()
+                self.assertEqual(serializer.validate_payment_date(day), day)
+                with self.assertRaises(ValidationError):
+                    serializer.validate_payment_date(day + timedelta(days=1))
+
+                request = self.request("90.00", 9)
+                self.assertEqual(RequisitionSerializer(request).data["budget_line_name"], "Rice")
+                self.assertEqual(request_budget(request)["financial_year"]["id"], year.pk)
+                request.items.update(estimated_unit_cost=None)
+                self.assertEqual(apply_budget_prices(request), 1)
+                validation, _ = validate_finance_budget(request, self.holder)
+                self.assertTrue(validation.is_sufficient)
+                self.assertEqual(validation.financial_year, year)
+                self.assertEqual(request.item_budget_reservations.get().budget_item_id, self.budget.pk)
+
+                dashboard = finance_budget_dashboard(year=year)
+                self.assertEqual(dashboard["summary"]["committed"], Decimal(90))
+                self.assertEqual(dashboard["monthly_spend"][0]["month"], day.strftime("%b %Y"))
+                self.assertTrue(next(value for value in dashboard["financial_years"] if value["id"] == year.pk)["is_current"])
+                for report_day, expected in ((day, 1), (previous_day, 0)):
+                    summary = build_report_summary(
+                        ReportType.FINANCE_BUDGET_VALIDATIONS,
+                        {"date_from": report_day, "date_to": report_day},
+                    )
+                    self.assertEqual(summary["total_validations"], expected)
+
+                self.assertEqual(process_budget_alerts(), 1)
+                self.pay(request, "10.00", day=day)
+                api_request = APIRequestFactory().get("/api/budget-items/")
+                force_authenticate(api_request, self.holder)
+                response = BudgetItemListView.as_view()(api_request)
+                self.assertEqual(Decimal(response.data["results"][0]["spent_3_months"]), Decimal(10))
+                with patch("django.utils.timezone.now", return_value=instant + timedelta(days=1)):
+                    self.assertEqual(process_budget_alerts(), 0)
+                transaction.set_rollback(True)
