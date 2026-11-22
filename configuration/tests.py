@@ -495,7 +495,7 @@ class ProcurementConfigurationAPITests(APITestCase):
         call_command("seed_procurement_config", verbosity=0)
         self.assertEqual(ApprovalLevel.objects.count(), 5)
         self.assertEqual(ProcurementRule.objects.count(), 4)
-        self.assertEqual(SystemSetting.objects.count(), 15)
+        self.assertEqual(SystemSetting.objects.count(), 16)
         self.assertCountEqual(
             SystemSetting.objects.filter(key__startswith="stores.vendor_score.weight.").values_list(
                 "key", "value", "value_type",
