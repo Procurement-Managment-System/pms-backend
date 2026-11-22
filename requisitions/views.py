@@ -2153,7 +2153,8 @@ class RequisitionReviewDetailView(RequisitionAccessMixin, APIView):
         "branch of parallel Finance/Budget Holder steps and sequential Finance stages. "
         "Own requests and completed Finance decisions are excluded. Active Finance "
         "users or administrators are required, including in open-access mode. "
-        "Use the existing requisition approve/reject endpoints to record decisions."
+        "Approve with POST /api/requisitions/{id}/approve/. Return or reject with "
+        "POST /api/finance/review/{id}/return/ or POST /api/finance/review/{id}/reject/."
     ),
 ))
 class FinanceReviewListView(RequisitionReviewListView):
@@ -2290,7 +2291,8 @@ class FinanceDocumentVerificationListView(APIView):
 
     @extend_schema(
         tags=["FINANCE"],
-        summary="List requisition documents awaiting Finance verification",
+        summary="List requisition documents for Finance verification",
+        description="Lists requisition attachments across all verification statuses by default. Filter by status to return only pending, verified, or rejected documents.",
         operation_id="finance_document_verification_list",
         responses={200: FinanceDocumentVerificationSerializer(many=True)},
     )
@@ -2418,8 +2420,9 @@ class PaymentConfirmView(FinancePaymentAccessMixin, APIView):
             "PARTIALLY_PAID; full settlement sets PAID without changing delivery/approval status. "
             "Transaction references are unique ignoring case. Identical retries return the existing "
             "record (200); conflicting reuse returns 409. Records, status, notifications and audits "
-            "commit together; failed confirmations remove newly stored evidence. PO references "
-            "require a purchase-order backend, which is not currently available."
+            "commit together; failed confirmations remove newly stored evidence. "
+            "Use the requisition's REQ reference for payment confirmation. "
+            "The separate purchase-order routes use PO references."
         ),
         request={"multipart/form-data": PaymentConfirmationSerializer},
         responses={
