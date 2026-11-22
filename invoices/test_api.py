@@ -2,6 +2,7 @@ from datetime import UTC, datetime, time, timedelta
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
+from django.conf import settings
 from django.core.files.storage import FileSystemStorage
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import override_settings
@@ -214,6 +215,19 @@ class InvoiceAPITests(APITestCase):
         self.assertEqual(self.action(own, "reject", reason="Duplicate copy").status_code, 200)
         self.assertEqual(self.make_invoice(invoice_number="own").status, "RECORDED")
 
+    def test_fin_004_invoice_list_paginates_newest_first(self):
+        page_size = settings.REST_FRAMEWORK["PAGE_SIZE"]
+        ids = [
+            self.make_invoice(invoice_number=f"PAGE-{index}", amount="1.00").pk
+            for index in range(page_size + 1)
+        ]
+        first = self.client.get(self.url())
+        second = self.client.get(self.url(), {"page": 2})
+        self.assertEqual(first.status_code, 200, first.data)
+        self.assertIsNotNone(first.data["next"])
+        self.assertEqual([row["id"] for row in first.data["results"]], ids[:0:-1])
+        self.assertEqual([row["id"] for row in second.data["results"]], ids[:1])
+
     def test_fin_004_non_finance_roles_are_denied_on_every_invoice_route(self):
         invoice = self.make_invoice()
         forbidden = [None, self.receiver] + [
@@ -227,6 +241,9 @@ class InvoiceAPITests(APITestCase):
                 ("post", "verify"), ("post", "reject"), ("post", "hold"),
             )
         ]
+        routes.extend(
+            (method, url) for url in {path for _, path in routes} for method in ("head", "options")
+        )
         for user in forbidden:
             self.client.force_authenticate(user)
             for method, url in routes:

@@ -158,7 +158,8 @@ class InvoicePaymentTests(APITestCase):
         ):
             with self.subTest(user=user):
                 self.client.force_authenticate(user)
-                self.assertEqual(self.client.get(route).status_code, 403)
+                for method in (self.client.get, self.client.head, self.client.options):
+                    self.assertEqual(method(route).status_code, 403)
                 self.assertEqual(self.confirm(request).status_code, 403)
         self.assertFalse(request.payments.exists())
         self.client.force_authenticate(self.cfo)
