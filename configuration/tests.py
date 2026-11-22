@@ -2355,6 +2355,21 @@ class BudgetSubmissionTests(APITestCase):
         self.client.force_authenticate(self.other)
         self.assertEqual(self.client.get(f"/api/budget-submissions/{pk}/download/").status_code, 403)
 
+    def test_missing_original_document_returns_explanation(self):
+        import json
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        from .models import BudgetSubmission
+        content = b"Cost centre code,Budget line,Amount\nIMP-CC,Materials,1250.50\n"
+        result = self.client.post("/api/budget-submissions/", {"title": "Uploaded budget", "financial_year": self.year.pk,
+            "rows": json.dumps(self.rows), "file": SimpleUploadedFile("budget.csv", content)}, format="multipart")
+        self.assertEqual(result.status_code, 201, result.data)
+        item = BudgetSubmission.objects.get(pk=result.data["id"])
+        item.source_file.storage.delete(item.source_file.name)
+        self.client.force_authenticate(self.finance)
+        response = self.client.get(f"/api/budget-submissions/{item.pk}/download/")
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("no longer available", str(response.data["detail"]))
+
     def test_invalid_amounts_files_and_inactive_or_unassigned_centers(self):
         from django.core.files.uploadedfile import SimpleUploadedFile
         for amount in ["NaN", "Infinity", "-1", "0", "0.001", "100000000000000"]:
