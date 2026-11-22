@@ -80,3 +80,22 @@ class InvoiceVerifySerializer(serializers.Serializer):
 
 class InvoiceReasonSerializer(serializers.Serializer):
     reason = serializers.CharField(max_length=10000)
+
+
+class InvoiceReadinessItemSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = SupplierInvoice
+        fields = ("id", "number", "invoice_number", "amount", "status", "match_status")
+        read_only_fields = fields
+
+
+class PurchaseOrderPaymentReadinessSerializer(serializers.Serializer):
+    ordered_total = serializers.CharField(read_only=True)
+    received_value = serializers.CharField(read_only=True)
+    invoiced_total_recorded = serializers.CharField(read_only=True)
+    invoiced_total_verified = serializers.CharField(read_only=True)
+    paid_total = serializers.CharField(read_only=True)
+    remaining_payable = serializers.CharField(read_only=True)
+    invoices = InvoiceReadinessItemSerializer(many=True, read_only=True)
+    receiving_status = serializers.ChoiceField(choices=PurchaseOrder.ReceivingStatus.choices, read_only=True)
+    valuation_warnings = serializers.ListField(child=serializers.CharField(), read_only=True)
