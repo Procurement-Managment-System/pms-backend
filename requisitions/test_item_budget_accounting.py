@@ -54,6 +54,23 @@ class ItemBudgetAccountingTests(TestCase):
         allocate_payment(payment, list(request.items.all()))
         return payment
 
+    def test_request_list_identifies_requester_and_scoped_budget_line(self):
+        from .serializers import RequisitionSerializer
+        request = self.request()
+        data = RequisitionSerializer(request).data
+        self.assertEqual(data["requester_name"], "requester")
+        self.assertEqual(data["cost_centre"], "Food")
+        self.assertEqual(data["budget_line_name"], "Rice")
+
+    def test_request_does_not_display_a_budget_from_another_school(self):
+        from .serializers import RequisitionSerializer
+        request = self.request()
+        request.school = School.objects.create(name="Other", code="OTH")
+        request.save(update_fields=["school"])
+        data = RequisitionSerializer(request).data
+        self.assertEqual(data["cost_centre"], "")
+        self.assertEqual(data["budget_line_name"], "")
+
     def test_partial_payment_converts_hold_without_double_deduction(self):
         request = self.request()
         reserve_budget(request)

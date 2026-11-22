@@ -10,10 +10,32 @@ from departments.models import School
 from .models import BudgetAllocation, BudgetItem, BudgetLine
 
 
+class CachedSlugRelatedField(serializers.SlugRelatedField):
+    def to_internal_value(self, data):
+        cache = self.context.get("budget_lookups")
+        if cache is None:
+            return super().to_internal_value(data)
+        try:
+            return cache[self.field_name][str(data)]
+        except KeyError:
+            self.fail("does_not_exist", slug_name=self.slug_field, value=data)
+
+
+def budget_lookups(rows):
+    """Load each referenced active record once for a batch of budget lines."""
+    def codes(field):
+        return {str(row[field]) for row in rows if isinstance(row, dict) and row.get(field)}
+    return {
+        "item_code": {obj.code: obj for obj in CatalogueItem.objects.filter(code__in=codes("item_code"), is_active=True, review_status="Approved")},
+        "category_code": {obj.code: obj for obj in CatalogueCategory.objects.filter(code__in=codes("category_code"), is_active=True)},
+        "school_code": {obj.code: obj for obj in School.objects.filter(code__in=codes("school_code"), is_active=True)},
+    }
+
+
 class ItemBudgetInput(serializers.Serializer):
-    item_code = serializers.SlugRelatedField(slug_field="code", queryset=CatalogueItem.objects.filter(is_active=True, review_status="Approved"), source="catalogue_item")
-    category_code = serializers.SlugRelatedField(slug_field="code", queryset=CatalogueCategory.objects.filter(is_active=True), source="category")
-    school_code = serializers.SlugRelatedField(slug_field="code", queryset=School.objects.filter(is_active=True), source="school")
+    item_code = CachedSlugRelatedField(slug_field="code", queryset=CatalogueItem.objects.filter(is_active=True, review_status="Approved"), source="catalogue_item")
+    category_code = CachedSlugRelatedField(slug_field="code", queryset=CatalogueCategory.objects.filter(is_active=True), source="category")
+    school_code = CachedSlugRelatedField(slug_field="code", queryset=School.objects.filter(is_active=True), source="school")
     start_date = serializers.DateField()
     end_date = serializers.DateField()
     unit_cost = serializers.DecimalField(max_digits=14, decimal_places=2, min_value=Decimal("0.01"))
@@ -21,7 +43,7 @@ class ItemBudgetInput(serializers.Serializer):
     unit = serializers.CharField(max_length=50, required=False)
 
 
-def item_fields(row):
+def item_fields(row, lookups=None):
     """Aggregate budgets need no item; partial item records must be corrected."""
     keys = set(ItemBudgetInput().fields)
     if not any(row.get(key) not in (None, "") for key in keys):
@@ -36,7 +58,7 @@ def item_fields(row):
     for key in ("unit_cost", "maximum_quantity"):
         if values.get(key) is not None:
             values[key] = str(values[key]).replace(",", "").strip()
-    form = ItemBudgetInput(data=values)
+    form = ItemBudgetInput(data=values, context={"budget_lookups": lookups} if lookups is not None else {})
     form.is_valid(raise_exception=True)
     values = form.validated_data
     unit = values.get("unit") or values["catalogue_item"].unit
@@ -50,8 +72,8 @@ def item_fields(row):
             "unit_cost": str(values["unit_cost"]), "maximum_quantity": str(values["maximum_quantity"])}
 
 
-def build_item(row, line):
-    form = ItemBudgetInput(data=row)
+def build_item(row, line, lookups=None):
+    form = ItemBudgetInput(data=row, context={"budget_lookups": lookups} if lookups is not None else {})
     form.is_valid(raise_exception=True)
     item = BudgetItem(line=line, amount=row["amount"], **form.validated_data)
     item.amount = Decimal(item.amount)
@@ -60,17 +82,35 @@ def build_item(row, line):
 
 def validate_item_rows(rows, year, school=None):
     seen = []
+    lookups = budget_lookups(rows)
+    from departments.models import CostCenter
+    centers = {c.pk: c for c in CostCenter.objects.filter(pk__in={r["cost_center"] for r in rows if r.get("item_code")}).select_related("department")}
+    from collections import defaultdict
+    from catalogue.availability import items_for, categories_for
+    from departments.models import Department
+    departments = {c.department_id for c in centers.values()}
+    campuses = {d.pk: {school.pk for school in d.campuses.all()} for d in Department.objects.filter(pk__in=departments).prefetch_related("campuses")}
+    item_ids = {item.pk for item in lookups["item_code"].values()}
+    pairs = {(lookups["school_code"][r["school_code"]].pk, centers[r["cost_center"]].department_id)
+             for r in rows if r.get("item_code") and r.get("school_code") in lookups["school_code"]}
+    availability = {pair: (set(items_for(CatalogueItem.objects.filter(pk__in=item_ids, is_active=True, review_status="Approved"), [pair]).values_list("pk", flat=True)),
+                           set(categories_for([pair]).values_list("pk", flat=True))) for pair in pairs}
+    item_categories = set(CatalogueItem.categories.through.objects.filter(catalogueitem_id__in=item_ids).values_list("catalogueitem_id", "cataloguecategory_id"))
+    overlaps = defaultdict(list)
+    for department_id, school_id, item_id, start, end in BudgetItem.objects.filter(line__allocation__financial_year=year, line__allocation__cost_center__department_id__in=departments, catalogue_item_id__in=item_ids).values_list("line__allocation__cost_center__department_id", "school_id", "catalogue_item_id", "start_date", "end_date"):
+        overlaps[(department_id, school_id, item_id)].append((start, end))
+    cache = {"campuses": campuses, "availability": availability, "item_categories": item_categories, "overlaps": overlaps}
     for row in rows:
         if not row.get("item_code"):
             continue
-        from departments.models import CostCenter
-        center = CostCenter.objects.select_related("department").get(pk=row["cost_center"])
+        center = centers[row["cost_center"]]
         # Unsaved parents let model validation run before submitting for review.
         allocation = BudgetAllocation(cost_center=center, financial_year=year, amount=Decimal(row["amount"]))
         line = BudgetLine(allocation=allocation, name=row["name"], amount=Decimal(row["amount"]))
-        item = build_item(row, line)
+        item = build_item(row, line, lookups)
         if school and item.school_id != school.pk:
             raise serializers.ValidationError("Use the selected school for each item.")
+        item._budget_validation_cache = cache
         try:
             item.clean()
         except ModelValidationError as exc:

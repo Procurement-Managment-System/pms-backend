@@ -1,5 +1,5 @@
 import json
-from datetime import timedelta
+from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from django.conf import settings
 
@@ -451,8 +451,23 @@ def activate_due_configurations(today=None):
     return count
 
 
+ORGANISATION_TIME_ZONE = ZoneInfo("Africa/Kampala")
+
+
 def organisation_today():
-    return timezone.localdate(timezone=ZoneInfo("Africa/Kampala"))
+    return timezone.localdate(timezone=ORGANISATION_TIME_ZONE)
+
+
+def filter_organisation_dates(queryset, field, filters):
+    if start := filters.get("date_from"):
+        queryset = queryset.filter(**{
+            f"{field}__gte": datetime.combine(start, time.min, ORGANISATION_TIME_ZONE),
+        })
+    if (end := filters.get("date_to")) and end < date.max:
+        queryset = queryset.filter(**{
+            f"{field}__lt": datetime.combine(end + timedelta(days=1), time.min, ORGANISATION_TIME_ZONE),
+        })
+    return queryset
 
 
 @transaction.atomic

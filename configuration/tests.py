@@ -495,7 +495,16 @@ class ProcurementConfigurationAPITests(APITestCase):
         call_command("seed_procurement_config", verbosity=0)
         self.assertEqual(ApprovalLevel.objects.count(), 5)
         self.assertEqual(ProcurementRule.objects.count(), 4)
-        self.assertEqual(SystemSetting.objects.count(), 11)
+        self.assertEqual(SystemSetting.objects.count(), 15)
+        self.assertCountEqual(
+            SystemSetting.objects.filter(key__startswith="stores.vendor_score.weight.").values_list(
+                "key", "value", "value_type",
+            ),
+            [
+                (f"stores.vendor_score.weight.{criterion}", "1", SystemSetting.ValueType.DECIMAL)
+                for criterion in ("delivery_timeliness", "quality", "quantity_accuracy", "documentation")
+            ],
+        )
         self.assertEqual(WorkflowRoute.objects.count(), 3)
 
     def test_workflow_route_contains_ordered_stages(self):
@@ -2346,6 +2355,21 @@ class BudgetSubmissionTests(APITestCase):
         self.client.force_authenticate(self.other)
         self.assertEqual(self.client.get(f"/api/budget-submissions/{pk}/download/").status_code, 403)
 
+    def test_missing_original_document_returns_explanation(self):
+        import json
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        from .models import BudgetSubmission
+        content = b"Cost centre code,Budget line,Amount\nIMP-CC,Materials,1250.50\n"
+        result = self.client.post("/api/budget-submissions/", {"title": "Uploaded budget", "financial_year": self.year.pk,
+            "rows": json.dumps(self.rows), "file": SimpleUploadedFile("budget.csv", content)}, format="multipart")
+        self.assertEqual(result.status_code, 201, result.data)
+        item = BudgetSubmission.objects.get(pk=result.data["id"])
+        item.source_file.storage.delete(item.source_file.name)
+        self.client.force_authenticate(self.finance)
+        response = self.client.get(f"/api/budget-submissions/{item.pk}/download/")
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("no longer available", str(response.data["detail"]))
+
     def test_invalid_amounts_files_and_inactive_or_unassigned_centers(self):
         from django.core.files.uploadedfile import SimpleUploadedFile
         for amount in ["NaN", "Infinity", "-1", "0", "0.001", "100000000000000"]:
@@ -2359,16 +2383,18 @@ class BudgetSubmissionTests(APITestCase):
         self.client.force_authenticate(None)
         self.assertEqual(self.client.get("/api/budget-submissions/").status_code, 403)
 
-    def test_changed_ownership_or_closed_year_blocks_final_publication(self):
+    def test_closed_year_blocks_publication_but_changed_ownership_does_not(self):
         pk = self.submit().data["id"]
         self.client.force_authenticate(self.finance)
         self.client.post(f"/api/budget-submissions/{pk}/review/", {"decision": "approve"})
         self.center.owner = self.other; self.center.save()
         self.client.force_authenticate(self.cfo)
-        self.assertEqual(self.client.post(f"/api/budget-submissions/{pk}/review/", {"decision": "approve"}).status_code, 400)
-        self.assertFalse(BudgetAllocation.objects.exists())
         self.year.is_closed = True; self.year.save()
         self.assertEqual(self.client.post(f"/api/budget-submissions/{pk}/review/", {"decision": "approve"}).status_code, 400)
+        self.assertFalse(BudgetAllocation.objects.exists())
+        self.year.is_closed = False; self.year.save()
+        self.assertEqual(self.client.post(f"/api/budget-submissions/{pk}/review/", {"decision": "approve"}).status_code, 200)
+        self.assertTrue(BudgetAllocation.objects.exists())
 
 
     def test_budget_holder_reports_and_request_lookups_use_scoped_reads(self):

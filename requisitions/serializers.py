@@ -38,14 +38,14 @@ class PurchaseOrderSerializer(serializers.ModelSerializer):
     class Meta:
         model = PurchaseOrder
         fields = [
-            "id", "reference", "status", "requisition", "supplier", "quote", "supplier_name", "supplier_email",
+            "id", "reference", "status", "receiving_status", "requisition", "supplier", "quote", "supplier_name", "supplier_email",
             "supplier_address", "requisition_title", "department_name", "lines", "line_prices", "total", "currency",
             "delivery_address", "expected_delivery_date", "terms", "generated_by", "generated_at",
             "delivery_status", "delivery_attempts", "last_error", "dispatched_at", "dispatched_by",
             "latest_delivery_update",
         ]
         read_only_fields = [
-            "id", "supplier_name", "supplier_email", "supplier_address", "requisition_title", "department_name",
+            "id", "receiving_status", "supplier_name", "supplier_email", "supplier_address", "requisition_title", "department_name",
             "lines", "total", "currency", "generated_by", "generated_at", "delivery_status", "delivery_attempts",
             "last_error", "dispatched_at", "dispatched_by",
         ]
@@ -60,7 +60,7 @@ class StoreManagerPurchaseOrderSerializer(serializers.ModelSerializer):
     class Meta:
         model = PurchaseOrder
         fields = [
-            "id", "reference", "status", "requisition_title", "department_name",
+            "id", "reference", "status", "receiving_status", "requisition_title", "department_name",
             "lines", "total", "currency", "delivery_address", "expected_delivery_date",
             "terms", "dispatched_at", "acknowledged_at", "acknowledged_by",
             "acknowledgement_note", "disputed_at", "dispute_reason",
@@ -77,7 +77,7 @@ class SupplierPurchaseOrderSerializer(serializers.ModelSerializer):
     class Meta:
         model = PurchaseOrder
         fields = [
-            "id", "reference", "status", "lines", "total", "currency",
+            "id", "reference", "status", "receiving_status", "lines", "total", "currency",
             "delivery_address", "expected_delivery_date", "terms",
             "acknowledged_at", "acknowledgement_note", "disputed_at", "dispute_reason",
             "latest_delivery_update",
@@ -539,6 +539,46 @@ class RequisitionSerializer(serializers.ModelSerializer):
     payment_totals = serializers.SerializerMethodField()
     items = RequisitionItemSerializer(many=True, required=False)
     requester = serializers.PrimaryKeyRelatedField(read_only=True)
+    requester_name = serializers.SerializerMethodField()
+    cost_centre = serializers.SerializerMethodField()
+    budget_line_name = serializers.SerializerMethodField()
+
+    @extend_schema_field(OpenApiTypes.STR)
+    def get_requester_name(self, obj):
+        return obj.requester.get_full_name().strip() or obj.requester.get_username()
+
+    def _matched_budget_lines(self, obj):
+        # A request can have several items. Only display a line when each item
+        # has exactly one approved budget match for this school and department.
+        if hasattr(obj, "_display_budget_lines"):
+            return obj._display_budget_lines
+        obj._display_budget_lines = []
+        items = list(obj.items.all())
+        if not obj.school_id or not obj.department_id or not items or any(not row.catalogue_item_id for row in items):
+            return obj._display_budget_lines
+        from django.utils import timezone
+        from configuration.models import BudgetItem
+        day = timezone.localdate(obj.submitted_at) if obj.submitted_at else timezone.localdate()
+        plans = BudgetItem.objects.filter(school_id=obj.school_id,
+            line__allocation__cost_center__department_id=obj.department_id,
+            line__allocation__financial_year__start_date__lte=day,
+            line__allocation__financial_year__end_date__gte=day,
+            catalogue_item_id__in={row.catalogue_item_id for row in items},
+            start_date__lte=day, end_date__gte=day).select_related("line__allocation__cost_center")
+        matches = {}
+        for plan in plans:
+            matches.setdefault(plan.catalogue_item_id, []).append(plan)
+        if all(len(matches.get(row.catalogue_item_id, [])) == 1 for row in items):
+            obj._display_budget_lines = [matches[row.catalogue_item_id][0].line for row in items]
+        return obj._display_budget_lines
+
+    @extend_schema_field(OpenApiTypes.STR)
+    def get_cost_centre(self, obj):
+        return ", ".join(sorted({line.allocation.cost_center.name for line in self._matched_budget_lines(obj)}))
+
+    @extend_schema_field(OpenApiTypes.STR)
+    def get_budget_line_name(self, obj):
+        return ", ".join(sorted({line.name for line in self._matched_budget_lines(obj)}))
     # default=None: a draft saved without a department returns null here
     # instead of leaving the field out of the response.
     department_name = serializers.CharField(
@@ -565,6 +605,9 @@ class RequisitionSerializer(serializers.ModelSerializer):
         fields = [
             "id",
             "requester",
+            "requester_name",
+            "cost_centre",
+            "budget_line_name",
             "title",
             "department",
             "department_name",
@@ -1272,7 +1315,6 @@ class RequisitionReviewDetailSerializer(RequisitionSerializer):
 
     class Meta(RequisitionSerializer.Meta):
         fields = RequisitionSerializer.Meta.fields + [
-            "requester_name",
             "estimated_total",
             "attachments",
             "can_approve",

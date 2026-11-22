@@ -46,7 +46,10 @@ from .serializers import (
     ReportRunSerializer,
     ReportTypeSerializer,
 )
-from .services import REPORT_CATALOG, build_report, build_report_summary
+from .services import (
+    MAX_REPORT_ROWS, REPORT_CATALOG, REPORT_EXPORT_FORMATS, build_report, build_report_summary,
+    consumption_filters, consumption_snapshot,
+)
 
 def _is_admin(user):
     return user is not None and (user.is_staff or user.is_superuser)
@@ -178,12 +181,12 @@ class ReportTypeListView(APIView):
         else:
     # Preserve the existing catalogue for authenticated users.
     # Actual generation remains protected by _administrators_only().
-            allowed_types = set(ReportType.values) - set(FINANCE_REPORT_TYPES)
+            allowed_types = set(ReportType.values) - {*FINANCE_REPORT_TYPES, ReportType.CONSUMPTION}
 
         if CanAccessFinance().has_permission(request, self):
             allowed_types.update(FINANCE_REPORT_TYPES)
         types = [
-            {**item, "export_formats": ["csv", "json"]}
+            {**item, "export_formats": REPORT_EXPORT_FORMATS}
             for item in REPORT_CATALOG
             if item["report_type"] in allowed_types
         ]
@@ -255,43 +258,39 @@ class ReportListCreateView(APIView):
             if error is not None:
                 return error
 
-        # 3. Query only the report's explicitly supported project data sources.
+        report = save_report_run(request, report_type, filters, user, department)
+        return Response(ReportRunSerializer(report).data, status=status.HTTP_201_CREATED)
+
+
+def save_report_run(request, report_type, filters, user, department=None):
+    """Persist and audit a report through either API surface."""
+    if report_type == ReportType.CONSUMPTION:
+        filters = consumption_filters(filters)
+        columns, rows, summary = consumption_snapshot(filters)
+        is_truncated = len(rows) > MAX_REPORT_ROWS
+        rows = rows[:MAX_REPORT_ROWS]
+    else:
         columns, rows, is_truncated = build_report(report_type, filters, department)
-        catalog_entry = next(item for item in REPORT_CATALOG if item["report_type"] == report_type)
-        title = catalog_entry["name"]
-        stored_filters = _storable_filters(filters)
-        if department is not None:
-            title = f"{title} - {department.name}"
-            stored_filters["department"] = department.pk
-            stored_filters["department_name"] = department.name
-
-        # 4. Save the generated snapshot and its metadata atomically.
         summary = build_report_summary(report_type, filters)
-        with transaction.atomic():
-            report = ReportRun.objects.create(
-                report_type=report_type,
-                title=title,
-                filters=stored_filters,
-                columns=columns,
-                results=rows,
-                record_count=len(rows),
-                is_truncated=is_truncated,
-                generated_by=user,
-                summary=summary,
-            )
 
-            # 5. Record generation in the system audit trail.
-            record_audit(
-                action=AuditLog.Action.VIEW,
-                module="reports",
-                request=request,
-                instance=report,
-                details=f"Generated {title} report with {len(rows)} records.",
-            )
+    title = next(item["name"] for item in REPORT_CATALOG if item["report_type"] == report_type)
+    stored_filters = _storable_filters(filters)
+    if department is not None:
+        title = f"{title} - {department.name}"
+        stored_filters["department"] = department.pk
+        stored_filters["department_name"] = department.name
 
-        # 6. Return the saved report snapshot so the frontend can display/export it.
-        response_serializer = ReportRunSerializer(report)
-        return Response(response_serializer.data, status=status.HTTP_201_CREATED)
+    with transaction.atomic():
+        report = ReportRun.objects.create(
+            report_type=report_type, title=title, filters=stored_filters, columns=columns,
+            results=rows, record_count=len(rows), is_truncated=is_truncated,
+            generated_by=user, summary=summary,
+        )
+        record_audit(
+            action=AuditLog.Action.VIEW, module="reports", request=request, instance=report,
+            details=f"Generated {title} report with {len(rows)} records.",
+        )
+    return report
 
 
 class ReportDetailView(APIView):
@@ -339,53 +338,59 @@ class ReportExportView(APIView):
 
         # 2. Accept only formats advertised by the report catalog.
         export_format = request.query_params.get("export_format", "").strip().lower()
-        if export_format not in {"csv", "json"}:
+        if export_format not in REPORT_EXPORT_FORMATS:
             error = serializers.ValidationError(
                 {"export_format": 'Choose a supported export format: "csv" or "json".'}
             )
             return Response(error.detail, status=status.HTTP_400_BAD_REQUEST)
 
-        # 3. Render the stored snapshot (the export matches what was generated).
-        filename = f"{slugify(report.title) or 'report'}-{report.pk}.{export_format}"
-        if export_format == "json":
-            payload = {
-                "id": report.pk,
-                "report_type": report.report_type,
-                "title": report.title,
-                "status": report.status,
-                "filters": report.filters,
-                "columns": report.columns,
-                "results": report.results,
-                "record_count": report.record_count,
-                "is_truncated": report.is_truncated,
-                "generated_at": localtime(report.generated_at).isoformat(),
-                "generated_by": report.generated_by.get_username() if report.generated_by_id else None,
-            }
-            response = HttpResponse(
-                json.dumps(payload, cls=DjangoJSONEncoder, ensure_ascii=False, indent=2),
-                content_type="application/json; charset=utf-8",
-            )
-        else:
-            response = HttpResponse(content_type="text/csv; charset=utf-8")
-            response.write("\ufeff")  # Excel recognizes UTF-8 accented/non-English text.
-            writer = csv.DictWriter(response, fieldnames=report.columns, extrasaction="ignore")
-            writer.writeheader()
-            for row in report.results:
-                writer.writerow({
-                    key: _csv_value(value)
-                    for key, value in row.items()
-                })
+        return export_report_response(request, report, export_format)
 
-        # 4. Mark the export in audit history and set a safe download filename.
-        record_audit(
-            action=AuditLog.Action.VIEW,
-            module="reports",
-            request=request,
-            instance=report,
-            details=f"Exported generated report as {export_format.upper()}.",
+
+def export_report_response(request, report, export_format):
+    # 3. Render the stored snapshot (the export matches what was generated).
+    filename = f"{slugify(report.title) or 'report'}-{report.pk}.{export_format}"
+    if export_format == "json":
+        payload = {
+            "id": report.pk,
+            "report_type": report.report_type,
+            "title": report.title,
+            "status": report.status,
+            "filters": report.filters,
+            "columns": report.columns,
+            "results": report.results,
+            "record_count": report.record_count,
+            "is_truncated": report.is_truncated,
+            "generated_at": localtime(report.generated_at).isoformat(),
+            "generated_by": report.generated_by.get_username() if report.generated_by_id else None,
+        }
+        if report.report_type == ReportType.CONSUMPTION:
+            payload["summary"] = report.summary
+        response = HttpResponse(
+            json.dumps(payload, cls=DjangoJSONEncoder, ensure_ascii=False, indent=2),
+            content_type="application/json; charset=utf-8",
         )
-        response["Content-Disposition"] = f'attachment; filename="{filename}"'
-        return response
+    else:
+        response = HttpResponse(content_type="text/csv; charset=utf-8")
+        response.write("\ufeff")  # Excel recognizes UTF-8 accented/non-English text.
+        writer = csv.DictWriter(response, fieldnames=report.columns, extrasaction="ignore")
+        writer.writeheader()
+        for row in report.results:
+            writer.writerow({
+                key: _csv_value(value)
+                for key, value in row.items()
+            })
+
+    # 4. Mark the export in audit history and set a safe download filename.
+    record_audit(
+        action=AuditLog.Action.VIEW,
+        module="reports",
+        request=request,
+        instance=report,
+        details=f"Exported generated report as {export_format.upper()}.",
+    )
+    response["Content-Disposition"] = f'attachment; filename="{filename}"'
+    return response
 
 
 def _csv_value(value):
