@@ -405,7 +405,7 @@ class RequisitionAccessMixin:
 
     def get_queryset(self):
         queryset = Requisition.objects.filter(archived_at__isnull=True).select_related(
-            "requester", "department", "current_level", "workflow_route",
+            "requester", "department", "school", "current_level", "workflow_route",
             "single_source_purchase__supplier",
             "sourcing_document_link__solicitation", "solicitation",
         ).prefetch_related("items__catalogue_item", "payments", "attachments")
