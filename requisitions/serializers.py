@@ -543,10 +543,25 @@ class RequisitionSerializer(serializers.ModelSerializer):
     requester_name = serializers.SerializerMethodField()
     cost_centre = serializers.SerializerMethodField()
     budget_line_name = serializers.SerializerMethodField()
+    category = serializers.SerializerMethodField()
 
     @extend_schema_field(OpenApiTypes.STR)
     def get_requester_name(self, obj):
         return obj.requester.get_full_name().strip() or obj.requester.get_username()
+
+    @extend_schema_field(OpenApiTypes.STR)
+    def get_category(self, obj):
+        # Category is not stored on the requisition: derive it from its items.
+        from catalogue.availability import categories_for, request_pairs
+        rows = list(obj.items.all())
+        ids = {row.catalogue_item_id for row in rows if row.catalogue_item_id}
+        if not ids:
+            return 'Other' if rows else ''
+        visible = categories_for(request_pairs(obj.department, obj.school))
+        names = set(visible.filter(Q(catalogue_items__id__in=ids) | Q(items__id__in=ids)).values_list('name', flat=True))
+        if any(row.catalogue_item_id is None for row in rows):
+            names.add('Other')
+        return ', '.join(sorted(names))
 
     def _matched_budget_lines(self, obj):
         # A request can have several items. Only display a line when each item
@@ -555,7 +570,7 @@ class RequisitionSerializer(serializers.ModelSerializer):
             return obj._display_budget_lines
         obj._display_budget_lines = []
         items = list(obj.items.all())
-        if not obj.school_id or not obj.department_id or not items or any(not row.catalogue_item_id for row in items):
+        if not obj.school_id or not obj.department_id or not items:
             return obj._display_budget_lines
         from configuration.models import BudgetItem
         day = organisation_date(obj.submitted_at) if obj.submitted_at else organisation_today()
@@ -563,13 +578,15 @@ class RequisitionSerializer(serializers.ModelSerializer):
             line__allocation__cost_center__department_id=obj.department_id,
             line__allocation__financial_year__start_date__lte=day,
             line__allocation__financial_year__end_date__gte=day,
+            line__allocation__financial_year__is_closed=False,
             catalogue_item_id__in={row.catalogue_item_id for row in items},
             start_date__lte=day, end_date__gte=day).select_related("line__allocation__cost_center")
         matches = {}
         for plan in plans:
             matches.setdefault(plan.catalogue_item_id, []).append(plan)
-        if all(len(matches.get(row.catalogue_item_id, [])) == 1 for row in items):
-            obj._display_budget_lines = [matches[row.catalogue_item_id][0].line for row in items]
+        obj._display_budget_lines = [matches[row.catalogue_item_id][0].line for row in items
+            if row.catalogue_item_id and len(matches.get(row.catalogue_item_id, [])) == 1
+            and (not row.unit or row.unit == matches[row.catalogue_item_id][0].unit)]
         return obj._display_budget_lines
 
     @extend_schema_field(OpenApiTypes.STR)
@@ -608,6 +625,7 @@ class RequisitionSerializer(serializers.ModelSerializer):
             "requester_name",
             "cost_centre",
             "budget_line_name",
+            "category",
             "title",
             "department",
             "department_name",

@@ -68,6 +68,16 @@ class ItemBudgetAccountingTests(TestCase):
         self.assertEqual(data["requester_name"], "requester")
         self.assertEqual(data["cost_centre"], "Food")
         self.assertEqual(data["budget_line_name"], "Rice")
+        self.assertEqual(data["category"], "Food")
+
+    def test_matched_cost_centres_remain_visible_when_another_item_is_unmatched(self):
+        from .serializers import RequisitionSerializer
+        request = self.request()
+        other = CatalogueItem.objects.create(name='Unbudgeted', code='ITM-OTHER', unit='kg')
+        RequisitionItem.objects.create(requisition=request, catalogue_item=other, quantity=1, unit='kg')
+        data = RequisitionSerializer(request).data
+        self.assertEqual(data['cost_centre'], 'Food')
+        self.assertEqual(data['budget_line_name'], 'Rice')
 
     def test_request_does_not_display_a_budget_from_another_school(self):
         from .serializers import RequisitionSerializer
