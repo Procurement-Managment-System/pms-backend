@@ -14,6 +14,7 @@ from .views import (
     DepartmentBudgetView,
     MyRequisitionAttachmentDetailView,
     MyRequisitionAttachmentListCreateView,
+    RequisitionAttachmentFileView,
     MyRequisitionDetailView,
     MyRequisitionListCreateView,
     MyRequisitionSubmitView,
@@ -94,6 +95,11 @@ urlpatterns = [
         "my/<int:pk>/attachments/<int:attachment_id>/",
         MyRequisitionAttachmentDetailView.as_view(),
         name="my-requisition-attachment-detail",
+    ),
+    path(
+        "<int:pk>/attachments/<int:attachment_id>/file/",
+        RequisitionAttachmentFileView.as_view(),
+        name="requisition-attachment-file",
     ),
     # Request review (DH-004): a Department Head reviews their department's
     # submitted requests.
