@@ -1479,6 +1479,23 @@ class PaymentSerializer(serializers.ModelSerializer):
         return request.build_absolute_uri(path) if request else path
 
 
+class PaymentInvoiceCheckSerializer(serializers.Serializer):
+    verified_invoice_total = serializers.CharField(read_only=True)
+    paid_total_after = serializers.CharField(read_only=True)
+    status = serializers.ChoiceField(
+        choices=("NO_PURCHASE_ORDER", "NO_VERIFIED_INVOICE", "EXCEEDS_VERIFIED_INVOICES", "OK"),
+        read_only=True,
+    )
+
+
+class PaymentConfirmationResponseSerializer(PaymentSerializer):
+    invoice_check = PaymentInvoiceCheckSerializer(read_only=True)
+
+    class Meta(PaymentSerializer.Meta):
+        fields = PaymentSerializer.Meta.fields + ["invoice_check"]
+        read_only_fields = fields
+
+
 class PaymentPageSerializer(serializers.Serializer):
     count = serializers.IntegerField()
     next = serializers.URLField(allow_null=True)
