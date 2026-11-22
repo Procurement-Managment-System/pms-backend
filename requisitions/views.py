@@ -2150,6 +2150,11 @@ class RequisitionReviewDetailView(RequisitionAccessMixin, APIView):
                 status=status.HTTP_403_FORBIDDEN,
             )
         user = current_user(request)
+        # Older requests may have been submitted before their item budgets were
+        # approved. Fill only missing prices, using the original submission date,
+        # before computing review totals and approval availability.
+        from .budget_ledger import apply_budget_prices
+        apply_budget_prices(requisition, request=request)
         deciding_level = approval_level_for_user(user, requisition)
         can_approve = deciding_level is not None
         is_finance_stage = is_finance_level(deciding_level)
