@@ -402,20 +402,29 @@ class BudgetSubmissionReviewView(APIView):
             rows = normalize_rows(item.submitted_by, item.rows)
             validate_school_rows(rows, item.school)
             validate_source_year(rows, year)
-            from .budget_items import validate_item_rows, publish_item
+            from .budget_items import validate_item_rows, budget_lookups, build_item
+            from .models import BudgetItem
             validate_item_rows(rows, year, item.school)
-            for center_id in sorted({r["cost_center"] for r in rows}):
-                if BudgetAllocation.objects.filter(cost_center_id=center_id, financial_year=year).exists():
-                    raise ValidationError({"detail": "An allocation was added during review. Reject this submission and upload the corrected budget."})
-                lines = [r for r in rows if r["cost_center"] == center_id]
-                total = sum((Decimal(r["amount"]) for r in lines), Decimal(0))
+            center_ids = {row["cost_center"] for row in rows}
+            if BudgetAllocation.objects.filter(cost_center_id__in=center_ids, financial_year=year).exists():
+                raise ValidationError({"detail": "An allocation was added during review. Reject this submission and upload the corrected budget."})
+            grouped = {center_id: [] for center_id in center_ids}
+            for row in rows:
+                grouped[row["cost_center"]].append(row)
+            allocations = []
+            for center_id, lines in grouped.items():
+                total = sum((Decimal(row["amount"]) for row in lines), Decimal(0))
                 if total >= Decimal("100000000000000"):
                     raise ValidationError({"detail": "The cost centre total exceeds the supported budget limit."})
-                allocation = BudgetAllocation.objects.create(cost_center_id=center_id, financial_year=year, amount=total)
-                for row in lines:
-                    line = BudgetLine.objects.create(allocation=allocation, name=row["name"], code=row["code"],
-                        gl_code=row["gl_code"], amount=Decimal(row["amount"]))
-                    publish_item(row, line)
+                allocations.append(BudgetAllocation(cost_center_id=center_id, financial_year=year, amount=total))
+            BudgetAllocation.objects.bulk_create(allocations)
+            by_center = {allocation.cost_center_id: allocation for allocation in allocations}
+            lines = [BudgetLine(allocation=by_center[row["cost_center"]], name=row["name"], code=row["code"],
+                                gl_code=row["gl_code"], amount=Decimal(row["amount"])) for row in rows]
+            BudgetLine.objects.bulk_create(lines)
+            lookups = budget_lookups(rows)
+            items = [build_item(row, line, lookups) for row, line in zip(rows, lines) if row.get("item_code")]
+            BudgetItem.objects.bulk_create(items)
             item.status = "Approved"
         item.decisions = [*item.decisions, {"user_id": request.user.pk,
             "name": request.user.get_full_name() or request.user.get_username(), "stage": old_status,
@@ -435,4 +444,8 @@ class BudgetSubmissionDownloadView(APIView):
         item = get_object_or_404(visible(request.user), pk=pk)
         if not item.source_file:
             raise ValidationError({"detail": "This budget was entered manually."})
-        return FileResponse(item.source_file.open("rb"), as_attachment=True, filename=item.original_name)
+        try:
+            document = item.source_file.open("rb")
+        except FileNotFoundError:
+            raise ValidationError({"detail": "The original document is no longer available on the server. Contact your administrator to restore it."})
+        return FileResponse(document, as_attachment=True, filename=item.original_name)

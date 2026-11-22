@@ -87,6 +87,34 @@ class BudgetItemTests(TestCase):
             validate_item_rows(rows, self.year, self.school)
         self.assertLess(len(queries), 25, f"Batch validation used {len(queries)} queries")
 
+    def test_large_budget_is_published_after_both_approvals(self):
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+        for username, role in (("batch-holder", "Budget Holder"), ("batch-finance", "Finance"), ("batch-cfo", "Chief Financial Officer")):
+            actor = get_user_model().objects.create_user(username=username)
+            actor.groups.add(Group.objects.get_or_create(name=role)[0])
+        holder = get_user_model().objects.get(username="batch-holder")
+        finance = get_user_model().objects.get(username="batch-finance")
+        cfo = get_user_model().objects.get(username="batch-cfo")
+        CatalogueItem.objects.bulk_create([CatalogueItem(name=f"Item {index}", code=f"PUB-{index}", unit="kg", category_record=self.category) for index in range(120)])
+        catalogue = list(CatalogueItem.objects.filter(code__startswith="PUB-"))
+        CatalogueItem.categories.through.objects.bulk_create([CatalogueItem.categories.through(catalogueitem_id=item.pk, cataloguecategory_id=self.category.pk) for item in catalogue])
+        rows = [self.row(cost_center_code=self.center.code, item_code=item.code, code=f"LINE-{index}") for index, item in enumerate(catalogue)]
+        client = APIClient()
+        client.force_authenticate(holder)
+        response = client.post("/api/budget-submissions/", {"title": "Large budget", "financial_year": self.year.pk, "school": self.school.pk, "rows": rows}, format="json")
+        self.assertEqual(response.status_code, 201, response.data)
+        url = f"/api/budget-submissions/{response.data['id']}/review/"
+        client.force_authenticate(finance)
+        self.assertEqual(client.post(url, {"decision": "approve"}, format="json").status_code, 200)
+        client.force_authenticate(cfo)
+        with CaptureQueriesContext(connection) as queries:
+            result = client.post(url, {"decision": "approve"}, format="json")
+        self.assertEqual(result.status_code, 200, result.data)
+        self.assertEqual(result.data["status"], "Approved")
+        self.assertEqual(BudgetItem.objects.count(), len(rows))
+        self.assertLess(len(queries), 100, f"Approval used {len(queries)} queries")
+
     def test_wrong_school_rejected(self):
         School.objects.create(name="Buwaate", code="BUW")
         with self.assertRaises(ValidationError):
