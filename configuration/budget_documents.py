@@ -85,8 +85,11 @@ def normalize_rows(user, rows, allow_unassigned=False):
     require_budget_holder(user)
     if not isinstance(rows, list) or not 1 <= len(rows) <= 2000:
         raise ValidationError({"rows": "Include between 1 and 2,000 budget lines."})
-    centers = {c.code.casefold(): c for c in CostCenter.objects.filter(
-        is_active=True, activation_pending=False, department__is_active=True, department__activation_pending=False).select_related("department")}
+    center_queryset = CostCenter.objects.filter(
+        is_active=True, activation_pending=False, department__is_active=True,
+        department__activation_pending=False,
+    )
+    centers = {c.code.casefold(): c for c in center_queryset.select_related("department")}
     from .budget_items import budget_lookups, item_fields
     lookups = budget_lookups(rows)
     clean, seen = [], set()

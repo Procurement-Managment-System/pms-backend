@@ -8,6 +8,9 @@ from .models import (
     EvaluationConflictOfInterestDeclaration,
     TechnicalSubmissionScore,
     CommercialSubmissionScore,
+    BoardMember,
+    BoardMeeting,
+    BoardMeetingAgendaItem,
 )
 
 
@@ -125,6 +128,100 @@ class SupplierEvaluationSerializer(serializers.ModelSerializer):
                     }
                 )
         return attrs
+
+
+class BoardMemberSerializer(serializers.ModelSerializer):
+    """Serializer for BoardMember model."""
+
+    user_name = serializers.CharField(source="user.get_full_name", read_only=True)
+    user_email = serializers.CharField(source="user.email", read_only=True)
+    email = serializers.EmailField(required=False)
+
+    class Meta:
+        model = BoardMember
+        fields = [
+            "id",
+            "user",
+            "user_name",
+            "user_email",
+            "role",
+            "email",
+            "phone",
+            "is_active",
+            "appointed_at",
+            "notes",
+        ]
+        read_only_fields = ["id", "appointed_at"]
+
+    def validate(self, attrs):
+        user = attrs.get("user") or getattr(self.instance, "user", None)
+        email = (attrs.get("email") or (getattr(self.instance, "email", "") or "")).strip()
+        if not email and user is not None:
+            email = user.email
+        if not email:
+            raise serializers.ValidationError({"email": "An email address is required."})
+        matches = BoardMember.objects.filter(email__iexact=email)
+        if self.instance is not None:
+            matches = matches.exclude(pk=self.instance.pk)
+        if matches.exists():
+            raise serializers.ValidationError(
+                {"email": "A board member with this email already exists."}
+            )
+        attrs["email"] = email.lower()
+        return attrs
+
+
+class BoardMeetingSerializer(serializers.ModelSerializer):
+    """Serializer for BoardMeeting model."""
+
+    created_by_name = serializers.CharField(source="created_by.get_full_name", read_only=True)
+
+    class Meta:
+        model = BoardMeeting
+        fields = [
+            "id",
+            "title",
+            "description",
+            "date",
+            "status",
+            "created_by",
+            "created_by_name",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = ["id", "created_by", "created_at", "updated_at"]
+
+
+class BoardMeetingAgendaItemSerializer(serializers.ModelSerializer):
+    """Serializer for BoardMeetingAgendaItem model."""
+    
+    requisition_title = serializers.CharField(source="requisition.title", read_only=True)
+    requisition_id = serializers.CharField(source="requisition.id", read_only=True)
+    voted_by_names = serializers.SerializerMethodField()
+
+    class Meta:
+        model = BoardMeetingAgendaItem
+        fields = [
+            "id",
+            "board_meeting",
+            "title",
+            "description",
+            "requisition",
+            "requisition_id",
+            "requisition_title",
+            "status",
+            "vote_result",
+            "voted_by",
+            "voted_by_names",
+            "created_at",
+            "updated_at",
+        ]
+
+    def get_voted_by_names(self, obj):
+        return [
+            user.get_full_name() or user.username
+            for user in obj.voted_by.all()
+        ]
 
 
 class EvaluationConflictOfInterestDeclarationSerializer(serializers.ModelSerializer):
@@ -264,4 +361,46 @@ class CommercialSubmissionScoreSerializer(serializers.ModelSerializer):
         ]
 
 
+class BoardRequisitionSerializer(serializers.Serializer):
+    """A procurement request awaiting a Board decision (BRD-001)."""
 
+    id = serializers.IntegerField()
+    title = serializers.CharField()
+    status = serializers.CharField()
+    department = serializers.SerializerMethodField()
+    requester = serializers.SerializerMethodField()
+    total = serializers.SerializerMethodField()
+    submitted_at = serializers.DateTimeField(allow_null=True)
+    board_level = serializers.SerializerMethodField()
+    requires_board_attention = serializers.SerializerMethodField()
+
+    def get_department(self, obj):
+        return obj.department.name if obj.department_id else None
+
+    def get_requester(self, obj):
+        if obj.requester_id is None:
+            return None
+        return obj.requester.get_full_name() or obj.requester.username
+
+    def get_total(self, obj):
+        return getattr(obj, "board_total", "0.00")
+
+    def get_board_level(self, obj):
+        return getattr(obj, "board_level_name", None)
+
+    def get_requires_board_attention(self, obj):
+        return True
+
+
+class BoardDecisionSerializer(serializers.Serializer):
+    """Approve or reject a board-attention requisition."""
+
+    decision = serializers.ChoiceField(choices=["approved", "rejected"])
+    comment = serializers.CharField(required=False, allow_blank=True, default="")
+
+    def validate(self, attrs):
+        if attrs["decision"] == "rejected" and not attrs.get("comment", "").strip():
+            raise serializers.ValidationError(
+                {"comment": "A reason is required when the Board rejects a request."}
+            )
+        return attrs

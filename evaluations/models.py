@@ -117,17 +117,25 @@ class EvaluationAccessToken(models.Model):
         EvaluationCommitteeMember,
         on_delete=models.CASCADE,
         related_name="access_tokens",
+        null=True,
+        blank=True,
     )
-    token = models.UUIDField(default=uuid.uuid4, unique=True, db_index=True)
+    token = models.UUIDField(default=uuid.uuid4, unique=True, db_index=True, null=True, blank=True)
+    assignment = models.ForeignKey(
+        "CommitteeAssignment", null=True, blank=True, on_delete=models.CASCADE,
+        related_name="access_tokens",
+    )
+    token_hash = models.CharField(max_length=64, unique=True, null=True, blank=True, db_index=True)
     expires_at = models.DateTimeField()
     is_used = models.BooleanField(default=False)
+    revoked_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
         ordering = ["-created_at"]
 
     def __str__(self):
-        return f"Token for {self.committee_member.email}"
+        return f"Token for {self.committee_member.email if self.committee_member_id else self.assignment.member.email}"
 
     @property
     def is_expired(self):
@@ -138,6 +146,115 @@ class EvaluationAccessToken(models.Model):
     @property
     def is_valid(self):
         return not self.is_used and not self.is_expired and self.committee_member.is_active
+
+
+class EvaluationCommittee(models.Model):
+    solicitation = models.OneToOneField(
+        "requisitions.Solicitation", on_delete=models.CASCADE, related_name="evaluation_committee"
+    )
+    technical_weight = models.DecimalField(max_digits=5, decimal_places=2, default=50)
+    commercial_weight = models.DecimalField(max_digits=5, decimal_places=2, default=50)
+    deadline = models.DateTimeField(null=True, blank=True)
+    minimum_members = models.PositiveSmallIntegerField(default=3)
+    criteria_locked_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [models.CheckConstraint(
+            condition=Q(technical_weight__gte=0) & Q(commercial_weight__gte=0)
+            & Q(technical_weight__lte=100) & Q(commercial_weight__lte=100),
+            name="eval_committee_section_weights_range",
+        )]
+
+
+class EvaluationCriterion(models.Model):
+    class Section(models.TextChoices):
+        TECHNICAL = "technical", "Technical"
+        COMMERCIAL = "commercial", "Commercial"
+
+    committee = models.ForeignKey(EvaluationCommittee, on_delete=models.CASCADE, related_name="criteria")
+    section = models.CharField(max_length=16, choices=Section.choices)
+    name = models.CharField(max_length=255)
+    weight = models.DecimalField(max_digits=5, decimal_places=2)
+    guidance = models.TextField(blank=True)
+    order = models.PositiveSmallIntegerField(default=0)
+
+    class Meta:
+        ordering = ["section", "order", "pk"]
+
+
+class CommitteeAssignment(models.Model):
+    class Status(models.TextChoices):
+        INVITED = "INVITED", "Invited"
+        OPENED = "OPENED", "Opened"
+        IN_PROGRESS = "IN_PROGRESS", "In progress"
+        SUBMITTED = "SUBMITTED", "Submitted"
+        RECUSED = "RECUSED", "Recused"
+        REVOKED = "REVOKED", "Revoked"
+        EXPIRED = "EXPIRED", "Expired"
+
+    class DeliveryStatus(models.TextChoices):
+        SENT = "SENT", "Sent"
+        FAILED = "FAILED", "Failed"
+
+    committee = models.ForeignKey(EvaluationCommittee, on_delete=models.CASCADE, related_name="assignments")
+    member = models.ForeignKey(EvaluationCommitteeMember, on_delete=models.PROTECT, related_name="committee_assignments")
+    status = models.CharField(max_length=16, choices=Status.choices, default=Status.INVITED)
+    invited_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL)
+    invited_at = models.DateTimeField(auto_now_add=True)
+    last_sent_at = models.DateTimeField(null=True, blank=True)
+    link_expires_at = models.DateTimeField()
+    delivery_status = models.CharField(max_length=8, choices=DeliveryStatus.choices, default=DeliveryStatus.SENT)
+    last_error = models.CharField(max_length=255, blank=True)
+    submitted_at = models.DateTimeField(null=True, blank=True)
+    reminder_sent_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["committee", "member"], name="committee_assignment_unique")]
+
+
+class CommitteeDeclaration(models.Model):
+    assignment = models.OneToOneField(CommitteeAssignment, on_delete=models.CASCADE, related_name="declaration")
+    status = models.CharField(max_length=16, choices=[("none", "No conflict"), ("recused", "Recused")], default="none")
+    details = models.TextField(blank=True)
+    declared_at = models.DateTimeField(null=True, blank=True)
+
+
+class CommitteeScore(models.Model):
+    assignment = models.ForeignKey(CommitteeAssignment, on_delete=models.CASCADE, related_name="scores")
+    quote = models.ForeignKey("requisitions.SupplierQuote", on_delete=models.CASCADE, related_name="committee_scores")
+    criterion = models.ForeignKey(EvaluationCriterion, on_delete=models.PROTECT, related_name="scores")
+    score = models.DecimalField(max_digits=5, decimal_places=2)
+    comment = models.TextField(blank=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["assignment", "quote", "criterion"], name="committee_score_unique"),
+            models.CheckConstraint(condition=Q(score__gte=0) & Q(score__lte=100), name="committee_score_range"),
+        ]
+
+
+class CommitteeMemberRecommendation(models.Model):
+    class Decision(models.TextChoices):
+        AWARD = "award", "Award"
+        REJECT = "reject", "Reject"
+        REBID = "rebid", "Rebid"
+
+    assignment = models.OneToOneField(CommitteeAssignment, on_delete=models.CASCADE, related_name="recommendation")
+    decision = models.CharField(max_length=8, choices=Decision.choices)
+    quote = models.ForeignKey("requisitions.SupplierQuote", null=True, blank=True, on_delete=models.PROTECT)
+    justification = models.TextField(blank=True)
+
+
+class CommitteeRecommendation(models.Model):
+    committee = models.OneToOneField(EvaluationCommittee, on_delete=models.PROTECT, related_name="recommendation")
+    decision = models.CharField(max_length=8, choices=CommitteeMemberRecommendation.Decision.choices)
+    quote = models.ForeignKey("requisitions.SupplierQuote", null=True, blank=True, on_delete=models.PROTECT)
+    justification = models.TextField()
+    recorded_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    recorded_at = models.DateTimeField(auto_now_add=True)
+    bid_evaluation = models.ForeignKey("requisitions.BidEvaluation", null=True, blank=True, on_delete=models.PROTECT)
 
 
 class EvaluationConflictOfInterestDeclaration(models.Model):
@@ -302,4 +419,106 @@ class CommercialSubmissionScore(models.Model):
     
     def __str__(self):
         return f"Commercial score {self.get_score_choice_display()} for {self.supplier.name} by {self.committee_member.email}"
+
+
+class BoardMember(models.Model):
+    """A board member who oversees procurement decisions."""
+    
+    class Role(models.TextChoices):
+        CHAIR = "chair", "Chair"
+        MEMBER = "member", "Member"
+    
+    user = models.OneToOneField(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="board_member",
+    )
+    role = models.CharField(max_length=20, choices=Role.choices, default=Role.MEMBER)
+    email = models.EmailField(unique=True, db_index=True)
+    phone = models.CharField(max_length=40, blank=True)
+    is_active = models.BooleanField(default=True)
+    appointed_at = models.DateTimeField(auto_now_add=True)
+    notes = models.TextField(blank=True)
+
+    class Meta:
+        ordering = ["role", "user__email"]
+        constraints = [
+            models.UniqueConstraint(
+                Lower("email"), name="board_member_email_ci_uniq"
+            )
+        ]
+
+    def __str__(self):
+        return f"{self.get_role_display()} - {self.user.get_full_name() or self.user.username}"
+
+
+class BoardMeeting(models.Model):
+    """A board meeting where procurement items are reviewed."""
+    
+    class Status(models.TextChoices):
+        SCHEDULED = "scheduled", "Scheduled"
+        IN_PROGRESS = "in_progress", "In Progress"
+        COMPLETED = "completed", "Completed"
+    
+    title = models.CharField(max_length=255)
+    description = models.TextField(blank=True)
+    date = models.DateTimeField()
+    status = models.CharField(
+        max_length=20, choices=Status.choices, default=Status.SCHEDULED
+    )
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="created_board_meetings",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-date", "-id"]
+
+    def __str__(self):
+        return f"{self.title} ({self.date:%Y-%m-%d})"
+
+
+class BoardMeetingAgendaItem(models.Model):
+    """An agenda item discussed in a board meeting."""
+    
+    class Status(models.TextChoices):
+        PENDING = "pending", "Pending"
+        DISCUSSED = "discussed", "Discussed"
+        APPROVED = "approved", "Approved"
+        REJECTED = "rejected", "Rejected"
+    
+    board_meeting = models.ForeignKey(
+        BoardMeeting,
+        on_delete=models.CASCADE,
+        related_name="agenda_items",
+    )
+    title = models.CharField(max_length=255)
+    description = models.TextField(blank=True)
+    requisition = models.ForeignKey(
+        "requisitions.Requisition",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="board_agenda_items",
+    )
+    status = models.CharField(
+        max_length=20, choices=Status.choices, default=Status.PENDING
+    )
+    vote_result = models.CharField(max_length=20, blank=True)
+    voted_by = models.ManyToManyField(
+        settings.AUTH_USER_MODEL,
+        related_name="board_votes",
+        blank=True,
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["id"]
+
+    def __str__(self):
+        return f"{self.title} - {self.get_status_display()}"
 

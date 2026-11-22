@@ -1094,10 +1094,33 @@ ALLOWED_ATTACHMENT_EXTENSIONS = (
 
 
 class RequisitionAttachmentSerializer(serializers.ModelSerializer):
+    file = serializers.SerializerMethodField()
+    download_url = serializers.SerializerMethodField()
+
     class Meta:
         model = RequisitionAttachment
-        fields = ["id", "file", "original_name", "uploaded_by", "uploaded_at"]
+        fields = [
+            "id",
+            "file",
+            "download_url",
+            "original_name",
+            "uploaded_by",
+            "uploaded_at",
+        ]
         read_only_fields = fields
+
+    def get_download_url(self, obj):
+        return reverse(
+            "requisition-attachment-file",
+            kwargs={"pk": obj.requisition_id, "attachment_id": obj.pk},
+        )
+
+    def get_file(self, obj):
+        download_url = self.get_download_url(obj)
+        request = self.context.get("request")
+        if request is None:
+            return download_url
+        return request.build_absolute_uri(download_url)
 
 
 class RequisitionAttachmentUploadSerializer(serializers.ModelSerializer):
@@ -1280,16 +1303,66 @@ class RequisitionReviewItemSerializer(RequisitionItemSerializer):
     """An item with its estimated cost, as the Department Head reviews it (DH-004)."""
 
     line_total = serializers.SerializerMethodField()
+    budget_details = serializers.SerializerMethodField()
+    estimated_unit_cost = serializers.SerializerMethodField()
 
     class Meta(RequisitionItemSerializer.Meta):
-        fields = RequisitionItemSerializer.Meta.fields + ["line_total"]
+        fields = RequisitionItemSerializer.Meta.fields + ["line_total", "budget_details"]
         read_only_fields = ["estimated_unit_cost", "line_total"]
 
     @extend_schema_field(OpenApiTypes.DECIMAL)
     def get_line_total(self, obj):
-        if obj.estimated_unit_cost is None:
+        price = self.get_estimated_unit_cost(obj)
+        if price is None:
             return None
-        return obj.estimated_unit_cost * obj.quantity
+        return price * obj.quantity
+
+    def get_estimated_unit_cost(self, obj):
+        budget = self._budgets().get(obj.pk)
+        return obj.estimated_unit_cost if obj.estimated_unit_cost is not None else (budget.unit_cost if budget else None)
+
+    def _budgets(self):
+        root = self.root
+        if hasattr(root, '_review_item_budgets'):
+            return root._review_item_budgets
+        from configuration.models import BudgetItem
+        from django.utils import timezone
+        request = root.instance
+        rows = list(request.items.all())
+        root._review_budget_rows = rows
+        matches = {}
+        if request.submitted_at and request.school_id and request.department_id:
+            day = timezone.localdate(request.submitted_at)
+            plans = list(BudgetItem.objects.filter(school_id=request.school_id,
+                line__allocation__cost_center__department_id=request.department_id,
+                line__allocation__financial_year__is_closed=False,
+                catalogue_item_id__in=[row.catalogue_item_id for row in rows if row.catalogue_item_id],
+                start_date__lte=day, end_date__gte=day).select_related('line__allocation__cost_center'))
+            for row in rows:
+                candidates = [p for p in plans if p.catalogue_item_id == row.catalogue_item_id]
+                if len(candidates) == 1 and (not row.unit or row.unit == candidates[0].unit):
+                    matches[row.pk] = candidates[0]
+        root._review_item_budgets = matches
+        return matches
+
+    def get_budget_details(self, obj):
+        plan = self._budgets().get(obj.pk)
+        if not plan:
+            return None
+        from .budget_ledger import usage_totals
+        root = self.root
+        if not hasattr(root, '_review_budget_usage'):
+            root._review_budget_usage = usage_totals(list({p.pk: p for p in self._budgets().values()}.values()))
+            root._review_budget_holds = {h.requisition_item_id: h for h in root.instance.item_budget_reservations.filter(released_at__isnull=True, submission_at=root.instance.submitted_at)}
+        usage = root._review_budget_usage[plan.pk]
+        # Available already includes this request's active reservations.
+        unreserved = sum((self.get_estimated_unit_cost(row) * row.quantity for row in root._review_budget_rows
+            if self._budgets().get(row.pk) and self._budgets()[row.pk].pk == plan.pk
+            and row.pk not in root._review_budget_holds and self.get_estimated_unit_cost(row) is not None), Decimal('0'))
+        return {'cost_centre': plan.line.allocation.cost_center.name, 'start_date': plan.start_date,
+            'end_date': plan.end_date, 'allocated': plan.amount, 'spent': usage['spent'],
+            'reserved': usage['reserved'], 'available': usage['available'],
+            'projected_remaining': usage['available'] - unreserved}
 
 
 class RequisitionReviewDetailSerializer(RequisitionSerializer):
@@ -1410,11 +1483,13 @@ class RequisitionReviewDetailSerializer(RequisitionSerializer):
         items = list(obj.items.all())
         if not items:
             return None
+        serializer = self.fields['items'].child
+        prices = [serializer.get_estimated_unit_cost(item) for item in items]
+        if any(price is None for price in prices):
+            return None
         return sum(
             (
-                item.estimated_unit_cost * item.quantity
-                for item in items
-                if item.estimated_unit_cost is not None
+                price * item.quantity for item, price in zip(items, prices)
             ),
             Decimal("0"),
         )

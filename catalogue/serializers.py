@@ -55,6 +55,7 @@ class CatalogueItemSerializer(AutomaticCodeMixin, AvailabilityMixin, serializers
 
     def get_categories(self, obj) -> list[str]:
         linked = list(obj.categories.all())
+        has_linked = bool(linked)
         request = self.context.get('request')
         if request:
             from .availability import manages_catalogue, categories_for, organisation_pairs
@@ -62,7 +63,7 @@ class CatalogueItemSerializer(AutomaticCodeMixin, AvailabilityMixin, serializers
                 if 'visible_category_ids' not in self.context:
                     self.context['visible_category_ids'] = set(categories_for(organisation_pairs(request.user)).values_list('pk', flat=True))
                 linked = [category for category in linked if category.pk in self.context['visible_category_ids']]
-        if linked:
+        if has_linked:
             return [category.name for category in linked if category.is_active]
         return [obj.category] if obj.category else []
 

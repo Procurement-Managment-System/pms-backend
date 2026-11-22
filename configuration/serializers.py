@@ -322,6 +322,7 @@ class ProcurementRuleSerializer(AutomaticCodeMixin, serializers.ModelSerializer)
             "max_amount",
             "requires_rfq",
             "minimum_quotes",
+            "minimum_evaluation_committee_members",
             "requires_board_approval",
             "currency",
             "is_active",
