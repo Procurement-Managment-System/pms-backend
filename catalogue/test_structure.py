@@ -52,6 +52,43 @@ class CatalogueStructureTests(APITestCase):
         self.assertEqual(response.data['count'], 1)
         self.assertEqual(response.data['results'][0]['categories'], ['Shared'])
 
+    def test_school_scoped_finance_user_sees_only_their_school_and_shared_items(self):
+        from django.contrib.auth.models import Group
+        self.user.groups.add(Group.objects.create(name='Finance'))
+        restricted = CatalogueItem.objects.create(name='Other school only', code='ITM-OTHER', unit='Piece', category_record=self.category)
+        restricted.categories.add(self.category)
+        ItemAvailability.objects.create(item=restricted, school=self.other)
+        names = {item['name'] for item in self.client.get('/api/catalogue/items/').data['results']}
+        self.assertIn('Beaker', names)
+        self.assertNotIn('Other school only', names)
+        self.assertEqual(self.client.get(f'/api/catalogue/items/{restricted.pk}/').status_code, 404)
+
+    def test_item_and_category_must_match_the_same_school(self):
+        ItemAvailability.objects.create(item=self.item, school=self.school)
+        CategoryAvailability.objects.create(category=self.category, school=self.other)
+        self.assertFalse(items_for(published_items(), [(self.school.pk, self.department.pk), (self.other.pk, self.department.pk)]).exists())
+
+    def test_nursery_user_sees_nursery_and_shared_but_not_primary(self):
+        self.school.school_type = 'nursery'
+        self.school.save(update_fields=['school_type'])
+        nursery = CatalogueItem.objects.create(name='Nursery', code='ITM-N', unit='Piece', category_record=self.category, school_types=['nursery'])
+        primary = CatalogueItem.objects.create(name='Primary', code='ITM-P', unit='Piece', category_record=self.category, school_types=['primary'])
+        nursery.categories.add(self.category)
+        primary.categories.add(self.category)
+        for url in ['/api/catalogue/items/', '/api/catalogue/items/?for_request=true', '/api/frontend/catalogue/']:
+            data = self.client.get(url).data
+            rows = data.get('results', data) if isinstance(data, dict) else data
+            self.assertEqual({row['name'] for row in rows}, {'Beaker', 'Nursery'})
+
+    def test_nursery_user_cannot_list_or_open_primary_categories(self):
+        self.school.school_type = 'nursery'
+        self.school.save(update_fields=['school_type'])
+        primary = CatalogueCategory.objects.create(name='Primary only', code='CAT-PRIMARY', type='goods', school_types=['primary'])
+        names = {row['name'] for row in self.client.get('/api/frontend/categories/?for_request=true').data['results']}
+        self.assertIn(self.category.name, names)
+        self.assertNotIn(primary.name, names)
+        self.assertEqual(self.client.get(f'/api/frontend/categories/{primary.pk}/?for_request=true').status_code, 404)
+
     def test_direct_request_and_stale_draft_cannot_bypass_availability(self):
         request = Requisition.objects.create(requester=self.user, department=self.department,
                                              school=self.school, title='Lab', request_type='goods')
