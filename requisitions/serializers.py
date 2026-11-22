@@ -12,6 +12,7 @@ from rest_framework import serializers
 from drf_spectacular.utils import extend_schema_field, inline_serializer
 
 from audit.models import AuditLog
+from configuration.services import organisation_date, organisation_today
 from suppliers.models import Supplier
 from .models import Solicitation, SolicitationInvitation, SupplierQuote, SupplierQuoteLine, SupplierQuoteAttachment, SolicitationClarification, SupplierQuoteStatusChange, Award
 from .models import PurchaseOrder
@@ -556,9 +557,8 @@ class RequisitionSerializer(serializers.ModelSerializer):
         items = list(obj.items.all())
         if not obj.school_id or not obj.department_id or not items or any(not row.catalogue_item_id for row in items):
             return obj._display_budget_lines
-        from django.utils import timezone
         from configuration.models import BudgetItem
-        day = timezone.localdate(obj.submitted_at) if obj.submitted_at else timezone.localdate()
+        day = organisation_date(obj.submitted_at) if obj.submitted_at else organisation_today()
         plans = BudgetItem.objects.filter(school_id=obj.school_id,
             line__allocation__cost_center__department_id=obj.department_id,
             line__allocation__financial_year__start_date__lte=day,
@@ -1440,7 +1440,7 @@ class PaymentConfirmationSerializer(serializers.Serializer):
         return f"REQ-{int(match[1]):04d}"
 
     def validate_payment_date(self, value):
-        if value > timezone.localdate():
+        if value > organisation_today():
             raise serializers.ValidationError("A completed payment cannot have a future payment date.")
         return value
 
@@ -1656,7 +1656,6 @@ class ExternalApprovalLinkSerializer(serializers.ModelSerializer):
         }
 
     def validate_expires_at(self, value):
-        from django.utils import timezone
         if value <= timezone.now():
             raise serializers.ValidationError("Expiration must be in the future.")
         return value
