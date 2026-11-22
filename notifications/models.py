@@ -22,6 +22,7 @@ class NotificationEvent(models.TextChoices):
     SPECIFICATION_ASSIGNED = "specification_assigned", "Specification Assigned"
     SPECIFICATION_RETURNED = "specification_returned", "Specification Returned"
     GENERAL = "general", "General"
+    INVOICE_DECISION = "invoice_decision", "Invoice Decision"
     SUPPLIER_REGISTRATION = "supplier_registration", "Supplier Registration"
     SUPPLIER_APPROVED = "supplier_approved", "Supplier Approved"
     SUPPLIER_REJECTED = "supplier_rejected", "Supplier Rejected"
