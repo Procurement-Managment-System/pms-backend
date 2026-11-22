@@ -3,6 +3,12 @@ from django.db import models
 
 
 class NotificationEvent(models.TextChoices):
+    COMMITTEE_INVITATION = "committee_invitation", "Committee Invitation"
+    COMMITTEE_INVITATION_FAILED = "committee_invitation_failed", "Committee Invitation Failed"
+    COMMITTEE_RECUSAL = "committee_recusal", "Committee Recusal"
+    COMMITTEE_SUBMITTED = "committee_submitted", "Committee Evaluation Submitted"
+    COMMITTEE_COMPLETE = "committee_complete", "Committee Complete"
+    COMMITTEE_REMINDER = "committee_reminder", "Committee Reminder"
     APPROVAL_REQUEST = "approval_request", "Approval Request"
     APPROVAL_OVERDUE = "approval_overdue", "Approval Overdue"
     RFQ_CLOSING = "rfq_closing", "RFQ Closing"

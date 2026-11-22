@@ -45,8 +45,18 @@ from .views import (
 
 
 from .messages import RequisitionMessagesView
+from evaluations.committee_api import (
+    CommitteeOverviewView, CommitteeCriteriaView, CommitteeAssignmentCreateView,
+    CommitteeAssignmentActionView, CommitteeRecommendationView,
+)
 
 urlpatterns = [
+    path("solicitations/<int:pk>/committee/", CommitteeOverviewView.as_view(), name="solicitation-committee"),
+    path("solicitations/<int:pk>/committee/criteria/", CommitteeCriteriaView.as_view(), name="solicitation-committee-criteria"),
+    path("solicitations/<int:pk>/committee/assignments/", CommitteeAssignmentCreateView.as_view(), name="solicitation-committee-assignments"),
+    path("solicitations/<int:pk>/committee/assignments/<int:aid>/resend/", CommitteeAssignmentActionView.as_view(), {"action": "resend"}, name="solicitation-committee-assignment-resend"),
+    path("solicitations/<int:pk>/committee/assignments/<int:aid>/revoke/", CommitteeAssignmentActionView.as_view(), {"action": "revoke"}, name="solicitation-committee-assignment-revoke"),
+    path("solicitations/<int:pk>/committee/recommendation/", CommitteeRecommendationView.as_view(), name="solicitation-committee-recommendation"),
     path("solicitations/<int:pk>/start-evaluation/", SolicitationStartEvaluationView.as_view(), name="solicitation-start-evaluation"),
     path("solicitations/<int:pk>/awards/", SolicitationAwardListCreateView.as_view(), name="solicitation-award-list"),
     path("solicitations/<int:pk>/awards/<int:award_id>/", SolicitationAwardDetailView.as_view(), name="solicitation-award-detail"),

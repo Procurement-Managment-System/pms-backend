@@ -12,8 +12,17 @@ from .views import (
     CommercialSubmissionScoreListCreateView,
     CommercialSubmissionScoreDetailView,
 )
+from .committee_api import (
+    CommitteeOverviewView, CommitteeCriteriaView, CommitteeAssignmentCreateView,
+    CommitteeAssignmentActionView, CommitteeRecommendationView, CommitteeMemberView,
+    CommitteeMemberScoresView, CommitteeMemberSubmitView,
+)
 
 urlpatterns = [
+    path("committee/<str:token>/", CommitteeMemberView.as_view(), name="committee-member-detail"),
+    path("committee/<str:token>/declaration/", CommitteeMemberView.as_view(), name="committee-member-declaration"),
+    path("committee/<str:token>/scores/", CommitteeMemberScoresView.as_view(), name="committee-member-scores"),
+    path("committee/<str:token>/submit/", CommitteeMemberSubmitView.as_view(), name="committee-member-submit"),
     path(
         "<uuid:token>/evaluations/",
         SupplierEvaluationListCreateView.as_view(),
