@@ -3676,7 +3676,7 @@ class ConfiguredApprovalTests(RequisitionTestBase):
         # Global order deliberately differs from the configured route order.
         self.unrelated = ApprovalLevel.objects.create(name="Unrelated", order=1, role="Other")
         self.head_level = ApprovalLevel.objects.create(
-            name="Head", order=10, role="Head", approval_limit="20.00",
+            name="Head", order=10, role="Department Head", approval_limit="20.00",
         )
         self.finance_level = ApprovalLevel.objects.create(name="Finance", order=5, role="Finance")
         self.finance = make_user("finance")
@@ -3774,7 +3774,7 @@ class ConfiguredApprovalTests(RequisitionTestBase):
 
     def test_other_head_and_role_member_cannot_approve_department_stage(self):
         Department.objects.create(name="Other", code="OTHER", head=self.other_user)
-        self.other_user.groups.add(Group.objects.create(name="Head"))
+        self.other_user.groups.add(Group.objects.create(name="Department Head"))
         self.assertEqual(self.approve_as(self.pending(), self.other_user).status_code, 403)
 
     def test_inactive_level_or_missing_cost_cannot_be_approved(self):
@@ -5005,7 +5005,7 @@ class BudgetHolderApprovalTests(BudgetHolderApprovalSetup, APITestCase):
         self.holder.save()
         self.assertEqual(self.decide(requisition).status_code, 403)
 
-    def test_admin_fallback_cannot_bypass_budget_or_assigned_holder(self):
+    def test_admin_cannot_bypass_configured_assigned_holder(self):
         admin = make_user("budget-admin")
         admin.is_staff = True
         admin.save()
@@ -5015,10 +5015,10 @@ class BudgetHolderApprovalTests(BudgetHolderApprovalSetup, APITestCase):
         self.holder.save()
         self.allocation.amount = Decimal("19.99")
         self.allocation.save()
-        self.assertEqual(self.decide(requisition, admin).status_code, 400)
+        self.assertEqual(self.decide(requisition, admin).status_code, 403)
         self.allocation.amount = Decimal("20.00")
         self.allocation.save()
-        self.assertEqual(self.decide(requisition, admin).status_code, 200)
+        self.assertEqual(self.decide(requisition, admin).status_code, 403)
 
     def test_authority_limits_missing_costs_and_invalid_routes_still_apply(self):
         requisition = self.pending()
@@ -5079,7 +5079,8 @@ class BudgetHolderApprovalTests(BudgetHolderApprovalSetup, APITestCase):
     def test_return_and_resubmission_require_a_new_budget_check(self):
         requisition = self.pending()
         self.assertEqual(self.decide(requisition).status_code, 200)
-        self.assertEqual(self.decide(requisition, self.head, action="return", reason="Revise the request.").status_code, 200)
+        self.assertEqual(self.decide(requisition, self.head, action="return", reason="Revise the request.").status_code, 403)
+        self.assertEqual(self.decide(requisition, self.finance_user, action="return", reason="Revise the request.").status_code, 200)
         requisition.refresh_from_db()
         self.assertIsNone(requisition.budget_reserved_amount)
         self.client.force_authenticate(self.user)
@@ -5106,7 +5107,7 @@ class BudgetHolderApprovalTests(BudgetHolderApprovalSetup, APITestCase):
                 requisition = self.pending()
                 self.assertEqual(self.decide(requisition).status_code, 200)
                 count = Notification.objects.count()
-                actor = self.finance_user if action == "reject" else self.head
+                actor = self.finance_user
                 with patch("requisitions.views.record_audit", side_effect=RuntimeError("Audit failed")):
                     with self.assertRaises(RuntimeError):
                         self.decide(requisition, actor, action=action, reason="Changed.")
