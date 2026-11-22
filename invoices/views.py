@@ -14,16 +14,18 @@ from rest_framework.response import Response
 
 from core.payment_evidence import EVIDENCE_FORMATS
 from core.permissions import CanAccessFinance
+from requisitions.models import PurchaseOrder
 
 from .models import SupplierInvoice
 from .serializers import (
     InvoiceListFilterSerializer,
     InvoiceReasonSerializer,
     InvoiceVerifySerializer,
+    PurchaseOrderPaymentReadinessSerializer,
     SupplierInvoiceCreateSerializer,
     SupplierInvoiceSerializer,
 )
-from .services import decide_invoice, record_invoice, recheck_invoice
+from .services import decide_invoice, purchase_order_payment_readiness, record_invoice, recheck_invoice
 
 
 class InvoiceListView(GenericAPIView):
@@ -146,3 +148,13 @@ class InvoiceHoldView(GenericAPIView):
             pk, SupplierInvoice.Status.ON_HOLD, reason=form.validated_data["reason"], request=request,
         )
         return Response(self.get_serializer(invoice).data)
+
+
+class PurchaseOrderPaymentReadinessView(GenericAPIView):
+    permission_classes = [CanAccessFinance]
+    serializer_class = PurchaseOrderPaymentReadinessSerializer
+
+    @extend_schema(tags=["FINANCE"], responses=PurchaseOrderPaymentReadinessSerializer)
+    def get(self, request, pk):
+        order = get_object_or_404(PurchaseOrder.objects.select_related("requisition"), pk=pk)
+        return Response(self.get_serializer(purchase_order_payment_readiness(order)).data)
