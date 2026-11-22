@@ -95,10 +95,19 @@ class MonthlyBudgetImportTests(APITestCase):
         self.assertEqual(self.extract(cached=False).status_code, 400)
         self.assertEqual(self.extract(mismatch=True).status_code, 400)
 
-    def test_document_must_use_an_assigned_cost_centre(self):
+    def test_document_must_use_an_active_cost_centre_regardless_of_owner(self):
         self.center.owner = self.general
-        self.center.save()
+        self.center.save(update_fields=["owner"])
+        response = self.extract()
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(len(response.data["rows"]), 3)
+        self.assertTrue(all(row["cost_center_code"] == self.center.code for row in response.data["rows"]))
+
+        self.center.is_active = False
+        self.center.save(update_fields=["is_active"])
         self.assertEqual(self.extract().status_code, 400)
+        self.assertFalse(BudgetSubmission.objects.exists())
+        self.assertFalse(BudgetAllocation.objects.exists())
 
     def test_document_months_must_fit_the_selected_year(self):
         rows = self.extract().data["rows"]
