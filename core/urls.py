@@ -24,6 +24,7 @@ urlpatterns = [
     path("api/department/", include(department_urlpatterns)),
     path("api/finance/", include(finance_urlpatterns)),
     path("api/finance/", include(finance_notification_urlpatterns)),
+    path("api/finance/", include("invoices.urls")),
     path("api/procurement/", include(procurement_urlpatterns)),
     path("admin/dashboard/", include("dashboard.urls")),
     path(
