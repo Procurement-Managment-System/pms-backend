@@ -5297,9 +5297,14 @@ class FinanceDocumentVerificationTests(BudgetHolderApprovalSetup, APITestCase):
     def test_fin_004_finance_document_scope_excludes_requests_before_finance(self):
         early = self.pending()
         current = self.finance_pending()
-        approved = self.make_requisition(status=Requisition.Status.APPROVED)
-        draft = self.make_requisition(status=Requisition.Status.DRAFT)
-        returned = self.make_requisition(status=Requisition.Status.RETURNED_FOR_REVISION)
+        approved, draft, returned = (self.make_requisition() for _ in range(3))
+        for requisition, status_value in (
+            (approved, Requisition.Status.APPROVED),
+            (draft, Requisition.Status.DRAFT),
+            (returned, Requisition.Status.RETURNED_FOR_REVISION),
+        ):
+            requisition.status = status_value
+            requisition.save(update_fields=["status"])
         outside = [self.attach(request) for request in (early, draft, returned)]
         inside = [self.attach(request) for request in (current, approved)]
 
