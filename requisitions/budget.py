@@ -8,7 +8,7 @@ Delivery verification never turns an unpaid commitment into expenditure.
 from datetime import date
 from decimal import Decimal
 
-from django.db.models import Sum
+from django.db.models import Q, Sum
 from django.db import transaction
 from rest_framework.exceptions import ValidationError
 
@@ -66,9 +66,21 @@ def _year_data(year):
     }
 
 
-def accounting_rows(departments, year=None):
+def _single_school_department(department, school):
+    school_ids = set(department.campuses.values_list('pk', flat=True))
+    if school_ids:
+        return school_ids == {school.pk}
+    return department.campus.strip().casefold() == school.name.strip().casefold()
+
+
+def accounting_rows(departments, year=None, *, school=None, include_legacy=False):
     """Payments are spent; unpaid approved values remain encumbered."""
     requests = Requisition.objects.filter(department__in=departments, submitted_at__isnull=False)
+    if school is not None:
+        scope = Q(school=school)
+        if include_legacy:
+            scope |= Q(school__isnull=True)
+        requests = requests.filter(scope)
     if year:
         # A just-created model instance may still hold ISO strings for DateFields.
         start = FinancialYear._meta.get_field("start_date").to_python(year.start_date)
@@ -87,28 +99,35 @@ def accounting_rows(departments, year=None):
                "pending": total if request.status == Requisition.Status.SUBMITTED and not held else ZERO}
 
 
-def status_totals(department, year):
+def status_totals(department, year, *, school=None, include_legacy=False):
     totals = {"pending": ZERO, "committed": ZERO, "spent": ZERO}
-    for row in accounting_rows([department.pk], year):
+    for row in accounting_rows([department.pk], year, school=school, include_legacy=include_legacy):
         for key in totals:
             totals[key] += row[key]
     return totals
 
 
-def department_budget(department, year):
+def department_budget(department, year, *, school=None):
     """The budget figures of ``department`` for ``year`` (None means no year)."""
     allocations = []
     totals = {}
     if year is not None:
-        allocations = list(
-            BudgetAllocation.objects.filter(
+        queryset = BudgetAllocation.objects.filter(
                 cost_center__department=department, financial_year=year
             )
+        include_legacy = bool(school and _single_school_department(department, school))
+        if school is not None:
+            scope = Q(cost_center__campus__iexact=school.name)
+            if include_legacy:
+                scope |= Q(cost_center__campus='')
+            queryset = queryset.filter(scope)
+        allocations = list(
+            queryset
             .select_related("cost_center")
             .prefetch_related("lines")
             .order_by("cost_center__name")
         )
-        totals = status_totals(department, year)
+        totals = status_totals(department, year, school=school, include_legacy=include_legacy)
 
     allocated = sum((a.amount for a in allocations), ZERO)
     pending = totals.get("pending", ZERO)
@@ -177,19 +196,19 @@ def reserve_budget(requisition):
         cost_center__department=department, financial_year=year,
     ).order_by("pk").values_list("pk", flat=True))
     total = approval_request_total(requisition)
-    summary = department_budget(department, year)
+    summary = department_budget(department, year, school=requisition.school)
     if requisition.budget_reserved_amount is not None:
         if requisition.budget_reserved_amount != total:
             raise ValidationError({"department_budget": "The request total no longer matches its budget reservation."})
         if not summary["has_budget"]:
-            raise ValidationError({"department_budget": "No budget is allocated to this department for the request's financial year."})
+            raise ValidationError({"department_budget": "No budget is allocated to this department and school for the request's financial year."})
         if summary["available"] < ZERO:
             raise ValidationError({"department_budget": "The department budget is no longer sufficient for this reservation."})
         from .budget_ledger import reserve_items
         reserve_items(requisition, year)
         return {"financial_year": year, "available_amount": summary["available"] + total}
     if not summary["has_budget"]:
-        raise ValidationError({"department_budget": "No budget is allocated to this department for the request's financial year."})
+        raise ValidationError({"department_budget": "No budget is allocated to this department and school for the request's financial year."})
     if total > summary["available"]:
         raise ValidationError({"department_budget": "Out of budget. Request exception review."})
     from .budget_ledger import reserve_items
@@ -216,7 +235,7 @@ def validate_finance_budget(requisition, validated_by):
     except ValidationError as error:
         year = financial_year_on(organisation_date(requisition.submitted_at))
         if requisition.department_id and year is not None:
-            available = department_budget(requisition.department, year)["available"]
+            available = department_budget(requisition.department, year, school=requisition.school)["available"]
             if requisition.budget_reserved_amount is not None:
                 available += requisition.budget_reserved_amount
         detail = error.detail
@@ -275,7 +294,7 @@ def request_budget(requisition):
         else organisation_today()
     )
     year = financial_year_on(day)
-    summary = department_budget(department, year)
+    summary = department_budget(department, year, school=requisition.school)
     total = requisition_total(requisition)
     already_counted = (
         requisition.status in COMMITTED_STATUSES
@@ -308,20 +327,32 @@ def request_budget(requisition):
 
 def finance_budget_dashboard(*, year=None, campus=None, department=None):
     """Finance and department views use identical encumbrance/payment accounting."""
-    departments = Department.objects.all()
+    departments = Department.objects.prefetch_related('campuses')
     campuses = list(Campus.objects.order_by("name"))
     campus_ids = {item.name.casefold(): item.pk for item in campuses}
     options = [
-        {"id": item.pk, "name": item.name, "campus_id": campus_ids.get(item.campus.casefold())}
+        {"id": item.pk, "name": item.name, "campus_id": campus_ids.get(item.campus.casefold()),
+         "campus_ids": [school.pk for school in item.campuses.all()] or ([campus_ids[item.campus.casefold()]] if item.campus.casefold() in campus_ids else [])}
         for item in departments
     ]
     if campus is not None:
-        departments = departments.filter(campus__iexact=campus.name)
+        departments = departments.filter(
+            Q(campuses=campus) | Q(campuses__isnull=True, campus__iexact=campus.name)
+        ).distinct()
     if department is not None:
         departments = departments.filter(pk=department.pk)
     allocations = BudgetAllocation.objects.filter(cost_center__department__in=departments)
     if year is not None:
         allocations = allocations.filter(financial_year=year)
+    legacy_department_ids = set()
+    ambiguous_scope = False
+    if campus is not None:
+        legacy_department_ids = {item.pk for item in departments if _single_school_department(item, campus)}
+        ambiguous_scope = allocations.filter(cost_center__campus='').exclude(cost_center__department_id__in=legacy_department_ids).exists()
+        allocations = allocations.filter(
+            Q(cost_center__campus__iexact=campus.name)
+            | Q(cost_center__campus='', cost_center__department_id__in=legacy_department_ids)
+        )
     allocated = {
         row["cost_center__department_id"]: row["total"]
         for row in allocations.order_by()
@@ -329,6 +360,9 @@ def finance_budget_dashboard(*, year=None, campus=None, department=None):
         .annotate(total=Sum("amount"))
     }
     activity = list(accounting_rows(departments, year))
+    if campus is not None:
+        activity = [row for row in activity if row['request'].school_id == campus.pk
+            or (row['request'].school_id is None and row['request'].department_id in legacy_department_ids)]
     totals = {}
     monthly = {}
     for row in activity:
@@ -348,7 +382,7 @@ def finance_budget_dashboard(*, year=None, campus=None, department=None):
         spent = statuses.get("spent", ZERO)
         allocation = allocated.get(item.pk, ZERO)
         department_budgets.append({
-            "id": item.pk, "name": item.name, "campus": item.campus,
+            "id": item.pk, "name": item.name, "campus": campus.name if campus is not None else item.campus,
             "allocated": allocation, "committed": committed, "spent": spent,
             "remaining": allocation - committed - spent,
         })
@@ -374,5 +408,6 @@ def finance_budget_dashboard(*, year=None, campus=None, department=None):
         "monthly_spend": [{"month": month.strftime("%b %Y"), **monthly[month]} for month in sorted(monthly)],
         "calculation_basis": (
             "Spent: confirmed payments by payment date. Reserved: unpaid approved amounts."
+            + (" Some cost centres are not assigned to a school and are excluded from this school filter." if ambiguous_scope else "")
         ),
     }

@@ -14,6 +14,31 @@ ZERO = Decimal("0.00")
 CENT = Decimal("0.01")
 
 
+def matching_budget_items(requisition, rows=None, *, cache=True):
+    """Resolve an unambiguous item budget in the request's own scope and period."""
+    if cache and hasattr(requisition, '_matched_item_budgets'):
+        return requisition._matched_item_budgets
+    rows = list(rows if rows is not None else requisition.items.all())
+    matches = {}
+    if requisition.school_id and requisition.department_id and requisition.submitted_at:
+        day = organisation_date(requisition.submitted_at)
+        plans = BudgetItem.objects.filter(school_id=requisition.school_id,
+            line__allocation__cost_center__department_id=requisition.department_id,
+            line__allocation__financial_year__is_closed=False,
+            catalogue_item_id__in={row.catalogue_item_id for row in rows if row.catalogue_item_id},
+            start_date__lte=day, end_date__gte=day).select_related('line__allocation__cost_center')
+        by_item = {}
+        for plan in plans:
+            by_item.setdefault(plan.catalogue_item_id, []).append(plan)
+        for row in rows:
+            candidates = by_item.get(row.catalogue_item_id, [])
+            if len(candidates) == 1 and (not row.unit or row.unit == candidates[0].unit):
+                matches[row.pk] = candidates[0]
+    if cache:
+        requisition._matched_item_budgets = matches
+    return matches
+
+
 @transaction.atomic
 def apply_budget_prices(requisition, *, request=None):
     """Default missing estimates from one approved, scoped plan; preserve priced lines."""
@@ -22,18 +47,11 @@ def apply_budget_prices(requisition, *, request=None):
     rows = list(requisition.items.select_for_update().filter(estimated_unit_cost__isnull=True, catalogue_item__isnull=False))
     if not rows:
         return 0
-    day = organisation_date(requisition.submitted_at)
-    plans = list(BudgetItem.objects.filter(school_id=requisition.school_id,
-        line__allocation__cost_center__department_id=requisition.department_id,
-        line__allocation__financial_year__is_closed=False,
-        catalogue_item_id__in=[row.catalogue_item_id for row in rows], start_date__lte=day, end_date__gte=day))
+    plans = matching_budget_items(requisition, rows, cache=False)
     changes = {}
     for row in rows:
-        matches = [plan for plan in plans if plan.catalogue_item_id == row.catalogue_item_id]
-        if len(matches) != 1:
-            continue
-        plan = matches[0]
-        if row.unit and row.unit != plan.unit:
+        plan = plans.get(row.pk)
+        if not plan:
             continue
         row.estimated_unit_cost, row.unit = plan.unit_cost, plan.unit
         row.save(update_fields=["estimated_unit_cost", "unit"])

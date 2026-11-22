@@ -360,6 +360,7 @@ class FinanceBudgetOptionSerializer(serializers.Serializer):
     name = serializers.CharField()
     is_current = serializers.BooleanField(required=False)
     campus_id = serializers.IntegerField(required=False, allow_null=True)
+    campus_ids = serializers.ListField(child=serializers.IntegerField(), required=False)
 
 
 class FinanceBudgetTotalsSerializer(serializers.Serializer):

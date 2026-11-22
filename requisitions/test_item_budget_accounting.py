@@ -18,7 +18,7 @@ from configuration.budget_alerts import process_budget_alerts
 from configuration.budget_item_views import BudgetItemListView
 from configuration.models import BudgetAllocation, BudgetItem, BudgetLine, FinancialPeriod, FinancialYear, WorkflowRoute, WorkflowRouteStage
 from configuration.services import organisation_today
-from departments.models import CostCenter, Department, School
+from departments.models import CostCenter, Department, DepartmentMembership, School
 from notifications.models import Notification
 from reports.models import ReportType
 from reports.services import build_report_summary
@@ -112,6 +112,71 @@ class ItemBudgetAccountingTests(TestCase):
         reserve_budget(request)
         self.assertEqual(item_usage(self.budget)["reserved"], Decimal(60))
 
+    def test_all_request_screens_get_the_same_scoped_budget_price_without_writing(self):
+        request = self.request()
+        request.items.update(estimated_unit_cost=None, unit='kg')
+        data = RequisitionSerializer(request).data
+        self.assertEqual(Decimal(data['items'][0]['estimated_unit_cost']), Decimal('10'))
+        self.assertEqual(data['cost_centre'], 'Food')
+        self.assertIsNone(request.items.get().estimated_unit_cost)
+
+    def test_request_list_does_not_borrow_another_departments_budget(self):
+        request = self.request()
+        request.items.update(estimated_unit_cost=None)
+        request.department = Department.objects.create(name='Other', code='OTHER', campus='Kibuli')
+        request.save(update_fields=['department'])
+        data = RequisitionSerializer(request).data
+        self.assertIsNone(data['items'][0]['estimated_unit_cost'])
+        self.assertEqual(data['cost_centre'], '')
+
+    def test_request_list_does_not_price_a_mismatched_unit(self):
+        request = self.request()
+        request.items.update(estimated_unit_cost=None, unit='bag')
+        data = RequisitionSerializer(request).data
+        self.assertIsNone(data['items'][0]['estimated_unit_cost'])
+
+    def test_request_budget_excludes_other_school_allocations_and_reservations(self):
+        other_school = School.objects.create(name='Other campus', code='OTH')
+        self.department.campuses.add(self.school, other_school)
+        self.center.campus = self.school.name
+        self.center.save(update_fields=['campus'])
+        other_center = CostCenter.objects.create(name='Other food', code='FOOD-OTH',
+            campus=other_school.name, department=self.department, owner=self.holder)
+        BudgetAllocation.objects.create(cost_center=other_center, financial_year=self.year, amount=200)
+        other_request = self.request()
+        other_request.school = other_school
+        other_request.budget_reserved_amount = Decimal('60.00')
+        other_request.save(update_fields=['school', 'budget_reserved_amount'])
+        request = self.request()
+        budget = request_budget(request)
+        self.assertEqual(budget['allocated'], Decimal('100'))
+        self.assertEqual(budget['committed'], Decimal('0'))
+        self.assertEqual(budget['available'], Decimal('100'))
+        self.assertEqual(department_budget(self.department, self.year, school=other_school)['available'], Decimal('140'))
+        dashboard = finance_budget_dashboard(year=self.year, campus=self.school)
+        self.assertEqual(dashboard['summary']['allocated'], Decimal('100'))
+        self.assertEqual(dashboard['summary']['committed'], Decimal('0'))
+        other_dashboard = finance_budget_dashboard(year=self.year, campus=other_school)
+        self.assertEqual(other_dashboard['summary']['allocated'], Decimal('200'))
+        self.assertEqual(other_dashboard['summary']['committed'], Decimal('60'))
+        head = get_user_model().objects.create_user(username='school-head')
+        head.groups.add(Group.objects.create(name='Department Head'))
+        self.department.head = head
+        self.department.save(update_fields=['head'])
+        DepartmentMembership.objects.create(user=head, department=self.department, school=self.school, is_primary=True)
+        client = APIClient()
+        client.force_authenticate(head)
+        response = client.get('/api/requisitions/budget/', {'financial_year': self.year.pk})
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(Decimal(response.data['allocated']), Decimal('100'))
+
+    def test_unassigned_cost_centre_is_not_assumed_to_belong_to_one_of_multiple_schools(self):
+        other_school = School.objects.create(name='Other campus', code='OTH')
+        self.department.campuses.add(self.school, other_school)
+        budget = department_budget(self.department, self.year, school=self.school)
+        self.assertFalse(budget['has_budget'])
+        self.assertEqual(budget['allocated'], Decimal('0'))
+
     def test_review_uses_scoped_budget_for_old_unpriced_request(self):
         from .serializers import RequisitionReviewDetailSerializer
         request = self.request()
@@ -120,6 +185,8 @@ class ItemBudgetAccountingTests(TestCase):
         self.assertEqual(Decimal(data['estimated_total']), Decimal('60'))
         self.assertEqual(Decimal(data['items'][0]['estimated_unit_cost']), Decimal('10'))
         details = data['items'][0]['budget_details']
+        self.assertEqual(Decimal(data['department_budget']['request_total']), Decimal('60'))
+        self.assertEqual(Decimal(data['department_budget']['available_after_request']), Decimal('40'))
         self.assertEqual(Decimal(details['allocated']), Decimal('100'))
         self.assertEqual(Decimal(details['projected_remaining']), Decimal('40'))
         self.assertIsNone(request.items.get().estimated_unit_cost)
@@ -133,6 +200,8 @@ class ItemBudgetAccountingTests(TestCase):
         data = RequisitionReviewDetailSerializer(request).data
         self.assertIsNone(data['estimated_total'])
         self.assertIsNone(data['items'][0]['budget_details'])
+        self.assertIsNone(data['department_budget']['request_total'])
+        self.assertIsNone(data['department_budget']['available_after_request'])
 
     def test_review_does_not_deduct_existing_reservation_twice(self):
         from .serializers import RequisitionReviewDetailSerializer
