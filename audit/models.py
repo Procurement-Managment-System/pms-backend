@@ -6,8 +6,34 @@ from django.db import models
 PROCUREMENT_MODULES = {"requisitions", "suppliers", "deliveries", "reports"}
 
 
+class AuditLogImmutableError(Exception):
+    """Audit rows are append-only inside the application."""
+
+
+IMMUTABLE_MESSAGE = (
+    "Audit log entries cannot be changed or deleted through the application. "
+    "Old entries may only be removed by a deliberate database maintenance procedure."
+)
+
+
+class AuditLogQuerySet(models.QuerySet):
+    """The default queryset refuses bulk changes and deletes.
+
+    Deleting a user still sets ``actor`` to NULL: Django's delete collector
+    applies SET_NULL through the plain base manager, not this queryset.
+    """
+
+    def update(self, **kwargs):
+        raise AuditLogImmutableError(IMMUTABLE_MESSAGE)
+
+    def delete(self):
+        raise AuditLogImmutableError(IMMUTABLE_MESSAGE)
+
+
 class AuditLog(models.Model):
     """Immutable record of an action performed in the system."""
+
+    objects = AuditLogQuerySet.as_manager()
 
     class Action(models.TextChoices):
         CREATE = "create", "Create"
@@ -51,6 +77,14 @@ class AuditLog(models.Model):
             models.Index(fields=["object_type", "object_id"]),
             models.Index(fields=["created_at"]),
         ]
+
+    def save(self, *args, **kwargs):
+        if not self._state.adding:
+            raise AuditLogImmutableError(IMMUTABLE_MESSAGE)
+        super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise AuditLogImmutableError(IMMUTABLE_MESSAGE)
 
     def __str__(self):
         target = self.object_repr or self.object_type
