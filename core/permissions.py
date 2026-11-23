@@ -1,4 +1,5 @@
 from rest_framework.permissions import SAFE_METHODS, BasePermission
+from rest_framework.exceptions import NotFound
 
 
 FINANCE_ROLE_PATTERN = r"^(finance|finance officer|cfo|chief financial officer)$"
@@ -222,3 +223,60 @@ class CanAccessFinance(BasePermission):
                 name__iregex=FINANCE_ROLE_PATTERN
             ).exists())
         )
+
+
+class IsRequester(BasePermission):
+    """Any active staff member may raise and track their own purchase requests.
+
+    Allows exactly the users ``IsInternalUser`` allows, which includes Store
+    Managers; suppliers and linked supplier accounts stay denied. Views keep
+    their own owner and visibility scoping.
+    """
+
+    message = "Internal staff access is required."
+
+    def has_permission(self, request, view):
+        user = request.user
+        return bool(
+            user
+            and user.is_authenticated
+            and user.is_active
+            and IsInternalUser().has_permission(request, view)
+        )
+
+
+def _is_store_manager(user):
+    return user.groups.filter(name__iexact="Store Manager").exists()
+
+
+class StoreManagerOwnRequisitionOnly(BasePermission):
+    """On shared requisition routes a Store Manager reaches only their own requests.
+
+    Other requests answer 404, like a request that is not visible.
+    """
+
+    def has_permission(self, request, view):
+        user = request.user
+        if not user or not user.is_authenticated or not _is_store_manager(user):
+            return True
+        pk = view.kwargs.get("pk")
+        if pk is None:
+            return False
+        from requisitions.models import Requisition
+
+        if Requisition.objects.filter(pk=pk, requester=user).exists():
+            return True
+        raise NotFound("Not found.")
+
+
+class StoreManagerRequesterLookupsOnly(BasePermission):
+    """Store Managers get only the lookups the purchase request form needs."""
+
+    message = "This lookup is not available to Store Manager users."
+    STORE_MANAGER_KINDS = frozenset({"requester", "schools", "departments", "cost-centers"})
+
+    def has_permission(self, request, view):
+        user = request.user
+        if not user or not user.is_authenticated or not _is_store_manager(user):
+            return True
+        return view.kwargs.get("kind") in self.STORE_MANAGER_KINDS
