@@ -6,6 +6,8 @@ from django.middleware.csrf import get_token
 from django.views.decorators.csrf import csrf_protect, ensure_csrf_cookie
 from django.views.decorators.http import require_GET, require_POST
 
+from .login_throttle import THROTTLED_MESSAGE, check_login_attempt
+
 
 User = get_user_model()
 
@@ -89,6 +91,12 @@ def login_view(request):
             {"detail": "Username/email and password are required."},
             status=400,
         )
+
+    wait = check_login_attempt(request, identifier)
+    if wait is not None:
+        response = JsonResponse({"detail": THROTTLED_MESSAGE}, status=429)
+        response["Retry-After"] = str(wait)
+        return response
 
     login_username = identifier
 
