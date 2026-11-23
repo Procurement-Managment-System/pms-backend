@@ -18,7 +18,7 @@ Branch: `feature/production-readiness`, created locally from `dev` at `02455ea`.
 | P4 | Operations and configuration | DONE | `473f396`..`6f082e2` | Start flag, env security settings, login throttle, redacted logging, healthchecks, scheduler, runbook. |
 | P5 | Budget Holder purchase orders | DONE | `a488a8a`..`1e0d46f` | `GET /api/budget-holder/purchase-orders/` with the department budget scope. |
 | P6 | Finance cost-centre budgets | DONE | `9e25c5e`..`da4e351` | Budget financial years and per cost-centre allocated, committed, spent, available. |
-| P7 | Audit log immutability | TODO | | |
+| P7 | Audit log immutability | DONE | `fce1bf1`..`322073d` | Model, queryset and admin guards; dated test rows created, not edited. |
 | P8 | End-to-end lifecycle test | TODO | | |
 | P9 | Backend handoff document | TODO | | |
 
@@ -88,3 +88,11 @@ Before P3 (all denied to Store Managers with 403):
 - All figures come from correlated subqueries in one query; a test proves 5 and 50 cost centres cost the same. `is_current` uses the Kampala date, tested at 23:30 and 00:30 Kampala on 31 December.
 - Schema: the first version added one warning (a component name clash with the existing `BudgetFinancialYearSerializer`); renaming to `FinanceBudgetYearSerializer` brought `spectacular --validate` back to 88 warnings and 183 errors.
 - Full suite after P6: 1455 tests OK.
+
+## P7 notes
+
+- Inspection: `AuditLog` (audit/models.py) had the default manager and an `actor` foreign key with `SET_NULL`. The admin already refused add and change but allowed delete. Application code only appends rows (`record_audit`, `audited_*`); `audit/mixins.py` is unused. The only row edit found was `dashboard/tests.py`, which updated `created_at` after creating a row; it now uses `audit.testing.create_audit_log_at`, which sets the clock for the insert.
+- Guards: `save()` refuses existing rows, `delete()` refuses, the default queryset refuses `update()`, `delete()` and therefore `bulk_update()`; inserts and `bulk_create` still work. The admin has no add, change or delete permission (no bulk delete action). No migration was needed.
+- Users: Django's delete collector applies `SET_NULL` through the plain base manager, so deleting a user keeps its audit rows with `actor` empty (tested). There is no user hard-delete endpoint: `DELETE /api/users/{id}/` only deactivates, and still works for a user with audit rows (tested), so no 409 was needed.
+- The runbook (section 9) describes the deliberate database maintenance procedure for old rows.
+- Tests: audit, dashboard and users 106 tests OK; `makemigrations --check` reports no changes.
