@@ -32,6 +32,12 @@ def invitation_url(invitation):
     return f"{settings.FRONTEND_URL.rstrip('/')}?supplierInvitation={invitation.token}"
 
 
+def ensure_responses_reviewable(solicitation):
+    """Supplier responses stay sealed until the closing and opening times pass."""
+    if solicitation.effective_status != "CLOSED" or (solicitation.opening_at and solicitation.opening_at > timezone.now()):
+        raise PermissionDenied("Responses can be reviewed after the closing and opening times.")
+
+
 def solicitation_requests(solicitation):
     linked = [link.requisition for link in solicitation.request_links.select_related("requisition__department").prefetch_related("requisition__items__catalogue_item", "requisition__attachments")]
     return linked or [solicitation.requisition]
