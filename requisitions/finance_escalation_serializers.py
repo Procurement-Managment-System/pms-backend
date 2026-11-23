@@ -1,0 +1,63 @@
+from drf_spectacular.utils import extend_schema_field
+from rest_framework import serializers
+
+from .finance_escalations import escalation_is_pending, escalation_level
+from .models import FinanceEscalation
+from .serializers import RequisitionPageSerializer, RequisitionReviewDetailSerializer, RequisitionSerializer
+
+
+class FinanceEscalationInputSerializer(serializers.Serializer):
+    reason = serializers.CharField(min_length=10, max_length=500)
+
+
+class FinanceEscalationSerializer(serializers.ModelSerializer):
+    escalated_by_name = serializers.SerializerMethodField()
+    escalated_at = serializers.DateTimeField(source="created_at", read_only=True)
+    still_pending = serializers.SerializerMethodField()
+
+    class Meta:
+        model = FinanceEscalation
+        fields = ("id", "reason", "escalated_by_name", "escalated_at", "still_pending")
+        read_only_fields = fields
+
+    def get_escalated_by_name(self, obj) -> str:
+        user = obj.escalated_by
+        return (user.get_full_name().strip() or user.get_username()) if user else ""
+
+    def get_still_pending(self, obj) -> bool:
+        return escalation_is_pending(obj)
+
+
+class FinanceReviewSerializer(RequisitionSerializer):
+    escalation = serializers.SerializerMethodField()
+    can_escalate = serializers.SerializerMethodField()
+
+    class Meta(RequisitionSerializer.Meta):
+        fields = RequisitionSerializer.Meta.fields + ["escalation", "can_escalate"]
+
+    def latest_escalation(self, obj):
+        escalations = getattr(obj, "review_escalations", None)
+        if escalations is not None:
+            return escalations[0] if escalations else None
+        return obj.finance_escalations.select_related("escalated_by").order_by("-submission_at").first()
+
+    @extend_schema_field(FinanceEscalationSerializer(allow_null=True))
+    def get_escalation(self, obj):
+        escalation = self.latest_escalation(obj)
+        return FinanceEscalationSerializer(escalation).data if escalation else None
+
+    def get_can_escalate(self, obj) -> bool:
+        escalation = self.latest_escalation(obj)
+        if escalation and escalation.submission_at == obj.submitted_at:
+            return False
+        user = getattr(self.context.get("request"), "user", None)
+        return escalation_level(user, obj) is not None
+
+
+class FinanceReviewPageSerializer(RequisitionPageSerializer):
+    results = FinanceReviewSerializer(many=True)
+
+
+class FinanceReviewDetailSerializer(FinanceReviewSerializer, RequisitionReviewDetailSerializer):
+    class Meta(RequisitionReviewDetailSerializer.Meta):
+        fields = RequisitionReviewDetailSerializer.Meta.fields + ["escalation", "can_escalate"]
