@@ -18,10 +18,12 @@ from suppliers.urls import frontend_urlpatterns as supplier_frontend_urls
 from requisitions.views import PurchaseOrderDetailView, PurchaseOrderListView, PurchaseOrderDispatchView, PurchaseOrderDeliveryUpdateListView
 
 from core.health import liveness, readiness
+from requisitions.budget_holder_orders import BudgetHolderPurchaseOrderListView
 
 urlpatterns = [
     path("healthz", liveness, name="healthz"),
     path("healthz/ready", readiness, name="healthz-ready"),
+    path("api/budget-holder/purchase-orders/", BudgetHolderPurchaseOrderListView.as_view(), name="budget-holder-purchase-order-list"),
     path("api/contracts/", include("contracts.urls")),
     path("api/frontend/", include(catalogue_frontend_urls)),
     path("api/frontend/", include(supplier_frontend_urls)),
