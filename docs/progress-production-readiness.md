@@ -13,7 +13,7 @@ Branch: `feature/production-readiness`, created locally from `dev` at `02455ea`.
 | ID | Task | Status | Commits | Notes |
 | --- | --- | --- | --- | --- |
 | P1 | Authorised attachment downloads | DONE | `b164740`..`3422c54` | Three download routes, shared helper, quote attachment lists with download URLs. |
-| P2 | Production hardening | TODO | | |
+| P2 | Production hardening | DONE | `e8d9b9c`..`93370e5` | Seed --only-missing, health checks, database intake filter, transfer exclude lists. |
 | P3 | Store Manager purchase requests | TODO | | |
 | P4 | Operations and configuration | TODO | | |
 | P5 | Budget Holder purchase orders | TODO | | |
@@ -32,3 +32,10 @@ Branch: `feature/production-readiness`, created locally from `dev` at `02455ea`.
 - New routes: `GET /api/requisitions/{id}/attachments/{attachment_id}/download/` (same permission classes and the same `RequisitionAccessMixin` visibility as the detail and file views); `GET /api/suppliers/me/quotations/{quotation_id}/attachments/{attachment_id}/download/` (`IsActiveSupplier`, own quotations, others 404); `GET /api/requisitions/solicitations/{id}/quotes/{quote_id}/attachments/{attachment_id}/download/` (`CanAccessProcurement` plus the same closing and opening gate as the quotes list, audited as VIEW).
 - Evaluators: committee members use token links whose payload has no attachments, and bid evaluation routes do not list quote attachments, so no evaluator download was added. The staff route allows exactly the roles of `SolicitationQuotesView`.
 - `attachments` (with `download_url`) added to the supplier portal quotation list and detail and to the Procurement quotes list.
+
+## P2 notes
+
+- (a) `seed_procurement_config --only-missing` uses `get_or_create` for every row the command writes and never changes an existing row; the default run still refreshes seed rows as before. No start script, Dockerfile command, compose file or workflow runs `seed_procurement_config` today, so none needed changing (assumption: adding a seed to startup would change existing deployments). The Dockerfile runs `bootstrap_cfo --from-env`, which was already idempotent; a test now proves a second run, even with different values, changes no user, membership or group.
+- (b) `GET /healthz` (no database query) and `GET /healthz/ready` (one `SELECT 1`; 503 with `{"status": "unavailable"}` and never exception text) are plain Django views outside `/api/`, so DRF authentication, permissions and throttles do not apply. Both are named in the Supplier and Store Manager allowlists with a reason; the resolver walk only covers `api/` paths.
+- (c) `GET /api/stores/purchase-orders/` now filters in one query plus a count: the computed PO status is expressed as field conditions, outstanding quantity is a PostgreSQL subquery over the JSON order lines minus verified receipt lines, and search uses `PO-%06d` and `REQ-%04d` codes built in SQL. A test compares results and outstanding quantities with the previous Python rule over a mixed fixture and five searches. Search now uses database case-insensitive matching instead of Python `casefold()` (identical for the codes and names in use).
+- (d) `.dockerignore` now excludes `.env` and `.env.*` except `.env.example`, `.git`, `.github`, virtual environments, caches, `staticfiles/`, coverage and test results, `db.sqlite3`, `media/` and `private_media/`. In `.github/workflows/ci.yml` only the rsync filter changed: line 75 (`--exclude '.git' --exclude '.github' --exclude '.env'`) became lines 75–80 with `--include '.env.example'` first and the same exclusions as above. A dry run under /tmp transferred only `.env.example` and source files. Excluded paths are also protected from `--delete` on the server.
