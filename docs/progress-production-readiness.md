@@ -14,7 +14,7 @@ Branch: `feature/production-readiness`, created locally from `dev` at `02455ea`.
 | --- | --- | --- | --- | --- |
 | P1 | Authorised attachment downloads | DONE | `b164740`..`3422c54` | Three download routes, shared helper, quote attachment lists with download URLs. |
 | P2 | Production hardening | DONE | `e8d9b9c`..`93370e5` | Seed --only-missing, health checks, database intake filter, transfer exclude lists. |
-| P3 | Store Manager purchase requests | TODO | | |
+| P3 | Store Manager purchase requests | DONE | `29bfe38`..`16859c0` | IsRequester on the requester routes; Store Managers scoped to their own requests. |
 | P4 | Operations and configuration | TODO | | |
 | P5 | Budget Holder purchase orders | TODO | | |
 | P6 | Finance cost-centre budgets | TODO | | |
@@ -39,3 +39,25 @@ Branch: `feature/production-readiness`, created locally from `dev` at `02455ea`.
 - (b) `GET /healthz` (no database query) and `GET /healthz/ready` (one `SELECT 1`; 503 with `{"status": "unavailable"}` and never exception text) are plain Django views outside `/api/`, so DRF authentication, permissions and throttles do not apply. Both are named in the Supplier and Store Manager allowlists with a reason; the resolver walk only covers `api/` paths.
 - (c) `GET /api/stores/purchase-orders/` now filters in one query plus a count: the computed PO status is expressed as field conditions, outstanding quantity is a PostgreSQL subquery over the JSON order lines minus verified receipt lines, and search uses `PO-%06d` and `REQ-%04d` codes built in SQL. A test compares results and outstanding quantities with the previous Python rule over a mixed fixture and five searches. Search now uses database case-insensitive matching instead of Python `casefold()` (identical for the codes and names in use).
 - (d) `.dockerignore` now excludes `.env` and `.env.*` except `.env.example`, `.git`, `.github`, virtual environments, caches, `staticfiles/`, coverage and test results, `db.sqlite3`, `media/` and `private_media/`. In `.github/workflows/ci.yml` only the rsync filter changed: line 75 (`--exclude '.git' --exclude '.github' --exclude '.env'`) became lines 75–80 with `--include '.env.example'` first and the same exclusions as above. A dry run under /tmp transferred only `.env.example` and source files. Excluded paths are also protected from `--delete` on the server.
+
+## P3 inventory and notes
+
+Before P3 (all denied to Store Managers with 403):
+
+| Route | View | Permission before | Store Manager before |
+| --- | --- | --- | --- |
+| `requisitions/my/` GET, POST | MyRequisitionListCreateView | `IsAuthenticated, IsInternalUser, IsNotStoreManager` | 403 |
+| `requisitions/my/{id}/` GET, PATCH | MyRequisitionDetailView | same | 403 |
+| `requisitions/my/{id}/submit/` POST | MyRequisitionSubmitView | same | 403 |
+| `requisitions/my/{id}/attachments/` GET, POST | MyRequisitionAttachmentListCreateView | same | 403 |
+| `requisitions/my/{id}/attachments/{aid}/` DELETE | MyRequisitionAttachmentDetailView | same | 403 |
+| `requisitions/{id}/attachments/{aid}/file/` and `/download/` GET | RequisitionAttachmentFileView, RequisitionAttachmentDownloadView | same | 403 |
+| `requisitions/{id}/tracking/`, `/approval-history/` GET | RequisitionTrackingView, RequisitionApprovalHistoryView | same | 403 |
+| `requisition-lookups/{kind}/` GET (requester, schools, departments, cost-centers, people) | RequisitionLookupView | `IsActiveUser, IsInternalUser, IsNotStoreManager` | 403 |
+| Catalogue items and categories, `departments/` GET | catalogue and department views | already allowlisted for Store Managers | 200 |
+
+- Department derivation: `_requester_departments` uses an active primary `DepartmentMembership` whose school matches, otherwise department head, active memberships or an owned active cost centre. Cost centres for the form come from the `cost-centers` lookup kind.
+- After P3: the `my/` routes use `IsRequester` (owner scoped by `MyRequisitionAccessMixin`). Tracking, approval history, file and download use `IsRequester` plus `StoreManagerOwnRequisitionOnly` (other requests answer 404). The lookup uses `IsRequester` plus `StoreManagerRequesterLookupsOnly` (`people` stays 403). Board Members and other internal roles keep the same result because `IsRequester` allows exactly the users `IsInternalUser` allowed and only drops the Store Manager exclusion.
+- Changed existing assertions: `requisitions.tests.RequisitionAttachmentFileTests.test_store_manager_is_forbidden` and the P1 download denial now expect 404 instead of 403 for a Store Manager opening another user's request, as P3 requires. Both remain denials.
+- The resolver-wide Store Manager fixture now has a department membership so POST on requester routes reaches validation rather than the missing-assignment rule.
+- Full suite after P3: 1411 tests, 2 failures from the two stale assertions above, fixed and rerun green.
