@@ -1,6 +1,6 @@
 # Finance and Stores progress
 
-Baseline suite running. The first invocation could not connect to PostgreSQL; the retry reached test setup.
+Baseline: all 1,367 tests passed on the PostgreSQL retry. Django check found zero issues, makemigrations found no changes, and compileall passed.
 
 | Task | Status | Commits | Notes |
 | --- | --- | --- | --- |
