@@ -166,11 +166,27 @@ class SupplierQuoteLineSerializer(serializers.Serializer):
 
 
 class SupplierQuoteAttachmentSerializer(serializers.ModelSerializer):
+    """Quote attachment for Procurement, downloaded through the sealed-response route."""
+
+    download_url = serializers.SerializerMethodField()
+
     class Meta:
         from requisitions.models import SupplierQuoteAttachment
         model = SupplierQuoteAttachment
-        fields = ["id", "original_name", "uploaded_at"]
+        fields = ["id", "original_name", "uploaded_at", "download_url"]
         read_only_fields = fields
+
+    def get_download_url(self, obj) -> str:
+        return reverse("solicitation-quote-attachment-download", kwargs={
+            "pk": obj.quote.invitation.solicitation_id, "quote_id": obj.quote_id, "attachment_id": obj.pk,
+        })
+
+
+class SupplierPortalQuoteAttachmentSerializer(SupplierQuoteAttachmentSerializer):
+    """Quote attachment for its own supplier."""
+
+    def get_download_url(self, obj) -> str:
+        return reverse("supplier-quotation-attachment-download", kwargs={"quotation_id": obj.quote_id, "attachment_id": obj.pk})
 
 
 class SupplierQuoteAttachmentUploadSerializer(serializers.ModelSerializer):
@@ -212,6 +228,16 @@ class SupplierQuoteSerializer(serializers.ModelSerializer):
         return value
 
 
+class SolicitationQuoteSerializer(SupplierQuoteSerializer):
+    """A supplier response as Procurement reviews it, with its attachments."""
+
+    attachments = SupplierQuoteAttachmentSerializer(many=True, read_only=True)
+
+    class Meta(SupplierQuoteSerializer.Meta):
+        fields = SupplierQuoteSerializer.Meta.fields + ["attachments"]
+        read_only_fields = SupplierQuoteSerializer.Meta.fields + ["attachments"]
+
+
 class SupplierQuoteStatusChangeSerializer(serializers.ModelSerializer):
     class Meta:
         model = SupplierQuoteStatusChange
@@ -222,13 +248,14 @@ class SupplierQuoteStatusChangeSerializer(serializers.ModelSerializer):
 class SupplierQuotationSerializer(serializers.ModelSerializer):
     solicitation_title = serializers.CharField(source="invitation.solicitation.title", read_only=True)
     status_history = SupplierQuoteStatusChangeSerializer(source="status_changes", many=True, read_only=True)
+    attachments = SupplierPortalQuoteAttachmentSerializer(many=True, read_only=True)
 
     class Meta:
         model = SupplierQuote
         fields = [
             "id", "reference", "solicitation_title", "amount", "submitted_at",
             "status", "status_history", "valid_until", "delivery_days", "delivery_date",
-            "delivery_terms", "payment_terms", "notes",
+            "delivery_terms", "payment_terms", "notes", "attachments",
         ]
         read_only_fields = fields
 
@@ -1155,6 +1182,7 @@ class FinanceDocumentVerificationSerializer(serializers.ModelSerializer):
         read_only=True,
     )
     reviewer_name = serializers.SerializerMethodField()
+    download_url = serializers.SerializerMethodField()
 
     class Meta:
         model = RequisitionAttachment
@@ -1163,6 +1191,7 @@ class FinanceDocumentVerificationSerializer(serializers.ModelSerializer):
             "requisition",
             "requisition_title",
             "file",
+            "download_url",
             "original_name",
             "uploaded_by",
             "uploaded_at",
@@ -1173,6 +1202,12 @@ class FinanceDocumentVerificationSerializer(serializers.ModelSerializer):
             "verification_comment",
         ]
         read_only_fields = fields
+
+    def get_download_url(self, obj) -> str:
+        return reverse(
+            "requisition-attachment-file",
+            kwargs={"pk": obj.requisition_id, "attachment_id": obj.pk},
+        )
 
     def get_reviewer_name(self, obj):
         if obj.reviewed_by:

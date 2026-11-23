@@ -82,6 +82,7 @@ from .serializers import (
     SolicitationSerializer,
     SolicitationPublishSerializer,
     SupplierQuoteSerializer,
+    SolicitationQuoteSerializer,
     SupplierSolicitationSerializer,
     RequisitionApproveSerializer,
     FinanceDocumentVerificationSerializer,
@@ -94,7 +95,7 @@ from .serializers import (
     AwardSerializer,
     PurchaseOrderDeliveryUpdateSerializer,
 )
-from .sourcing import save_solicitation, publish_solicitation, retry_invitations, supplier_invitation, submit_supplier_quote
+from .sourcing import ensure_responses_reviewable, save_solicitation, publish_solicitation, retry_invitations, supplier_invitation, submit_supplier_quote
 from .services import (
     record_single_source_purchase,
     approval_stages,
@@ -197,16 +198,15 @@ class SolicitationRetryView(SolicitationAccessMixin, generics.GenericAPIView):
 
 
 class SolicitationQuotesView(SolicitationAccessMixin, generics.ListAPIView):
-    serializer_class = SupplierQuoteSerializer
+    serializer_class = SolicitationQuoteSerializer
 
     def get_queryset(self):
         if getattr(self, "swagger_fake_view", False):
             return SupplierQuote.objects.none()
         solicitation = get_object_or_404(Solicitation, pk=self.kwargs["pk"])
-        if solicitation.effective_status != "CLOSED" or (solicitation.opening_at and solicitation.opening_at > timezone.now()):
-            raise PermissionDenied("Responses can be reviewed after the closing and opening times.")
+        ensure_responses_reviewable(solicitation)
         record_audit(action=AuditLog.Action.VIEW, module=MODULE, request=self.request, instance=solicitation, details="Supplier responses reviewed after closing.")
-        return SupplierQuote.objects.filter(invitation__solicitation=solicitation).select_related("invitation__supplier")
+        return SupplierQuote.objects.filter(invitation__solicitation=solicitation).select_related("invitation__supplier").prefetch_related("lines", "attachments")
 
 
 class SupplierSolicitationView(APIView):
