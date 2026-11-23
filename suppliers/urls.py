@@ -37,6 +37,8 @@ from .views import (
     SupplierPurchaseOrderDeliveryUpdateListView,
 )
 
+from requisitions.attachment_downloads import SupplierQuotationAttachmentDownloadView
+
 urlpatterns = [
     path(
         "suppliers/register/",
@@ -64,6 +66,7 @@ urlpatterns = [
     path("suppliers/me/rfqs/<int:invitation_id>/quote/attachments/", SupplierRFQQuoteAttachmentView.as_view(), name="supplier-rfq-quote-attachments"),
     path("suppliers/me/quotations/", SupplierQuotationListView.as_view(), name="supplier-quotation-list"),
     path("suppliers/me/quotations/<int:pk>/", SupplierQuotationDetailView.as_view(), name="supplier-quotation-detail"),
+    path("suppliers/me/quotations/<int:quotation_id>/attachments/<int:attachment_id>/download/", SupplierQuotationAttachmentDownloadView.as_view(), name="supplier-quotation-attachment-download"),
     path("suppliers/me/awards/", SupplierAwardListView.as_view(), name="supplier-award-list"),
     path("suppliers/me/awards/<int:pk>/", SupplierAwardDetailView.as_view(), name="supplier-award-detail"),
     path(
