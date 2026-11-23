@@ -3,7 +3,7 @@ from rest_framework import serializers
 
 from .finance_escalations import escalation_is_pending, escalation_level
 from .models import FinanceEscalation
-from .serializers import RequisitionPageSerializer, RequisitionReviewDetailSerializer, RequisitionSerializer
+from .serializers import RequisitionReviewDetailSerializer, RequisitionSerializer
 
 
 class FinanceEscalationInputSerializer(serializers.Serializer):
@@ -54,10 +54,26 @@ class FinanceReviewSerializer(RequisitionSerializer):
         return escalation_level(user, obj) is not None
 
 
-class FinanceReviewPageSerializer(RequisitionPageSerializer):
-    results = FinanceReviewSerializer(many=True)
-
-
-class FinanceReviewDetailSerializer(FinanceReviewSerializer, RequisitionReviewDetailSerializer):
+class FinanceReviewDetailSerializer(RequisitionReviewDetailSerializer, FinanceReviewSerializer):
     class Meta(RequisitionReviewDetailSerializer.Meta):
         fields = RequisitionReviewDetailSerializer.Meta.fields + ["escalation", "can_escalate"]
+
+
+def finance_review_schema(component):
+    """Extend existing requisition schemas with the two Finance-only fields."""
+    return {
+        "allOf": [
+            {"$ref": f"#/components/schemas/{component}"},
+            {
+                "type": "object",
+                "properties": {
+                    "escalation": {
+                        "nullable": True,
+                        "allOf": [{"$ref": "#/components/schemas/FinanceEscalation"}],
+                    },
+                    "can_escalate": {"type": "boolean"},
+                },
+                "required": ["escalation", "can_escalate"],
+            },
+        ],
+    }
