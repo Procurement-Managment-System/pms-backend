@@ -20,7 +20,7 @@ Branch: `feature/production-readiness`, created locally from `dev` at `02455ea`.
 | P6 | Finance cost-centre budgets | DONE | `9e25c5e`..`da4e351` | Budget financial years and per cost-centre allocated, committed, spent, available. |
 | P7 | Audit log immutability | DONE | `fce1bf1`..`322073d` | Model, queryset and admin guards; dated test rows created, not edited. |
 | P8 | End-to-end lifecycle test | DONE | `8c88641` | One API-driven test from request to payment, with isolation checks. |
-| P9 | Backend handoff document | TODO | | |
+| P9 | Backend handoff document | DONE | `fa085b2` | docs/backend-handoff.md, unverifiable points marked. |
 
 ## P1 inspection and notes
 
