@@ -280,3 +280,18 @@ class StoreManagerRequesterLookupsOnly(BasePermission):
         if not user or not user.is_authenticated or not _is_store_manager(user):
             return True
         return view.kwargs.get("kind") in self.STORE_MANAGER_KINDS
+
+
+class IsBudgetHolder(BasePermission):
+    """An active internal user in the Budget Holder group (not a Store Manager)."""
+
+    message = "Budget Holder access is required."
+
+    def has_permission(self, request, view):
+        from requisitions.services import is_budget_holder
+
+        return bool(
+            IsInternalUser().has_permission(request, view)
+            and IsNotStoreManager().has_permission(request, view)
+            and is_budget_holder(request.user)
+        )
