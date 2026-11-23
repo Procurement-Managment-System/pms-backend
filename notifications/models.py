@@ -11,6 +11,7 @@ class NotificationEvent(models.TextChoices):
     COMMITTEE_REMINDER = "committee_reminder", "Committee Reminder"
     APPROVAL_REQUEST = "approval_request", "Approval Request"
     APPROVAL_OVERDUE = "approval_overdue", "Approval Overdue"
+    FINANCE_ESCALATION = "finance_escalation", "Escalated to CFO"
     RFQ_CLOSING = "rfq_closing", "RFQ Closing"
     BUDGET_EXHAUSTION = "budget_exhaustion", "Budget Exhaustion"
     PO_ISSUED = "po_issued", "PO Issued"
