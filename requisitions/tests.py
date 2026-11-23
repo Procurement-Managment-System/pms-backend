@@ -3369,7 +3369,8 @@ class RequisitionAttachmentFileTests(MyRequisitionTestBase):
 
         response = self.client.get(self.file_url(requisition, attachment))
 
-        self.assertEqual(response.status_code, 403)
+        # P3: Store Managers may open only their own requests; another user's is not found.
+        self.assertEqual(response.status_code, 404)
 
     def test_anonymous_user_is_rejected(self):
         requisition = self.make_request()

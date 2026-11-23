@@ -537,6 +537,13 @@ class StoreManagerRouteTests(APITestCase):
     def setUp(self):
         self.manager = User.objects.create_user(username="store-manager-route-user")
         self.manager.groups.add(Group.objects.get(name="Store Manager"))
+        # A department assignment lets requester routes reach validation (P3).
+        from departments.models import Department, DepartmentMembership
+        DepartmentMembership.objects.create(
+            user=self.manager,
+            department=Department.objects.create(name="Store Route Department", code="SRD"),
+            is_active=True,
+        )
         self.client.force_login(self.manager)
 
     @requires_auth
@@ -546,6 +553,15 @@ class StoreManagerRouteTests(APITestCase):
             "auth-session": ({"get"}, "Users may retrieve their own session."),
             "healthz": ({"get"}, "Public liveness check outside /api/; returns only a status word."),
             "healthz-ready": ({"get"}, "Public readiness check outside /api/; returns only a status word."),
+            "my-requisition-list": ({"get", "post", "options"}, "Staff may list and create their own purchase requests."),
+            "my-requisition-detail": ({"get", "patch", "options"}, "Requesters may read and edit only their own requests."),
+            "my-requisition-submit": ({"post", "options"}, "Requesters may submit only their own drafts."),
+            "my-requisition-attachments": ({"get", "post", "options"}, "Requesters may attach files to their own drafts."),
+            "my-requisition-attachment-detail": ({"delete", "options"}, "Requesters may remove files from their own drafts."),
+            "requisition-tracking": ({"get", "options"}, "Store Managers may track only their own requests; others 404."),
+            "requisition-approval-history": ({"get", "options"}, "Store Managers may read history of only their own requests; others 404."),
+            "requisition-attachment-file": ({"get", "options"}, "Store Managers may open files of only their own requests; others 404."),
+            "requisition-attachment-download": ({"get", "options"}, "Store Managers may download files of only their own requests; others 404."),
             "auth-login": ({"post"}, "Login is available to all users."),
             "auth-logout": ({"post"}, "Users may end their own session."),
             "notification-list": (

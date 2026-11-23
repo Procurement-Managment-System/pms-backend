@@ -132,11 +132,11 @@ class P1RequisitionAttachmentDownloadTests(P1HeaderAssertions, TemporaryMediaMix
         self.client.force_authenticate(None)
         self.assertIn(self.client.get(self.url(requisition, attachment.pk)).status_code, (401, 403))
         _, supplier = supplier_user("p1-req-supplier")
-        manager = user_in("p1-req-store", "Store Manager")
-        for user in (supplier, manager):
-            with self.subTest(user=user.username):
-                self.client.force_authenticate(user)
-                self.assertEqual(self.client.get(self.url(requisition, attachment.pk)).status_code, 403)
+        self.client.force_authenticate(supplier)
+        self.assertEqual(self.client.get(self.url(requisition, attachment.pk)).status_code, 403)
+        # P3: a Store Manager reaches only their own requests; another user's is not found.
+        self.client.force_authenticate(user_in("p1-req-store", "Store Manager"))
+        self.assertEqual(self.client.get(self.url(requisition, attachment.pk)).status_code, 404)
 
     def test_p1_attachment_serializer_lists_download_url_without_raw_path(self):
         requisition, attachment = self.make()
