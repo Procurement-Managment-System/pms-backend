@@ -72,7 +72,12 @@ jobs:
           SERVER_USER: ${{ secrets.SERVER_USER }}
         run: |
           rsync -az --delete \
-            --exclude '.git' --exclude '.github' --exclude '.env' \
+            --include '.env.example' \
+            --exclude '.git' --exclude '.github' --exclude '.env' --exclude '.env.*' \
+            --exclude '.venv' --exclude 'venv' --exclude '__pycache__' --exclude '*.py[cod]' \
+            --exclude '.pytest_cache' --exclude '.mypy_cache' --exclude '.ruff_cache' \
+            --exclude '.coverage' --exclude 'htmlcov' --exclude 'test-results' \
+            --exclude 'db.sqlite3' --exclude 'media' --exclude 'private_media' --exclude 'staticfiles' \
             ./ "$SERVER_USER@$SERVER_HOST:/srv/backend/"
 
       - name: Build and restart
