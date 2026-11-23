@@ -373,6 +373,8 @@ class SupplierApiNoLeakTests(APITestCase):
             "supplier-solicitation",
             "supplier-solicitation-document",
             "supplier-solicitation-attachment",
+            "healthz",  # Public liveness check outside /api/; returns only a status word.
+            "healthz-ready",  # Public readiness check outside /api/; returns only a status word.
             "supplier-register",  # Public supplier self-registration.
             "supplier-register-request-code",  # Public onboarding code request.
             "supplier-register-verify",  # Public onboarding code verification.
@@ -542,6 +544,8 @@ class StoreManagerRouteTests(APITestCase):
     def test_rbac_store_manager_is_denied_every_non_allowlisted_api_method(self):
         allowlisted = {
             "auth-session": ({"get"}, "Users may retrieve their own session."),
+            "healthz": ({"get"}, "Public liveness check outside /api/; returns only a status word."),
+            "healthz-ready": ({"get"}, "Public readiness check outside /api/; returns only a status word."),
             "auth-login": ({"post"}, "Login is available to all users."),
             "auth-logout": ({"post"}, "Users may end their own session."),
             "notification-list": (
