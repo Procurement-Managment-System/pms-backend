@@ -7155,6 +7155,9 @@ class CombinedSourcingTests(SolicitationSetup, RequisitionTestBase):
         text = "\n".join(p.extract_text() for p in PdfReader(BytesIO(b"".join(pdf.streaming_content))).pages)
         self.assertIn("DRAFT - NOT ISSUED", text)
         self.assertIn("Lot 2: Second approved request", text)
+        self.assertIn("Supplier unit price:", text)
+        self.assertIn("Line total:", text)
+        self.assertIn("Total quotation amount:", text)
         word = self.client.get(f"{self.url}{pk}/document/?file_format=docx")
         self.assertEqual(word.status_code, 200)
         with ZipFile(BytesIO(b"".join(word.streaming_content))) as archive:

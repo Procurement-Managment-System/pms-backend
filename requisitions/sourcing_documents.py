@@ -52,13 +52,16 @@ def paragraphs(solicitation):
             lines.append((lot["scope"], "normal"))
         for index, item in enumerate(lot["items"], 1):
             lines.append((f'{index}. {item["name"]} | Quantity: {item["quantity"]} {item["unit"]}', "item"))
+            lines.append(("Supplier unit price: ____________________    Line total: ____________________", "normal"))
             if item.get("details"):
                 lines.append((item["details"], "normal"))
         if lot["specifications"]:
             lines.extend([("Technical specifications", "heading"), (lot["specifications"], "normal")])
         for attachment in lot["attachments"]:
             lines.append((f'Shared attachment: {attachment["name"]}', "normal"))
-    lines.append(("Submit your response using the private invitation link before the stated closing time.", "normal"))
+    lines.extend([("Supplier name: ____________________    Currency: ____________________", "normal"),
+                  ("Total quotation amount: ____________________    Delivery / completion period: ____________________", "normal"),
+                  ("Submit your response using the private invitation link before the stated closing time.", "normal")])
     return lines
 
 
