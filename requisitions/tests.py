@@ -4894,6 +4894,52 @@ class ConcurrentFinanceParallelReviewTests(BudgetHolderApprovalSetup, APITransac
 
 
 class BudgetHolderApprovalTests(BudgetHolderApprovalSetup, APITestCase):
+    def test_route_correction_rolls_back_when_prior_approvals_are_missing(self):
+        procurement = ApprovalLevel.objects.create(name='Procurement', role='Procurement Officer', order=50)
+        cfo = ApprovalLevel.objects.create(name='CFO', role='Chief Financial Officer', order=51)
+        proc_stage = WorkflowRouteStage.objects.create(route=self.route, name='Procurement', order=3, approval_level=procurement)
+        cfo_stage = WorkflowRouteStage.objects.create(route=self.route, name='CFO', order=4, approval_level=cfo)
+        requisition = self.pending()
+        requisition.current_level = procurement
+        requisition.save(update_fields=['current_level'])
+        admin = make_user('route-check-admin')
+        admin.is_staff = True
+        admin.save()
+        self.client.force_authenticate(admin)
+        response = self.client.post(f'/api/workflow-routes/{self.route.pk}/correct-handoff/', {'remove_stage_ids': [proc_stage.pk, cfo_stage.pk]}, format='json')
+        self.assertEqual(response.status_code, 400)
+        requisition.refresh_from_db()
+        self.assertEqual(requisition.status, Requisition.Status.SUBMITTED)
+        self.assertEqual(requisition.current_level_id, procurement.pk)
+        self.assertEqual(self.route.stages.count(), 4)
+
+    def test_admin_route_correction_releases_only_fully_approved_requests(self):
+        procurement = ApprovalLevel.objects.create(name='Procurement', role='Procurement Officer', order=50)
+        cfo = ApprovalLevel.objects.create(name='CFO', role='Chief Financial Officer', order=51)
+        proc_stage = WorkflowRouteStage.objects.create(route=self.route, name='Procurement', order=3, approval_level=procurement)
+        cfo_stage = WorkflowRouteStage.objects.create(route=self.route, name='CFO', order=4, approval_level=cfo)
+        requisition = self.pending()
+        self.assertEqual(self.decide(requisition).status_code, 200)
+        self.assertEqual(self.decide(requisition, self.finance_user).status_code, 200)
+        waiting = self.pending()
+        admin = make_user('route-correction-admin')
+        admin.is_staff = True
+        admin.save()
+        self.client.force_authenticate(self.holder)
+        denied = self.client.post(f'/api/workflow-routes/{self.route.pk}/correct-handoff/', {'remove_stage_ids': [proc_stage.pk, cfo_stage.pk]}, format='json')
+        self.assertEqual(denied.status_code, 403)
+        self.client.force_authenticate(admin)
+        response = self.client.post(f'/api/workflow-routes/{self.route.pk}/correct-handoff/', {'remove_stage_ids': [proc_stage.pk, cfo_stage.pk]}, format='json')
+        self.assertEqual(response.status_code, 200, response.data)
+        requisition.refresh_from_db()
+        waiting.refresh_from_db()
+        self.assertEqual(requisition.status, Requisition.Status.APPROVED)
+        self.assertEqual(requisition.budget_reserved_amount, Decimal('20.00'))
+        self.assertEqual(requisition.reviews.count(), 2)
+        self.assertEqual(waiting.status, Requisition.Status.SUBMITTED)
+        self.assertEqual(waiting.current_level_id, self.budget_level.pk)
+        self.assertEqual(list(self.route.stages.values_list('approval_level_id', flat=True)), [self.budget_level.pk, self.finance_level.pk])
+
     def test_budget_holder_is_notified_and_approval_reserves_funds_before_finance(self):
         from .budget import department_budget
 

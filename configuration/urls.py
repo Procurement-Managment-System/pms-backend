@@ -1,4 +1,5 @@
 from django.urls import path
+from .route_handoff import RouteHandoffCorrectionView
 from .budget_item_views import BudgetItemListView
 from .organisation_imports import OrganisationImportPreviewView, OrganisationImportSubmitView
 from .budget_documents import (
@@ -164,6 +165,7 @@ urlpatterns = [
         WorkflowRouteDetailView.as_view(),
         name="workflowroute-detail",
     ),
+    path("workflow-routes/<int:pk>/correct-handoff/", RouteHandoffCorrectionView.as_view(), name="workflowroute-correct-handoff"),
     path(
         "workflow-route-stages/",
         WorkflowRouteStageListCreateView.as_view(),
