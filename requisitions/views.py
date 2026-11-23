@@ -659,6 +659,8 @@ def _submit_requisition(view, request, pk):
             status=status.HTTP_400_BAD_REQUEST,
         )
 
+    from .services import apply_emergency_deadline_policy
+    apply_emergency_deadline_policy(requisition)
     errors = submittable_errors(requisition)
     if errors:
         return Response(errors, status=status.HTTP_400_BAD_REQUEST)
