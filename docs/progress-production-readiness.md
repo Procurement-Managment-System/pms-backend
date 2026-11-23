@@ -16,7 +16,7 @@ Branch: `feature/production-readiness`, created locally from `dev` at `02455ea`.
 | P2 | Production hardening | DONE | `e8d9b9c`..`93370e5` | Seed --only-missing, health checks, database intake filter, transfer exclude lists. |
 | P3 | Store Manager purchase requests | DONE | `29bfe38`..`16859c0` | IsRequester on the requester routes; Store Managers scoped to their own requests. |
 | P4 | Operations and configuration | DONE | `473f396`..`6f082e2` | Start flag, env security settings, login throttle, redacted logging, healthchecks, scheduler, runbook. |
-| P5 | Budget Holder purchase orders | TODO | | |
+| P5 | Budget Holder purchase orders | DONE | `a488a8a`..`1e0d46f` | `GET /api/budget-holder/purchase-orders/` with the department budget scope. |
 | P6 | Finance cost-centre budgets | TODO | | |
 | P7 | Audit log immutability | TODO | | |
 | P8 | End-to-end lifecycle test | TODO | | |
@@ -72,3 +72,11 @@ Before P3 (all denied to Store Managers with 403):
 - (e) `backend` in both compose files has a healthcheck running `docker/healthcheck.py` (GET `/healthz` with a Host header taken from `APP_DOMAIN` or the first `ALLOWED_HOSTS` entry). Docker is not installed here, so the compose files were checked by YAML parsing and tests, not by `docker compose config`.
 - (f) `manage.py run_scheduled_jobs` (standard library only) runs clearsessions, activate_organisations, record_pending_deliveries and sync_pending_grns on `SCHEDULE_*_SECONDS` intervals; the finance worker is off by default there because its own service already runs it. The optional `scheduler` compose service starts only with the `scheduler` profile, so existing deployments do not change. Cron lines are in the runbook.
 - (g) `docs/deployment-runbook.md`.
+
+## P5 notes
+
+- Scope reused exactly: `is_budget_holder` (active user in the Budget Holder group) and `budget_holder_departments` (active departments with an active cost centre owned by the user), as used by `GET /api/requisitions/budget/`. There was no Budget Holder permission class, so `IsBudgetHolder` (internal, not a Store Manager, `is_budget_holder`) was added to core/permissions.py. Administrators who are not Budget Holders are denied (assumption: the task names only the Budget Holder permission).
+- Only dispatched orders (`dispatched_at` set) of requests in those departments. Filters run in the database: `department` (must be one of the user's departments, else 403; non-numeric 400), `q` (PO number `PO-%06d`, title, supplier name), `receiving_status` (validated), `page` and `page_size` (max 100). Ordered by newest dispatch. A query-count test proves 5 and 50 orders cost the same.
+- The SQL code builder used by the Stores intake search moved to `core/query_codes.py` and is shared.
+- New route denied to Suppliers and Store Managers by the resolver-wide RBAC tests (no allowlist entry needed).
+- Tests touched apps: requisitions, stores and core 714 tests OK.
