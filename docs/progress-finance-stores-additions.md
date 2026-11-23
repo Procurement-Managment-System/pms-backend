@@ -4,7 +4,7 @@ Baseline: all 1,367 tests passed on the PostgreSQL retry. Django check found zer
 
 | Task | Status | Commits | Notes |
 | --- | --- | --- | --- |
-| B1 | TODO | | Manual escalation |
+| B1 | DONE | `af58bdb` through `8aa307f` | Manual escalation. 1,371 tests passed, including the resolver-wide RBAC checks. |
 | B2 | TODO | | Finance report overview |
 | B3 | TODO | | Finance purchase order search |
 | B4 | TODO | | Goods Return Notes |
@@ -30,3 +30,12 @@ Checked backend dev at `c719159` and frontend dev at `c476bba`. Searched Django 
 - The requester lookup checks an active primary DepartmentMembership and matching active school/department first. Legacy department assignment can fall back to headship, membership or cost-centre ownership. The current cost-centre lookup lists active records and needs scope for Store Manager.
 
 Schema baseline reports 88 warnings (84 unique) and 183 errors (32 unique).
+
+
+## B1 verification
+
+- POST `/api/finance/review/{id}/escalate/` uses `CanAccessFinance` and the FINANCE tag. It records one escalation per submission timestamp and notifies active CFO group members with internal Finance access. The approval route and decision eligibility stay the same.
+- Finance review list and detail include `can_escalate` and `escalation` with `id`, `reason`, `escalated_by_name`, `escalated_at` and `still_pending`. The Finance inbox includes the advisory `finance_escalation` event. The audit entry uses the existing approvals/other pair and a Finance escalation marker.
+- The notification carries the existing request link and summary. Opening the request still uses the recipient's established requisition access rules.
+- All 1,371 Django tests passed. Django check found zero issues, makemigrations found no changes, and compileall passed. Schema validation remains at 88 warnings (84 unique) and 183 errors (32 unique).
+- B2 is next.
