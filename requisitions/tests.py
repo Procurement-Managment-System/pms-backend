@@ -633,6 +633,12 @@ class CreateRequisitionTests(RequisitionTestBase):
         self.assertEqual(response.data["requester"], self.user.id)
         self.assertEqual(len(response.data["items"]), 1)
 
+    def test_required_date_is_saved_and_returned(self):
+        response = self.client.post(BASE, self.payload(required_date='2027-02-10'), format='json')
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertEqual(response.data['required_date'], '2027-02-10')
+        self.assertEqual(self.client.get(f"{BASE}{response.data['id']}/").data['required_date'], '2027-02-10')
+
     def test_create_services_requisition(self):
         data = self.payload(
             request_type="services",
@@ -1224,6 +1230,19 @@ class EmergencyRequisitionTests(APITestCase):
         return self.client.post(reverse("requisition-list"), payload, format="json")
 
     # ------------------------------------------------------------- AC 1
+    def test_deadline_automatically_selects_emergency_route_on_submission(self):
+        from datetime import timedelta
+        from configuration.models import SystemSetting
+        SystemSetting.objects.create(key='emergency_deadline_days', label='Emergency days', value='5', value_type='integer')
+        needed = organisation_today() + timedelta(days=5)
+        created = self._create(required_date=needed.isoformat(), emergency_justification='Urgent repair is needed.')
+        self.assertEqual(created.status_code, 201, created.data)
+        result = self.client.post(reverse('requisition-submit', args=[created.data['id']]), format='json')
+        self.assertEqual(result.status_code, 200, result.data)
+        self.assertTrue(result.data['is_emergency'])
+        self.assertEqual(result.data['required_date'], needed.isoformat())
+        self.assertTrue(Requisition.objects.get(pk=created.data['id']).workflow_route.is_emergency_path)
+
     def test_emergency_without_justification_is_rejected_on_create(self):
         response = self._create(is_emergency=True)
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)

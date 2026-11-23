@@ -51,6 +51,7 @@ class Requisition(models.Model):
     # Optional while the requisition is a draft: the type is chosen before the
     # request is submitted (DH-003).
     request_type = models.CharField(max_length=20, choices=RequestType.choices, blank=True)
+    required_date = models.DateField(null=True, blank=True)
     is_emergency = models.BooleanField(default=False)
     emergency_justification = models.TextField(blank=True)
     status = models.CharField(

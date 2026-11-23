@@ -973,20 +973,44 @@ def receive_requisition(requisition, *, notify_requester=True):
 # --------------------------------------------------------------------------
 def resolve_workflow_route(requisition):
     """Return the ``WorkflowRoute`` a requisition should follow."""
-
-    routes = WorkflowRoute.objects.filter(is_active=True)
-    if requisition.is_emergency:
-        return routes.filter(is_emergency_path=True, is_exception_path=False).order_by("id").first()
-
     request_type = (requisition.request_type or "").lower()
-    route = routes.filter(
-        is_emergency_path=False, is_exception_path=False, requisition_type=request_type
-    ).first()
-    if route is None:
-        route = routes.filter(
-            is_emergency_path=False, is_exception_path=False, requisition_type="any"
-        ).first()
-    return route
+    roles = {name.casefold() for name in requisition.requester.groups.values_list('name', flat=True)}
+    queryset = WorkflowRoute.objects.all()
+    if transaction.get_connection().in_atomic_block:
+        queryset = queryset.select_for_update()
+    candidates = [route for route in queryset.filter(
+        is_active=True, is_exception_path=False, is_emergency_path=requisition.is_emergency,
+        requisition_type__in=[request_type, 'any'],
+    ) if (not route.requester_role or route.requester_role.strip().casefold() in roles)
+        and (not route.requester_department_id or route.requester_department_id == requisition.department_id)]
+    candidates.sort(key=lambda route: (route.selection_priority, route.pk))
+    if len(candidates) > 1 and candidates[0].selection_priority == candidates[1].selection_priority:
+        raise ValidationError({'workflow_route': 'More than one approval route has the same priority. Ask an administrator to set distinct priorities.'})
+    return candidates[0] if candidates else None
+
+
+def apply_emergency_deadline_policy(requisition):
+    """Apply the administrator's calendar-day policy before validating submission."""
+    from configuration.models import SystemSetting
+    from configuration.services import organisation_today
+    setting = SystemSetting.objects.filter(key='emergency_deadline_days').first()
+    if setting is None or not setting.value.strip():
+        return
+    try:
+        days = int(setting.value)
+        if days < 0 or days > 3650:
+            raise ValueError
+    except (TypeError, ValueError):
+        raise ValidationError({'workflow_route': 'The emergency deadline policy is invalid; contact an administrator.'})
+    if not requisition.required_date:
+        raise ValidationError({'required_date': 'Enter the date the goods or service are needed.'})
+    remaining = (requisition.required_date - organisation_today()).days
+    if remaining < 0:
+        raise ValidationError({'required_date': 'The required date cannot be in the past.'})
+    if requisition.is_emergency and remaining > days:
+        raise ValidationError({'required_date': f'This date is outside the configured {days}-day emergency period.'})
+    if remaining <= days:
+        requisition.is_emergency = True
 
 
 def approver_recipients(route):
@@ -1065,11 +1089,13 @@ def submit_requisition(requisition, *, request=None):
     from .budget_ledger import apply_budget_prices
     apply_budget_prices(requisition, request=request)
     route = resolve_workflow_route(requisition)
+    if route is None and WorkflowRoute.objects.filter(is_active=True).exists():
+        raise ValidationError({'workflow_route': 'No active approval route matches this request. Contact the system administrator.'})
     requisition.workflow_route = route
     # Resolve the route before selecting and notifying its first approver.
     route_requisition(requisition)
     requisition.save(
-        update_fields=["workflow_route", "submitted_at", "updated_at"]
+        update_fields=["workflow_route", "submitted_at", "is_emergency", "updated_at"]
     )
 
     return route

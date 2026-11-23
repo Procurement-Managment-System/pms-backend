@@ -627,6 +627,7 @@ class RequisitionSerializer(serializers.ModelSerializer):
             "campus",
             "request_type",
             "request_type_display",
+            "required_date",
             "status",
             "status_display",
             "is_emergency",
