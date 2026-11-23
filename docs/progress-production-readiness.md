@@ -19,7 +19,7 @@ Branch: `feature/production-readiness`, created locally from `dev` at `02455ea`.
 | P5 | Budget Holder purchase orders | DONE | `a488a8a`..`1e0d46f` | `GET /api/budget-holder/purchase-orders/` with the department budget scope. |
 | P6 | Finance cost-centre budgets | DONE | `9e25c5e`..`da4e351` | Budget financial years and per cost-centre allocated, committed, spent, available. |
 | P7 | Audit log immutability | DONE | `fce1bf1`..`322073d` | Model, queryset and admin guards; dated test rows created, not edited. |
-| P8 | End-to-end lifecycle test | TODO | | |
+| P8 | End-to-end lifecycle test | DONE | `8c88641` | One API-driven test from request to payment, with isolation checks. |
 | P9 | Backend handoff document | TODO | | |
 
 ## P1 inspection and notes
@@ -96,3 +96,12 @@ Before P3 (all denied to Store Managers with 403):
 - Users: Django's delete collector applies `SET_NULL` through the plain base manager, so deleting a user keeps its audit rows with `actor` empty (tested). There is no user hard-delete endpoint: `DELETE /api/users/{id}/` only deactivates, and still works for a user with audit rows (tested), so no 409 was needed.
 - The runbook (section 9) describes the deliberate database maintenance procedure for old rows.
 - Tests: audit, dashboard and users 106 tests OK; `makemigrations --check` reports no changes.
+
+## P8 notes
+
+- `core/test_e2e_lifecycle.py` reuses `BudgetHolderApprovalSetup` and `RequisitionTestBase.payload` from requisitions/tests.py: a configured goods route (Department Head, Budget Holder, Finance), a financial year and a cost-centre allocation. Private file storages point at a temporary folder; email uses Django's locmem test transport.
+- Driven through the API: requester draft and submit; three approvals (Finance through its separate budget validation, as the existing helper does); supplier OTP registration, Procurement approval and a supplier document upload; RFQ draft and publish (invitation emails); structured quote with an attachment; Procurement quote review and attachment download; bid evaluation, award and finalise; purchase order generation priced from the quote and dispatch (email); supplier acknowledgement and delivery update; Store Manager receipt draft, discrepancy, photo and verification; invoice recorded by one Finance user and verified by another; payment confirmation.
+- Assertions: status after each step, notifications (requester after approval, Procurement after the quote, requester on delivery, invoice recorder on verification), audit entries for the request, supplier, solicitation, order, receipt, invoice and payment.
+- Not driven through the API: the clock. Supplier responses open only after the RFQ closes, so the steps from the quote review onward run with `timezone.now` shifted eight days forward; moving the stored closing time instead violates the `solicitation_publication_complete` constraint.
+- Configured rules followed rather than the brief: publishing needs at least three invited suppliers (two extra active suppliers are invited and do not quote); the order total must equal the selected quote, so `line_prices` carry the quoted price; verifying the final receipt marks the request RECEIVED and records the requester delivery in the same step, so the request ends DELIVERED (asserted, with the Delivery record).
+- Isolation: a user from another department does not see the request in their own list, gets 404 on `my/{id}/` and 403 on the purchase order and Finance invoices. The shared requisition detail intentionally shows submitted requests to every internal user (existing visibility rule), so that route was not asserted as hidden. A supplier outside the RFQ sees no invitations and gets 404 on the invitation, the purchase order and the quote attachment download.
