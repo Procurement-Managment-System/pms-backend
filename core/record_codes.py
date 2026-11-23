@@ -16,6 +16,7 @@ CODE_MODELS = {
     "item": ("catalogue.CatalogueItem", "ITM"),
     "route": ("configuration.WorkflowRoute", "WF"),
     "period": ("configuration.FinancialPeriod", "PER"),
+    "invoice": ("invoices.SupplierInvoice", "INV"),
 }
 
 
@@ -25,9 +26,10 @@ def _used_numbers(kind):
     model_label, prefix = CODE_MODELS[kind]
     model = apps.get_model(model_label)
     pattern = re.compile(rf"^{re.escape(prefix)}-(\d+)$", re.I)
+    field = "number" if kind == "invoice" else "code"
     codes = list(
-        model.objects.filter(code__istartswith=f"{prefix}-").values_list(
-            "code", flat=True
+        model.objects.filter(**{f"{field}__istartswith": f"{prefix}-"}).values_list(
+            field, flat=True,
         )
     )
     codes += list(
@@ -49,11 +51,27 @@ def _used_numbers(kind):
 
 def preview_record_code(kind):
     """Read the first available identifier without reserving or changing it."""
+    return preview_record_codes(kind, 1)[0]
+
+
+def preview_record_codes(kind, count, *, excluded=()):
+    """Preview a batch without advancing a sequence or reserving identifiers."""
     used = _used_numbers(kind)
-    number = 1
-    while number in used:
+    prefix = CODE_MODELS[kind][1]
+    pattern = re.compile(rf"^{re.escape(prefix)}-(\d+)$", re.I)
+    used.update(int(match[1]) for code in excluded if (match := pattern.match(code or '')))
+    codes = []
+    if kind == 'department':
+        from configuration.models import RecordCodeSequence
+        last = RecordCodeSequence.objects.filter(prefix=prefix).values_list('value', flat=True).first() or 0
+        number = max({last} | used) + 1
+    else:
+        number = 1
+    while len(codes) < count:
+        if number not in used:
+            codes.append(f'{prefix}-{number:04d}')
         number += 1
-    return f"{CODE_MODELS[kind][1]}-{number:04d}"
+    return codes
 
 
 @transaction.atomic
@@ -68,7 +86,7 @@ def reserve_record_codes(kind, count, *, for_proposal=False):
     counter = RecordCodeSequence.objects.select_for_update().get(prefix=prefix)
     used = _used_numbers(kind)
     numbers = []
-    if for_proposal:
+    if for_proposal and kind != 'department':
         number = 1
         while len(numbers) < count:
             if number not in used:

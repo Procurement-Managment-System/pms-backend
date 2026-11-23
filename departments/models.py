@@ -37,6 +37,9 @@ class School(models.Model):
     """A school and the head responsible for it."""
 
     name = models.CharField(max_length=120, unique=True)
+    school_type = models.CharField(max_length=12, blank=True, default='', choices=[
+        ('nursery', 'Nursery'), ('primary', 'Primary'), ('secondary', 'Secondary'),
+    ])
     code = models.CharField(max_length=20, unique=True)
     region = models.CharField(max_length=40, blank=True)
     owner = models.ForeignKey(
@@ -97,6 +100,11 @@ Campus = School
 
 
 class DepartmentMembership(models.Model):
+    school = models.ForeignKey(
+        "School", on_delete=models.PROTECT, null=True, blank=True,
+        related_name="user_memberships",
+    )
+    is_primary = models.BooleanField(default=False)
     user = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.CASCADE,
@@ -116,6 +124,10 @@ class DepartmentMembership(models.Model):
     class Meta:
         ordering = ["department__name", "user__username"]
         constraints = [
+            models.UniqueConstraint(
+                fields=["user"], condition=models.Q(is_primary=True, is_active=True),
+                name="unique_active_primary_department",
+            ),
             models.UniqueConstraint(
                 fields=["user", "department"],
                 name="unique_user_department_membership",

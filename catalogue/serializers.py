@@ -1,12 +1,78 @@
 from rest_framework import serializers
+from django.db.models import Q
 from core.record_codes import AutomaticCodeMixin
 
 from .models import CatalogueCategory, CatalogueItem
+from .availability import validate_availability, replace_availability
 
 
-class CatalogueItemSerializer(AutomaticCodeMixin, serializers.ModelSerializer):
+class AvailabilityField(serializers.Field):
+    def to_internal_value(self, data):
+        return validate_availability(data)
+
+    def to_representation(self, value):
+        return [{'school': row.school_id, 'department': row.department_id} for row in value.all()]
+
+
+class AvailabilityMixin:
+    def create(self, validated_data):
+        from django.db import transaction
+        with transaction.atomic():
+            assignments = validated_data.pop('availability', [])
+            instance = super().create(validated_data)
+            replace_availability(instance, assignments)
+            return instance
+
+    def update(self, instance, validated_data):
+        from django.db import transaction
+        with transaction.atomic():
+            assignments = validated_data.pop('availability', None)
+            instance = super().update(instance, validated_data)
+            if assignments is not None:
+                replace_availability(instance, assignments)
+            return instance
+
+
+class CatalogueItemSerializer(AutomaticCodeMixin, AvailabilityMixin, serializers.ModelSerializer):
+    def validate_school_types(self, value):
+        from .school_types import validate_school_types
+        return validate_school_types(value)
     code_kind = "item"
     type_display = serializers.CharField(source="get_type_display", read_only=True)
+    categories = serializers.SerializerMethodField()
+    availability = AvailabilityField(required=False)
+    request_count = serializers.IntegerField(read_only=True, default=0)
+    requested_quantity = serializers.IntegerField(read_only=True, default=0)
+    usage = serializers.SerializerMethodField()
+
+    def get_usage(self, obj):
+        from .usage import HIGH_USAGE_REQUESTS
+        return 'High' if getattr(obj, 'request_count', 0) >= HIGH_USAGE_REQUESTS else 'Low'
+
+    def validate_unit(self, value):
+        from .units import normalize_unit
+        return normalize_unit(value)
+
+    def get_categories(self, obj) -> list[str]:
+        linked = list(obj.categories.all())
+        has_linked = bool(linked)
+        request = self.context.get('request')
+        if request:
+            from .availability import manages_catalogue, categories_for, organisation_pairs
+            if not manages_catalogue(request):
+                if 'visible_category_ids' not in self.context:
+                    self.context['visible_category_ids'] = set(categories_for(organisation_pairs(request.user)).values_list('pk', flat=True))
+                linked = [category for category in linked if category.pk in self.context['visible_category_ids']]
+        if has_linked:
+            return [category.name for category in linked if category.is_active]
+        return [obj.category] if obj.category else []
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        names = data.get('categories', [])
+        if data.get('category') not in names:
+            data['category'] = names[0] if names else ''
+        return data
 
     class Meta:
         model = CatalogueItem
@@ -15,9 +81,16 @@ class CatalogueItemSerializer(AutomaticCodeMixin, serializers.ModelSerializer):
             "name",
             "code",
             "description",
+            "unit",
+            "school_types",
+            "availability",
+            "request_count",
+            "requested_quantity",
+            "usage",
             "type",
             "type_display",
             "category",
+            "categories",
             "is_active",
             "created_at",
             "updated_at",
@@ -25,7 +98,11 @@ class CatalogueItemSerializer(AutomaticCodeMixin, serializers.ModelSerializer):
         read_only_fields = ["id", "created_at", "updated_at"]
 
     def validate_name(self, value):
-        name = value.strip()
+        from .identity import clean_name
+        from core.procurement_policy import is_payroll
+        name = clean_name(value)
+        if is_payroll(name):
+            raise serializers.ValidationError('Salaries and allowances are not procurement items.')
         if not name:
             raise serializers.ValidationError("Name cannot be blank.")
         matches = CatalogueItem.objects.filter(name__iexact=name)
@@ -38,7 +115,11 @@ class CatalogueItemSerializer(AutomaticCodeMixin, serializers.ModelSerializer):
         return name
 
     def validate_category(self, value):
-        return value.strip() if value else value
+        from .identity import clean_name
+        from core.procurement_policy import is_payroll
+        if is_payroll(value):
+            raise serializers.ValidationError('Payroll categories are not included.')
+        return clean_name(value) if value else value
 
 
 class CatalogueItemPageSerializer(serializers.Serializer):
@@ -73,7 +154,14 @@ class FrontendCatalogueItemSerializer(CatalogueItemSerializer):
             "id",
             "name",
             "description",
+            "unit",
+            "school_types",
+            "availability",
+            "request_count",
+            "requested_quantity",
+            "usage",
             "category",
+            "categories",
             "type",
             "status",
             "code",
@@ -110,19 +198,27 @@ class CategoryStatusField(serializers.ChoiceField):
         return "Active" if value else "Inactive"
 
 
-class CatalogueCategorySerializer(AutomaticCodeMixin, serializers.ModelSerializer):
+class CatalogueCategorySerializer(AutomaticCodeMixin, AvailabilityMixin, serializers.ModelSerializer):
+    def validate_school_types(self, value):
+        from .school_types import validate_school_types
+        return validate_school_types(value)
     code_kind = "category"
     id = serializers.CharField(read_only=True)
     type = serializers.ChoiceField(choices=["Goods", "Services"])
     status = CategoryStatusField(source="is_active")
     itemCount = serializers.SerializerMethodField()
+    availability = AvailabilityField(required=False)
 
     class Meta:
         model = CatalogueCategory
-        fields = ["id", "name", "code", "type", "status", "description", "itemCount"]
+        fields = ["id", "name", "code", "type", "status", "description", "itemCount", "availability", "school_types"]
 
     def validate_name(self, value):
-        value = value.strip()
+        from .identity import clean_name
+        from core.procurement_policy import is_payroll
+        value = clean_name(value)
+        if is_payroll(value):
+            raise serializers.ValidationError('Payroll categories are not included.')
         matches = CatalogueCategory.objects.filter(name__iexact=value)
         if self.instance:
             matches = matches.exclude(pk=self.instance.pk)
@@ -133,9 +229,11 @@ class CatalogueCategorySerializer(AutomaticCodeMixin, serializers.ModelSerialize
         return value
 
     def get_itemCount(self, obj) -> int:
+        if hasattr(obj, 'published_item_count'):
+            return obj.published_item_count
         from .services import published_items
 
-        return published_items().filter(category=obj.name).count()
+        return published_items().filter(Q(categories=obj) | Q(categories__isnull=True, category=obj.name)).distinct().count()
 
     def to_internal_value(self, data):
         values = super().to_internal_value(data)
@@ -155,7 +253,7 @@ class CatalogueCategorySerializer(AutomaticCodeMixin, serializers.ModelSerialize
             instance = CatalogueCategory.objects.select_for_update().get(pk=instance.pk)
             if (
                 "type" in validated_data
-                and CatalogueItem.objects.filter(category__iexact=instance.name)
+                and CatalogueItem.objects.filter(Q(categories=instance) | Q(category__iexact=instance.name))
                 .exclude(type=validated_data["type"])
                 .exists()
             ):

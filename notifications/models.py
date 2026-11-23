@@ -3,13 +3,22 @@ from django.db import models
 
 
 class NotificationEvent(models.TextChoices):
+    COMMITTEE_INVITATION = "committee_invitation", "Committee Invitation"
+    COMMITTEE_INVITATION_FAILED = "committee_invitation_failed", "Committee Invitation Failed"
+    COMMITTEE_RECUSAL = "committee_recusal", "Committee Recusal"
+    COMMITTEE_SUBMITTED = "committee_submitted", "Committee Evaluation Submitted"
+    COMMITTEE_COMPLETE = "committee_complete", "Committee Complete"
+    COMMITTEE_REMINDER = "committee_reminder", "Committee Reminder"
     APPROVAL_REQUEST = "approval_request", "Approval Request"
     APPROVAL_OVERDUE = "approval_overdue", "Approval Overdue"
+    FINANCE_ESCALATION = "finance_escalation", "Escalated to CFO"
     RFQ_CLOSING = "rfq_closing", "RFQ Closing"
     BUDGET_EXHAUSTION = "budget_exhaustion", "Budget Exhaustion"
     PO_ISSUED = "po_issued", "PO Issued"
     DELIVERY_EXPECTED = "delivery_expected", "Delivery Expected"
     DELIVERY_DELAYED = "delivery_delayed", "Delivery Delayed"
+    DELIVERY_DISCREPANCY = "delivery_discrepancy", "Delivery Discrepancy"
+    LOW_STOCK = "low_stock", "Low Stock"
     DELIVERED = "delivered", "Delivered"
     CONTRACT_EXPIRY = "contract_expiry", "Contract Expiry"
     SUPPLIER_PERFORMANCE = "supplier_performance", "Supplier Performance"
@@ -20,6 +29,24 @@ class NotificationEvent(models.TextChoices):
     SPECIFICATION_ASSIGNED = "specification_assigned", "Specification Assigned"
     SPECIFICATION_RETURNED = "specification_returned", "Specification Returned"
     GENERAL = "general", "General"
+    INVOICE_DECISION = "invoice_decision", "Invoice Decision"
+    SUPPLIER_REGISTRATION = "supplier_registration", "Supplier Registration"
+    SUPPLIER_APPROVED = "supplier_approved", "Supplier Approved"
+    SUPPLIER_REJECTED = "supplier_rejected", "Supplier Rejected"
+    PO_ACKNOWLEDGED = "po_acknowledged", "Purchase Order Acknowledged"
+    PO_DISPUTED = "po_disputed", "Purchase Order Disputed"
+    SUPPLIER_DOCUMENT_REVIEWED = "supplier_document_reviewed", "Supplier Document Reviewed"
+    RFQ_ISSUED = "rfq_issued", "RFQ Issued"
+    RFQ_CLARIFICATION_QUESTION = "rfq_clarification_question", "RFQ Clarification Question"
+    RFQ_CLARIFICATION_ANSWER = "rfq_clarification_answer", "RFQ Clarification Answer"
+    SUPPLIER_QUOTE_SUBMITTED = "supplier_quote_submitted", "Supplier Quote Submitted"
+    QUOTATION_STATUS_CHANGED = "quotation_status_changed", "Quotation Status Changed"
+    AWARD_FINALIZED = "award_finalized", "Award Finalized"
+    BOARD_ATTENTION_REQUIRED = (
+        "board_attention_required",
+        "Board Attention Required",
+    )
+    BOARD_DECISION_RECORDED = "board_decision_recorded", "Board Decision Recorded"
 
 
 class NotificationChannel(models.TextChoices):

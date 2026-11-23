@@ -74,9 +74,13 @@ INSTALLED_APPS = [
     'users',
     'dashboard',
     'suppliers',
+    'contracts',
     'requisitions',
+    'stores.apps.StoresConfig',
+    'invoices.apps.InvoicesConfig',
     'catalogue',
     'deliveries',
+    'evaluations',
 
     # Keep temporarily until shared-auth migration dependencies are reviewed.
     'shared_auth',
@@ -92,7 +96,6 @@ MIDDLEWARE = [
     'django.middleware.common.CommonMiddleware',
     'django.middleware.csrf.CsrfViewMiddleware',
     'django.contrib.auth.middleware.AuthenticationMiddleware',
-    'shared_auth.middleware.BFFSessionLifetimeMiddleware',
     'django.contrib.messages.middleware.MessageMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
     'configuration.middleware.EffectiveDateMiddleware',
@@ -127,8 +130,12 @@ if DATABASE_URL:
         'default': dj_database_url.parse(
             DATABASE_URL,
             conn_max_age=600,
+            conn_health_checks=True,
+            ssl_require=True,
         ),
     }
+    DATABASES['default']['DISABLE_SERVER_SIDE_CURSORS'] = True
+    
 else:
     DATABASES = {
         'default': {
@@ -189,6 +196,10 @@ PRIVATE_MEDIA_ROOT = Path(
     )
 )
 
+# Supporting attachments use Django's default storage. Keep them with the
+# other private documents, never relative to the process working directory.
+MEDIA_ROOT = PRIVATE_MEDIA_ROOT
+
 STORAGES = {
     'default': {
         'BACKEND': 'django.core.files.storage.FileSystemStorage',
@@ -214,10 +225,28 @@ REST_FRAMEWORK = {
         'rest_framework.authentication.SessionAuthentication',
     ],
     'DEFAULT_PERMISSION_CLASSES': [
-        'rest_framework.permissions.IsAuthenticated',
+        'core.permissions.IsInternalUser',
+        'core.permissions.IsNotStoreManager',
     ],
+    'DEFAULT_THROTTLE_RATES': {
+        'supplier_registration': '5/hour',
+    },
     'DEFAULT_PAGINATION_CLASS': 'rest_framework.pagination.PageNumberPagination',
     'PAGE_SIZE': 20,
+}
+
+SPECTACULAR_SETTINGS = {
+    'ENUM_NAME_OVERRIDES': {
+        'SolicitationKindEnum': 'requisitions.models.Solicitation.Kind',
+        'SupplierDocumentStatusEnum': 'suppliers.models.SupplierDocument.Status',
+        'SupplierInvoiceStatusEnum': 'invoices.models.SupplierInvoice.Status',
+        'RequisitionPaymentStatusEnum': 'requisitions.models.RequisitionPayment.Status',
+        'SupplierQuoteStatusEnum': 'requisitions.models.SupplierQuote.Status',
+        'GoodsReceiptStatusEnum': 'stores.models.GoodsReceipt.Status',
+        'SageSyncStatusEnum': 'stores.models.SageSyncRecord.Status',
+        'DeliveryDiscrepancyStatusEnum': 'stores.models.DeliveryDiscrepancy.Status',
+        'DeliveryDiscrepancyTypeEnum': 'stores.models.DeliveryDiscrepancy.Type',
+    },
 }
 
 
@@ -257,14 +286,7 @@ if not DEBUG:
 
 # PMS native session configuration
 
-# GreenHill Auth OIDC client settings remain server-side only.
-OIDC_ISSUER = config('OIDC_ISSUER', default='')
-OIDC_CLIENT_ID = config('OIDC_CLIENT_ID', default='')
-OIDC_CLIENT_SECRET = config('OIDC_CLIENT_SECRET', default='')
-OIDC_REDIRECT_URI = config('OIDC_REDIRECT_URI', default='')
-
 SESSION_COOKIE_NAME = 'greenhill_pms_sessionid'
-SESSION_COOKIE_HTTPONLY = True
 CSRF_COOKIE_NAME = 'greenhill_pms_csrftoken'
 
 FRONTEND_URL = config(
@@ -272,21 +294,15 @@ FRONTEND_URL = config(
     default='http://127.0.0.1:5173',
 )
 
-SESSION_COOKIE_SAMESITE = 'Lax'
-CSRF_COOKIE_SAMESITE = 'Lax'
-# Keep the existing login behavior until SSO is explicitly enabled.
-PMS_BFF_SESSIONS = config('PMS_BFF_SESSIONS', cast=bool, default=False)
-TOKEN_ENCRYPTION_KEY = config('TOKEN_ENCRYPTION_KEY', default='')
-PMS_SESSION_IDLE_TIMEOUT = config('PMS_SESSION_IDLE_TIMEOUT', cast=int, default=7200)
-PMS_SESSION_MAX_AGE = config('PMS_SESSION_MAX_AGE', cast=int, default=28800)
-PMS_POST_LOGOUT_REDIRECT_URI = config(
-    'PMS_POST_LOGOUT_REDIRECT_URI',
-    default='https://167-99-103-237.sslip.io/',
-)
-# Temporary compatibility setting. Enforcement work will make this irrelevant
-# whenever PMS_AUTH_ENFORCED is enabled.
+SESSION_COOKIE_SAMESITE = 'Lax' if DEBUG else 'None'
+CSRF_COOKIE_SAMESITE = 'Lax' if DEBUG else 'None'
+
+# Temporary compatibility setting.
+# Do not rely on this setting for administrative access control.
 PMS_OPEN_ACCESS = config(
     'PMS_OPEN_ACCESS',
     cast=bool,
     default=False,
 )
+SAGE_ENABLED = config("SAGE_ENABLED", cast=bool, default=False)
+SAGE_CLIENT_CLASS = config("SAGE_CLIENT_CLASS", default="")

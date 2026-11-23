@@ -7,6 +7,7 @@ class ProcurementMethod(models.TextChoices):
     OPEN_TENDER = "open_tender", "Open Tender"
     RESTRICTED_TENDER = "restricted_tender", "Restricted Tender"
     RFQ = "rfq", "Request for Quotation"
+    RFP = "rfp", "Request for Proposal"
     SINGLE_SOURCE = "single_source", "Single Source"
     DIRECT = "direct", "Direct Procurement"
 

@@ -6,7 +6,7 @@ PROCUREMENT_ROLE_PATTERN = r"^(procurement|procurement officer|procurement manag
 
 
 class CanAccessProcurement(BasePermission):
-    """Procurement processing requires an active procurement account or admin."""
+    """Require an active procurement or administrator account."""
 
     message = "Procurement access is required."
 
@@ -14,6 +14,8 @@ class CanAccessProcurement(BasePermission):
         user = request.user
         return bool(
             user and user.is_authenticated and user.is_active
+            and IsInternalUser().has_permission(request, view)
+            and IsNotStoreManager().has_permission(request, view)
             and (user.is_staff or user.is_superuser or user.groups.filter(
                 name__iregex=PROCUREMENT_ROLE_PATTERN
             ).exists())
@@ -27,6 +29,105 @@ class IsActiveUser(BasePermission):
         return bool(request.user and request.user.is_authenticated and request.user.is_active)
 
 
+class IsInternalUser(BasePermission):
+    """Require authentication and reject supplier users and linked supplier accounts."""
+
+    message = "Internal user access is required."
+
+    def has_permission(self, request, view):
+        user = request.user
+        if not user or not user.is_authenticated:
+            return False
+        if user.groups.filter(name__iexact="Supplier").exists():
+            return False
+        if not user.pk:
+            return True
+        from suppliers.models import SupplierAccount
+
+        return not SupplierAccount.objects.filter(user_id=user.pk).exists()
+
+
+class IsNotSupplier(BasePermission):
+    """Reject supplier identities while preserving explicitly public endpoints."""
+
+    message = "Supplier users cannot access this endpoint."
+
+    def has_permission(self, request, view):
+        user = request.user
+        if not user or not user.is_authenticated:
+            return True
+        if user.groups.filter(name__iexact="Supplier").exists():
+            return False
+        if not user.pk:
+            return True
+        from suppliers.models import SupplierAccount
+
+        return not SupplierAccount.objects.filter(user_id=user.pk).exists()
+
+
+class IsNotStoreManager(BasePermission):
+    message = "This endpoint is not available to Store Manager users."
+
+    def has_permission(self, request, view):
+        user = request.user
+        return bool(
+            user
+            and user.is_authenticated
+            and not user.groups.filter(name__iexact="Store Manager").exists()
+        )
+
+
+class IsSupplier(BasePermission):
+    message = "An active Supplier account is required."
+
+    def has_permission(self, request, view):
+        user = request.user
+        if (
+            not user
+            or not user.is_authenticated
+            or not user.is_active
+            or not user.groups.filter(name__iexact="Supplier").exists()
+        ):
+            return False
+
+        from suppliers.services import get_supplier_for_user
+
+        supplier = get_supplier_for_user(user)
+        if supplier is None:
+            return False
+        request.supplier = supplier
+        return True
+
+
+class IsActiveSupplier(IsSupplier):
+    message = "The supplier account is not active."
+
+    def has_permission(self, request, view):
+        if not super().has_permission(request, view):
+            return False
+        supplier = request.supplier
+        if supplier.status != "ACTIVE":
+            self.message = f"Supplier access is unavailable while status is {supplier.status}."
+            return False
+        return True
+
+
+class IsStoreManager(BasePermission):
+    message = "Store Manager access is required."
+
+    def has_permission(self, request, view):
+        user = request.user
+        if not user or not user.is_authenticated:
+            return False
+        if not IsInternalUser().has_permission(request, view):
+            return False
+        return bool(
+            user.is_staff
+            or user.is_superuser
+            or user.groups.filter(name__iexact="Store Manager").exists()
+        )
+
+
 class IsSystemAdmin(BasePermission):
     """Allow only authenticated staff/superusers."""
 
@@ -37,6 +138,8 @@ class IsSystemAdmin(BasePermission):
         return bool(
             user
             and user.is_authenticated
+            and IsInternalUser().has_permission(request, view)
+            and IsNotStoreManager().has_permission(request, view)
             and (user.is_staff or user.is_superuser)
         )
 
@@ -52,12 +155,14 @@ class IsStrictSystemAdmin(BasePermission):
             user
             and user.is_authenticated
             and user.is_active
+            and IsInternalUser().has_permission(request, view)
+            and IsNotStoreManager().has_permission(request, view)
             and (user.is_staff or user.is_superuser)
         )
 
 
 class IsAdminOrReadOnly(BasePermission):
-    """Any authenticated user may read; only admins may write.
+    """Any authenticated internal user except Store Managers may read.
 
     This is the interim RBAC check for configuration endpoints. It will be
     extended to use the organisation role model once ``accounts`` is built.
@@ -67,11 +172,39 @@ class IsAdminOrReadOnly(BasePermission):
 
     def has_permission(self, request, view):
         user = request.user
-        if not (user and user.is_authenticated):
+        if not (
+            user
+            and user.is_authenticated
+            and IsInternalUser().has_permission(request, view)
+            and IsNotStoreManager().has_permission(request, view)
+        ):
             return False
         if request.method in SAFE_METHODS:
             return True
         return bool(user.is_staff or user.is_superuser)
+
+
+class IsStoreManagerReadOnly(BasePermission):
+    """Allow internal users to read; only non-Store-Manager admins may write."""
+
+    message = "Administrator access is required to change this resource."
+
+    def has_permission(self, request, view):
+        user = request.user
+        if not (
+            user
+            and user.is_authenticated
+            and IsInternalUser().has_permission(request, view)
+        ):
+            return False
+        if (
+            request.method == "OPTIONS"
+            and user.groups.filter(name__iexact="Store Manager").exists()
+        ):
+            return False
+        if request.method in SAFE_METHODS:
+            return True
+        return IsSystemAdmin().has_permission(request, view)
 
 
 class CanAccessFinance(BasePermission):
@@ -83,6 +216,8 @@ class CanAccessFinance(BasePermission):
         user = request.user
         return bool(
             user and user.is_authenticated and user.is_active
+            and IsInternalUser().has_permission(request, view)
+            and IsNotStoreManager().has_permission(request, view)
             and (user.is_staff or user.is_superuser or user.groups.filter(
                 name__iregex=FINANCE_ROLE_PATTERN
             ).exists())

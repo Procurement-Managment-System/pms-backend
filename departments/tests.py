@@ -1,7 +1,10 @@
 """Tests for department management and department-head assignment."""
+from io import StringIO
+
 from core.testing import requires_auth
 
-from django.test import TransactionTestCase
+from django.core.management import call_command
+from django.test import TestCase, TransactionTestCase, override_settings
 from django.contrib.auth import get_user_model
 from rest_framework import status
 from rest_framework.test import APITestCase
@@ -10,6 +13,113 @@ from audit.models import AuditLog
 from .models import Campus, CostCenter, Department
 
 User = get_user_model()
+
+
+class GreenhillDepartmentSeedCommandTests(TestCase):
+    def test_seed_command_creates_all_nine_departments_per_campus(self):
+        call_command("seed_greenhill_departments", stdout=StringIO())
+
+        campuses = Campus.objects.in_bulk(field_name="code")
+        self.assertEqual(set(campuses), {"KIB", "GIS-KAN", "BUW"})
+        self.assertEqual(Department.objects.count(), 27)
+        for campus_code, campus_name in (
+            ("KIB", "Kibuli"),
+            ("GIS-KAN", "GIS Kansanga"),
+            ("BUW", "Buwaate"),
+        ):
+            departments = Department.objects.filter(campus=campus_name)
+            self.assertEqual(departments.count(), 9)
+            self.assertEqual(
+                departments.filter(campuses=campuses[campus_code]).count(), 9
+            )
+            self.assertFalse(departments.exclude(head__isnull=True).exists())
+
+    def test_seed_command_is_idempotent(self):
+        call_command("seed_greenhill_departments", stdout=StringIO())
+        call_command("seed_greenhill_departments", stdout=StringIO())
+
+        self.assertEqual(Campus.objects.count(), 3)
+        self.assertEqual(Department.objects.count(), 27)
+
+    def test_seed_command_reuses_existing_campus_and_preserves_its_code(self):
+        kibuli = Campus.objects.create(name="Kibuli", code="GH-CEN-001")
+
+        call_command("seed_greenhill_departments", stdout=StringIO())
+
+        kibuli.refresh_from_db()
+        self.assertEqual(kibuli.code, "GH-CEN-001")
+        self.assertEqual(Campus.objects.filter(name="Kibuli").count(), 1)
+
+
+@override_settings(PMS_OPEN_ACCESS=False)
+class AssignedCostCenterTests(APITestCase):
+    def setUp(self):
+        from django.contrib.auth.models import Group
+
+        self.holder = User.objects.create_user(username="assigned-holder")
+        self.holder.groups.add(Group.objects.get_or_create(name="Budget Holder")[0])
+        self.other = User.objects.create_user(username="other-holder")
+        self.department = Department.objects.create(name="Assigned department", code="ASSIGNED")
+        self.foreign_department = Department.objects.create(name="Other department", code="OTHER")
+        self.centre = CostCenter.objects.create(name="Owned", code="OWNED", department=self.department, owner=self.holder)
+        CostCenter.objects.create(name="Other owner", code="OTHER-OWNER", department=self.foreign_department, owner=self.other)
+        CostCenter.objects.create(name="Unassigned", code="UNASSIGNED", department=self.department)
+        CostCenter.objects.create(name="Inactive", code="INACTIVE", department=self.department, owner=self.holder, is_active=False)
+        inactive_department = Department.objects.create(name="Inactive department", code="INACTIVE", is_active=False)
+        CostCenter.objects.create(name="Inactive department centre", code="INACTIVE-DEPT", department=inactive_department, owner=self.holder)
+        self.client.force_authenticate(self.holder)
+
+    def test_holder_can_discover_only_own_active_department_assignments(self):
+        response = self.client.get("/api/cost-centers/assigned/", {"owner_id": self.other.pk})
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
+        self.assertEqual([item["id"] for item in response.data["results"]], [self.centre.pk])
+        self.assertEqual(response.data["results"][0]["department_id"], self.department.pk)
+
+    def test_no_assignments_returns_empty_list(self):
+        self.client.force_authenticate(User.objects.create_user(username="no-assignments"))
+        response = self.client.get("/api/cost-centers/assigned/")
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["results"], [])
+
+    def test_overview_reads_work_with_an_actual_budget_holder_session(self):
+        self.client.force_authenticate(None)
+        self.client.force_login(self.holder)
+        session = self.client.get("/api/auth/session/")
+        self.assertTrue(session.json()["authenticated"])
+        self.assertIn("Budget Holder", session.json()["user"]["roles"])
+        for path in (
+            "/api/cost-centers/assigned/?page=1",
+            "/api/requisitions/review/?page_size=100&page=1",
+            f"/api/requisitions/budget/?department={self.department.pk}",
+        ):
+            with self.subTest(path=path):
+                response = self.client.get(path)
+                self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
+        self.assertEqual(self.client.get("/api/cost-centers/").status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_anonymous_and_inactive_accounts_cannot_read_assignments(self):
+        self.client.force_authenticate(None)
+        self.assertEqual(self.client.get("/api/cost-centers/assigned/").status_code, status.HTTP_403_FORBIDDEN)
+        self.holder.is_active = False
+        self.holder.save(update_fields=["is_active"])
+        self.client.force_authenticate(self.holder)
+        self.assertEqual(self.client.get("/api/cost-centers/assigned/").status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_assignment_read_does_not_grant_administration_or_write_access(self):
+        self.assertEqual(self.client.get("/api/cost-centers/").status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(self.client.post("/api/cost-centers/", {}, format="json").status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(self.client.post("/api/cost-centers/assigned/", {}, format="json").status_code, status.HTTP_405_METHOD_NOT_ALLOWED)
+        detail = f"/api/cost-centers/{self.centre.pk}/"
+        self.assertEqual(self.client.patch(detail, {"name": "Changed"}, format="json").status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(self.client.delete(detail).status_code, status.HTTP_403_FORBIDDEN)
+        self.centre.refresh_from_db()
+        self.assertEqual(self.centre.name, "Owned")
+
+    def test_budget_summary_still_enforces_department_ownership(self):
+        response = self.client.get("/api/requisitions/budget/", {"department": self.department.pk})
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
+        response = self.client.get("/api/requisitions/budget/", {"department": self.foreign_department.pk})
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
 
 
 class DepartmentSchoolAssignmentTests(APITestCase):
@@ -129,6 +239,33 @@ class DepartmentAPITests(APITestCase):
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
         department.refresh_from_db()
         self.assertIsNone(department.head)
+
+    def test_head_candidate_picker_and_assignment_reject_already_assigned_user(self):
+        assigned_department = Department.objects.create(
+            name="Existing department", code="EXISTING", head=self.user
+        )
+        target_department = Department.objects.create(
+            name="Target department", code="TARGET"
+        )
+        available_user = User.objects.create_user(username="available-candidate")
+        self.client.force_authenticate(self.admin)
+
+        candidates = self.client.get("/api/department-head-candidates/")
+        candidate_ids = {item["id"] for item in candidates.data["results"]}
+        self.assertNotIn(self.user.pk, candidate_ids)
+        self.assertIn(available_user.pk, candidate_ids)
+
+        response = self.client.post(
+            f"/api/departments/{target_department.pk}/assign-head/",
+            {"user_id": self.user.pk},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("already assigned", response.data["head_id"][0])
+        target_department.refresh_from_db()
+        assigned_department.refresh_from_db()
+        self.assertIsNone(target_department.head)
+        self.assertEqual(assigned_department.head, self.user)
 
     def test_delete_deactivates_department_and_records_audit(self):
         department = Department.objects.create(name="Finance", code="FIN")

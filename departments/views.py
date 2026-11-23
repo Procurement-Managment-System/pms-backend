@@ -9,7 +9,13 @@ from rest_framework.pagination import PageNumberPagination
 
 from rest_framework.response import Response
 from rest_framework.views import APIView
-from core.permissions import IsActiveUser, IsSystemAdmin
+from core.permissions import (
+    IsActiveUser,
+    IsInternalUser,
+    IsNotStoreManager,
+    IsStoreManager,
+    IsSystemAdmin,
+)
 
 from audit.models import AuditLog
 from audit.services import diff, record_audit, snapshot
@@ -28,6 +34,62 @@ from .serializers import (
 User = get_user_model()
 
 
+class RequisitionLookupView(APIView):
+    """Minimal active directory choices, without granting administration access."""
+    permission_classes = [IsActiveUser, IsInternalUser, IsNotStoreManager]
+
+    def get(self, request, kind):
+        if kind == "requester":
+            primary = DepartmentMembership.objects.select_related("school", "department").filter(
+                user=request.user, is_primary=True, is_active=True,
+            ).first()
+            if primary:
+                school, department = primary.school, primary.department
+                school_matches = school and (department.campuses.filter(pk=school.pk).exists()
+                    or (not department.campuses.exists() and department.campus == school.name))
+                if (school_matches and school.is_active and not school.activation_pending
+                        and department.is_active and not department.activation_pending):
+                    return Response({"campus": school.name, "department": str(department.pk),
+                        "department_name": department.name, "message": ""})
+                return Response({"campus": "", "department": "", "department_name": "",
+                    "message": "Ask your administrator to update your school and department assignment."})
+            departments = Department.objects.filter(is_active=True, activation_pending=False).filter(
+                Q(head=request.user) | Q(memberships__user=request.user, memberships__is_active=True)
+            ).distinct()
+            if not departments.exists():
+                departments = Department.objects.filter(
+                    is_active=True, activation_pending=False,
+                    cost_centers__owner=request.user, cost_centers__is_active=True,
+                    cost_centers__activation_pending=False,
+                ).distinct()
+            if departments.count() != 1:
+                return Response({"campus": "", "department": "", "department_name": "",
+                    "message": "Ask your administrator to assign your school and department."})
+            department = departments.get()
+            schools = department.campuses.filter(is_active=True, activation_pending=False)
+            if not schools.exists() and department.campus:
+                schools = Campus.objects.filter(name=department.campus, is_active=True, activation_pending=False)
+            if schools.count() != 1:
+                return Response({"campus": "", "department": "", "department_name": "",
+                    "message": "Ask your administrator to confirm your school assignment."})
+            return Response({"campus": schools.get().name, "department": str(department.pk),
+                "department_name": department.name, "message": ""})
+        elif kind == "schools":
+            records = list(Campus.objects.filter(is_active=True, activation_pending=False).values("id", "name", "code", "is_active"))
+        elif kind == "departments":
+            records = [{"id": department.pk, "name": department.name, "code": department.code,
+                "campus": department.campus, "is_active": department.is_active,
+                "school_ids": [school.pk for school in department.campuses.all()]}
+                for department in Department.objects.filter(is_active=True, activation_pending=False).prefetch_related('campuses')]
+        elif kind == "cost-centers":
+            records = list(CostCenter.objects.filter(is_active=True, department__is_active=True).values("id", "name", "code", "campus", "department_id", "is_active"))
+        elif kind == "people":
+            records = [{"id": u.pk, "full_name": u.get_full_name() or u.get_username(), "username": u.get_username(), "is_active": True} for u in User.objects.filter(is_active=True).only("id", "first_name", "last_name", "username")]
+        else:
+            return Response({"detail": "Lookup not found."}, status=404)
+        return Response(records)
+
+
 class DepartmentHeadAssignmentSerializer(serializers.Serializer):
     """Validates the request body used to assign a department head."""
 
@@ -44,8 +106,15 @@ class DepartmentListCreateView(APIView):
     permission_classes = [IsSystemAdmin]
 
     def get_permissions(self):
-        permission = IsActiveUser if self.request.method == "POST" else IsSystemAdmin
-        return [permission()]
+        if self.request.method == "GET":
+            return [IsStoreManager()]
+        if self.request.method == "POST":
+            return [
+                IsActiveUser(),
+                IsInternalUser(),
+                IsNotStoreManager(),
+            ]
+        return [IsSystemAdmin()]
     ordering_fields = ("name", "code", "created_at", "updated_at")
 
     @extend_schema(
@@ -132,6 +201,11 @@ class DepartmentDetailView(APIView):
     """Retrieve, update, or deactivate one department."""
 
     permission_classes = [IsSystemAdmin]
+
+    def get_permissions(self):
+        if self.request.method == "GET":
+            return [IsStoreManager()]
+        return [IsSystemAdmin()]
 
     def get_department(self, pk):
         """Look up one department or let Django REST Framework return HTTP 404."""
@@ -338,7 +412,10 @@ class AssignableUserListView(APIView):
         """GET: find active users, optionally search, paginate, serialize, and return them."""
 
         # 1. Restrict the candidate list to active accounts.
-        users = User.objects.filter(is_active=True).order_by(
+        users = User.objects.filter(
+            is_active=True,
+            headed_department__isnull=True,
+        ).order_by(
             "last_name", "first_name", "username"
         )
 
@@ -365,8 +442,13 @@ class CampusListCreateView(APIView):
     permission_classes = [IsSystemAdmin]
 
     def get_permissions(self):
-        permission = IsActiveUser if self.request.method == "POST" else IsSystemAdmin
-        return [permission()]
+        if self.request.method == "POST":
+            return [
+                IsActiveUser(),
+                IsInternalUser(),
+                IsNotStoreManager(),
+            ]
+        return [IsSystemAdmin()]
 
     @extend_schema(tags=["Organisations"], summary="List campuses", responses=CampusSerializer(many=True))
     def get(self, request):
@@ -538,6 +620,21 @@ class CampusDetailView(APIView):
         campus.save(update_fields=["is_active", "activation_pending", "updated_at"])
         record_audit(action=AuditLog.Action.UPDATE, module="departments", request=request, instance=campus, details="Deactivated school.", changes=diff(before, snapshot(campus)))
         return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class AssignedCostCenterListView(APIView):
+    """Read the active cost centres owned by the signed-in account."""
+
+    permission_classes = [IsActiveUser, IsInternalUser, IsNotStoreManager]
+
+    @extend_schema(tags=["Organisations"], summary="List my assigned cost centres", responses=CostCenterSerializer(many=True))
+    def get(self, request):
+        items = CostCenter.objects.select_related("department", "owner").filter(
+            owner=request.user, is_active=True, department__is_active=True,
+        )
+        paginator = PageNumberPagination()
+        page = paginator.paginate_queryset(items, request, view=self)
+        return paginator.get_paginated_response(CostCenterSerializer(page, many=True).data)
 
 
 class CostCenterListCreateView(APIView):

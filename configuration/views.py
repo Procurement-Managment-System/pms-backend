@@ -1,5 +1,3 @@
-from datetime import date
-
 from django.conf import settings
 from django.db import IntegrityError, transaction
 from django.db.models import Q
@@ -10,12 +8,18 @@ from rest_framework import status
 from rest_framework.generics import GenericAPIView
 from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.authentication import SessionAuthentication
-from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from audit.services import audited_create, audited_delete, audited_update
-from core.permissions import IsAdminOrReadOnly, IsStrictSystemAdmin, IsSystemAdmin, CanAccessProcurement
+from core.permissions import (
+    CanAccessProcurement,
+    IsAdminOrReadOnly,
+    IsInternalUser,
+    IsNotStoreManager,
+    IsStrictSystemAdmin,
+    IsSystemAdmin,
+)
 from requisitions.models import Requisition
 
 from .models import (
@@ -45,6 +49,7 @@ from .serializers import (
     RequisitionArchiveRequestSerializer,
 )
 from .services import (
+    organisation_today,
     archive_requisition,
     attach_archive_evaluation,
     configuration_overview,
@@ -77,18 +82,19 @@ class FinancialPeriodListCreateView(GenericAPIView):
             queryset = queryset.filter(start_date__year=year)
         status = self.request.query_params.get("status")
         if status:
+            today = organisation_today()
             queryset = queryset.filter(start_date__lte="9999-12-31")
             if status == "active":
                 queryset = queryset.filter(
-                    start_date__lte=date.today(), end_date__gte=date.today()
+                    start_date__lte=today, end_date__gte=today
                 )
                 queryset = queryset.exclude(is_closed=True)
             elif status == "closed":
                 queryset = queryset.filter(is_closed=True) | queryset.filter(
-                    end_date__lt=date.today()
+                    end_date__lt=today
                 )
             elif status == "upcoming":
-                queryset = queryset.filter(start_date__gt=date.today())
+                queryset = queryset.filter(start_date__gt=today)
         kind = self.request.query_params.get("kind")
         if kind:
             queryset = queryset.filter(kind=kind)
@@ -1114,7 +1120,7 @@ class DocumentTemplateGenerateView(ConfigurationActorMixin, APIView):
 
 
 class ConfigurationCodeView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsInternalUser, IsNotStoreManager]
 
     def get(self, request):
         from rest_framework import serializers
@@ -1146,12 +1152,14 @@ class ConfigurationWorkspaceView(APIView):
 
 
 class ConfigurationChangeListView(ConfigurationActorMixin, GenericAPIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsInternalUser, IsNotStoreManager]
     serializer_class = ConfigurationChangeSerializer
     queryset = ConfigurationChange.objects.select_related("proposed_by", "reviewed_by")
 
     def get_permissions(self):
-        return [IsSystemAdmin()] if self.request.method == "POST" else [IsAuthenticated()]
+        if self.request.method == "POST":
+            return [IsSystemAdmin()]
+        return [IsInternalUser(), IsNotStoreManager()]
 
     @extend_schema(
         tags=["PROCUREMENT CONFIGURATION"],
@@ -1161,7 +1169,13 @@ class ConfigurationChangeListView(ConfigurationActorMixin, GenericAPIView):
         actor = self.actor(request)
         queryset = self.get_queryset()
         if request.query_params.get("assigned") == "true" or not (actor.is_staff or actor.is_superuser):
-            queryset = queryset.filter(required_reviewers=actor).exclude(approvals=actor).distinct()
+            from .services import can_review_configuration
+            covered_ids = [change.pk for change in queryset.filter(status='Pending review') if can_review_configuration(change, actor)]
+            queryset = queryset.filter(Q(required_reviewers=actor) | Q(pk__in=covered_ids) | Q(reviewed_by=actor)).distinct()
+            if request.query_params.get("include_reviewed") != "true":
+                queryset = queryset.exclude(approvals=actor)
+        if request.query_params.get("kind") == "School":
+            queryset = queryset.filter(tab="Schools & departments", record__kind="School")
         if request.query_params.get("status"):
             queryset = queryset.filter(status=request.query_params["status"])
         page = self.paginate_queryset(queryset)
@@ -1214,7 +1228,7 @@ class ConfigurationChangeDetailView(ConfigurationActorMixin, GenericAPIView):
 
 
 class ConfigurationChangeReviewView(ConfigurationActorMixin, GenericAPIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsInternalUser, IsNotStoreManager]
     serializer_class = ConfigurationReviewSerializer
 
     @extend_schema(

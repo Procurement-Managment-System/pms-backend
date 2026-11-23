@@ -1,5 +1,8 @@
 """Build bounded, JSON-safe snapshots from data already stored by the PMS."""
 
+from datetime import timedelta
+from decimal import Decimal, localcontext
+
 from django.contrib.auth import get_user_model
 from rest_framework.exceptions import ValidationError
 
@@ -13,6 +16,7 @@ from configuration.models import (
     WorkflowRoute,
     WorkflowRouteStage,
 )
+from configuration.services import filter_organisation_dates, organisation_today
 from departments.models import Department
 from requisitions.budget import default_financial_year, department_budget
 from requisitions.models import (
@@ -27,12 +31,21 @@ from requisitions.services import requisition_total
 from django.db.models import Sum
 
 from .models import DEPARTMENT_REPORT_TYPES, ReportType
+from evaluations.models import SupplierEvaluation
 
 MAX_REPORT_ROWS = 10_000
+REPORT_EXPORT_FORMATS = ("csv", "json")
 
 
 
 REPORT_CATALOG = [
+    {
+        "report_type": ReportType.CONSUMPTION,
+        "name": "Stock consumption",
+        "description": "Issued stock quantities and values by department and item.",
+        "audience": "administrator",
+        "filters": ["date_from", "date_to", "department", "stock_item", "catalogue_item"],
+    },
     {
         "report_type": ReportType.SYSTEM_ACTIVITY,
         "name": "System activity",
@@ -116,6 +129,13 @@ REPORT_CATALOG = [
         "audience": "department_head",
         "filters": ["department", "date_from", "date_to", "status"],
     },
+    {
+        "report_type": ReportType.EVALUATION_RECOMMENDATION,
+        "name": "Evaluation recommendation",
+        "description": "Supplier evaluation recommendations and weighted scores for procurement decisions.",
+        "audience": "administrator",
+        "filters": ["supplier", "committee_member", "date_from", "date_to"],
+    },
     
     {
         "report_type": ReportType.FINANCE_BUDGET_VALIDATIONS,
@@ -149,11 +169,7 @@ REPORT_CATALOG = [
 
 
 def _date_filter(queryset, filters, field="created_at"):
-    if filters.get("date_from"):
-        queryset = queryset.filter(**{f"{field}__date__gte": filters["date_from"]})
-    if filters.get("date_to"):
-        queryset = queryset.filter(**{f"{field}__date__lte": filters["date_to"]})
-    return queryset
+    return filter_organisation_dates(queryset, field, filters)
 
 
 def _plain(value):
@@ -374,10 +390,7 @@ def _build_department_procurement(filters, department):
         .exclude(requisition__status=Requisition.Status.DRAFT)
         .select_related("requisition", "requisition__requester", "catalogue_item")
     )
-    if filters.get("date_from"):
-        items = items.filter(requisition__submitted_at__date__gte=filters["date_from"])
-    if filters.get("date_to"):
-        items = items.filter(requisition__submitted_at__date__lte=filters["date_to"])
+    items = filter_organisation_dates(items, "requisition__submitted_at", filters)
     if filters.get("status"):
         items = items.filter(requisition__status=filters["status"])
 
@@ -563,7 +576,113 @@ def _build_finance_document_verifications(filters):
     return columns, rows
 
 
+def consumption_filters(filters):
+    end = filters.get("date_to") or organisation_today()
+    start = filters.get("date_from") or (
+        end - timedelta(days=min(29, end.toordinal() - 1))
+    )
+    if start > end:
+        raise ValidationError({"date_to": "The end date must be on or after the start date."})
+    return {**filters, "date_from": start, "date_to": end}
+
+
+def consumption_snapshot(filters):
+    from stores.models import StockIssueLine
+
+    filters = consumption_filters(filters)
+    issue_lines = filter_organisation_dates(StockIssueLine.objects.all(), "issue__issued_at", filters)
+    for parameter, field in (
+        ("department", "issue__department_id"),
+        ("stock_item", "stock_item_id"),
+        ("catalogue_item", "stock_item__catalogue_item_id"),
+    ):
+        if parameter in filters:
+            issue_lines = issue_lines.filter(**{field: filters[parameter]})
+
+    grouped = issue_lines.order_by().values_list(
+        "issue__department_id", "issue__department__name", "stock_item_id",
+        "stock_item__item_name", "stock_item__unit",
+    ).annotate(quantity=Sum("quantity"), value=Sum("line_value"))
+    departments, items = {}, {}
+    with localcontext() as context:
+        context.prec = 60
+        total_quantity, total_value = 0, Decimal(0)
+        for department_id, department, item_id, item_name, unit, quantity, value in grouped:
+            quantity = int(quantity)
+            total_quantity += quantity
+            total_value += value
+            department_row = departments.setdefault(
+                department_id, {"department": department, "department_id": department_id, "quantity": 0, "value": Decimal(0)},
+            )
+            item_row = items.setdefault(
+                item_id, {"stock_item": item_id, "item_name": item_name, "unit": unit, "quantity": 0, "value": Decimal(0)},
+            )
+            for row in (department_row, item_row):
+                row["quantity"] += quantity
+                row["value"] += value
+
+    def ordered_rows(rows, key):
+        return [
+            {**row, "value": format(row["value"], ".2f")}
+            for row in sorted(rows, key=lambda row: (row["value"], -row[key]), reverse=True)
+        ]
+
+    period = {key: filters[key].isoformat() for key in ("date_from", "date_to")}
+    total = {"quantity": total_quantity, "value": format(total_value, ".2f")}
+    by_department = ordered_rows(departments.values(), "department_id")
+    by_item = ordered_rows(items.values(), "stock_item")
+    summary = {"period": period, "total": total, "by_department": by_department, "by_item": by_item}
+    columns = ["group", "date_from", "date_to", "department_id", "department", "stock_item",
+               "item_name", "unit", "quantity", "value"]
+    rows = [{"group": "total", **period, **total}]
+    rows.extend({"group": "department", **period, **row} for row in by_department)
+    rows.extend({"group": "item", **period, **row} for row in by_item)
+    return columns, rows, summary
+
+
+def _build_consumption(filters):
+    columns, rows, _ = consumption_snapshot(filters)
+    return columns, rows
+
+
+def _build_evaluation_recommendation(filters):
+    """Build evaluation recommendation report with weighted scores."""
+    supplier_id = filters.get("supplier")
+    committee_member_id = filters.get("committee_member")
+    queryset = filter_organisation_dates(
+        SupplierEvaluation.objects.select_related("committee_member", "supplier"),
+        "evaluation_date", filters,
+    )
+    if supplier_id:
+        queryset = queryset.filter(supplier_id=supplier_id)
+    if committee_member_id:
+        queryset = queryset.filter(committee_member_id=committee_member_id)
+
+    columns = [
+        "id",
+        "supplier_name",
+        "committee_member_email",
+        "score",
+        "recommendation",
+        "evaluation_date",
+    ]
+
+    rows = [
+        {
+            "id": row.pk,
+            "supplier_name": row.supplier.name,
+            "committee_member_email": row.committee_member.email,
+            "score": str(row.score) if row.score is not None else None,
+            "recommendation": row.get_recommendation_display() if row.recommendation else None,
+            "evaluation_date": row.evaluation_date.isoformat() if row.evaluation_date else None,
+        }
+        for row in queryset.order_by("-evaluation_date", "-pk")[: MAX_REPORT_ROWS + 1]
+    ]
+    return columns, rows
+
+
 BUILDERS = {
+    ReportType.CONSUMPTION: _build_consumption,
     ReportType.SYSTEM_ACTIVITY: _build_system_activity,
     ReportType.PROCUREMENT_ACTIVITY: _build_procurement_activity,
     ReportType.PROCUREMENT_RULES: _build_procurement_rules,
@@ -574,6 +693,7 @@ BUILDERS = {
     ReportType.DEPARTMENT_REQUESTS: _build_department_requests,
     ReportType.DEPARTMENT_SPENDING: _build_department_spending,
     ReportType.DEPARTMENT_PROCUREMENT: _build_department_procurement,
+    ReportType.EVALUATION_RECOMMENDATION: _build_evaluation_recommendation,
     
     ReportType.FINANCE_BUDGET_VALIDATIONS: _build_finance_budget_validations,
     ReportType.FINANCE_PAYMENTS: _build_finance_payments,
@@ -597,6 +717,9 @@ def build_report(report_type, filters, department=None):
 
 def build_report_summary(report_type, filters):
     """Calculate financial report aggregates from the complete filtered dataset."""
+
+    if report_type == ReportType.CONSUMPTION:
+        return consumption_snapshot(filters)[2]
 
     if report_type == ReportType.FINANCE_BUDGET_VALIDATIONS:
         records = FinanceBudgetValidation.objects.all()

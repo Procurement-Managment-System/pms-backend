@@ -1,8 +1,16 @@
 import re
 
+from catalogue.models import CatalogueCategory
+from django.contrib.auth.password_validation import validate_password
+from django.core.exceptions import ValidationError as DjangoValidationError
+from django.contrib.auth import get_user_model
 from rest_framework import serializers
+from drf_spectacular.utils import extend_schema_field
+from requisitions.serializers import MAX_ATTACHMENT_SIZE, ALLOWED_ATTACHMENT_EXTENSIONS
 
-from .models import Supplier, SupplierFollowUp
+from .models import Supplier, SupplierAccount, SupplierDocument, SupplierFollowUp
+
+User = get_user_model()
 
 
 class SupplierSerializer(serializers.ModelSerializer):
@@ -18,7 +26,9 @@ class SupplierSerializer(serializers.ModelSerializer):
         required=False,
         default=Supplier.Status.ACTIVE,
         error_messages={
-            "invalid_choice": "Must be one of: ACTIVE, INACTIVE, SUSPENDED."
+            "invalid_choice": (
+                "Must be one of: PENDING, REJECTED, ACTIVE, INACTIVE, SUSPENDED."
+            )
         },
     )
     updated_by = serializers.PrimaryKeyRelatedField(read_only=True)
@@ -30,11 +40,18 @@ class SupplierSerializer(serializers.ModelSerializer):
             "name",
             "registration_number",
             "tax_id",
+            "business_type",
+            "website",
+            "country",
+            "city",
+            "postal_code",
             "contact_person",
             "email",
             "phone",
             "address",
             "status",
+            "suspension_reason",
+            "rejection_reason",
             "created_at",
             "updated_at",
             "updated_by",
@@ -97,8 +114,210 @@ class SupplierErrorSerializer(serializers.Serializer):
     detail = serializers.CharField()
 
 
+class SupplierRejectSerializer(serializers.Serializer):
+    reason = serializers.CharField(required=True, allow_blank=False, trim_whitespace=True, max_length=2000)
+
+
+class SupplierAccountLinkRequestSerializer(serializers.Serializer):
+    user_id = serializers.PrimaryKeyRelatedField(queryset=User.objects.all())
+    is_primary = serializers.BooleanField(required=False, default=False)
+
+
+class SupplierAccountSerializer(serializers.ModelSerializer):
+    user_id = serializers.IntegerField(read_only=True)
+    supplier_id = serializers.IntegerField(read_only=True)
+
+    class Meta:
+        model = SupplierAccount
+        fields = ["id", "user_id", "supplier_id", "is_primary", "created_at"]
+        read_only_fields = fields
+
+
+class SupplierDocumentUploadSerializer(serializers.ModelSerializer):
+    effective_status = serializers.CharField(read_only=True)
+    class Meta:
+        model = SupplierDocument
+        fields = [
+            "id",
+            "document_type",
+            "file",
+            "original_name",
+            "expiry_date",
+            "status",
+            "effective_status",
+            "uploaded_at",
+        ]
+        read_only_fields = ["id", "original_name", "status", "effective_status", "uploaded_at"]
+
+    def validate_file(self, value):
+        if not value.name.lower().endswith(ALLOWED_ATTACHMENT_EXTENSIONS):
+            raise serializers.ValidationError("This file type is not allowed.")
+        if value.size > MAX_ATTACHMENT_SIZE:
+            raise serializers.ValidationError("Files can be at most 5 MB.")
+        return value
+
+
+class SupplierDocumentSerializer(serializers.ModelSerializer):
+    effective_status = serializers.CharField(read_only=True)
+
+    class Meta:
+        model = SupplierDocument
+        fields = [
+            "id",
+            "document_type",
+            "original_name",
+            "expiry_date",
+            "status",
+            "effective_status",
+            "uploaded_at",
+            "reviewed_at",
+            "review_comment",
+        ]
+        read_only_fields = fields
+
+
+class SupplierDocumentReviewSerializer(serializers.Serializer):
+    action = serializers.ChoiceField(choices=["verify", "reject"])
+    comment = serializers.CharField(required=False, allow_blank=True, max_length=2000)
+
+    def validate(self, attrs):
+        if attrs["action"] == "reject" and not attrs.get("comment", "").strip():
+            raise serializers.ValidationError({"comment": "A rejection comment is required."})
+        return attrs
+
+
+class SupplierProfileSerializer(SupplierSerializer):
+    status = serializers.CharField(read_only=True)
+    name = serializers.CharField(read_only=True)
+    registration_number = serializers.CharField(read_only=True)
+    tax_id = serializers.CharField(read_only=True)
+    categories = serializers.PrimaryKeyRelatedField(
+        many=True,
+        queryset=CatalogueCategory.objects.all(),
+        required=False,
+    )
+
+    class Meta(SupplierSerializer.Meta):
+        fields = [
+            "id",
+            "name",
+            "registration_number",
+            "tax_id",
+            "business_type",
+            "website",
+            "country",
+            "city",
+            "postal_code",
+            "incorporation_date",
+            "categories",
+            "contact_person",
+            "email",
+            "phone",
+            "address",
+            "status",
+            "rejection_reason",
+            "suspension_reason",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = [
+            "id",
+            "name",
+            "registration_number",
+            "tax_id",
+            "status",
+            "created_at",
+            "updated_at",
+        ]
+
+
+class SupplierRegistrationSerializer(SupplierSerializer):
+    contact_person = serializers.CharField(max_length=255)
+    phone = serializers.CharField(max_length=32)
+    password = serializers.CharField(
+        write_only=True, trim_whitespace=False, style={"input_type": "password"}
+    )
+    password_confirm = serializers.CharField(
+        write_only=True, trim_whitespace=False, style={"input_type": "password"}
+    )
+
+    class Meta(SupplierSerializer.Meta):
+        fields = [
+            "name",
+            "registration_number",
+            "tax_id",
+            "business_type",
+            "website",
+            "country",
+            "city",
+            "postal_code",
+            "contact_person",
+            "email",
+            "phone",
+            "address",
+            "password",
+            "password_confirm",
+        ]
+        read_only_fields = []
+
+    def validate(self, attrs):
+        if attrs["password"] != attrs["password_confirm"]:
+            raise serializers.ValidationError(
+                {"password_confirm": "Passwords do not match."}
+            )
+        if User.objects.filter(email__iexact=attrs["email"]).exists():
+            raise serializers.ValidationError(
+                {"email": "An account with this email already exists."}
+            )
+        candidate = User(
+            username=attrs["email"][: User._meta.get_field("username").max_length],
+            email=attrs["email"],
+            first_name=attrs["contact_person"].split(" ", 1)[0],
+        )
+        try:
+            validate_password(attrs["password"], user=candidate)
+        except DjangoValidationError as exc:
+            raise serializers.ValidationError({"password": exc.messages}) from exc
+        return attrs
+
+
+class SupplierOnboardingRequestSerializer(serializers.Serializer):
+    """Request an email verification code before supplier registration."""
+
+    email = serializers.EmailField()
+
+    def validate_email(self, value):
+        email = value.strip().lower()
+        if (
+            Supplier.objects.filter(email__iexact=email).exists()
+            or User.objects.filter(email__iexact=email).exists()
+        ):
+            raise serializers.ValidationError(
+                "An account with this email already exists."
+            )
+        return email
+
+
+class SupplierOnboardingVerifySerializer(SupplierRegistrationSerializer):
+    """Complete supplier registration by confirming the emailed code."""
+
+    code = serializers.RegexField(
+        r"^\d{6}$",
+        error_messages={"invalid": "Enter the 6-digit verification code."},
+    )
+
+    class Meta(SupplierRegistrationSerializer.Meta):
+        fields = SupplierRegistrationSerializer.Meta.fields + ["code"]
+
+
 class SupplierPortalAccessField(serializers.ChoiceField):
-    labels = {"ACTIVE": "Active", "SUSPENDED": "Suspended", "INACTIVE": "Inactive"}
+    labels = {
+        "PENDING": "Pending",
+        "REJECTED": "Rejected",
+        "ACTIVE": "Active",
+        "SUSPENDED": "Suspended",
+        "INACTIVE": "Inactive",
+    }
 
     def __init__(self, **kwargs):
         super().__init__(choices=list(self.labels.values()), **kwargs)
@@ -125,10 +344,19 @@ class FrontendSupplierSerializer(SupplierSerializer):
         source="registration_number", required=False, allow_blank=True, allow_null=True
     )
     taxId = serializers.CharField(source="tax_id", required=False, allow_blank=True)
+    businessType = serializers.CharField(
+        source="business_type", required=False, allow_blank=True
+    )
+    website = serializers.URLField(required=False, allow_blank=True)
+    country = serializers.CharField(required=False, allow_blank=True)
+    city = serializers.CharField(required=False, allow_blank=True)
+    postalCode = serializers.CharField(
+        source="postal_code", required=False, allow_blank=True
+    )
     portalAccess = SupplierPortalAccessField(source="status", required=False)
     category = serializers.CharField(read_only=True, default="")
     qualification = serializers.CharField(read_only=True, default="Not recorded")
-    documents = serializers.ListField(read_only=True, default=list)
+    documents = serializers.SerializerMethodField()
     suspensionReason = serializers.CharField(
         source="suspension_reason", required=False, allow_blank=True
     )
@@ -147,6 +375,11 @@ class FrontendSupplierSerializer(SupplierSerializer):
             "phone",
             "registration",
             "taxId",
+            "businessType",
+            "website",
+            "country",
+            "city",
+            "postalCode",
             "documents",
             "suspensionReason",
         ]
@@ -157,6 +390,18 @@ class FrontendSupplierSerializer(SupplierSerializer):
 
     def validate_registration(self, value):
         return super().validate_registration_number(value)
+
+    @extend_schema_field(serializers.ListField)
+    def get_documents(self, instance):
+        return [
+            {
+                "id": document.pk,
+                "name": document.original_name,
+                "type": document.document_type,
+                "status": document.effective_status,
+            }
+            for document in instance.documents.all()
+        ]
 
     def to_representation(self, instance):
         data = super().to_representation(instance)

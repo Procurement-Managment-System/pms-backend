@@ -1,0 +1,418 @@
+from django.conf import settings
+from django.db import transaction
+from django.db.models import Count, Q
+from django.http import FileResponse
+from django.shortcuts import get_object_or_404
+from django.utils import timezone
+from rest_framework import serializers
+from rest_framework.permissions import BasePermission
+from rest_framework.response import Response
+from rest_framework.views import APIView
+
+from audit.services import record_audit, snapshot
+from core.permissions import IsNotStoreManager, IsNotSupplier
+from .models import (
+    Contract,
+    ContractChange,
+    ContractDocument,
+    ContractMilestone,
+    ServiceEvidence,
+)
+from .serializers import (
+    ChangeSerializer,
+    ContractSerializer,
+    DocumentSerializer,
+    EventSerializer,
+    EvidenceSerializer,
+    MilestoneSerializer,
+)
+from .services import extract_contract
+
+
+class ContractAccess(BasePermission):
+    message = "Contract management access is required."
+
+    def has_permission(self, request, view):
+        if settings.PMS_OPEN_ACCESS:
+            return bool(
+                IsNotSupplier().has_permission(request, view)
+                and (
+                    not request.user.is_authenticated
+                    or not request.user.groups.filter(
+                        name__iexact="Store Manager"
+                    ).exists()
+                )
+            )
+        user = request.user
+        return bool(
+            user.is_authenticated
+            and user.is_active
+            and IsNotSupplier().has_permission(request, view)
+            and IsNotStoreManager().has_permission(request, view)
+            and (
+                user.is_staff
+                or user.is_superuser
+                or user.groups.filter(
+                    name__iregex=r"^(contract officer|contracts officer|contract manager|chief financial officer|cfo)$"
+                ).exists()
+            )
+        )
+
+
+def actor(request):
+    return request.user if request.user.is_authenticated else None
+
+
+def event(contract, request, action, reason="", changes=None):
+    contract.events.create(
+        actor=actor(request), action=action, reason=reason, changes=changes or {}
+    )
+    record_audit(
+        request=request,
+        instance=contract,
+        module="contracts",
+        action=action.lower(),
+        details=reason,
+        changes=changes,
+    )
+
+
+def reason_from(request):
+    reason = request.data.get("reason", "")
+    if not isinstance(reason, str) or not reason.strip():
+        raise serializers.ValidationError(
+            {"reason": "Enter a reason for this decision."}
+        )
+    return reason.strip()
+
+
+def notify(contract, title, message):
+    from django.contrib.auth import get_user_model
+    from notifications.services import notify_users
+
+    recipients = (
+        get_user_model()
+        .objects.filter(is_active=True)
+        .filter(
+            Q(is_staff=True)
+            | Q(is_superuser=True)
+            | Q(
+                groups__name__iregex=r"^(contract officer|contracts officer|contract manager|chief financial officer|cfo)$"
+            )
+        )
+        .distinct()
+    )
+    notify_users(
+        recipients,
+        event="general",
+        title=title,
+        message=f"{contract.reference}: {message}",
+        related=contract,
+    )
+
+
+def no_self_review(request, author_id):
+    if not settings.PMS_OPEN_ACCESS and actor(request) and author_id == request.user.pk:
+        raise serializers.ValidationError(
+            "Another authorised person must review your submission."
+        )
+
+
+class ContractExtractView(APIView):
+    permission_classes = [ContractAccess]
+
+    def post(self, request):
+        return Response(extract_contract(request.FILES.get("file")))
+
+
+class ContractView(APIView):
+    permission_classes = [ContractAccess]
+
+    def get(self, request, pk=None):
+        rows = Contract.objects.select_related(
+            "supplier", "department", "created_by"
+        ).annotate(
+            pending_changes=Count(
+                "change_requests",
+                filter=Q(change_requests__status="PENDING"),
+                distinct=True,
+            ),
+            pending_evidence=Count(
+                "evidence", filter=Q(evidence__status="PENDING"), distinct=True
+            ),
+        )
+        if pk is not None:
+            obj = get_object_or_404(rows, pk=pk)
+            return Response(
+                {
+                    **ContractSerializer(obj).data,
+                    "events": EventSerializer(
+                        obj.events.select_related("actor"), many=True
+                    ).data,
+                    "milestones": MilestoneSerializer(
+                        obj.milestones.all(), many=True
+                    ).data,
+                    "documents": DocumentSerializer(
+                        obj.documents.select_related("uploaded_by"),
+                        many=True,
+                        context={"request": request},
+                    ).data,
+                    "evidence": EvidenceSerializer(
+                        obj.evidence.select_related("submitted_by", "reviewed_by"),
+                        many=True,
+                        context={"request": request},
+                    ).data,
+                    "change_requests": ChangeSerializer(
+                        obj.change_requests.select_related("proposed_by"), many=True
+                    ).data,
+                }
+            )
+        # One database-backed register supplies all contract screens and summaries.
+        return Response(ContractSerializer(rows, many=True).data)
+
+    @transaction.atomic
+    def post(self, request):
+        serializer = ContractSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        upload = request.FILES.get("file")
+        document = None
+        if upload:
+            document = DocumentSerializer(
+                data={"title": "Original agreement", "file": upload}
+            )
+            document.is_valid(raise_exception=True)
+        contract = serializer.save(created_by=actor(request))
+        if document:
+            document.save(contract=contract, uploaded_by=actor(request))
+        event(contract, request, "CREATED")
+        return Response(ContractSerializer(contract).data, status=201)
+
+    @transaction.atomic
+    def patch(self, request, pk):
+        contract = get_object_or_404(Contract.objects.select_for_update(), pk=pk)
+        if contract.status not in {Contract.Status.DRAFT, Contract.Status.RETURNED}:
+            raise serializers.ValidationError(
+                "Only drafts and returned contracts can be edited. Propose a variation for an approved contract."
+            )
+        reason = reason_from(request)
+        before = snapshot(contract)
+        serializer = ContractSerializer(contract, data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        serializer.save()
+        event(
+            contract,
+            request,
+            "EDITED",
+            reason,
+            {"before": before, "after": snapshot(contract)},
+        )
+        return Response(serializer.data)
+
+
+class ContractActionView(APIView):
+    permission_classes = [ContractAccess]
+
+    @transaction.atomic
+    def post(self, request, pk):
+        obj = get_object_or_404(Contract.objects.select_for_update(), pk=pk)
+        action = request.data.get("action")
+        transitions = {
+            "SUBMIT": ({"DRAFT", "RETURNED"}, "PENDING"),
+            "APPROVE": ({"PENDING"}, "APPROVED"),
+            "RETURN": ({"PENDING"}, "RETURNED"),
+            "REJECT": ({"PENDING"}, "REJECTED"),
+            "CLOSE": ({"APPROVED"}, "CLOSED"),
+        }
+        if action not in transitions or obj.status not in transitions[action][0]:
+            raise serializers.ValidationError(
+                "This action is not available for the current contract status."
+            )
+        reason = reason_from(request)
+        if action in {"APPROVE", "RETURN", "REJECT"}:
+            no_self_review(request, obj.created_by_id)
+        if action == "SUBMIT" and not obj.documents.exists():
+            raise serializers.ValidationError(
+                "Upload the contract document before sending for approval."
+            )
+        if action == "CLOSE" and (
+            obj.milestones.filter(completed_at__isnull=True).exists()
+            or obj.evidence.filter(status="PENDING").exists()
+        ):
+            raise serializers.ValidationError(
+                "Complete outstanding milestones and review pending evidence before closing."
+            )
+        before = obj.status
+        obj.status = transitions[action][1]
+        obj.save(update_fields=["status", "updated_at"])
+        event(
+            obj, request, action, reason, {"status": {"from": before, "to": obj.status}}
+        )
+        notify(obj, "Contract update", f"{action.title()}: {reason}")
+        return Response(ContractSerializer(obj).data)
+
+
+class ContractResourceView(APIView):
+    permission_classes = [ContractAccess]
+    resources = {
+        "documents": (ContractDocument, DocumentSerializer),
+        "milestones": (ContractMilestone, MilestoneSerializer),
+        "evidence": (ServiceEvidence, EvidenceSerializer),
+        "changes": (ContractChange, ChangeSerializer),
+    }
+
+    @transaction.atomic
+    def post(self, request, pk, resource):
+        contract = get_object_or_404(Contract.objects.select_for_update(), pk=pk)
+        if resource not in self.resources:
+            raise serializers.ValidationError("Unknown contract resource.")
+        if contract.status in {"REJECTED", "TERMINATED", "CLOSED"}:
+            raise serializers.ValidationError("This contract is closed to new records.")
+        if resource in {"evidence", "changes"} and contract.status != "APPROVED":
+            raise serializers.ValidationError("The contract must be approved first.")
+        serializer = self.resources[resource][1](
+            data=request.data, context={"request": request, "contract": contract}
+        )
+        serializer.is_valid(raise_exception=True)
+        extra = (
+            {"uploaded_by": actor(request)}
+            if resource == "documents"
+            else (
+                {"submitted_by": actor(request)}
+                if resource == "evidence"
+                else {"proposed_by": actor(request)} if resource == "changes" else {}
+            )
+        )
+        if (
+            resource == "milestones"
+            and not contract.start_date
+            <= serializer.validated_data["due_date"]
+            <= contract.end_date
+        ):
+            raise serializers.ValidationError(
+                {"due_date": "Milestone must fall within the contract period."}
+            )
+        record = serializer.save(contract=contract, **extra)
+        event(
+            contract,
+            request,
+            f"{resource.upper()}_ADDED",
+            changes={
+                "id": record.pk,
+                **{
+                    key: str(value)
+                    for key, value in serializer.validated_data.items()
+                    if key not in {"file"}
+                },
+            },
+        )
+        return Response(serializer.data, status=201)
+
+
+class ResourceActionView(APIView):
+    permission_classes = [ContractAccess]
+
+    @transaction.atomic
+    def post(self, request, pk, resource, item_id):
+        contract = get_object_or_404(Contract.objects.select_for_update(), pk=pk)
+        if contract.status != "APPROVED":
+            raise serializers.ValidationError(
+                "This action requires an approved contract."
+            )
+        reason = reason_from(request)
+        if resource == "milestones":
+            obj = get_object_or_404(
+                ContractMilestone.objects.select_for_update(),
+                pk=item_id,
+                contract=contract,
+            )
+            if obj.completed_at:
+                raise serializers.ValidationError("This milestone is already complete.")
+            obj.completed_at = timezone.now()
+            obj.completion_notes = reason
+            obj.save()
+            event(
+                contract, request, "MILESTONE_COMPLETED", reason, {"milestone": obj.pk}
+            )
+            return Response(MilestoneSerializer(obj).data)
+        model, serializer = (
+            (ServiceEvidence, EvidenceSerializer)
+            if resource == "evidence"
+            else (
+                (ContractChange, ChangeSerializer)
+                if resource == "changes"
+                else (None, None)
+            )
+        )
+        if model is None:
+            raise serializers.ValidationError("Unknown review type.")
+        obj = get_object_or_404(
+            model.objects.select_for_update(), pk=item_id, contract=contract
+        )
+        decision = request.data.get("decision")
+        if obj.status != "PENDING" or decision not in {
+            "APPROVED",
+            "REJECTED",
+            "RETURNED",
+        }:
+            raise serializers.ValidationError(
+                "Choose a valid decision for a pending record."
+            )
+        no_self_review(
+            request,
+            obj.submitted_by_id if resource == "evidence" else obj.proposed_by_id,
+        )
+        obj.status = decision
+        obj.reviewed_by = actor(request)
+        obj.reviewed_at = timezone.now()
+        if resource == "evidence":
+            obj.reason = reason
+        else:
+            obj.decision_reason = reason
+            if decision == "APPROVED":
+                before = snapshot(contract)
+                if obj.kind == "TERMINATION":
+                    contract.status = "TERMINATED"
+                else:
+                    if obj.proposed_end_date:
+                        contract.end_date = obj.proposed_end_date
+                    if obj.proposed_value is not None:
+                        contract.value = obj.proposed_value
+                contract.save()
+                event(
+                    contract,
+                    request,
+                    "CONTRACT_CHANGED",
+                    reason,
+                    {"before": before, "after": snapshot(contract)},
+                )
+        obj.save()
+        event(
+            contract,
+            request,
+            f"{resource.upper()}_{decision}",
+            reason,
+            {"record": obj.pk},
+        )
+        notify(
+            contract,
+            "Contract review recorded",
+            f"{resource.title()} {decision.lower()}: {reason}",
+        )
+        return Response(serializer(obj).data)
+
+
+class ContractFileView(APIView):
+    permission_classes = [ContractAccess]
+
+    def get(self, request, pk, resource, item_id):
+        model = ContractDocument if resource == "documents" else ServiceEvidence
+        if resource not in {"documents", "evidence"}:
+            from rest_framework.exceptions import NotFound
+
+            raise NotFound()
+        obj = get_object_or_404(model, pk=item_id, contract_id=pk)
+        return FileResponse(
+            obj.file.open("rb"),
+            as_attachment=True,
+            filename=obj.file.name.rsplit("/", 1)[-1],
+        )

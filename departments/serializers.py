@@ -106,6 +106,16 @@ class DepartmentSerializer(AutomaticCodeMixin, serializers.ModelSerializer):
         return value.strip()
 
     def validate(self, attrs):
+        proposed_head = attrs.get("head")
+        if proposed_head is not None:
+            other_assignments = Department.objects.filter(head=proposed_head)
+            if self.instance is not None:
+                other_assignments = other_assignments.exclude(pk=self.instance.pk)
+            if other_assignments.exists():
+                raise serializers.ValidationError({
+                    "head_id": "This user is already assigned to another department."
+                })
+
         if "campuses" in attrs:
             campuses = attrs["campuses"]
             if not campuses:
@@ -169,7 +179,7 @@ class CampusSerializer(AutomaticCodeMixin, serializers.ModelSerializer):
     class Meta:
         model = Campus
         fields = [
-            "id", "name", "code", "region", "owner", "owner_id",
+            "id", "name", "code", "region", "owner", "owner_id", "school_type",
             "address", "phone", "is_active", "created_at", "updated_at",
             "effective_from", "created_by",
         ]

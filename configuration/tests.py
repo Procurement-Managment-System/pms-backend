@@ -1,6 +1,7 @@
 """Tests for configuration API permissions, validation, and seeded workflows."""
 
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
+from unittest.mock import patch
 
 from core.testing import requires_auth
 
@@ -17,6 +18,7 @@ from approvals.models import ApprovalLevel
 from audit.models import AuditLog
 from notifications.models import Notification
 from .serializers import FinancialPeriodSerializer
+from .services import organisation_today
 from .models import (
     FinancialPeriod,
     ProcurementRule,
@@ -127,7 +129,7 @@ class DocumentTemplateTests(APITestCase):
                 "status": "Active",
                 "details": {"document_type": kind},
             },
-            "effective": str(timezone.localdate()),
+            "effective": str(organisation_today()),
             "reason": "",
         }
         payload.update(extra)
@@ -137,15 +139,10 @@ class DocumentTemplateTests(APITestCase):
             format="multipart",
         )
 
-    def approve(self, response):
+    def saved(self, response):
         self.assertEqual(response.status_code, 201, response.data)
-        self.client.force_authenticate(self.reviewer)
-        approved = self.client.post(
-            f"/api/configuration/changes/{response.data['id']}/review/",
-            {"action": "approve"},
-            format="json",
-        )
-        self.assertEqual(approved.status_code, 200, approved.data)
+        self.assertEqual(response.data["status"], "Approved")
+        self.assertFalse(ConfigurationChange.objects.get(pk=response.data["id"]).required_reviewers.exists())
         self.client.force_authenticate(self.admin)
 
     def generate(self, kind="purchase_order"):
@@ -169,8 +166,8 @@ class DocumentTemplateTests(APITestCase):
         )
         self.assertEqual(response.status_code, 201, response.data)
         self.assertEqual(response.data["proposed_by_name"], "Actual Author")
-        self.assertEqual(self.generate().status_code, 400)
-        self.approve(response)
+        self.assertEqual(self.generate().status_code, 200)
+        self.saved(response)
         rendered = self.generate()
         self.assertEqual(rendered.status_code, 200)
         with ZipFile(BytesIO(rendered.content)) as archive:
@@ -219,7 +216,7 @@ class DocumentTemplateTests(APITestCase):
         from io import BytesIO
         from zipfile import ZipFile
 
-        self.approve(
+        self.saved(
             self.upload(
                 self.word("{{reference}} {{received_by}} {{receipt_notes}}"),
                 kind="receipt",
@@ -293,7 +290,7 @@ class DocumentTemplateTests(APITestCase):
         )
         output = BytesIO()
         writer.write(output)
-        self.approve(self.upload(SimpleUploadedFile("approved.pdf", output.getvalue())))
+        self.saved(self.upload(SimpleUploadedFile("approved.pdf", output.getvalue())))
         response = self.generate()
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response["Content-Type"], "application/pdf")
@@ -301,7 +298,7 @@ class DocumentTemplateTests(APITestCase):
         self.assertIn(self.order.reference, reader.pages[0].extract_text())
         self.assertFalse(reader.pages[0].get("/Annots"))
 
-    def test_unapproved_and_rejected_templates_never_generate(self):
+    def test_saved_templates_do_not_wait_for_another_administrator(self):
         response = self.upload()
         self.client.force_authenticate(self.reviewer)
         result = self.client.post(
@@ -309,8 +306,8 @@ class DocumentTemplateTests(APITestCase):
             {"action": "reject", "note": "Needs revision"},
             format="json",
         )
-        self.assertEqual(result.status_code, 200)
-        self.assertEqual(self.generate().status_code, 400)
+        self.assertEqual(result.status_code, 400)
+        self.assertEqual(self.generate().status_code, 200)
 
     def test_generation_requires_procurement_access(self):
         self.client.force_authenticate(
@@ -324,7 +321,7 @@ class DocumentTemplateTests(APITestCase):
         from rest_framework.test import APIRequestFactory
         from requisitions.orders import deliver_purchase_order
 
-        self.approve(self.upload())
+        self.saved(self.upload())
         request = APIRequestFactory().post("/orders/dispatch/")
         request.user = self.admin
         deliver_purchase_order(self.order.pk, request)
@@ -334,9 +331,15 @@ class DocumentTemplateTests(APITestCase):
         self.assertTrue(mail.outbox[0].attachments[0].filename.endswith(".docx"))
 
     def test_contract_document_uses_order_without_inventing_contract_data(self):
-        self.approve(self.upload(self.word("{{reference}} {{terms}}"), kind="contract"))
+        self.saved(self.upload(self.word("{{reference}} {{terms}}"), kind="contract"))
         self.assertEqual(self.generate("contract").status_code, 200)
         self.assertEqual(self.generate("purchase_order").status_code, 400)
+
+    def test_template_is_available_on_its_kampala_effective_date_before_utc_midnight(self):
+        with patch("django.utils.timezone.now", return_value=datetime(2026, 1, 1, 22, tzinfo=UTC)):
+            self.saved(self.upload(effective="2026-01-02"))
+            response = self.generate()
+            self.assertEqual(response.status_code, 200, response.data if hasattr(response, "data") else "")
 
     def test_existing_rules_reappear_in_new_groups_without_copying(self):
         import json
@@ -492,7 +495,16 @@ class ProcurementConfigurationAPITests(APITestCase):
         call_command("seed_procurement_config", verbosity=0)
         self.assertEqual(ApprovalLevel.objects.count(), 5)
         self.assertEqual(ProcurementRule.objects.count(), 4)
-        self.assertEqual(SystemSetting.objects.count(), 11)
+        self.assertEqual(SystemSetting.objects.count(), 19)
+        self.assertCountEqual(
+            SystemSetting.objects.filter(key__startswith="stores.vendor_score.weight.").values_list(
+                "key", "value", "value_type",
+            ),
+            [
+                (f"stores.vendor_score.weight.{criterion}", "1", SystemSetting.ValueType.DECIMAL)
+                for criterion in ("delivery_timeliness", "quality", "quantity_accuracy", "documentation")
+            ],
+        )
         self.assertEqual(WorkflowRoute.objects.count(), 3)
 
     def test_workflow_route_contains_ordered_stages(self):
@@ -515,7 +527,6 @@ class ProcurementConfigurationAPITests(APITestCase):
 class ConfigurationWorkspaceTests(APITestCase):
     def setUp(self):
         from departments.models import Campus, Department, CostCenter
-        from django.utils import timezone
 
         self.admin = User.objects.create_user(
             username="workspace-proposer", is_staff=True
@@ -524,7 +535,7 @@ class ConfigurationWorkspaceTests(APITestCase):
             username="workspace-reviewer", is_staff=True
         )
         from django.contrib.auth.models import Group
-        self.reviewer.groups.add(Group.objects.get_or_create(name="Chief Financial Officer")[0])
+        self.reviewer.groups.add(*[Group.objects.get_or_create(name=name)[0] for name in ["Chief Financial Officer", "Budget Holder", "Finance"]])
         self.clerk = User.objects.create_user(username="workspace-clerk")
         self.client.force_authenticate(self.admin)
         self.campus = Campus.objects.create(
@@ -538,9 +549,9 @@ class ConfigurationWorkspaceTests(APITestCase):
             code="ACT-CC",
             campus=self.campus.name,
             department=self.department,
-            owner=self.admin,
+            owner=self.reviewer,
         )
-        today = timezone.localdate()
+        today = organisation_today()
         self.today = str(today)
         self.year = FinancialYear.objects.create(
             name=f"FY {today.year}",
@@ -572,7 +583,7 @@ class ConfigurationWorkspaceTests(APITestCase):
 
     def submit(self, proposal):
         self.assertEqual(proposal.status_code, 201, proposal.data)
-        if proposal.data["status"] == "Pending review":
+        if proposal.data["status"] in {"Pending review", "Approved"}:
             return proposal.data["id"]
         response = self.client.post(
             f"/api/configuration/changes/{proposal.data['id']}/review/",
@@ -584,6 +595,15 @@ class ConfigurationWorkspaceTests(APITestCase):
 
     def approve(self, change_id):
         self.client.force_authenticate(self.reviewer)
+        change = ConfigurationChange.objects.get(pk=change_id)
+        from .services import configuration_requires_approval
+        if not configuration_requires_approval(change.tab):
+            # Direct-save settings were already applied by the create request.
+            self.assertEqual(change.status, ConfigurationChange.Status.APPROVED)
+            self.assertFalse(change.required_reviewers.exists())
+            from rest_framework.response import Response
+            from .serializers import ConfigurationChangeSerializer
+            return Response(ConfigurationChangeSerializer(change).data)
         return self.client.post(
             f"/api/configuration/changes/{change_id}/review/",
             {"action": "approve"},
@@ -610,17 +630,13 @@ class ConfigurationWorkspaceTests(APITestCase):
             "Requisition controls"
         ][0]
         self.assertEqual(row["added_by"], "Grace Author")
-        # Another person edits the record and the original author reviews it.
+        # Another administrator saves an edit; the original creator stays intact.
         edited = self.proposal(
             tab="Requisition controls", record={**row, "value": "Revised rule"}
         )
         edit_id = self.submit(edited)
         self.client.force_authenticate(self.admin)
-        approved = self.client.post(
-            f"/api/configuration/changes/{edit_id}/review/",
-            {"action": "approve"},
-            format="json",
-        )
+        approved = self.approve(edit_id)
         self.assertEqual(approved.status_code, 200, approved.data)
         row = self.client.get("/api/configuration/workspace/").data["records"][
             "Requisition controls"
@@ -629,8 +645,10 @@ class ConfigurationWorkspaceTests(APITestCase):
         self.assertEqual(row["added_by"], "Grace Author")
 
     def scheduled_rule(self):
+        from .services import organisation_today
+
         self.client.force_authenticate(self.admin)
-        tomorrow = timezone.localdate() + timedelta(days=1)
+        tomorrow = organisation_today() + timedelta(days=1)
         proposal = self.proposal(
             tab="Sourcing thresholds",
             effective=tomorrow,
@@ -652,9 +670,9 @@ class ConfigurationWorkspaceTests(APITestCase):
         return ProcurementRule.objects.get(name="Scheduled sourcing method"), tomorrow
 
     def test_future_setting_activates_without_changing_creator(self):
-        from .services import activate_due_configurations
+        from .services import activate_due_configurations, organisation_today
 
-        tomorrow = timezone.localdate() + timedelta(days=1)
+        tomorrow = organisation_today() + timedelta(days=1)
         proposal = self.proposal(
             tab="Contracts",
             effective=tomorrow,
@@ -677,10 +695,10 @@ class ConfigurationWorkspaceTests(APITestCase):
         ][0]
         self.assertEqual(row["added_by"], self.admin.username)
 
-    def test_date_alone_does_not_activate_unapproved_rule(self):
-        from .services import activate_due_configurations
+    def test_admin_saved_rule_activates_on_its_effective_date_without_review(self):
+        from .services import activate_due_configurations, organisation_today
 
-        tomorrow = timezone.localdate() + timedelta(days=1)
+        tomorrow = organisation_today() + timedelta(days=1)
         proposal = self.proposal(
             tab="Contracts",
             effective=tomorrow,
@@ -693,8 +711,9 @@ class ConfigurationWorkspaceTests(APITestCase):
             },
         )
         self.assertEqual(proposal.status_code, 201)
-        self.assertEqual(activate_due_configurations(today=tomorrow), 0)
-        self.assertFalse(
+        self.assertEqual(proposal.data["status"], "Approved")
+        self.assertEqual(activate_due_configurations(today=tomorrow), 1)
+        self.assertTrue(
             SystemSetting.objects.filter(label="Unapproved requirement").exists()
         )
 
@@ -715,6 +734,21 @@ class ConfigurationWorkspaceTests(APITestCase):
         self.assertEqual(activate_due_configurations(today=tomorrow), 0)
         rule.refresh_from_db()
         self.assertTrue(rule.is_active)
+
+    def test_future_rule_activates_at_kampala_midnight_before_utc_midnight(self):
+        from .services import activate_due_configurations
+
+        with patch("django.utils.timezone.now", return_value=datetime(2026, 1, 1, 22, tzinfo=UTC)):
+            self.assertEqual(organisation_today(), date(2026, 1, 2))
+            rule, effective = self.scheduled_rule()
+            self.assertEqual(effective, date(2026, 1, 3))
+            self.assertFalse(rule.is_active)
+            self.assertEqual(activate_due_configurations(), 0)
+        with patch("django.utils.timezone.now", return_value=datetime(2026, 1, 2, 21, tzinfo=UTC)):
+            self.assertEqual(activate_due_configurations(), 1)
+            rule.refresh_from_db()
+            self.assertTrue(rule.is_active)
+            self.assertEqual(activate_due_configurations(), 0)
 
     def test_edit_can_disable_future_rule_without_later_reactivation(self):
         from .services import activate_due_configurations
@@ -961,18 +995,16 @@ class ConfigurationWorkspaceTests(APITestCase):
 
     def test_approved_school_activates_with_effective_date_retained(self):
         from datetime import timedelta
-        from django.utils import timezone
 
+        effective = organisation_today() + timedelta(days=1)
         change_id = self.submit(self.proposal())
-        ConfigurationChange.objects.filter(pk=change_id).update(
-            effective=timezone.localdate() + timedelta(days=1)
-        )
+        ConfigurationChange.objects.filter(pk=change_id).update(effective=effective)
         response = self.approve(change_id)
         self.assertEqual(response.status_code, 200, response.data)
         self.campus.refresh_from_db()
         self.assertTrue(self.campus.is_active)
         self.assertFalse(self.campus.activation_pending)
-        self.assertEqual(self.campus.effective_from, timezone.localdate() + timedelta(days=1))
+        self.assertEqual(self.campus.effective_from, effective)
 
     def test_read_only_identity_area_cannot_create_proposals(self):
         response = self.proposal(tab="User references")
@@ -991,7 +1023,7 @@ class ConfigurationWorkspaceTests(APITestCase):
                 "budget": "2500000.00",
                 "details": {
                     "department_id": self.department.pk,
-                    "owner_id": self.admin.pk,
+                    "owner_id": self.reviewer.pk,
                     "financial_year_id": self.year.pk,
                 },
             },
@@ -1547,7 +1579,7 @@ class ConfigurationWorkspaceTests(APITestCase):
 
 class FinancialPeriodTests(APITestCase):
     def setUp(self):
-        self.today = date.today()
+        self.today = organisation_today()
         self.admin = User.objects.create_user(
             username="financial-period-admin", password="test-pass", is_staff=True
         )
@@ -2205,3 +2237,203 @@ class RequisitionArchiveTests(APITestCase):
 
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertIn("No active requisition retention policy", str(response.data))
+
+
+@override_settings(PMS_OPEN_ACCESS=False)
+class BudgetSubmissionTests(APITestCase):
+    def setUp(self):
+        import tempfile
+        from unittest.mock import patch
+        from django.core.files.storage import FileSystemStorage
+        from django.contrib.auth.models import Group
+        from departments.models import Department, CostCenter
+        from .models import BudgetSubmission
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.enterContext(patch.object(BudgetSubmission._meta.get_field("source_file"), "storage", FileSystemStorage(location=directory.name)))
+        self.holder = User.objects.create_user(username="budget-author", first_name="Budget", last_name="Author")
+        self.holder.groups.add(Group.objects.get_or_create(name="Budget Holder")[0])
+        self.finance = User.objects.create_user(username="budget-finance")
+        self.finance.groups.add(Group.objects.get_or_create(name="Finance")[0])
+        self.cfo = User.objects.create_user(username="budget-cfo")
+        self.cfo.groups.add(Group.objects.get_or_create(name="Chief Financial Officer")[0])
+        self.other = User.objects.create_user(username="budget-other")
+        self.department = Department.objects.create(name="Import Department", code="IMP", head=self.other)
+        self.center = CostCenter.objects.create(name="Import Centre", code="IMP-CC", department=self.department, owner=self.holder)
+        self.year = FinancialYear.objects.create(name="Import year", start_date="2026-01-01", end_date="2026-12-31")
+        self.rows = [{"cost_center_code": "IMP-CC", "name": "Learning materials", "amount": "1250.50"}, {"cost_center_code": "IMP-CC", "name": "Repairs", "amount": "250"}]
+        self.client.force_authenticate(self.holder)
+
+    def submit(self, **extra):
+        return self.client.post("/api/budget-submissions/", {"title": "Department budget", "financial_year": self.year.pk, "rows": self.rows, **extra}, format="json")
+
+    def test_finance_then_cfo_publishes_once_into_existing_budget_snapshots(self):
+        from .models import BudgetSubmission, BudgetLine
+        from requisitions.budget import department_budget
+        result = self.submit()
+        self.assertEqual(result.status_code, 201, result.data)
+        pk = result.data["id"]
+        self.assertEqual(result.data["submitted_by"], "Budget Author")
+        self.assertFalse(BudgetAllocation.objects.exists())
+        self.client.force_authenticate(self.cfo)
+        self.assertEqual(self.client.post(f"/api/budget-submissions/{pk}/review/", {"decision": "approve"}).status_code, 403)
+        self.client.force_authenticate(self.finance)
+        self.assertTrue(self.client.get("/api/budget-submissions/").data[0]["can_decide"])
+        review = self.client.post(f"/api/budget-submissions/{pk}/review/", {"decision": "approve"})
+        self.assertEqual(review.data["status"], "Pending CFO")
+        self.assertFalse(BudgetAllocation.objects.exists())
+        self.client.force_authenticate(self.cfo)
+        review = self.client.post(f"/api/budget-submissions/{pk}/review/", {"decision": "approve"})
+        self.assertEqual(review.status_code, 200, review.data)
+        self.assertEqual(review.data["status"], "Approved")
+        self.assertEqual(BudgetLine.objects.count(), 2)
+        self.assertEqual(str(department_budget(self.department, self.year)["allocated"]), "1500.50")
+        self.assertEqual(len(BudgetSubmission.objects.get(pk=pk).decisions), 2)
+        self.assertEqual(self.client.post(f"/api/budget-submissions/{pk}/review/", {"decision": "approve"}).status_code, 403)
+        self.assertEqual(BudgetAllocation.objects.count(), 1)
+        self.assertTrue(Notification.objects.filter(recipient=self.cfo, related_id=str(pk)).exists())
+        self.client.force_authenticate(self.holder)
+        self.assertEqual(self.submit().status_code, 400)
+        snapshot = self.client.get(f"/api/requisitions/budget/?department={self.department.pk}&financial_year={self.year.pk}")
+        self.assertEqual(snapshot.status_code, 200, snapshot.data)
+        self.assertEqual(snapshot.data["allocated"], "1500.50")
+
+    def test_permissions_rejection_and_duplicate_pending_allocations(self):
+        result = self.submit()
+        pk = result.data["id"]
+        self.assertEqual(self.submit().status_code, 400)
+        self.client.force_authenticate(self.other)
+        self.assertEqual(self.client.get("/api/budget-submissions/").status_code, 403)
+        self.assertEqual(self.submit().status_code, 403)
+        self.assertEqual(self.client.post(f"/api/budget-submissions/{pk}/review/", {"decision": "approve"}).status_code, 403)
+        self.client.force_authenticate(self.finance)
+        self.assertEqual(self.client.post(f"/api/budget-submissions/{pk}/review/", {"decision": "reject"}).status_code, 400)
+        rejected = self.client.post(f"/api/budget-submissions/{pk}/review/", {"decision": "reject", "note": "Correct the amounts"})
+        self.assertEqual(rejected.data["status"], "Rejected")
+        self.assertFalse(BudgetAllocation.objects.exists())
+        self.client.force_authenticate(self.holder)
+        self.assertEqual(self.submit().status_code, 201)
+
+    def test_self_review_and_same_person_at_both_stages_are_blocked(self):
+        from django.contrib.auth.models import Group
+        self.holder.groups.add(Group.objects.get(name="Finance"))
+        pk = self.submit().data["id"]
+        self.assertEqual(self.client.post(f"/api/budget-submissions/{pk}/review/", {"decision": "approve"}).status_code, 403)
+        self.finance.groups.add(Group.objects.get(name="Chief Financial Officer"))
+        self.client.force_authenticate(self.finance)
+        self.assertEqual(self.client.post(f"/api/budget-submissions/{pk}/review/", {"decision": "approve"}).status_code, 200)
+        self.assertEqual(self.client.post(f"/api/budget-submissions/{pk}/review/", {"decision": "approve"}).status_code, 403)
+
+    def test_preview_formats_and_private_original_document(self):
+        import io
+        import json
+        from zipfile import ZipFile
+        from openpyxl import Workbook
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        csv = b"Cost centre code,Budget line,Amount\nIMP-CC,Materials,1250.50\n"
+        result = self.client.post("/api/budget-submissions/extract/", {"file": SimpleUploadedFile("budget.csv", csv)}, format="multipart")
+        self.assertEqual(result.status_code, 200, result.data)
+        self.assertFalse(BudgetAllocation.objects.exists())
+        self.assertEqual(result.data["rows"][0]["amount"], "1250.50")
+        workbook = Workbook()
+        workbook.active.append(["Cost centre code", "Budget line", "Amount"])
+        workbook.active.append(["IMP-CC", "Materials", 1250.50])
+        buffer = io.BytesIO(); workbook.save(buffer)
+        xlsx = self.client.post("/api/budget-submissions/extract/", {"file": SimpleUploadedFile("budget.xlsx", buffer.getvalue())}, format="multipart")
+        self.assertEqual(xlsx.status_code, 200, xlsx.data)
+        buffer = io.BytesIO()
+        with ZipFile(buffer, "w") as archive:
+            cells = lambda values: "<w:tr>" + "".join(f"<w:tc><w:p><w:r><w:t>{v}</w:t></w:r></w:p></w:tc>" for v in values) + "</w:tr>"
+            archive.writestr("word/document.xml", '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:tbl>' + cells(["Cost centre code", "Budget line", "Amount"]) + cells(["IMP-CC", "Materials", "1250.50"]) + '</w:tbl></w:body></w:document>')
+        docx = self.client.post("/api/budget-submissions/extract/", {"file": SimpleUploadedFile("budget.docx", buffer.getvalue())}, format="multipart")
+        self.assertEqual(docx.status_code, 200, docx.data)
+        saved = self.client.post("/api/budget-submissions/", {"title": "Uploaded budget", "financial_year": self.year.pk, "rows": json.dumps(result.data["rows"]), "file": SimpleUploadedFile("budget.csv", csv)}, format="multipart")
+        self.assertEqual(saved.status_code, 201, saved.data)
+        pk = saved.data["id"]
+        download = self.client.get(f"/api/budget-submissions/{pk}/download/")
+        self.assertEqual(b"".join(download.streaming_content), csv)
+        self.client.force_authenticate(self.other)
+        self.assertEqual(self.client.get(f"/api/budget-submissions/{pk}/download/").status_code, 403)
+
+    def test_missing_original_document_returns_explanation(self):
+        import json
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        from .models import BudgetSubmission
+        content = b"Cost centre code,Budget line,Amount\nIMP-CC,Materials,1250.50\n"
+        result = self.client.post("/api/budget-submissions/", {"title": "Uploaded budget", "financial_year": self.year.pk,
+            "rows": json.dumps(self.rows), "file": SimpleUploadedFile("budget.csv", content)}, format="multipart")
+        self.assertEqual(result.status_code, 201, result.data)
+        item = BudgetSubmission.objects.get(pk=result.data["id"])
+        item.source_file.storage.delete(item.source_file.name)
+        self.client.force_authenticate(self.finance)
+        response = self.client.get(f"/api/budget-submissions/{item.pk}/download/")
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("no longer available", str(response.data["detail"]))
+
+    def test_invalid_amounts_files_and_inactive_or_unassigned_centers(self):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        for amount in ["NaN", "Infinity", "-1", "0", "0.001", "100000000000000"]:
+            self.rows[0]["amount"] = amount
+            self.assertEqual(self.submit().status_code, 400, amount)
+        self.rows[0]["amount"] = "10"
+        self.center.is_active = False; self.center.save()
+        self.assertEqual(self.submit().status_code, 400)
+        self.assertEqual(self.client.post("/api/budget-submissions/extract/", {"file": SimpleUploadedFile("bad.pdf", b"invalid")}, format="multipart").status_code, 400)
+        self.assertEqual(self.client.post("/api/budget-submissions/extract/", {}, format="multipart").status_code, 400)
+        self.client.force_authenticate(None)
+        self.assertEqual(self.client.get("/api/budget-submissions/").status_code, 403)
+
+    def test_closed_year_blocks_publication_but_changed_ownership_does_not(self):
+        pk = self.submit().data["id"]
+        self.client.force_authenticate(self.finance)
+        self.client.post(f"/api/budget-submissions/{pk}/review/", {"decision": "approve"})
+        self.center.owner = self.other; self.center.save()
+        self.client.force_authenticate(self.cfo)
+        self.year.is_closed = True; self.year.save()
+        self.assertEqual(self.client.post(f"/api/budget-submissions/{pk}/review/", {"decision": "approve"}).status_code, 400)
+        self.assertFalse(BudgetAllocation.objects.exists())
+        self.year.is_closed = False; self.year.save()
+        self.assertEqual(self.client.post(f"/api/budget-submissions/{pk}/review/", {"decision": "approve"}).status_code, 200)
+        self.assertTrue(BudgetAllocation.objects.exists())
+
+
+    def test_budget_holder_reports_and_request_lookups_use_scoped_reads(self):
+        types = self.client.get("/api/reports/types/")
+        self.assertEqual(types.status_code, 200)
+        self.assertTrue(types.data)
+        self.assertTrue(all(t["audience"] == "department_head" for t in types.data))
+        report = self.client.post("/api/reports/", {"report_type": "department_spending", "department": self.department.pk, "financial_year": self.year.pk}, format="json")
+        self.assertEqual(report.status_code, 201, report.data)
+        from departments.models import Department
+        other = Department.objects.create(name="Unassigned report department", code="UNASSIGNED-REPORT")
+        forbidden = self.client.post("/api/reports/", {"report_type": "department_spending", "department": other.pk}, format="json")
+        self.assertEqual(forbidden.status_code, 403)
+        for kind in ["schools", "departments", "cost-centers", "people"]:
+            response = self.client.get(f"/api/requisition-lookups/{kind}/")
+            self.assertEqual(response.status_code, 200, response.data)
+            self.assertIsInstance(response.data, list)
+            if kind == "people":
+                self.assertTrue(all(set(p) == {"id", "full_name", "username", "is_active"} for p in response.data))
+        self.assertEqual(self.client.get("/api/cost-centers/").status_code, 403)
+        self.assertEqual(self.client.post("/api/requisition-lookups/departments/", {"name": "Injected"}).status_code, 405)
+
+    def test_text_pdf_table_is_read_and_scanned_pdf_is_rejected(self):
+        import io
+        from pypdf import PdfWriter
+        from pypdf.generic import DictionaryObject, NameObject, DecodedStreamObject
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        writer = PdfWriter()
+        page = writer.add_blank_page(width=600, height=800)
+        font = DictionaryObject({NameObject("/Type"): NameObject("/Font"), NameObject("/Subtype"): NameObject("/Type1"), NameObject("/BaseFont"): NameObject("/Courier")})
+        page[NameObject("/Resources")] = DictionaryObject({NameObject("/Font"): DictionaryObject({NameObject("/F1"): writer._add_object(font)})})
+        stream = DecodedStreamObject()
+        stream.set_data(b"BT /F1 10 Tf 30 750 Td (Cost centre code | Budget line | Amount) Tj 0 -18 Td (IMP-CC | Materials | 1250.50) Tj ET")
+        page[NameObject("/Contents")] = writer._add_object(stream)
+        output = io.BytesIO(); writer.write(output)
+        response = self.client.post("/api/budget-submissions/extract/", {"file": SimpleUploadedFile("budget.pdf", output.getvalue())}, format="multipart")
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data["rows"][0]["amount"], "1250.50")
+        writer = PdfWriter(); writer.add_blank_page(width=600, height=800)
+        output = io.BytesIO(); writer.write(output)
+        scan = self.client.post("/api/budget-submissions/extract/", {"file": SimpleUploadedFile("scan.pdf", output.getvalue())}, format="multipart")
+        self.assertEqual(scan.status_code, 400)

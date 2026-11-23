@@ -1,4 +1,4 @@
-from datetime import datetime, time, timedelta
+from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 from django.apps import apps
@@ -24,11 +24,12 @@ from audit.models import AuditLog
 from audit.services import record_audit
 from departments.models import Department
 from configuration.models import WorkflowRouteStage
+from configuration.services import ORGANISATION_TIME_ZONE, filter_organisation_dates, organisation_today
 from requisitions.models import Requisition
 from requisitions.services import get_first_level
 
 ACTIVITY_DAYS = 30
-USER_ACTIVITY_LIMIT = 3
+USER_ACTIVITY_LIMIT = 5
 RECENT_ADMIN_LIMIT = 10
 
 # Change these labels if your apps use different names.
@@ -211,7 +212,7 @@ def user_activity():
     users = (
         User.objects.annotate(last_seen=Coalesce("last_login", "date_joined"))
         .prefetch_related("groups")
-        .order_by("-last_seen")[:USER_ACTIVITY_LIMIT]
+        .order_by("-last_seen", "pk")[:USER_ACTIVITY_LIMIT]
     )
 
     items = []
@@ -261,18 +262,24 @@ def recent_admin_activity():
     if model is None:
         return {"available": False, "items": [], "list_url": _url("auditlog-list")}
 
-    items = list(
-        model.objects.order_by("-created_at")
-        .values(
-            "id",
-            "created_at",
-            "action",
-            "module",
-            "details",
-            "status",
-            performed_by=F("actor__username"),
-        )[:RECENT_ADMIN_LIMIT]
-    )
+    logs = model.objects.filter(
+        Q(actor__is_staff=True) | Q(actor__is_superuser=True),
+    ).exclude(action__in=["view", "login", "logout"]).select_related("actor").order_by(
+        "-created_at", "-pk",
+    )[:RECENT_ADMIN_LIMIT]
+    items = [
+        {
+            "id": log.pk,
+            "created_at": log.created_at,
+            "action": log.action,
+            "module": log.module,
+            "details": log.details,
+            "status": log.status,
+            "performed_by": (log.actor.get_full_name().strip() or log.actor.email
+                             or log.actor.get_username()),
+        }
+        for log in logs
+    ]
     return {"available": True, "items": items, "list_url": _url("auditlog-list")}
 
 
@@ -288,10 +295,7 @@ def _filtered_requests(filters, use_dates=True):
         return None
     qs = model.objects.all()
     if use_dates:
-        if filters.get("date_from"):
-            qs = qs.filter(**{f"{REQUEST_DATE}__date__gte": filters["date_from"]})
-        if filters.get("date_to"):
-            qs = qs.filter(**{f"{REQUEST_DATE}__date__lte": filters["date_to"]})
+        qs = filter_organisation_dates(qs, REQUEST_DATE, filters)
     if filters.get("project"):
         qs = qs.filter(**{f"{REQUEST_PROJECT}_id": filters["project"]})
     if filters.get("department"):
@@ -326,13 +330,14 @@ def request_stats(filters):
 
 def expense_analytics(filters):
     # Expense per month for one year (the line chart).
-    year = filters.get("year") or timezone.localdate().year
+    year = filters.get("year") or organisation_today().year
     qs = _filtered_requests(filters, use_dates=False)
     if qs is None:
         return {"available": False, "year": year, "series": []}
+    qs = filter_organisation_dates(qs, REQUEST_DATE, {"date_from": date(year, 1, 1), "date_to": date(year, 12, 31)})
     rows = (
-        qs.filter(**{f"{REQUEST_DATE}__year": year, f"{REQUEST_STATUS}__in": APPROVED_STATUSES})
-        .annotate(month=TruncMonth(REQUEST_DATE))
+        qs.filter(**{f"{REQUEST_STATUS}__in": APPROVED_STATUSES})
+        .annotate(month=TruncMonth(REQUEST_DATE, tzinfo=ORGANISATION_TIME_ZONE))
         .values("month")
         .annotate(total=Sum(REQUEST_AMOUNT))
     )
@@ -358,14 +363,14 @@ def expense_by_department(filters):
 
 def monthly_order_overview(filters):
     # Items ordered per month (the bar chart) and number of categories.
-    year = filters.get("year") or timezone.localdate().year
+    year = filters.get("year") or organisation_today().year
     items = _filtered_items(filters)
     if items is None:
         return {"available": False, "items_category": 0, "series": []}
     request_date = f"{ITEM_REQUEST}__{REQUEST_DATE}"
+    items_in_year = filter_organisation_dates(items, request_date, {"date_from": date(year, 1, 1), "date_to": date(year, 12, 31)})
     rows = (
-        items.filter(**{f"{request_date}__year": year})
-        .annotate(month=TruncMonth(request_date))
+        items_in_year.annotate(month=TruncMonth(request_date, tzinfo=ORGANISATION_TIME_ZONE))
         .values("month")
         .annotate(total=Sum(ITEM_QUANTITY))
     )
@@ -508,7 +513,13 @@ def department_budget_summary(department):
 
 def build_department_dashboard(*, department, limit, request):
     """Build request, approval, budget and audit data for an authorized department."""
-    requests = Requisition.objects.filter(department=department)
+    route_stage_name = WorkflowRouteStage.objects.filter(
+        route_id=OuterRef("workflow_route_id"),
+        approval_level_id=OuterRef("current_level_id"),
+    ).order_by("order", "pk").values("name")[:1]
+    requests = Requisition.objects.filter(department=department).annotate(
+        current_route_stage=Subquery(route_stage_name),
+    ).select_related("requester", "current_level")
     first = get_first_level()
     pending = requests.none()
     if department.is_active and department.head_id and department.head.is_active:
@@ -546,14 +557,13 @@ def build_department_dashboard(*, department, limit, request):
         action=AuditLog.Action.VIEW, module="dashboard", request=request,
         instance=department, details="Viewed department dashboard.",
     )
-    fields = ("id", "title", "status", "requester_id", "current_level_id", "created_at")
     return {
         "department": department,
         "total_requests": sum(counts.values()),
         "requests_by_status": counts,
-        "requests": requests.order_by("-created_at", "-pk").values(*fields)[:limit],
+        "requests": requests.order_by("-created_at", "-pk")[:limit],
         "pending_approvals_count": pending.count(),
-        "pending_approvals": pending.order_by("-created_at", "-pk").values(*fields)[:limit],
+        "pending_approvals": pending.order_by("-created_at", "-pk")[:limit],
         "budget": department_budget_summary(department),
         "recent_activity": activity[:limit],
     }

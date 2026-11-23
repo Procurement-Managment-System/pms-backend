@@ -1,4 +1,10 @@
 from django.urls import path
+from .budget_item_views import BudgetItemListView
+from .organisation_imports import OrganisationImportPreviewView, OrganisationImportSubmitView
+from .budget_documents import (
+    BudgetDocumentOptionsView, BudgetDocumentExtractView, BudgetDocumentTemplateView, BudgetSubmissionListView,
+    BudgetSubmissionReviewView, BudgetSubmissionDownloadView,
+)
 
 
 from .views import (
@@ -35,6 +41,15 @@ from .views import (
 )
 
 urlpatterns = [
+    path("budget-items/", BudgetItemListView.as_view(), name="budget-item-list"),
+    path("configuration/organisation-import/preview/", OrganisationImportPreviewView.as_view(), name="organisation-import-preview"),
+    path("configuration/organisation-import/submit/", OrganisationImportSubmitView.as_view(), name="organisation-import-submit"),
+    path("budget-submissions/options/", BudgetDocumentOptionsView.as_view(), name="budget-submission-options"),
+    path("budget-submissions/template/", BudgetDocumentTemplateView.as_view(), name="budget-submission-template"),
+    path("budget-submissions/extract/", BudgetDocumentExtractView.as_view(), name="budget-submission-extract"),
+    path("budget-submissions/", BudgetSubmissionListView.as_view(), name="budget-submission-list"),
+    path("budget-submissions/<int:pk>/review/", BudgetSubmissionReviewView.as_view(), name="budget-submission-review"),
+    path("budget-submissions/<int:pk>/download/", BudgetSubmissionDownloadView.as_view(), name="budget-submission-download"),
     path("configuration/document-templates/", DocumentTemplateUploadView.as_view(), name="document-template-upload"),
     path("configuration/document-templates/<int:pk>/download/", DocumentTemplateDownloadView.as_view(), name="document-template-download"),
     path("configuration/document-templates/generate/", DocumentTemplateGenerateView.as_view(), name="document-template-generate"),

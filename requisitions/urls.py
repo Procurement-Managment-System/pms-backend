@@ -1,4 +1,6 @@
 from django.urls import path
+from .budget_exceptions import RequestBudgetExceptionView, BudgetExceptionQueueView
+from .sourcing_downloads import SolicitationDownloadView, SupplierDocumentDownloadView, SupplierAttachmentDownloadView, SolicitationBatchView, SolicitationBatchPublishView, SolicitationOptionsView
 
 from .views import (
     SolicitationListCreateView,
@@ -12,6 +14,7 @@ from .views import (
     DepartmentBudgetView,
     MyRequisitionAttachmentDetailView,
     MyRequisitionAttachmentListCreateView,
+    RequisitionAttachmentFileView,
     MyRequisitionDetailView,
     MyRequisitionListCreateView,
     MyRequisitionSubmitView,
@@ -31,11 +34,45 @@ from .views import (
     SpecificationDelegateView,
     SpecificationDelegationListView,
     TechnicalSpecificationView,
-    
+    RequisitionPurchaseOrderGenerateView,
+    SolicitationClarificationListView,
+    SolicitationClarificationRespondView,
+    SolicitationStartEvaluationView,
+    SolicitationAwardListCreateView,
+    SolicitationAwardDetailView,
+    SolicitationAwardFinalizeView,
 )
 
 
+from .messages import RequisitionMessagesView
+from evaluations.committee_api import (
+    CommitteeOverviewView, CommitteeCriteriaView, CommitteeAssignmentCreateView,
+    CommitteeAssignmentActionView, CommitteeRecommendationView,
+)
+
 urlpatterns = [
+    path("solicitations/<int:pk>/committee/", CommitteeOverviewView.as_view(), name="solicitation-committee"),
+    path("solicitations/<int:pk>/committee/criteria/", CommitteeCriteriaView.as_view(), name="solicitation-committee-criteria"),
+    path("solicitations/<int:pk>/committee/assignments/", CommitteeAssignmentCreateView.as_view(), name="solicitation-committee-assignments"),
+    path("solicitations/<int:pk>/committee/assignments/<int:aid>/resend/", CommitteeAssignmentActionView.as_view(), {"action": "resend"}, name="solicitation-committee-assignment-resend"),
+    path("solicitations/<int:pk>/committee/assignments/<int:aid>/revoke/", CommitteeAssignmentActionView.as_view(), {"action": "revoke"}, name="solicitation-committee-assignment-revoke"),
+    path("solicitations/<int:pk>/committee/recommendation/", CommitteeRecommendationView.as_view(), name="solicitation-committee-recommendation"),
+    path("solicitations/<int:pk>/start-evaluation/", SolicitationStartEvaluationView.as_view(), name="solicitation-start-evaluation"),
+    path("solicitations/<int:pk>/awards/", SolicitationAwardListCreateView.as_view(), name="solicitation-award-list"),
+    path("solicitations/<int:pk>/awards/<int:award_id>/", SolicitationAwardDetailView.as_view(), name="solicitation-award-detail"),
+    path("solicitations/<int:pk>/awards/<int:award_id>/finalize/", SolicitationAwardFinalizeView.as_view(), name="solicitation-award-finalize"),
+    path("solicitations/<int:pk>/clarifications/", SolicitationClarificationListView.as_view(), name="solicitation-clarification-list"),
+    path("solicitations/<int:pk>/clarifications/<int:cid>/respond/", SolicitationClarificationRespondView.as_view(), name="solicitation-clarification-respond"),
+    path("<int:pk>/purchase-order/generate/", RequisitionPurchaseOrderGenerateView.as_view(), name="requisition-purchase-order-generate"),
+    path("budget-exceptions/", BudgetExceptionQueueView.as_view(), name="budget-exception-queue"),
+    path("<int:pk>/budget-exception/", RequestBudgetExceptionView.as_view(), name="requisition-budget-exception"),
+    path("<int:pk>/messages/", RequisitionMessagesView.as_view(), name="requisition-messages"),
+    path("solicitations/options/", SolicitationOptionsView.as_view(), name="solicitation-options"),
+    path("solicitations/batch/", SolicitationBatchView.as_view(), name="solicitation-batch"),
+    path("solicitations/batch/publish/", SolicitationBatchPublishView.as_view(), name="solicitation-batch-publish"),
+    path("solicitations/<int:pk>/document/", SolicitationDownloadView.as_view(), name="solicitation-document"),
+    path("supplier-invitations/<uuid:token>/document/", SupplierDocumentDownloadView.as_view(), name="supplier-solicitation-document"),
+    path("supplier-invitations/<uuid:token>/attachments/<int:pk>/", SupplierAttachmentDownloadView.as_view(), name="supplier-solicitation-attachment"),
     path("solicitations/", SolicitationListCreateView.as_view(), name="solicitation-list"),
     path("solicitations/<int:pk>/", SolicitationDetailView.as_view(), name="solicitation-detail"),
     path("solicitations/<int:pk>/publish/", SolicitationPublishView.as_view(), name="solicitation-publish"),
@@ -68,6 +105,11 @@ urlpatterns = [
         "my/<int:pk>/attachments/<int:attachment_id>/",
         MyRequisitionAttachmentDetailView.as_view(),
         name="my-requisition-attachment-detail",
+    ),
+    path(
+        "<int:pk>/attachments/<int:attachment_id>/file/",
+        RequisitionAttachmentFileView.as_view(),
+        name="requisition-attachment-file",
     ),
     # Request review (DH-004): a Department Head reviews their department's
     # submitted requests.

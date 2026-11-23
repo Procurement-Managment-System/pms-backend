@@ -1,4 +1,5 @@
 from django.urls import path
+from requisitions.finance_escalation_views import FinanceEscalationView
 from requisitions.views import PaymentConfirmView, PaymentListView, PaymentDetailView, PaymentEvidenceView
 from requisitions.views import FinanceReviewListView, FinanceReviewDetailView
 from requisitions.views import FinanceRequisitionRejectView
@@ -34,6 +35,7 @@ department_urlpatterns = [
 finance_urlpatterns = [
     path("review/", FinanceReviewListView.as_view(), name="finance-review-list"),
     path("review/<int:pk>/", FinanceReviewDetailView.as_view(), name="finance-review-detail"),
+    path("review/<int:pk>/escalate/", FinanceEscalationView.as_view(), name="finance-requisition-escalate"),
     path("review/<int:pk>/reject/", FinanceRequisitionRejectView.as_view(), name="finance-requisition-reject"),
     path("review/<int:pk>/return/", FinanceRequisitionReturnView.as_view(), name="finance-requisition-return"),
     path("payments/confirm/", PaymentConfirmView.as_view(), name="finance-payment-confirm"),

@@ -2,15 +2,23 @@ from django.db.models import Q
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework import generics, status
-from rest_framework.exceptions import NotFound, ValidationError
+from rest_framework.exceptions import NotFound, ValidationError, PermissionDenied
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from core.permissions import IsAdminOrReadOnly, IsActiveUser
+from core.permissions import (
+    IsActiveUser,
+    IsInternalUser,
+    IsNotStoreManager,
+    IsStoreManagerReadOnly,
+    IsStrictSystemAdmin,
+)
 
 from .models import CatalogueCategory, CatalogueItem
-from .services import published_items
+from .services import published_items, can_review_catalogue, categories_with_item_counts
+from .usage import with_usage
+from .availability import visible_items, manages_catalogue, categories_for, organisation_pairs
 from .serializers import (
     CatalogueCategorySerializer,
     FrontendCatalogueItemSerializer,
@@ -34,12 +42,15 @@ def _parse_bool(value, default):
     return default
 
 
+class CataloguePagination(PageNumberPagination):
+    page_size_query_param = "page_size"
+    max_page_size = 1000
+
+
 class CatalogueItemListView(APIView):
     """List and search the approved catalogue of goods and services."""
 
-    permission_classes = [
-        IsAdminOrReadOnly
-    ]
+    permission_classes = [IsStoreManagerReadOnly]
 
     @extend_schema(
         tags=["CATALOGUE"],
@@ -75,12 +86,13 @@ class CatalogueItemListView(APIView):
         responses={200: CatalogueItemPageSerializer, 400: OpenApiTypes.OBJECT},
     )
     def get(self, request):
-        items = published_items()
+        items = visible_items(published_items(), request)
 
         search = request.query_params.get("search", "").strip()
         if search:
             items = items.filter(
                 Q(name__icontains=search) | Q(category__icontains=search)
+                | Q(categories__name__icontains=search, categories__is_active=True)
             )
 
         item_type = request.query_params.get("type", "").strip()
@@ -89,18 +101,20 @@ class CatalogueItemListView(APIView):
 
         category = request.query_params.get("category", "").strip()
         if category:
-            items = items.filter(category=category)
+            items = items.filter(
+                Q(categories__name=category, categories__is_active=True)
+                | Q(categories__isnull=True, category=category)
+            )
 
         # The catalogue is an "approved list" used to pick items, so by default
         # only active items are returned.
         is_active = _parse_bool(request.query_params.get("is_active"), default=True)
-        items = items.filter(is_active=is_active)
+        items = items.filter(is_active=is_active).order_by("name", "pk").distinct()
 
-        paginator = PageNumberPagination()
-        paginator.page_size_query_param = "page_size"
-        page = paginator.paginate_queryset(items, request, view=self)
+        paginator = CataloguePagination()
+        page = paginator.paginate_queryset(with_usage(items), request, view=self)
         return paginator.get_paginated_response(
-            CatalogueItemSerializer(page, many=True).data
+            CatalogueItemSerializer(page, many=True, context={'request': request}).data
         )
 
     @extend_schema(
@@ -119,13 +133,11 @@ class CatalogueItemListView(APIView):
 
 
 class CatalogueItemDetailView(APIView):
-    permission_classes = [
-        IsAdminOrReadOnly
-    ]
+    permission_classes = [IsStoreManagerReadOnly]
 
     def get_object(self, pk):
         try:
-            return published_items().get(pk=pk)
+            return with_usage(visible_items(published_items(), self.request)).get(pk=pk)
         except CatalogueItem.DoesNotExist:
             raise NotFound()
 
@@ -138,7 +150,7 @@ class CatalogueItemDetailView(APIView):
     )
     def get(self, request, pk):
         item = self.get_object(pk)
-        return Response(CatalogueItemSerializer(item).data, status=status.HTTP_200_OK)
+        return Response(CatalogueItemSerializer(item, context={'request': request}).data, status=status.HTTP_200_OK)
 
     @extend_schema(
         tags=["CATALOGUE"],
@@ -162,6 +174,24 @@ class CatalogueItemDetailView(APIView):
             }
         )
 
+    def delete(self, request, pk):
+        if not IsStrictSystemAdmin().has_permission(request, self):
+            raise PermissionDenied("Only a system administrator can delete catalogue items.")
+        from django.db import transaction
+        from audit.models import AuditLog
+        from audit.services import record_audit
+        with transaction.atomic():
+            item = published_items().select_for_update(of=("self",)).filter(pk=pk).first()
+            if item is None:
+                raise NotFound()
+            # Keep existing request references intact while removing the item from selection.
+            item.is_active = False
+            item.save(update_fields=["is_active", "updated_at"])
+            record_audit(action=AuditLog.Action.DELETE, module="catalogue", request=request,
+                         instance=item, details=f"Catalogue item removed: {item.name}.",
+                         changes={"is_active": {"from": True, "to": False}})
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
 
 class FinancePublicationRequired:
     def post(self, request, *args, **kwargs):
@@ -177,31 +207,52 @@ class FinancePublicationRequired:
 
 
 class FrontendCatalogueListView(FinancePublicationRequired, generics.ListAPIView):
-    permission_classes = [IsAdminOrReadOnly]
+    permission_classes = [IsStoreManagerReadOnly]
     serializer_class = FrontendCatalogueItemSerializer
     queryset = published_items().order_by("name", "pk")
 
+    def get_queryset(self):
+        return with_usage(visible_items(super().get_queryset(), self.request))
+
 
 class FrontendCatalogueDetailView(FinancePublicationRequired, generics.RetrieveAPIView):
-    permission_classes = [IsAdminOrReadOnly]
+    permission_classes = [IsStoreManagerReadOnly]
     serializer_class = FrontendCatalogueItemSerializer
     queryset = published_items()
 
+    def get_queryset(self):
+        return with_usage(visible_items(super().get_queryset(), self.request))
+
 
 class CatalogueCategoryListView(FinancePublicationRequired, generics.ListAPIView):
-    permission_classes = [IsAdminOrReadOnly]
+    permission_classes = [IsStoreManagerReadOnly]
+    pagination_class = CataloguePagination
     serializer_class = CatalogueCategorySerializer
-    queryset = CatalogueCategory.objects.all()
+    queryset = categories_with_item_counts()
+
+    def get_queryset(self):
+        items = visible_items(published_items(), self.request)
+        queryset = categories_with_item_counts(items).prefetch_related('availability')
+        return queryset if manages_catalogue(self.request) else queryset.filter(pk__in=categories_for(organisation_pairs(self.request.user)).values('pk'))
 
 
 class CatalogueCategoryDetailView(FinancePublicationRequired, generics.RetrieveAPIView):
-    permission_classes = [IsAdminOrReadOnly]
+    permission_classes = [IsStoreManagerReadOnly]
     serializer_class = CatalogueCategorySerializer
     queryset = CatalogueCategory.objects.all()
 
+    def get_queryset(self):
+        queryset = super().get_queryset().prefetch_related('availability')
+        return queryset if manages_catalogue(self.request) else queryset.filter(pk__in=categories_for(organisation_pairs(self.request.user)).values('pk'))
+
+    def delete(self, request, pk):
+        from .services import delete_category
+        delete_category(request, pk)
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
 
 class CatalogueSubmissionView(APIView):
-    permission_classes = [IsActiveUser]
+    permission_classes = [IsActiveUser, IsInternalUser, IsNotStoreManager]
 
     @staticmethod
     def representation(submission, user):
@@ -224,10 +275,9 @@ class CatalogueSubmissionView(APIView):
                 else None
             ),
             "review_note": submission.review_note,
-            "can_review": submission.status == "Pending"
-            and is_finance(user)
-            and submission.submitted_by_id != user.pk,
+            "can_review": can_review_catalogue(user, submission),
             "has_file": bool(submission.source_file),
+            "revision_of": submission.revision_of_id,
         }
 
     def get(self, request):
@@ -238,7 +288,9 @@ class CatalogueSubmissionView(APIView):
             "submitted_by", "reviewed_by"
         )
         if not is_finance(request.user) and not request.user.is_staff:
-            submissions = submissions.filter(submitted_by=request.user)
+            from .services import can_review_catalogue
+            covered_ids = [item.pk for item in submissions.filter(status='Pending') if can_review_catalogue(request.user, item)]
+            submissions = submissions.filter(Q(submitted_by=request.user) | Q(reviewed_by=request.user) | Q(pk__in=covered_ids))
         paginator = PageNumberPagination()
         paginator.page_size = 10
         page = paginator.paginate_queryset(submissions, request, view=self)
@@ -250,7 +302,7 @@ class CatalogueSubmissionView(APIView):
         import json
         from core.permissions import IsStrictSystemAdmin
         from rest_framework.exceptions import PermissionDenied
-        from .services import extract_rows, normalize_rows, submit_catalogue
+        from .services import extract_rows, normalize_rows, submit_catalogue, skip_saved_items
 
         if not IsStrictSystemAdmin().has_permission(request, self):
             raise PermissionDenied("System administrator access is required.")
@@ -264,16 +316,42 @@ class CatalogueSubmissionView(APIView):
                     {"rows": "Provide a valid list of catalogue rows."}
                 )
         if upload:
+            upload.catalogue_update_existing = str(request.data.get('update_existing', '')).lower() == 'true'
             extracted = extract_rows(upload)
             if rows is None:
                 rows = extracted
-        rows = normalize_rows(rows)
+        rows = normalize_rows(rows, skip_existing=skip_saved_items(upload), report=getattr(upload, 'catalogue_import_report', None))
+        if upload and not rows:
+            return Response({'rows': [], 'status': 'No new items', 'source_name': upload.name,
+                'import_report': getattr(upload, 'catalogue_import_report', []) + ['No new items to send for approval.']})
         if request.data.get("action") == "preview":
+            from core.record_codes import preview_record_codes
+
+            generated = iter(preview_record_codes(
+                'item', sum(bool(row['name'] and not row['code']) for row in rows),
+                excluded=[row['code'] for row in rows if row['code']],
+            ))
+            for row in rows:
+                if row['name'] and not row['code']:
+                    row['code'] = next(generated)
             return Response(
-                {"rows": rows, "source_name": upload.name if upload else "Manual entry"}
+                {"rows": rows, "source_name": upload.name if upload else "Manual entry",
+                 "import_report": getattr(upload, "catalogue_import_report", [])}
             )
-        submission = submit_catalogue(request, rows, upload)
-        return Response(self.representation(submission, request.user), status=201)
+        revision_of = None
+        if request.data.get('revision_of') is not None:
+            from .models import CatalogueSubmission
+            from django.shortcuts import get_object_or_404
+            revision_id = request.data.get('revision_of')
+            if not str(revision_id).isdecimal() or len(str(revision_id)) > 18:
+                raise ValidationError({'revision_of': 'Invalid returned submission.'})
+            revision_of = get_object_or_404(CatalogueSubmission, pk=revision_id, submitted_by=request.user, status='Returned')
+        submission = submit_catalogue(request, rows, upload, revision_of=revision_of)
+        if submission is None:
+            return Response({'rows': [], 'status': 'No new items', 'source_name': upload.name,
+                'import_report': getattr(upload, 'catalogue_import_report', []) + ['No new items to send for approval.']})
+        return Response({**self.representation(submission, request.user),
+            'import_report': getattr(upload, 'catalogue_import_report', [])}, status=201)
 
 
 class CatalogueReviewView(CatalogueSubmissionView):
@@ -316,6 +394,7 @@ class CatalogueSourceView(CatalogueSubmissionView):
             is_finance(request.user)
             or request.user.is_staff
             or request.user.pk == submission.submitted_by_id
+            or can_review_catalogue(request.user, submission)
         ):
             raise PermissionDenied()
         if not submission.source_file:

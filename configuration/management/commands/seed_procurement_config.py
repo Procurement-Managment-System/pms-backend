@@ -1,6 +1,9 @@
+import json
+
 from django.core.management.base import BaseCommand
 from django.db import transaction
 
+from audit.finance import DEFAULT_FINANCE_AUDIT_PAIRS, FINANCE_AUDIT_SETTING
 from approvals.models import (
     ApprovalLevel,
     ApprovalRule,
@@ -14,6 +17,7 @@ from configuration.models import (
     WorkflowRoute,
     WorkflowRouteStage,
 )
+from invoices.services import DEFAULT_TOLERANCE, TOLERANCE_SETTING
 from notifications.models import (
     NotificationEvent,
     NotificationRule,
@@ -25,6 +29,10 @@ SETTINGS = [
     ("procurement.fiscal_year_start", "Fiscal Year Start (MM-DD)", "07-01", "string", "finance"),
     ("procurement.budget_validation_required", "Require Budget Validation", "true", "boolean", "procurement"),
     ("procurement.rfq_min_suppliers", "Minimum Suppliers per RFQ", "3", "integer", "procurement"),
+    ("stores.vendor_score.weight.delivery_timeliness", "Vendor score delivery timeliness weight", "1", "decimal", "procurement"),
+    ("stores.vendor_score.weight.quality", "Vendor score quality weight", "1", "decimal", "procurement"),
+    ("stores.vendor_score.weight.quantity_accuracy", "Vendor score quantity accuracy weight", "1", "decimal", "procurement"),
+    ("stores.vendor_score.weight.documentation", "Vendor score documentation weight", "1", "decimal", "procurement"),
     ("approvals.reminder_days", "Approval Reminder (days)", "2", "integer", "approvals"),
     ("approvals.default_sla_hours", "Default Approval SLA (hours)", "48", "integer", "approvals"),
     ("notifications.email_enabled", "Enable Email Notifications", "true", "boolean", "notifications"),
@@ -33,6 +41,12 @@ SETTINGS = [
     ("security.mfa_enabled", "Enable MFA (optional)", "false", "boolean", "security"),
     ("security.password_min_length", "Password Minimum Length", "8", "integer", "security"),
 ]
+
+INVOICE_SETTINGS = (
+    (TOLERANCE_SETTING, "Invoice match tolerance percent", str(DEFAULT_TOLERANCE), SystemSetting.ValueType.DECIMAL),
+    ("invoices.enforce_separation_of_duties", "Require an independent invoice verifier", "true", SystemSetting.ValueType.BOOLEAN),
+    ("payments.require_verified_invoice", "Require verified invoices for payment confirmation", "false", SystemSetting.ValueType.BOOLEAN),
+)
 
 APPROVAL_LEVELS = [
     ("Budget Holder", 1, "Budget Holder"),
@@ -170,7 +184,25 @@ class Command(BaseCommand):
                     "group": group,
                 },
             )
-        self.stdout.write(f"  settings: {len(SETTINGS)}")
+        SystemSetting.objects.get_or_create(
+            key=FINANCE_AUDIT_SETTING,
+            defaults={
+                "label": "Finance audit event allowlist",
+                "value": json.dumps(DEFAULT_FINANCE_AUDIT_PAIRS),
+                "value_type": SystemSetting.ValueType.JSON,
+                "group": SystemSetting.Group.FINANCE,
+                "description": "JSON array of [module, action] pairs for the Finance audit trail.",
+            },
+        )
+        for key, label, value, value_type in INVOICE_SETTINGS:
+            SystemSetting.objects.get_or_create(
+                key=key,
+                defaults={
+                    "label": label, "value": value, "value_type": value_type,
+                    "group": SystemSetting.Group.FINANCE,
+                },
+            )
+        self.stdout.write(f"  settings: {len(SETTINGS) + len(INVOICE_SETTINGS) + 1}")
 
     def _seed_financial_periods(self):
         years = [

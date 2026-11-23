@@ -1,19 +1,171 @@
 """Observed supplier delivery performance; no invented ratings or sample data."""
 
+import secrets
 from collections import Counter
 from datetime import date, timedelta
+from uuid import uuid4
 
-from django.db.models import Q
+from django.conf import settings
+from django.contrib.auth import get_user_model
+from django.contrib.auth.hashers import check_password, make_password
+from django.contrib.auth.models import Group
+from django.core.mail import send_mail
+from django.db import transaction
+from django.db.models import Avg, Count, Q
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
+from audit.models import AuditLog
+from audit.services import record_audit
+from configuration.services import organisation_today
 from requisitions.models import PurchaseOrder
-from .models import Supplier, SupplierFollowUp
+from .models import (
+    Supplier,
+    SupplierAccount,
+    SupplierFollowUp,
+    SupplierOnboardingCode,
+)
+
+SUPPLIER_ONBOARDING_CODE_TTL = timedelta(minutes=10)
+
+User = get_user_model()
+
+
+def procurement_notification_recipients():
+    return User.objects.filter(is_active=True).filter(
+        Q(is_staff=True)
+        | Q(is_superuser=True)
+        | Q(groups__name__iregex=r"^(procurement|procurement officer|procurement manager)$")
+    ).distinct()
+
+
+def get_supplier_for_user(user):
+    if not user or not user.is_authenticated or not user.is_active or not user.pk:
+        return None
+    account = (
+        SupplierAccount.objects.select_related("supplier")
+        .filter(user_id=user.pk)
+        .first()
+    )
+    return account.supplier if account else None
+
+
+@transaction.atomic
+def create_supplier_user(data, request):
+    profile_data = {
+        key: value
+        for key, value in data.items()
+        if key not in {"password", "password_confirm"}
+    }
+    password = data["password"]
+    contact_person = profile_data["contact_person"].strip()
+    first_name, _, last_name = contact_person.partition(" ")
+
+    supplier = Supplier.objects.create(
+        **profile_data,
+        status=Supplier.Status.PENDING,
+    )
+    user = User.objects.create_user(
+        username=f"supplier-{uuid4().hex}",
+        email=supplier.email,
+        password=password,
+        first_name=first_name,
+        last_name=last_name,
+        phone=supplier.phone,
+    )
+    user.groups.add(Group.objects.get(name="Supplier"))
+    SupplierAccount.objects.create(
+        user=user,
+        supplier=supplier,
+        is_primary=True,
+    )
+    record_audit(
+        action=AuditLog.Action.CREATE,
+        module="suppliers",
+        request=request,
+        instance=supplier,
+        details="Supplier self-registration submitted for approval.",
+    )
+    from notifications.models import NotificationEvent
+    from notifications.services import notify_users
+
+    notify_users(
+        procurement_notification_recipients(),
+        event=NotificationEvent.SUPPLIER_REGISTRATION,
+        title="New supplier registration",
+        message=f"{supplier.name} submitted supplier registration for review.",
+        related=supplier,
+        deduplication_key=f"supplier-registration:{supplier.pk}",
+    )
+    return supplier, user
+
+
+def issue_supplier_onboarding_code(email):
+    """Generate, store and email a one-time supplier onboarding code."""
+
+    email = email.strip().lower()
+    code = f"{secrets.randbelow(1_000_000):06d}"
+    with transaction.atomic():
+        SupplierOnboardingCode.objects.filter(
+            email__iexact=email, is_used=False
+        ).update(is_used=True)
+        record = SupplierOnboardingCode.objects.create(
+            email=email,
+            code_hash=make_password(code),
+            expires_at=timezone.now() + SUPPLIER_ONBOARDING_CODE_TTL,
+        )
+    try:
+        send_mail(
+            subject="Your supplier registration verification code",
+            message=(
+                f"Your supplier registration verification code is {code}. "
+                f"It expires in "
+                f"{int(SUPPLIER_ONBOARDING_CODE_TTL.total_seconds() // 60)} minutes."
+            ),
+            from_email=settings.DEFAULT_FROM_EMAIL,
+            recipient_list=[email],
+            fail_silently=False,
+        )
+    except Exception as exc:
+        record.delete()
+        raise ValidationError(
+            {"detail": "The verification code email could not be sent. Try again."}
+        ) from exc
+    return record
+
+
+def verify_supplier_onboarding_code(email, code):
+    """Validate and consume the latest unused onboarding code for ``email``."""
+
+    email = email.strip().lower()
+    record = (
+        SupplierOnboardingCode.objects.filter(email__iexact=email, is_used=False)
+        .order_by("-created_at", "-pk")
+        .first()
+    )
+    if record is None:
+        raise ValidationError({"code": "Request a verification code first."})
+    if record.expires_at <= timezone.now():
+        raise ValidationError(
+            {"code": "This verification code has expired. Request a new one."}
+        )
+    if record.attempts >= SupplierOnboardingCode.MAX_ATTEMPTS:
+        raise ValidationError(
+            {"code": "Too many incorrect attempts. Request a new verification code."}
+        )
+    if not check_password(code, record.code_hash):
+        SupplierOnboardingCode.objects.filter(pk=record.pk).update(
+            attempts=record.attempts + 1
+        )
+        raise ValidationError({"code": "The verification code is incorrect."})
+    record.is_used = True
+    record.save(update_fields=["is_used"])
+    return record
 
 
 @timezone.override("Africa/Kampala")
 def supplier_performance(params):
-    today = timezone.localdate()
+    today = organisation_today()
     try:
         end = date.fromisoformat(params.get("to") or today.isoformat())
         start = date.fromisoformat(
@@ -47,6 +199,17 @@ def supplier_performance(params):
             Q(requisition__department__campuses__name=school)
             | Q(requisition__department__campus=school)
         ).distinct()
+    from stores.models import VendorScore
+
+    scores = VendorScore.objects.filter(receipt__purchase_order_id__in=orders.order_by().values("pk"))
+    score_fields = {
+        "average_vendor_score": Avg("overall"),
+        "scored_receipts": Count("pk"),
+    }
+    scores_by_supplier = {
+        row.pop("supplier_id"): row
+        for row in scores.values("supplier_id").annotate(**score_fields)
+    }
     outcomes = Counter()
     verification = Counter()
     suppliers, monthly, details = {}, {}, []
@@ -116,6 +279,7 @@ def supplier_performance(params):
     for row in suppliers.values():
         timed = row["on_time"] + row["late"]
         row["on_time_rate"] = round(100 * row["on_time"] / timed, 1) if timed else None
+        row.update(scores_by_supplier.get(row["id"], {"average_vendor_score": None, "scored_receipts": 0}))
     follow_ups = SupplierFollowUp.objects.exclude(status="RESOLVED")
     # Actions are supplier-wide, independently of the selected dispatch cohort/school.
     if supplier_id:
@@ -135,6 +299,7 @@ def supplier_performance(params):
             "overdue": outcomes["overdue"],
             "disputed": verification["disputed"],
             "open_follow_ups": follow_ups.count(),
+            **scores.aggregate(**score_fields),
         },
         "outcomes": [
             {"key": key, "value": outcomes[key]}

@@ -18,6 +18,7 @@ from rest_framework.test import APITestCase
 from audit.models import AuditLog
 from catalogue.models import CatalogueItem
 from configuration.models import BudgetAllocation, BudgetLine, FinancialYear
+from configuration.services import organisation_today
 from departments.models import CostCenter, Department
 from requisitions.models import Requisition, RequisitionItem
 
@@ -377,7 +378,7 @@ class DepartmentReportsAPITests(APITestCase):
 
     def test_the_date_filters_narrow_the_report(self):
         self.make_request(title="Today")
-        today = timezone.localdate()
+        today = organisation_today()
 
         inside = self.generate(date_from=str(today - timedelta(days=1)))
         self.assertEqual([r["title"] for r in self.rows(inside)], ["Today"])
@@ -412,7 +413,7 @@ class DepartmentReportsAPITests(APITestCase):
 
     # ---------------------------------------------- the other department reports
     def test_the_spending_report_shows_the_budget_and_what_was_used(self):
-        today = timezone.localdate()
+        today = organisation_today()
         year = FinancialYear.objects.create(
             name="FY current",
             start_date=today - timedelta(days=100),
@@ -432,7 +433,15 @@ class DepartmentReportsAPITests(APITestCase):
             amount=Decimal("1000.00"),
         )
         self.make_request(request_status=Requisition.Status.APPROVED, quantity=2, cost="100.00")
-        self.make_request(request_status=Requisition.Status.VERIFIED, quantity=1, cost="50.00")
+        paid_request = self.make_request(request_status=Requisition.Status.VERIFIED, quantity=1, cost="50.00")
+        from requisitions.models import RequisitionPayment
+        from django.contrib.auth.models import Group
+        finance = User.objects.create_user(username="spending-finance")
+        finance.groups.add(Group.objects.get_or_create(name="Finance")[0])
+        RequisitionPayment.objects.create(requisition=paid_request, supplier_name="Supplier", amount="50.00",
+            payment_date=today, payment_method="bank_transfer", transaction_reference="REPORT-PAY-1",
+            evidence="payments/report.pdf", evidence_original_name="report.pdf", evidence_sha256="a" * 64,
+            confirmed_by=finance)
         self.make_request(request_status=Requisition.Status.SUBMITTED, quantity=1, cost="100.00")
 
         response = self.generate("department_spending")
@@ -458,7 +467,7 @@ class DepartmentReportsAPITests(APITestCase):
         )
 
     def test_the_spending_report_can_use_another_financial_year(self):
-        today = timezone.localdate()
+        today = organisation_today()
         FinancialYear.objects.create(
             name="FY current",
             start_date=today - timedelta(days=100),
