@@ -47,7 +47,10 @@ from departments.models import Department, DepartmentMembership
 from notifications.services import notify_user
 
 from .budget import available_financial_years, default_financial_year, department_budget, request_budget, validate_finance_budget
-from .models import PurchaseOrder, Requisition, RequisitionPayment, RequisitionReview, RequisitionAttachment, SingleSourcePurchase, SpecificationDelegation, BidEvaluation, ConflictOfInterestDeclaration, ExternalApprovalLink
+from .finance_escalation_serializers import (
+    FinanceReviewDetailSerializer, FinanceReviewSerializer, finance_review_schema,
+)
+from .models import FinanceEscalation, PurchaseOrder, Requisition, RequisitionPayment, RequisitionReview, RequisitionAttachment, SingleSourcePurchase, SpecificationDelegation, BidEvaluation, ConflictOfInterestDeclaration, ExternalApprovalLink
 from .models import Solicitation, SupplierQuote, Award, SupplierQuoteStatusChange
 from .serializers import (
     ApprovalHistorySerializer,
@@ -2027,6 +2030,8 @@ def _can_review(user, requisition):
 
 
 class RequisitionReviewListView(RequisitionAccessMixin, APIView):
+    serializer_class = RequisitionSerializer
+
     @extend_schema(
         tags=["REQUISITIONS"],
         summary="List purchase requests available for review",
@@ -2058,7 +2063,7 @@ class RequisitionReviewListView(RequisitionAccessMixin, APIView):
         paginator.page_size_query_param = "page_size"
         page = paginator.paginate_queryset(requisitions, request, view=self)
         return paginator.get_paginated_response(
-            RequisitionSerializer(page, many=True, context={"request": request}).data
+            self.serializer_class(page, many=True, context={"request": request}).data
         )
 
     def get_review_queryset(self, user):
@@ -2134,6 +2139,8 @@ class RequisitionReviewListView(RequisitionAccessMixin, APIView):
 
 
 class RequisitionReviewDetailView(RequisitionAccessMixin, APIView):
+    serializer_class = RequisitionReviewDetailSerializer
+
     @extend_schema(
         tags=["REQUISITIONS"],
         summary="View the details of a purchase request for review",
@@ -2182,7 +2189,7 @@ class RequisitionReviewDetailView(RequisitionAccessMixin, APIView):
                 and not budget["financial_year"]["is_closed"]
                 and not budget["exceeds_available"]
             )
-        data = RequisitionReviewDetailSerializer(
+        data = self.serializer_class(
             requisition,
             context={
                 "request": request,
@@ -2204,6 +2211,18 @@ class RequisitionReviewDetailView(RequisitionAccessMixin, APIView):
 
 @extend_schema_view(get=extend_schema(
     tags=["FINANCE"], operation_id="finance_review_list",
+    responses={
+        200: {
+            "allOf": [
+                {"$ref": "#/components/schemas/RequisitionPage"},
+                {
+                    "type": "object",
+                    "properties": {"results": {"type": "array", "items": finance_review_schema("Requisition")}},
+                },
+            ],
+        },
+        400: OpenApiTypes.OBJECT,
+    },
     summary="List requests pending Finance approval",
     description=(
         "Paginated Finance work queue, with title search. Includes the pending Finance "
@@ -2219,12 +2238,23 @@ class FinanceReviewListView(RequisitionReviewListView):
 
     permission_classes = [CanAccessFinance]
 
+    serializer_class = FinanceReviewSerializer
+
     def get_review_queryset(self, user):
-        return self.get_finance_review_queryset(user)
+        return self.get_finance_review_queryset(user).prefetch_related(Prefetch(
+            "finance_escalations",
+            queryset=FinanceEscalation.objects.select_related("escalated_by").order_by("-submission_at")[:1],
+            to_attr="review_escalations",
+        ))
 
 
 @extend_schema_view(get=extend_schema(
     tags=["FINANCE"], operation_id="finance_review_retrieve",
+    responses={
+        200: finance_review_schema("RequisitionReviewDetail"),
+        403: RequisitionErrorSerializer,
+        404: RequisitionErrorSerializer,
+    },
     summary="Review a request routed to Finance",
     description=(
         "Returns requester, department, estimated costs, supporting documents, budget "
@@ -2234,6 +2264,7 @@ class FinanceReviewListView(RequisitionReviewListView):
 ))
 class FinanceReviewDetailView(RequisitionReviewDetailView):
     permission_classes = [CanAccessFinance]
+    serializer_class = FinanceReviewDetailSerializer
 
 
 # Department budget (DH-008): a Department Head views their department's budget
