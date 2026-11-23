@@ -17,7 +17,7 @@ Branch: `feature/production-readiness`, created locally from `dev` at `02455ea`.
 | P3 | Store Manager purchase requests | DONE | `29bfe38`..`16859c0` | IsRequester on the requester routes; Store Managers scoped to their own requests. |
 | P4 | Operations and configuration | DONE | `473f396`..`6f082e2` | Start flag, env security settings, login throttle, redacted logging, healthchecks, scheduler, runbook. |
 | P5 | Budget Holder purchase orders | DONE | `a488a8a`..`1e0d46f` | `GET /api/budget-holder/purchase-orders/` with the department budget scope. |
-| P6 | Finance cost-centre budgets | TODO | | |
+| P6 | Finance cost-centre budgets | DONE | `9e25c5e`..`da4e351` | Budget financial years and per cost-centre allocated, committed, spent, available. |
 | P7 | Audit log immutability | TODO | | |
 | P8 | End-to-end lifecycle test | TODO | | |
 | P9 | Backend handoff document | TODO | | |
@@ -80,3 +80,11 @@ Before P3 (all denied to Store Managers with 403):
 - The SQL code builder used by the Stores intake search moved to `core/query_codes.py` and is shared.
 - New route denied to Suppliers and Store Managers by the resolver-wide RBAC tests (no allowlist entry needed).
 - Tests touched apps: requisitions, stores and core 714 tests OK.
+
+## P6 notes
+
+- Models: `configuration.FinancialYear` (used by allocations, budget items and submissions; `FinancialPeriod` is a separate configuration calendar), `BudgetAllocation` (cost centre and year), `BudgetLine`, `BudgetItem`, `ItemBudgetReservation` (request item holds, released on rejection or return) and `PaymentItemAllocation` (confirmed payments split across reservations by `allocate_payment`). Requests have no direct cost-centre field; the reservation chain is the only exact link.
+- Routes: `GET /api/finance/budget-financial-years/` and `GET /api/finance/cost-centre-budgets/?financial_year={id}`, both `CanAccessFinance`, tag FINANCE. Rules are documented in `docs/budget-accounting.md` and the module docstring.
+- All figures come from correlated subqueries in one query; a test proves 5 and 50 cost centres cost the same. `is_current` uses the Kampala date, tested at 23:30 and 00:30 Kampala on 31 December.
+- Schema: the first version added one warning (a component name clash with the existing `BudgetFinancialYearSerializer`); renaming to `FinanceBudgetYearSerializer` brought `spectacular --validate` back to 88 warnings and 183 errors.
+- Full suite after P6: 1455 tests OK.
