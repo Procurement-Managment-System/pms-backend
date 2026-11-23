@@ -387,6 +387,7 @@ class SupplierApiNoLeakTests(APITestCase):
             "supplier-rfq-quote-attachments",  # Active suppliers may attach files to their own quote.
             "supplier-quotation-list",  # Active suppliers may list their own quotations.
             "supplier-quotation-detail",  # Active suppliers may view their own quotation.
+            "supplier-quotation-attachment-download",  # Active suppliers may download attachments of their own quotation.
             "supplier-award-list",  # Active suppliers may see their finalized awards and outcomes.
             "supplier-award-detail",  # Active suppliers may see only their own award outcome.
             "supplier-purchase-order-delivery-update-list",  # Active suppliers may read/append own acknowledged PO updates.
