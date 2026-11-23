@@ -71,7 +71,7 @@ def _finance_event_scope():
 
     # Generic approval actions are also logged for non-Finance decisions.
     finance_decision = Q(changes__decision_level__to__in=finance_levels)
-    escalated = Q(pk__in=[])
+    escalated = Q(changes__has_key="finance_escalation")
     if finance_levels:
         stage_ids = "|".join(map(str, finance_levels))
         escalated |= Q(details__regex=rf"^Escalation rule [0-9]+ applied to stage ({stage_ids}),")

@@ -32,7 +32,8 @@ def notification_action_required(notification, requisition, user, decisions):
     from rest_framework.exceptions import ValidationError
     from requisitions.services import approval_level_for_user
 
-    if (notification.related_type != "requisitions.Requisition" or notification.resolved_at
+    if (notification.event == NotificationEvent.FINANCE_ESCALATION
+            or notification.related_type != "requisitions.Requisition" or notification.resolved_at
             or not notification.approval_level_id or requisition is None
             or notification.submission_at != requisition.submitted_at):
         return False
