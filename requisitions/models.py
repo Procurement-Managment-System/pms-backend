@@ -317,6 +317,31 @@ class RequisitionReview(models.Model):
         return f"{self.requisition_id}: {self.decision}"
 
 
+class FinanceEscalation(models.Model):
+    """A Finance reviewer alerted the CFO during one submission round."""
+
+    requisition = models.ForeignKey(
+        Requisition, on_delete=models.CASCADE, related_name="finance_escalations",
+    )
+    approval_level = models.ForeignKey(
+        "approvals.ApprovalLevel", null=True, blank=True,
+        on_delete=models.SET_NULL, related_name="+",
+    )
+    escalated_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL, related_name="+",
+    )
+    submission_at = models.DateTimeField()
+    reason = models.CharField(max_length=500)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=("requisition", "submission_at"), name="finance_escalation_per_round",
+            ),
+        ]
+
+
 class FinanceBudgetValidation(models.Model):
     """A Finance user's budget check for one submitted requisition round."""
 
