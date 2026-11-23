@@ -17,7 +17,7 @@ from audit.models import AuditLog
 from audit.services import audited_create, audited_delete, audited_update, record_audit
 from core.permissions import CanAccessFinance, FINANCE_ROLE_PATTERN, IsActiveUser, IsAdminOrReadOnly
 
-from .models import Notification, NotificationRule, NotificationTemplate
+from .models import Notification, NotificationEvent, NotificationRule, NotificationTemplate
 from .serializers import (
     NotificationFilterSerializer,
     NotificationRuleSerializer,
@@ -228,7 +228,9 @@ class NotificationAccessMixin:
             return Notification.objects.none()
         queryset = Notification.objects.filter(recipient=self.request.user).select_related("approval_level")
         if self.finance_only:
-            queryset = queryset.filter(approval_level__role__iregex=FINANCE_ROLE_PATTERN)
+            queryset = queryset.filter(
+                Q(approval_level__role__iregex=FINANCE_ROLE_PATTERN) | Q(event=NotificationEvent.FINANCE_ESCALATION),
+            )
         elif not CanAccessFinance().has_permission(self.request, self):
             candidates = list(queryset.filter(approval_level__role__iregex=FINANCE_ROLE_PATTERN))
             requests = notification_requisitions(candidates)
