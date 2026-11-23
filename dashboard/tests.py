@@ -12,6 +12,7 @@ from rest_framework.test import APITestCase
 from approvals.models import ApprovalLevel
 from configuration.models import WorkflowRoute, WorkflowRouteStage
 from audit.models import AuditLog
+from audit.testing import create_audit_log_at
 from core.permissions import IsAdminOrReadOnly, IsSystemAdmin as ConfigurationAccess
 from core.testing import requires_auth
 from departments.models import Campus, CostCenter, Department
@@ -714,8 +715,8 @@ class DashboardActivityConnectionTests(APITestCase):
         self.client.force_authenticate(self.admin)
 
     def log(self, date, actor=None, module='users', status='success'):
-        event = AuditLog.objects.create(actor=actor or self.owner, module=module, status=status)
-        AuditLog.objects.filter(pk=event.pk).update(created_at=datetime.fromisoformat(date).replace(tzinfo=ZoneInfo('Africa/Kampala')))
+        instant = datetime.fromisoformat(date).replace(tzinfo=ZoneInfo('Africa/Kampala'))
+        create_audit_log_at(instant, actor=actor or self.owner, module=module, status=status)
 
     def fetch(self, **filters):
         return self.client.get(self.url, {'from': '2025-12-31', 'to': '2026-01-02', 'workspaceId': 'Main', **filters})
