@@ -4,9 +4,8 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import IntegrityError, transaction
-from django.db.models import Case, CharField, Q, Sum, Value, When
+from django.db.models import Q, Sum
 from django.db.models.expressions import RawSQL
-from django.db.models.functions import Cast, Concat, LPad
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from rest_framework.exceptions import APIException, ValidationError
@@ -15,6 +14,7 @@ from audit.models import AuditLog
 from audit.services import record_audit
 
 from configuration.models import RecordCodeSequence
+from core.query_codes import padded_code
 from configuration.services import get_setting
 from deliveries.models import Delivery
 from deliveries.services import record_delivery
@@ -169,19 +169,6 @@ def _outstanding_lines_sql():
     return f"(SELECT COALESCE(SUM({outstanding}), 0) FROM jsonb_array_elements({po}.lines) AS line)"
 
 
-def _padded_code(prefix, field, width):
-    """SQL for Python's f"{prefix}{value:0{width}d}" (LPAD alone would truncate)."""
-    return Concat(
-        Value(prefix),
-        Case(
-            When(**{f"{field}__gte": 10 ** width}, then=Cast(field, CharField())),
-            default=LPad(Cast(field, CharField()), width, Value("0")),
-            output_field=CharField(),
-        ),
-        output_field=CharField(),
-    )
-
-
 def receivable_purchase_orders(query=""):
     """Dispatched orders a Store Manager can still receive, filtered in the database.
 
@@ -202,8 +189,8 @@ def receivable_purchase_orders(query=""):
     query = query.strip()
     if query:
         orders = orders.annotate(
-            reference_code=_padded_code("PO-", "pk", 6),
-            requisition_code=_padded_code("REQ-", "requisition_id", 4),
+            reference_code=padded_code("PO-", "pk", 6),
+            requisition_code=padded_code("REQ-", "requisition_id", 4),
         ).filter(
             Q(reference_code__icontains=query)
             | Q(supplier_name__icontains=query)
