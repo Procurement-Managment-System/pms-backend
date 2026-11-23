@@ -200,3 +200,20 @@ The defaults keep today's behavior:
 > **Warning for B:** `SameSite=None` cookies are cross-site. Some browsers block third-party cookies, and when they do, sign-in silently fails. CSRF protection then depends entirely on `CSRF_TRUSTED_ORIGINS` and CORS, so keep both to the exact frontend origin.
 >
 > HSTS is cached by browsers for its whole duration. Raise it only after HTTPS works on every subdomain.
+
+## 9. Audit log retention
+
+Audit rows cannot be edited or deleted through the application:
+
+- `AuditLog.save()` refuses an existing row, and `AuditLog.delete()` always refuses.
+- The default queryset refuses `update()`, `delete()` and `bulk_update()`.
+- The Django admin is read-only: no add, change or delete.
+
+Deleting a user still sets `actor` to empty and keeps the row, with the name in `actor_name_snapshot`.
+
+Old rows can only be removed by a deliberate database maintenance procedure, carried out by a database administrator outside the application:
+
+1. Take the restore point in section 3.
+2. Record the retention decision, who approved it and the cut-off date.
+3. Delete with SQL inside one transaction, scoped by `created_at` (for example `DELETE FROM audit_auditlog WHERE created_at < '<cut-off>'`), after checking the row count with a `SELECT`.
+4. Record what was removed and when in the change log kept outside the application.
