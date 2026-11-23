@@ -15,7 +15,7 @@ Branch: `feature/production-readiness`, created locally from `dev` at `02455ea`.
 | P1 | Authorised attachment downloads | DONE | `b164740`..`3422c54` | Three download routes, shared helper, quote attachment lists with download URLs. |
 | P2 | Production hardening | DONE | `e8d9b9c`..`93370e5` | Seed --only-missing, health checks, database intake filter, transfer exclude lists. |
 | P3 | Store Manager purchase requests | DONE | `29bfe38`..`16859c0` | IsRequester on the requester routes; Store Managers scoped to their own requests. |
-| P4 | Operations and configuration | TODO | | |
+| P4 | Operations and configuration | DONE | `473f396`..`6f082e2` | Start flag, env security settings, login throttle, redacted logging, healthchecks, scheduler, runbook. |
 | P5 | Budget Holder purchase orders | TODO | | |
 | P6 | Finance cost-centre budgets | TODO | | |
 | P7 | Audit log immutability | TODO | | |
@@ -61,3 +61,14 @@ Before P3 (all denied to Store Managers with 403):
 - Changed existing assertions: `requisitions.tests.RequisitionAttachmentFileTests.test_store_manager_is_forbidden` and the P1 download denial now expect 404 instead of 403 for a Store Manager opening another user's request, as P3 requires. Both remain denials.
 - The resolver-wide Store Manager fixture now has a department membership so POST on requester routes reaches validation rather than the missing-assignment rule.
 - Full suite after P3: 1411 tests, 2 failures from the two stale assertions above, fixed and rerun green.
+
+## P4 notes
+
+- How it is deployed today (from the repository): GitHub Actions `ci.yml` tests every push and pull request to `dev` and `main`. On a push to `main` it rsyncs the checkout to `/srv/backend/` on a server over SSH and runs `docker compose -f docker-compose.prod.yml up -d --build`. The production compose has `backend` (Dockerfile, `.env`, private uploads on the `payment_evidence` volume, port 8000 on the external `pms_net` network for Caddy) and `finance-notifications` (`process_finance_notifications --watch`). The Dockerfile ran collectstatic, migrate, `bootstrap_cfo --from-env` and Gunicorn. No Render blueprint or Procfile exists; Render is mentioned only in comments and `RENDER_EXTERNAL_HOSTNAME`. The Caddy configuration and the database provider are outside the repository and not verified.
+- (a) `docker/start.sh` keeps the same steps; `RUN_MIGRATIONS_ON_START` defaults to true and `false`, `0`, `no` or `off` skips only `migrate`. Gunicorn now runs with `exec` so it receives container stop signals directly.
+- (b) `CACHES` comes from `CACHE_BACKEND` and `CACHE_LOCATION`, defaulting to the per-process memory cache Django used before. The sign-in limit (`LOGIN_THROTTLE_RATE`, default `10/m`) applies to `POST /api/auth/login/`, the only routed sign-in endpoint (`shared_auth` login is not routed; `GET /api/auth/session/` creates no session). It keys on `REMOTE_ADDR` plus the normalised username (hashed), answers 429 with a clear message and `Retry-After`, and logs nothing. Behind a proxy, `REMOTE_ADDR` is the proxy, so the limit is effectively per username there; `X-Forwarded-For` is not trusted because clients can forge it.
+- (c) Cookie and proxy settings read from the environment with the previous values as defaults; tests run the settings in subprocesses for DEBUG false, DEBUG true and full overrides. CORS settings are unchanged. `SECURE_REDIRECT_EXEMPT` keeps `/healthz` reachable over HTTP if redirects are later enabled.
+- (d) Logging: one console handler with a redacting formatter (passwords, tokens, API keys, authorization, cookies, session and CSRF values, URL credentials, also inside tracebacks). `LOG_LEVEL` (default `WARNING`) and `DJANGO_LOG_LEVEL` (default `ERROR`, so 4xx request warnings stay quiet as before). Email transport failures were already swallowed with fixed messages; a test proves an SMTP failure logged with its exception text leaks no password.
+- (e) `backend` in both compose files has a healthcheck running `docker/healthcheck.py` (GET `/healthz` with a Host header taken from `APP_DOMAIN` or the first `ALLOWED_HOSTS` entry). Docker is not installed here, so the compose files were checked by YAML parsing and tests, not by `docker compose config`.
+- (f) `manage.py run_scheduled_jobs` (standard library only) runs clearsessions, activate_organisations, record_pending_deliveries and sync_pending_grns on `SCHEDULE_*_SECONDS` intervals; the finance worker is off by default there because its own service already runs it. The optional `scheduler` compose service starts only with the `scheduler` profile, so existing deployments do not change. Cron lines are in the runbook.
+- (g) `docs/deployment-runbook.md`.
