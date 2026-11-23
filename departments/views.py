@@ -11,6 +11,8 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 from core.permissions import (
     IsActiveUser,
+    IsRequester,
+    StoreManagerRequesterLookupsOnly,
     IsInternalUser,
     IsNotStoreManager,
     IsStoreManager,
@@ -36,7 +38,8 @@ User = get_user_model()
 
 class RequisitionLookupView(APIView):
     """Minimal active directory choices, without granting administration access."""
-    permission_classes = [IsActiveUser, IsInternalUser, IsNotStoreManager]
+    # Store Managers may raise purchase requests (P3) but never read the people directory.
+    permission_classes = [IsRequester, StoreManagerRequesterLookupsOnly]
 
     def get(self, request, kind):
         if kind == "requester":

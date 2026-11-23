@@ -35,6 +35,8 @@ from audit.services import (
 )
 from configuration.models import FinancialYear, WorkflowRouteStage
 from core.permissions import (
+    IsRequester,
+    StoreManagerOwnRequisitionOnly,
     CanAccessFinance,
     CanAccessProcurement,
     FINANCE_ROLE_PATTERN,
@@ -451,7 +453,12 @@ class MyRequisitionAccessMixin(RequisitionAccessMixin):
 
     A Department Head only ever sees and changes their own requests, drafts
     included; administrators can see everything.
+
+    Every active staff member may use these routes, Store Managers included
+    (P3); suppliers stay denied.
     """
+
+    permission_classes = [IsRequester]
 
     def get_queryset(self):
         queryset = super().get_queryset()
@@ -781,6 +788,9 @@ class RequisitionDetailView(RequisitionAccessMixin, APIView):
 
 
 class RequisitionTrackingView(RequisitionAccessMixin, APIView):
+    # A requester's own request; Store Managers see only their own (P3).
+    permission_classes = [IsRequester, StoreManagerOwnRequisitionOnly]
+
     @extend_schema(
         tags=["REQUISITIONS"],
         summary="Track a requisition",
@@ -801,6 +811,9 @@ class RequisitionTrackingView(RequisitionAccessMixin, APIView):
 
 
 class RequisitionApprovalHistoryView(RequisitionAccessMixin, APIView):
+    # A requester's own request; Store Managers see only their own (P3).
+    permission_classes = [IsRequester, StoreManagerOwnRequisitionOnly]
+
     @extend_schema(
         tags=["REQUISITIONS"],
         summary="Get requisition approval history",
@@ -1937,6 +1950,9 @@ class MyRequisitionAttachmentListCreateView(MyRequisitionAccessMixin, APIView):
 
 class RequisitionAttachmentFileView(RequisitionAccessMixin, APIView):
     """Stream a private supporting document for a visible requisition."""
+
+    # A requester's own request; Store Managers see only their own (P3).
+    permission_classes = [IsRequester, StoreManagerOwnRequisitionOnly]
 
     @extend_schema(
         tags=["REQUISITIONS"],
