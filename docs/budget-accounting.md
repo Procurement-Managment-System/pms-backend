@@ -99,3 +99,19 @@ status and search. General users receive no budget access. Holders see owned
 centres; Department Heads see their own department; Finance/CFO/admin follow
 existing budget visibility. The shared table is used by the holder, Finance
 and Department Head budget pages.
+
+## Finance cost-centre budgets
+
+`GET /api/finance/budget-financial-years/` lists the budget financial years (`configuration.FinancialYear`, the model that allocations, budget items and submissions use). It returns `id`, `name`, `start`, `end` and `is_current`, where `is_current` means today's Africa/Kampala date falls inside the year.
+
+`GET /api/finance/cost-centre-budgets/?financial_year={id}` returns one row for every active cost centre, with `id`, `code`, `name`, `department`, `department_name`, `allocated`, `committed`, `spent` and `available`. Amounts are UGX decimal strings, computed in the database. Both routes require `CanAccessFinance`.
+
+- **Allocated:** the cost centre's `BudgetAllocation` amounts for the year.
+- **Committed:** approved and ordered purchase requests, counted through their item reservations:
+  - It sums the unreleased item reservations under the cost centre's allocation for the year whose request is approved, received, delivered, disputed or verified. These are the statuses the department budget treats as committed.
+  - It then subtracts the confirmed payments already attributed to those reservations, and never goes below zero.
+  - Submitted requests that are not yet approved, and released reservations, are not committed.
+- **Spent:** confirmed payments that `allocate_payment` attributes (through `PaymentItemAllocation`) to item reservations under the cost centre's allocation for the year.
+- **Available:** allocated minus committed minus spent. It is negative when a cost centre is overspent.
+
+A year with no allocations or activity returns every active cost centre with zeros. An unknown year is 404, and a missing or non-numeric `financial_year` is 400.
