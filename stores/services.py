@@ -4,7 +4,9 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import IntegrityError, transaction
-from django.db.models import Sum
+from django.db.models import Case, CharField, Q, Sum, Value, When
+from django.db.models.expressions import RawSQL
+from django.db.models.functions import Cast, Concat, LPad
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from rest_framework.exceptions import APIException, ValidationError
@@ -150,6 +152,65 @@ def next_grn_number():
     counter.value += 1
     counter.save(update_fields=["value"])
     return f"GRN-{counter.value:04d}"
+
+
+def _outstanding_lines_sql():
+    """Per-PO SQL over the JSON order lines minus verified physical arrivals."""
+    po = PurchaseOrder._meta.db_table
+    receipt = GoodsReceipt._meta.db_table
+    receipt_line = GoodsReceiptLine._meta.db_table
+    received = (
+        f"COALESCE((SELECT SUM(rl.received_qty) FROM {receipt_line} rl "
+        f"JOIN {receipt} r ON r.id = rl.receipt_id "
+        f"WHERE r.purchase_order_id = {po}.id AND r.status = %s "
+        f"AND (rl.po_line_key ->> 'requisition_item') = (line ->> 'requisition_item')), 0)"
+    )
+    outstanding = f"GREATEST((line ->> 'quantity')::numeric - {received}, 0)"
+    return f"(SELECT COALESCE(SUM({outstanding}), 0) FROM jsonb_array_elements({po}.lines) AS line)"
+
+
+def _padded_code(prefix, field, width):
+    """SQL for Python's f"{prefix}{value:0{width}d}" (LPAD alone would truncate)."""
+    return Concat(
+        Value(prefix),
+        Case(
+            When(**{f"{field}__gte": 10 ** width}, then=Cast(field, CharField())),
+            default=LPad(Cast(field, CharField()), width, Value("0")),
+            output_field=CharField(),
+        ),
+        output_field=CharField(),
+    )
+
+
+def receivable_purchase_orders(query=""):
+    """Dispatched orders a Store Manager can still receive, filtered in the database.
+
+    Mirrors ``is_receiving_eligible``: a receivable status (DISPATCHED,
+    ACKNOWLEDGED or PARTIALLY_RECEIVED, never DISPUTED) and at least one line
+    with an outstanding quantity after verified receipts.
+    """
+    statuses = PurchaseOrder.ReceivingStatus
+    receivable = Q(disputed_at__isnull=True) & (
+        Q(receiving_status=statuses.PARTIALLY_RECEIVED)
+        | Q(receiving_status=statuses.NOT_RECEIVED) & (
+            Q(acknowledged_at__isnull=False) | Q(delivery_status=PurchaseOrder.DeliveryStatus.SENT)
+        )
+    )
+    orders = PurchaseOrder.objects.filter(receivable, dispatched_at__isnull=False).annotate(
+        outstanding_qty=RawSQL(_outstanding_lines_sql(), (GoodsReceipt.Status.VERIFIED,)),
+    ).filter(outstanding_qty__gt=0)
+    query = query.strip()
+    if query:
+        orders = orders.annotate(
+            reference_code=_padded_code("PO-", "pk", 6),
+            requisition_code=_padded_code("REQ-", "requisition_id", 4),
+        ).filter(
+            Q(reference_code__icontains=query)
+            | Q(supplier_name__icontains=query)
+            | Q(requisition_code__icontains=query)
+            | Q(department_name__icontains=query)
+        )
+    return orders.order_by("-generated_at", "-pk")
 
 
 def purchase_order_matches(order, query):
