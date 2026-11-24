@@ -33,7 +33,7 @@ Completed B1 in `82ca19b`. See [Budget Holder backend audit](budget-holder-audit
 - [x] BH-006 Budget Rejection. Proved that the existing route rejects blank reasons, saves the reason and tells the requester. All 1,487 tests passed.
 - [x] BH-007 Segregation of Duties. Blocked repeat approval across stages, including sequential Finance and Budget Holder roles. All 1,489 tests passed.
 - [x] BH-008 Exception Approval. Budget Holders can refer requests that exceed their configured approval authority. Preserved independent Finance authorization and documented both exception APIs. All 1,490 tests passed.
-- [ ] BH-009 Budget Alerts
+- [x] BH-009 Budget Alerts. High usage and reminder frequency now come from administrator settings. Verified changes to the threshold and repeat suppression on a fresh PostgreSQL test database. All 1,491 tests passed.
 - [ ] BH-010 Budget Reports
 
 ## Decisions for the user
@@ -41,3 +41,4 @@ Completed B1 in `82ca19b`. See [Budget Holder backend audit](budget-holder-audit
 - For a department shared between cost-centre owners, the dashboard counts activity that can be attributed to the holder's lines. Unattributed legacy activity stays in department-wide accounting.
 - Request scope uses the current submission's recorded holds first. Legacy requests without holds use dated item plans or an unambiguous owner of the applicable allocations. Ambiguous cross-owner requests are withheld until their budget attribution is clear.
 - Spending above the holder's configured approval cap can be referred. An exception route still requires independent Finance authorization and a sufficient budget before approval.
+- Alert settings are `budget.alert_high_usage_percent` and `budget.alert_repeat_days`. Migration `configuration.0019_seed_budget_alert_settings` preserves the prior defaults of strictly over 50% and a one-day repeat interval. Exhaustion compares against the configured line amount and quantity.

@@ -1,4 +1,4 @@
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
@@ -70,6 +70,18 @@ class SystemSetting(models.Model):
 
             return json.loads(self.value or "null")
         return self.value
+
+    def clean(self):
+        from .budget_alert_settings import HIGH_USAGE_PERCENT, REPEAT_DAYS, parse_budget_alert_value
+
+        super().clean()
+        if self.key in {HIGH_USAGE_PERCENT, REPEAT_DAYS}:
+            try:
+                parse_budget_alert_value(self.key, self.value, self.value_type)
+            except InvalidOperation as error:
+                raise ValidationError({"value": "Enter a decimal percentage from 0 to 100."}) from error
+            except ValueError as error:
+                raise ValidationError({"value": str(error)}) from error
 
     def __str__(self):
         return self.key

@@ -16,7 +16,7 @@ from approvals.routing import covered_assignments
 from catalogue.models import CatalogueCategory, CatalogueItem
 from configuration.budget_alerts import process_budget_alerts
 from configuration.budget_item_views import BudgetItemListView
-from configuration.models import BudgetAllocation, BudgetItem, BudgetLine, FinancialPeriod, FinancialYear, WorkflowRoute, WorkflowRouteStage
+from configuration.models import BudgetAllocation, BudgetItem, BudgetLine, FinancialPeriod, FinancialYear, SystemSetting, WorkflowRoute, WorkflowRouteStage
 from configuration.services import organisation_today
 from departments.models import CostCenter, Department, DepartmentMembership, School
 from notifications.models import Notification
@@ -338,6 +338,21 @@ class ItemBudgetAccountingTests(TestCase):
         self.assertEqual(process_budget_alerts(), 1)
         self.assertEqual(Notification.objects.filter(title="Out of budget", recipient=self.holder).count(), 1)
         self.assertEqual(item_usage(self.budget)["status"], "out_of_budget")
+
+    def test_admin_usage_threshold_controls_the_alert(self):
+        reserve_budget(self.request())
+        setting = SystemSetting.objects.get(key="budget.alert_high_usage_percent")
+        setting.value = "75"
+        setting.save(update_fields=["value"])
+        self.assertEqual(item_usage(self.budget)["status"], "normal")
+        self.assertEqual(process_budget_alerts(), 0)
+
+        setting.value = "55"
+        setting.save(update_fields=["value"])
+        self.assertEqual(item_usage(self.budget)["status"], "high_usage")
+        self.assertEqual(process_budget_alerts(), 1)
+        self.assertEqual(process_budget_alerts(), 0)
+        self.assertTrue(Notification.objects.filter(recipient=self.holder, title="High budget usage").exists())
 
     def test_exactly_half_is_not_high_usage(self):
         reserve_budget(self.request("50.00", 5))
