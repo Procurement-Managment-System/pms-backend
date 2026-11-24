@@ -1101,6 +1101,7 @@ class RequisitionApproveView(RequisitionAccessMixin, APIView):
         level = approve_requisition(
             requisition,
             deciding_level=level_before,
+            reviewer=user,
         )
 
         requisition.refresh_from_db()
@@ -2224,20 +2225,33 @@ class RequisitionReviewDetailView(RequisitionAccessMixin, APIView):
         can_approve = deciding_level is not None
         is_finance_stage = is_finance_level(deciding_level)
         can_validate_budget = bool(is_finance_stage and not finance_budget_validated(requisition))
+        scoped_holder = None
+        if is_budget_holder(user) and (
+            is_budget_holder_level(deciding_level)
+            or not (user.is_staff or user.is_superuser or is_finance_user(user) or is_department_head(user, requisition))
+        ):
+            scoped_holder = user
+        budget = request_budget(requisition, holder=scoped_holder)
         if is_finance_stage:
             can_approve = can_approve and finance_budget_validated(requisition)
         elif can_approve and is_budget_holder_level(deciding_level):
-            budget = request_budget(requisition)
+            try:
+                total = approval_request_total(requisition)
+            except ValidationError:
+                total = None
+            limit = deciding_level.approval_limit
             can_approve = bool(
                 budget and budget["has_budget"] and budget["financial_year"]
                 and not budget["financial_year"]["is_closed"]
                 and not budget["exceeds_available"]
                 and not budget["item_budget_issue"]
+                and total is not None and (limit is None or total <= limit)
             )
         data = self.serializer_class(
             requisition,
             context={
                 "request": request,
+                "request_budget": budget,
                 "can_approve": can_approve and not requisition.budget_exception_requested_at,
                 "can_validate_budget": can_validate_budget,
                 "can_reject": requisition.status == Requisition.Status.SUBMITTED and _can_decide(user, requisition),

@@ -1463,7 +1463,10 @@ class RequisitionReviewDetailSerializer(RequisitionSerializer):
     @extend_schema_field(RequestBudgetSerializer(allow_null=True))
     def get_department_budget(self, obj):
         """The department's budget and what this request does to it (DH-008)."""
-        data = request_budget(obj)
+        if "request_budget" in self.context:
+            data = self.context["request_budget"]
+        else:
+            data = request_budget(obj)
         if data is None:
             return None
         total = self.get_estimated_total(obj)

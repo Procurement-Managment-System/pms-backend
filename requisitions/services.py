@@ -792,7 +792,7 @@ def authorize_exception_route(requisition, *, route_id, reason, request):
     return requisition, True
 
 
-def approve_requisition(requisition, deciding_level=None):
+def approve_requisition(requisition, deciding_level=None, *, reviewer=None):
     """Record an approval decision.
 
     The requisition advances to the next approval level when one exists, and
@@ -819,7 +819,8 @@ def approve_requisition(requisition, deciding_level=None):
         # still performs its separate validation before its approval decision.
         from .budget import reserve_budget
 
-        reserve_budget(requisition)
+        holder = reviewer if is_budget_holder(reviewer) else None
+        reserve_budget(requisition, holder=holder)
     if parallel and pending_approval_levels(requisition):
         # The caller records this branch before advancing, under the request lock.
         resolve_approval_notifications(requisition)

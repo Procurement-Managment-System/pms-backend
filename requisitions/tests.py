@@ -5727,6 +5727,17 @@ class BudgetHolderReviewApiTests(BudgetHolderApprovalSetup, APITestCase):
         self.assertEqual(response.data["department_budget"]["available"], "100.00")
         self.assertEqual(response.data["department_budget"]["available_after_request"], "80.00")
 
+    def test_review_uses_the_configured_holder_approval_limit(self):
+        requisition = self.pending()
+        self.budget_level.approval_limit = Decimal("19.99")
+        self.budget_level.save(update_fields=["approval_limit"])
+        self.client.force_authenticate(self.holder)
+        response = self.client.get(f"{REVIEW_BASE}{requisition.pk}/")
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertFalse(response.data["can_approve"])
+        self.assertTrue(response.data["can_return"])
+        self.assertEqual(self.decide(requisition).status_code, 403)
+
     def test_insufficient_or_closed_budget_disables_detail_approval(self):
         requisition = self.pending()
         self.client.force_authenticate(self.holder)

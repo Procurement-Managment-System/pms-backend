@@ -107,24 +107,24 @@ def status_totals(department, year, *, school=None, include_legacy=False):
     return totals
 
 
-def holder_budget_totals(department, year, allocations):
+def holder_budget_totals(department, year, allocations, eligible_allocations, *, school, include_legacy):
     from .budget_ledger import matching_budget_items, usage_totals
 
     allocation_ids = {allocation.pk for allocation in allocations}
     totals = {"pending": ZERO, "committed": ZERO, "spent": ZERO}
-    department_allocations = BudgetAllocation.objects.filter(
-        cost_center__department=department, financial_year=year,
-    )
-    if not department_allocations.exclude(pk__in=allocation_ids).exists():
-        return status_totals(department, year)
+    if not eligible_allocations.exclude(pk__in=allocation_ids).exists():
+        return status_totals(department, year, school=school, include_legacy=include_legacy)
 
-    items = list(BudgetItem.objects.filter(line__allocation_id__in=allocation_ids))
+    item_budgets = BudgetItem.objects.filter(line__allocation_id__in=allocation_ids)
+    if school is not None:
+        item_budgets = item_budgets.filter(school=school)
+    items = list(item_budgets)
     for usage in usage_totals(items).values():
         totals["committed"] += usage["reserved"]
         totals["spent"] += usage["spent"]
 
     if items:
-        for activity in accounting_rows([department.pk], year):
+        for activity in accounting_rows([department.pk], year, school=school, include_legacy=include_legacy):
             if not activity["pending"]:
                 continue
             request = activity["request"]
@@ -150,6 +150,7 @@ def department_budget(department, year, *, school=None, holder=None):
             if include_legacy:
                 scope |= Q(cost_center__campus='')
             queryset = queryset.filter(scope)
+        eligible_allocations = queryset
         if holder is not None:
             queryset = queryset.filter(cost_center__owner=holder, cost_center__is_active=True)
         allocations = list(
@@ -159,7 +160,10 @@ def department_budget(department, year, *, school=None, holder=None):
             .order_by("cost_center__name")
         )
         if holder is not None:
-            totals = holder_budget_totals(department, year, allocations)
+            totals = holder_budget_totals(
+                department, year, allocations, eligible_allocations,
+                school=school, include_legacy=include_legacy,
+            )
         else:
             totals = status_totals(department, year, school=school, include_legacy=include_legacy)
 
@@ -206,7 +210,7 @@ def department_budget(department, year, *, school=None, holder=None):
 
 
 @transaction.atomic
-def reserve_budget(requisition):
+def reserve_budget(requisition, *, holder=None):
     """Reserve a department budget inside the locked Finance transaction.
 
     Locking the department serializes approvals of different requests against
@@ -230,7 +234,7 @@ def reserve_budget(requisition):
         cost_center__department=department, financial_year=year,
     ).order_by("pk").values_list("pk", flat=True))
     total = approval_request_total(requisition)
-    summary = department_budget(department, year, school=requisition.school)
+    summary = department_budget(department, year, school=requisition.school, holder=holder)
     if requisition.budget_reserved_amount is not None:
         if requisition.budget_reserved_amount != total:
             raise ValidationError({"department_budget": "The request total no longer matches its budget reservation."})
@@ -311,7 +315,7 @@ def validate_finance_budget(requisition, validated_by):
     return validation, True
 
 
-def request_budget(requisition):
+def request_budget(requisition, *, holder=None):
     """What a purchase request means for its department's budget (DH-008 AC 2).
 
     A request that is still waiting is not part of the committed figure yet,
@@ -328,7 +332,7 @@ def request_budget(requisition):
         else organisation_today()
     )
     year = financial_year_on(day)
-    summary = department_budget(department, year, school=requisition.school)
+    summary = department_budget(department, year, school=requisition.school, holder=holder)
     total = requisition_total(requisition)
     already_counted = (
         requisition.status in COMMITTED_STATUSES
