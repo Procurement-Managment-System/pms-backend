@@ -66,6 +66,8 @@ class BudgetHolderWorkflowTests(BudgetHolderApprovalSetup, TemporaryMediaMixin, 
         self.assertEqual(review.data["justification"], "Replace worn laboratory chairs.")
         self.assertEqual(Decimal(review.data["items"][0]["quantity"]), Decimal(5))
         self.assertEqual(Decimal(review.data["items"][0]["estimated_unit_cost"]), Decimal("10.00"))
+        self.assertEqual(review.json()["items"][0]["estimated_unit_cost"], "10.00")
+        self.assertIsInstance(review.json()["estimated_total"], str)
         self.assertEqual(review.data["attachments"][0]["original_name"], "quote.pdf")
         self.assertEqual(review.data["department_budget"]["available_after_request"], "50.00")
 

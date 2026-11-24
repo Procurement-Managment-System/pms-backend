@@ -5,7 +5,7 @@
 - [x] B2 Story fixes in BH order, with tests and full-suite verification for each commit
 - [x] B3 Scoped routes needed by the frontend
 - [x] B4 End-to-end Budget Holder workflow tests
-- [ ] B5 Final full suite, OpenAPI validation, and report
+- [x] B5 Final full suite, OpenAPI validation, and report
 
 ## Baseline
 
@@ -52,3 +52,19 @@ All 12 focused tests and all 1,495 full-suite tests passed. Added `GET /api/budg
 ## B4 verification
 
 All seven workflow tests passed using distinct authenticated sessions. The suite covers returning and resubmitting a request through Finance, rejection notices, independent exception routing, self-approval, outside-holder access, configured alert delivery, and report totals. The workflow test also exposed the missing ordinary justification field. Migration `requisitions.0040_requisition_justification` adds it as optional, so existing requests remain valid. The full PostgreSQL suite passed all 1,502 tests with the migration applied.
+
+## B5 verification and frontend handoff
+
+The final PostgreSQL suite passed all 1,502 tests in 294.409 seconds, up from the green baseline of 1,481. No tests were skipped. Django detected no missing migrations for configuration or requisitions. OpenAPI validated with warnings treated as errors for 34 paths used by the Budget Holder workflow. The full schema also validated and still emits diagnostics elsewhere in the API.
+
+| Method and path | Change |
+| --- | --- |
+| GET `/api/budget-holder/budget-overview/` | New. Totals and department breakdown for the holder’s active centres. Supports `financial_year`. |
+| GET `/api/budget-holder/purchase-orders/` and `/api/budget-holder/purchase-orders/{id}/` | Scoped dispatched list and new read-only detail. |
+| GET `/api/requisitions/budget/` and `/api/budget-items/` | Budget amounts, activity and line rows use active ownership. |
+| GET `/api/requisitions/review/` and `/api/requisitions/review/{id}/` | Scoped review queue and detail. The holder’s detail includes exact decimal strings for estimated amounts and item budget amounts. |
+| GET `/api/requisitions/`, `/api/requisitions/{id}/`, `/api/requisitions/{id}/tracking/`, `/api/requisitions/{id}/approval-history/`, and the attachment `/file/` and `/download/` routes | Shared reads enforce holder visibility. Approval history identifies the actor’s actual branch for a return. |
+| POST `/api/requisitions/{id}/approve/`, `/api/requisitions/{id}/return/`, and `/api/requisitions/{id}/reject/` | Budget Holder decisions apply stage and line scope. Approvals also enforce independent stages and the configured limit. |
+| POST `/api/requisitions/{id}/budget-exception/`; GET `/api/requisitions/budget-exceptions/` | Referral supports the holder’s approval limit and budget insufficiency. Finance queue and referral responses are documented in OpenAPI. |
+| POST `/api/requisitions/my/` and `/api/requisitions/`; PATCH `/api/requisitions/my/{id}/` and `/api/requisitions/{id}/` | Ordinary request justification is optional and is returned in review. |
+| GET/POST `/api/reports/`, GET `/api/reports/{id}/` and `/api/reports/{id}/export/` | Holder activity, totals, snapshot access and exports are scoped. |

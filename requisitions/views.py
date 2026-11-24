@@ -2264,6 +2264,7 @@ class RequisitionReviewDetailView(RequisitionAccessMixin, APIView):
             context={
                 "request": request,
                 "request_budget": budget,
+                "budget_holder": scoped_holder,
                 "can_approve": can_approve and not requisition.budget_exception_requested_at,
                 "can_validate_budget": can_validate_budget,
                 "can_reject": requisition.status == Requisition.Status.SUBMITTED and _can_decide(user, requisition),
