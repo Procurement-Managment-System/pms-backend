@@ -6676,7 +6676,13 @@ class ExceptionApprovalTests(ExceptionApprovalSetup, APITestCase):
     def test_ordinary_and_emergency_submission_never_auto_select_exception_routes(self):
         self.route.is_active = False
         self.route.save()
-        ordinary = self.pending()
+        ordinary = self.make_requisition()
+        self.client.force_authenticate(self.user)
+        response = self.client.post(f'{BASE}{ordinary.pk}/submit/', format='json')
+        self.assertEqual(response.status_code, 400, response.data)
+        self.assertIn('workflow_route', response.data)
+        ordinary.refresh_from_db()
+        self.assertEqual(ordinary.status, Requisition.Status.DRAFT)
         self.assertIsNone(ordinary.workflow_route_id)
         emergency_route = WorkflowRoute.objects.create(name='Emergency', code='EMERGENCY', is_emergency_path=True)
         WorkflowRouteStage.objects.create(route=emergency_route, name='Emergency budget', order=1, approval_level=self.budget_level)
