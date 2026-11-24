@@ -8,6 +8,7 @@ from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from decimal import Decimal
+from io import StringIO
 from threading import Barrier
 from unittest.mock import patch
 
@@ -37,6 +38,7 @@ from configuration.models import BudgetAllocation, BudgetLine, FinancialYear
 from configuration.services import organisation_today
 from departments.models import CostCenter, Department
 from notifications.models import Notification, NotificationEvent
+from reports.models import ReportRun, ReportType
 
 from configuration.models import WorkflowRoute, WorkflowRouteStage
 
@@ -5725,6 +5727,36 @@ class ConcurrentBudgetApprovalTests(BudgetHolderApprovalSetup, APITransactionTes
         self.assertEqual(RequisitionReview.objects.count(), 1)
         self.assertEqual(AuditLog.objects.filter(action=AuditLog.Action.APPROVE).count(), 1)
         self.assertEqual(department_budget(self.department, self.year)["available"], Decimal("80.00"))
+
+
+class BudgetHolderLegacyCommandTests(APITransactionTestCase):
+    def test_dry_run_lists_legacy_records_using_only_read_queries(self):
+        role, _ = Group.objects.get_or_create(name="Budget Holder")
+        department = Department.objects.create(name="Legacy department", code="LEGACY")
+        for code in ("LEGACY-A", "LEGACY-B"):
+            holder = make_user(code)
+            holder.groups.add(role)
+            CostCenter.objects.create(name=code, code=code, department=department, owner=holder)
+        requisition = Requisition.objects.create(
+            requester=holder, department=department, title="Legacy request",
+            status=Requisition.Status.SUBMITTED, submitted_at=timezone.now(),
+        )
+        report = ReportRun.objects.create(
+            report_type=ReportType.DEPARTMENT_SPENDING, title="Legacy spending", generated_by=holder,
+        )
+
+        def require_read_only(execute, sql, params, many, context):
+            self.assertIn(sql.split()[0].upper(), {"SELECT", "SET"}, sql)
+            return execute(sql, params, many, context)
+
+        output = StringIO()
+        with connection.execute_wrapper(require_read_only):
+            call_command("check_budget_holder_legacy", stdout=output)
+
+        summary = output.getvalue()
+        self.assertTrue(summary.startswith("DRY RUN"))
+        self.assertIn(f"#{requisition.pk} | Legacy department | LEGACY-A", summary)
+        self.assertIn(f"#{report.pk} | department_spending |", summary)
 
 
 class BudgetHolderReviewApiTests(BudgetHolderApprovalSetup, APITestCase):
