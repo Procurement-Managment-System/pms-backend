@@ -1,4 +1,4 @@
-from django.conf import settings
+﻿from django.conf import settings
 from django.db import transaction
 from django.db.models import Count, Q
 from django.http import FileResponse
@@ -10,7 +10,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from audit.services import record_audit, snapshot
-from core.permissions import IsNotStoreManager, IsNotSupplier
+from core.permissions import AuditorReadOnly, IsNotStoreManager, IsNotSupplier, is_auditor
 from .models import (
     Contract,
     ContractChange,
@@ -33,6 +33,8 @@ class ContractAccess(BasePermission):
     message = "Contract management access is required."
 
     def has_permission(self, request, view):
+        if is_auditor(getattr(request, "user", None)):
+            return request.method in ("GET", "HEAD", "OPTIONS")
         if settings.PMS_OPEN_ACCESS:
             return bool(
                 IsNotSupplier().has_permission(request, view)
@@ -119,14 +121,14 @@ def no_self_review(request, author_id):
 
 
 class ContractExtractView(APIView):
-    permission_classes = [ContractAccess]
+    permission_classes = [ContractAccess, AuditorReadOnly]
 
     def post(self, request):
         return Response(extract_contract(request.FILES.get("file")))
 
 
 class ContractView(APIView):
-    permission_classes = [ContractAccess]
+    permission_classes = [ContractAccess, AuditorReadOnly]
 
     def get(self, request, pk=None):
         rows = Contract.objects.select_related(
@@ -210,7 +212,7 @@ class ContractView(APIView):
 
 
 class ContractActionView(APIView):
-    permission_classes = [ContractAccess]
+    permission_classes = [ContractAccess, AuditorReadOnly]
 
     @transaction.atomic
     def post(self, request, pk):
@@ -252,7 +254,7 @@ class ContractActionView(APIView):
 
 
 class ContractResourceView(APIView):
-    permission_classes = [ContractAccess]
+    permission_classes = [ContractAccess, AuditorReadOnly]
     resources = {
         "documents": (ContractDocument, DocumentSerializer),
         "milestones": (ContractMilestone, MilestoneSerializer),
@@ -309,7 +311,7 @@ class ContractResourceView(APIView):
 
 
 class ResourceActionView(APIView):
-    permission_classes = [ContractAccess]
+    permission_classes = [ContractAccess, AuditorReadOnly]
 
     @transaction.atomic
     def post(self, request, pk, resource, item_id):
@@ -402,7 +404,7 @@ class ResourceActionView(APIView):
 
 
 class ContractFileView(APIView):
-    permission_classes = [ContractAccess]
+    permission_classes = [ContractAccess, AuditorReadOnly]
 
     def get(self, request, pk, resource, item_id):
         model = ContractDocument if resource == "documents" else ServiceEvidence
@@ -416,3 +418,5 @@ class ContractFileView(APIView):
             as_attachment=True,
             filename=obj.file.name.rsplit("/", 1)[-1],
         )
+
+

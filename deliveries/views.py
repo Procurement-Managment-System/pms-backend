@@ -1,4 +1,4 @@
-from django.shortcuts import get_object_or_404
+﻿from django.shortcuts import get_object_or_404
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework import status
@@ -6,11 +6,11 @@ from rest_framework.pagination import PageNumberPagination
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
-from core.permissions import IsInternalUser, IsNotStoreManager, IsSystemAdmin
+from core.permissions import AuditorReadOnly, IsInternalUser, IsNotStoreManager, IsSystemAdmin, AuditorReadOnly
 
 from audit.models import AuditLog
 from audit.services import diff, record_audit, snapshot
-from core.permissions import IsSystemAdmin
+from core.permissions import AuditorReadOnly, IsSystemAdmin, AuditorReadOnly
 from requisitions.models import Requisition
 from requisitions.views import RequisitionAccessMixin, current_user
 
@@ -31,7 +31,7 @@ class DeliveryAccessMixin:
     """Scope deliveries to the owner of the requisition unless the caller is
     an administrator."""
 
-    permission_classes = [IsAuthenticated, IsInternalUser, IsNotStoreManager]
+    permission_classes = [IsAuthenticated, IsInternalUser, IsNotStoreManager, AuditorReadOnly]
 
     def get_queryset(self):
         queryset = Delivery.objects.select_related(
@@ -107,7 +107,7 @@ class DeliveryDetailView(DeliveryAccessMixin, APIView):
 
 
 class DeliveryRecordView(RequisitionAccessMixin, APIView):
-    permission_classes = [IsSystemAdmin]
+    permission_classes = [IsSystemAdmin, AuditorReadOnly]
 
     @extend_schema(
         tags=["DELIVERIES"],
@@ -313,3 +313,4 @@ class DeliveryReportView(DeliverySettlementView):
         return Response(
             DeliverySerializer(delivery).data, status=status.HTTP_200_OK
         )
+
