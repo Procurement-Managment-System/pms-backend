@@ -1455,6 +1455,7 @@ class RequisitionReturnView(RequisitionAccessMixin, APIView):
         reason = form.validated_data["reason"]
 
         before = snapshot(requisition)
+        deciding_level = approval_level_for_user(user, requisition) or requisition.current_level
         return_requisition(requisition, reason)
         requisition.refresh_from_db()
 
@@ -1467,7 +1468,10 @@ class RequisitionReturnView(RequisitionAccessMixin, APIView):
                 "Requisition returned for revision by the assigned reviewer. "
                 f"Reason: {reason}"
             ),
-            changes=diff(before, snapshot(requisition)),
+            changes={
+                **diff(before, snapshot(requisition)),
+                "decision_level": {"from": None, "to": deciding_level.pk if deciding_level else None},
+            },
         )
 
         return Response(

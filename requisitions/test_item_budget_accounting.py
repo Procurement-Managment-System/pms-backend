@@ -251,6 +251,12 @@ class ItemBudgetAccountingTests(TestCase):
             self.assertEqual(client.get(f"/api/requisitions/{requisition.pk}/{suffix}").status_code, 404)
         response = client.get(f"/api/requisitions/review/{requisition.pk}/")
         self.assertIn(response.status_code, (403, 404))
+        response = client.post(
+            f"/api/requisitions/{requisition.pk}/return/", {"reason": "Review the item quantities."},
+        )
+        self.assertEqual(response.status_code, 403)
+        requisition.refresh_from_db()
+        self.assertEqual(requisition.status, Requisition.Status.SUBMITTED)
 
         client.force_authenticate(self.holder)
         response = client.get(f"/api/requisitions/review/{requisition.pk}/")

@@ -4792,6 +4792,18 @@ class FinanceParallelReviewTests(BudgetHolderApprovalSetup, APITestCase):
         self.assertEqual(self.decide(requisition).status_code, 200)
         self.assertEqual(self.decide(requisition, self.finance_user).status_code, 200)
 
+    def test_return_history_records_the_holder_branch_when_finance_is_first(self):
+        self.route.stages.filter(approval_level=self.budget_level).update(order=3)
+        self.route.stages.filter(approval_level=self.finance_level).update(order=1)
+        requisition = self.pending()
+        self.assertEqual(requisition.current_level_id, self.finance_level.pk)
+        response = self.decide(requisition, action="return", reason="Correct the quantities.")
+        self.assertEqual(response.status_code, 200, response.data)
+        self.client.force_authenticate(self.user)
+        history = self.client.get(f"{BASE}{requisition.pk}/approval-history/").data["history"]
+        self.assertEqual(history[-1]["stage_id"], self.budget_level.pk)
+        self.assertEqual(history[-1]["approver_id"], self.holder.pk)
+
     def test_return_and_resubmission_reset_both_branches_and_notifications(self):
         requisition = self.pending()
         self.assertEqual(self.decide(requisition, self.finance_user).status_code, 200)
