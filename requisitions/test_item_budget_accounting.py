@@ -242,6 +242,11 @@ class ItemBudgetAccountingTests(TestCase):
         attachment = requisition.attachments.create(
             file="private/budget.pdf", original_name="budget.pdf",
         )
+        from .services import alert_approvers
+
+        alert_approvers(level, requisition)
+        self.assertTrue(Notification.objects.filter(recipient=self.holder, title="Budget action required").exists())
+        self.assertFalse(Notification.objects.filter(recipient=intruder, title="Budget action required").exists())
 
         client = APIClient()
         client.force_authenticate(intruder)

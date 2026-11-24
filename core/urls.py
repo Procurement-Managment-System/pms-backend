@@ -18,13 +18,22 @@ from suppliers.urls import frontend_urlpatterns as supplier_frontend_urls
 from requisitions.views import PurchaseOrderDetailView, PurchaseOrderListView, PurchaseOrderDispatchView, PurchaseOrderDeliveryUpdateListView
 
 from core.health import liveness, readiness
-from requisitions.budget_holder_orders import BudgetHolderPurchaseOrderListView
+from requisitions.budget_holder_orders import BudgetHolderPurchaseOrderDetailView, BudgetHolderPurchaseOrderListView
+from requisitions.budget_holder_overview import BudgetHolderOverviewView
 from requisitions.finance_budgets import BudgetFinancialYearListView, CostCentreBudgetListView
 
 urlpatterns = [
     path("healthz", liveness, name="healthz"),
     path("healthz/ready", readiness, name="healthz-ready"),
     path("api/budget-holder/purchase-orders/", BudgetHolderPurchaseOrderListView.as_view(), name="budget-holder-purchase-order-list"),
+    path(
+        "api/budget-holder/purchase-orders/<int:pk>/",
+        BudgetHolderPurchaseOrderDetailView.as_view(), name="budget-holder-purchase-order-detail",
+    ),
+    path(
+        "api/budget-holder/budget-overview/",
+        BudgetHolderOverviewView.as_view(), name="budget-holder-budget-overview",
+    ),
     path("api/finance/budget-financial-years/", BudgetFinancialYearListView.as_view(), name="finance-budget-financial-years"),
     path("api/finance/cost-centre-budgets/", CostCentreBudgetListView.as_view(), name="finance-cost-centre-budgets"),
     path("api/contracts/", include("contracts.urls")),

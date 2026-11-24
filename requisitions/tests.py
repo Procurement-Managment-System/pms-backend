@@ -5847,6 +5847,28 @@ class BudgetHolderReviewApiTests(BudgetHolderApprovalSetup, APITestCase):
         self.assertEqual(response.data["pending"], "0.00")
         self.assertEqual([row["id"] for row in response.data["cost_centers"]], [self.center.pk])
 
+    def test_holder_can_list_assigned_departments_with_their_budget_totals(self):
+        second = Department.objects.create(name="Second budget", code="BH-SECOND")
+        centre = CostCenter.objects.create(
+            name="Second allocation", code="BH-SECOND-CC", department=second, owner=self.holder,
+        )
+        BudgetAllocation.objects.create(cost_center=centre, financial_year=self.year, amount="200.00")
+        outside = CostCenter.objects.create(
+            name="Other allocation", code="BH-OTHER-CC", department=second, owner=self.other_user,
+        )
+        BudgetAllocation.objects.create(cost_center=outside, financial_year=self.year, amount="1000.00")
+        self.client.force_authenticate(self.holder)
+        response = self.client.get("/api/budget-holder/budget-overview/", {"financial_year": self.year.pk})
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data["allocated"], "300.00")
+        self.assertEqual(response.data["available"], "300.00")
+        self.assertEqual(
+            {row["department"]["id"]: row["allocated"] for row in response.data["departments"]},
+            {self.department.pk: "100.00", second.pk: "200.00"},
+        )
+        self.client.force_authenticate(self.finance_user)
+        self.assertEqual(self.client.get("/api/budget-holder/budget-overview/").status_code, 403)
+
     def test_returned_requests_are_private_until_resubmitted(self):
         requisition = self.pending()
         self.assertEqual(self.decide(requisition, action="return", reason="Revise costs.").status_code, 200)

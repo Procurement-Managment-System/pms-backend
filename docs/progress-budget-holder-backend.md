@@ -3,7 +3,7 @@
 - [x] B0 Baseline full test suite
 - [x] B1 Read-only audit and standalone audit commit
 - [x] B2 Story fixes in BH order, with tests and full-suite verification for each commit
-- [ ] B3 Scoped routes needed by the frontend
+- [x] B3 Scoped routes needed by the frontend
 - [ ] B4 End-to-end Budget Holder workflow tests
 - [ ] B5 Final full suite, OpenAPI validation, and report
 
@@ -43,3 +43,8 @@ Completed B1 in `82ca19b`. See [Budget Holder backend audit](budget-holder-audit
 - Spending above the holder's configured approval cap can be referred. An exception route still requires independent Finance authorization and a sufficient budget before approval.
 - Alert settings are `budget.alert_high_usage_percent` and `budget.alert_repeat_days`. Migration `configuration.0019_seed_budget_alert_settings` preserves the prior defaults of strictly over 50% and a one-day repeat interval. Exhaustion compares against the configured line amount and quantity.
 - Existing department report types and exports serve holders. Legacy unscoped snapshots must be regenerated. Saved scoped snapshots are available while all cost centres recorded for that run are still assigned to the holder.
+- Purchase order list and detail show only dispatched orders in the holder's request scope. The overview lists all assigned departments and reuses the same accounting as the department dashboard. Existing approval history, report exports, and recipient notifications serve the other frontend screens.
+
+## B3 verification
+
+All 12 focused tests and all 1,495 full-suite tests passed. Added `GET /api/budget-holder/budget-overview/` and `GET /api/budget-holder/purchase-orders/{id}/`. The existing order list and approval-request notices now use budget line scope.

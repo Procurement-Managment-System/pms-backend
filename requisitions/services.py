@@ -366,10 +366,22 @@ def get_approvers(level, requisition):
     from approvals.routing import escalation_recipients
     rule, escalated = escalation_recipients(requisition, level)
     if rule and rule.transfer_approval and escalated:
-        return escalated
-    return covered_reviewers(base_approvers(level, requisition),
-        school=request_school(requisition),
-        excluded=excluded_approver_ids(level, requisition))
+        approvers = escalated
+    else:
+        approvers = covered_reviewers(
+            base_approvers(level, requisition), school=request_school(requisition),
+            excluded=excluded_approver_ids(level, requisition),
+        )
+    if not is_budget_holder_level(level):
+        return approvers
+
+    from .budget_holder_scope import requests_in_holder_scope
+
+    requests = Requisition.objects.filter(pk=requisition.pk)
+    return [
+        user for user in approvers
+        if not is_budget_holder(user) or requests_in_holder_scope(requests, user).exists()
+    ]
 
 
 def base_approvers(level, requisition):
