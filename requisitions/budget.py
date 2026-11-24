@@ -12,7 +12,7 @@ from django.db.models import Q, Sum
 from django.db import transaction
 from rest_framework.exceptions import ValidationError
 
-from configuration.models import BudgetAllocation, FinancialYear
+from configuration.models import BudgetAllocation, BudgetItem, FinancialYear
 from configuration.services import filter_organisation_dates, organisation_date, organisation_today
 from departments.models import Campus, Department
 
@@ -107,7 +107,36 @@ def status_totals(department, year, *, school=None, include_legacy=False):
     return totals
 
 
-def department_budget(department, year, *, school=None):
+def holder_budget_totals(department, year, allocations):
+    from .budget_ledger import matching_budget_items, usage_totals
+
+    allocation_ids = {allocation.pk for allocation in allocations}
+    totals = {"pending": ZERO, "committed": ZERO, "spent": ZERO}
+    department_allocations = BudgetAllocation.objects.filter(
+        cost_center__department=department, financial_year=year,
+    )
+    if not department_allocations.exclude(pk__in=allocation_ids).exists():
+        return status_totals(department, year)
+
+    items = list(BudgetItem.objects.filter(line__allocation_id__in=allocation_ids))
+    for usage in usage_totals(items).values():
+        totals["committed"] += usage["reserved"]
+        totals["spent"] += usage["spent"]
+
+    if items:
+        for activity in accounting_rows([department.pk], year):
+            if not activity["pending"]:
+                continue
+            request = activity["request"]
+            matches = matching_budget_items(request)
+            for row in request.items.all():
+                plan = matches.get(row.pk)
+                if plan and plan.line.allocation_id in allocation_ids:
+                    totals["pending"] += (row.estimated_unit_cost or ZERO) * row.quantity
+    return totals
+
+
+def department_budget(department, year, *, school=None, holder=None):
     """The budget figures of ``department`` for ``year`` (None means no year)."""
     allocations = []
     totals = {}
@@ -121,13 +150,18 @@ def department_budget(department, year, *, school=None):
             if include_legacy:
                 scope |= Q(cost_center__campus='')
             queryset = queryset.filter(scope)
+        if holder is not None:
+            queryset = queryset.filter(cost_center__owner=holder, cost_center__is_active=True)
         allocations = list(
             queryset
             .select_related("cost_center")
             .prefetch_related("lines")
             .order_by("cost_center__name")
         )
-        totals = status_totals(department, year, school=school, include_legacy=include_legacy)
+        if holder is not None:
+            totals = holder_budget_totals(department, year, allocations)
+        else:
+            totals = status_totals(department, year, school=school, include_legacy=include_legacy)
 
     allocated = sum((a.amount for a in allocations), ZERO)
     pending = totals.get("pending", ZERO)

@@ -24,7 +24,11 @@ def visible_items(user):
     if user.is_staff or user.is_superuser or has_role(user, FINANCE) or has_role(user, CFO):
         return items
     if is_budget_holder(user):
-        return items.filter(line__allocation__cost_center__owner=user)
+        return items.filter(
+            line__allocation__cost_center__owner=user,
+            line__allocation__cost_center__is_active=True,
+            line__allocation__cost_center__department__is_active=True,
+        )
     if user.groups.filter(name__iregex=r"^department[ _-]head$").exists():
         return items.filter(line__allocation__cost_center__department__head=user)
     raise PermissionDenied("Budget access is required.")

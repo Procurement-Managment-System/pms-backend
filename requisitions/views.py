@@ -2406,7 +2406,8 @@ class DepartmentBudgetView(APIView):
             ).select_related('school').first()
             if membership:
                 school = membership.school
-        summary = department_budget(department, year, school=school)
+        holder = user if not (user.is_staff or user.is_superuser) and is_budget_holder(user) else None
+        summary = department_budget(department, year, school=school, holder=holder)
         summary["available_years"] = available_financial_years()
         return Response(
             DepartmentBudgetSerializer(summary).data, status=status.HTTP_200_OK

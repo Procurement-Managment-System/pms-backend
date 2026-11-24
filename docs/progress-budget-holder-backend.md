@@ -22,3 +22,20 @@ The targeted `deliveries.tests` run passed all 21 tests in 2.719 seconds. The fu
 ## Audit
 
 Completed B1 in `82ca19b`. See [Budget Holder backend audit](budget-holder-audit.md) for the story matrix, endpoint permissions, schema diagnostics and frontend route gaps. Resume at B2 with BH-001. B2–B5 are pending.
+
+## Story progress
+
+- [x] BH-001 Budget Dashboard. Scoped department dashboard allocations to active owned centres and item rows to active centres and departments. The full PostgreSQL suite passed 1,482 tests.
+- [ ] BH-002 Budget Line Validation
+- [ ] BH-003 Request Review
+- [ ] BH-004 Budget Approval
+- [ ] BH-005 Return for Correction
+- [ ] BH-006 Budget Rejection
+- [ ] BH-007 Segregation of Duties
+- [ ] BH-008 Exception Approval
+- [ ] BH-009 Budget Alerts
+- [ ] BH-010 Budget Reports
+
+## Decisions for the user
+
+- For a department shared between cost-centre owners, the dashboard counts activity that can be attributed to the holder's lines. Unattributed legacy activity stays in department-wide accounting.

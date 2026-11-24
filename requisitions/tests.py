@@ -5771,6 +5771,24 @@ class BudgetHolderReviewApiTests(BudgetHolderApprovalSetup, APITestCase):
         self.assertEqual(self.client.get(BUDGET_BASE, {"department": outside.pk}).status_code, 403)
         self.assertEqual(self.client.get(BUDGET_BASE, {"department": "bad"}).status_code, 400)
 
+    def test_budget_dashboard_excludes_unowned_and_inactive_centres(self):
+        other = CostCenter.objects.create(
+            name="Other allocation", code="OTHER-ALLOC", department=self.department, owner=self.other_user,
+        )
+        inactive = CostCenter.objects.create(
+            name="Inactive allocation", code="INACTIVE-ALLOC", department=self.department,
+            owner=self.holder, is_active=False,
+        )
+        for centre in (other, inactive):
+            BudgetAllocation.objects.create(cost_center=centre, financial_year=self.year, amount="500.00")
+        self.pending()
+        self.client.force_authenticate(self.holder)
+        response = self.client.get(BUDGET_BASE)
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data["allocated"], "100.00")
+        self.assertEqual(response.data["pending"], "0.00")
+        self.assertEqual([row["id"] for row in response.data["cost_centers"]], [self.center.pk])
+
     def test_returned_requests_are_private_until_resubmitted(self):
         requisition = self.pending()
         self.assertEqual(self.decide(requisition, action="return", reason="Revise costs.").status_code, 200)
