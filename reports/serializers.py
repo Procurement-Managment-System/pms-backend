@@ -1,3 +1,4 @@
+from drf_spectacular.utils import extend_schema_field, inline_serializer
 from rest_framework import serializers
 
 from requisitions.models import Requisition
@@ -133,6 +134,11 @@ class ReportRunSerializer(serializers.ModelSerializer):
         ]
         read_only_fields = fields
 
+    @extend_schema_field(inline_serializer(
+        name="ReportAuthor",
+        allow_null=True,
+        fields={"id": serializers.IntegerField(), "username": serializers.CharField()},
+    ))
     def get_generated_by(self, report):
         if report.generated_by is None:
             return None

@@ -37,6 +37,8 @@ SETTINGS = [
     ("approvals.default_sla_hours", "Default Approval SLA (hours)", "48", "integer", "approvals"),
     ("notifications.email_enabled", "Enable Email Notifications", "true", "boolean", "notifications"),
     ("notifications.sms_enabled", "Enable SMS Notifications", "false", "boolean", "notifications"),
+    ("budget.alert_high_usage_percent", "High budget usage threshold (%)", "50", "decimal", "notifications"),
+    ("budget.alert_repeat_days", "Budget alert repeat interval (days)", "1", "integer", "notifications"),
     ("security.session_timeout_minutes", "Session Timeout (minutes)", "30", "integer", "security"),
     ("security.mfa_enabled", "Enable MFA (optional)", "false", "boolean", "security"),
     ("security.password_min_length", "Password Minimum Length", "8", "integer", "security"),

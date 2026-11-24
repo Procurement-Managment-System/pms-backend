@@ -19,6 +19,7 @@ from configuration.models import (
 from configuration.services import filter_organisation_dates, organisation_today
 from departments.models import Department
 from requisitions.budget import default_financial_year, department_budget
+from requisitions.budget_holder_scope import requests_in_holder_scope
 from requisitions.models import (
     FinanceBudgetValidation,
     PurchaseOrder,
@@ -307,7 +308,7 @@ def _build_system_configuration(filters):
 # --------------------------------------------------------------------------
 # Department reports (DH-010)
 # --------------------------------------------------------------------------
-def _build_department_requests(filters, department):
+def _build_department_requests(filters, department, *, holder=None):
     """The department's purchase requests, one row each."""
     records = (
         Requisition.objects.filter(department=department)
@@ -317,6 +318,8 @@ def _build_department_requests(filters, department):
     records = _date_filter(records, filters)
     if filters.get("status"):
         records = records.filter(status=filters["status"])
+    if holder is not None:
+        records = requests_in_holder_scope(records.filter(submitted_at__isnull=False), holder)
 
     columns = ["id", "title", "requester", "request_type", "status", "is_emergency", "estimated_total", "item_count", "current_stage", "created_at", "submitted_at", "reason"]
     rows = [
@@ -343,7 +346,7 @@ def _build_department_requests(filters, department):
     return columns, rows
 
 
-def _build_department_spending(filters, department):
+def _build_department_spending(filters, department, *, holder=None):
     """The department's budget for a financial year, with what has been used."""
     if filters.get("financial_year"):
         year = FinancialYear.objects.filter(pk=filters["financial_year"]).first()
@@ -352,7 +355,7 @@ def _build_department_spending(filters, department):
     else:
         year = default_financial_year()
 
-    budget = department_budget(department, year)
+    budget = department_budget(department, year, holder=holder)
     year_name = year.name if year else None
     rows = []
 
@@ -383,7 +386,7 @@ def _build_department_spending(filters, department):
     return columns, rows
 
 
-def _build_department_procurement(filters, department):
+def _build_department_procurement(filters, department, *, holder=None):
     """The items the department has requested, one row per item."""
     items = (
         RequisitionItem.objects.filter(requisition__department=department)
@@ -393,6 +396,11 @@ def _build_department_procurement(filters, department):
     items = filter_organisation_dates(items, "requisition__submitted_at", filters)
     if filters.get("status"):
         items = items.filter(requisition__status=filters["status"])
+    if holder is not None:
+        scoped = requests_in_holder_scope(
+            Requisition.objects.filter(department=department, submitted_at__isnull=False), holder,
+        )
+        items = items.filter(requisition_id__in=scoped.values("pk"))
 
     columns = ["request_id", "title", "requester", "status", "is_emergency", "item", "item_type", "quantity", "estimated_unit_cost", "line_total", "submitted_at"]
     rows = []
@@ -702,14 +710,14 @@ BUILDERS = {
 }
 
 
-def build_report(report_type, filters, department=None):
+def build_report(report_type, filters, department=None, *, holder=None):
     """Return columns, bounded rows, and a truncation flag for one report.
 
     Department reports (DH-010) are built for the ``department`` given.
     """
 
     if report_type in DEPARTMENT_REPORT_TYPES:
-        columns, rows = BUILDERS[report_type](filters, department)
+        columns, rows = BUILDERS[report_type](filters, department, holder=holder)
     else:
         columns, rows = BUILDERS[report_type](filters)
     is_truncated = len(rows) > MAX_REPORT_ROWS

@@ -7,6 +7,7 @@ from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
 from configuration.models import BudgetItem
+from configuration.budget_alert_settings import HIGH_USAGE_PERCENT, configured_budget_alert_value
 from configuration.services import organisation_date
 from .models import ItemBudgetReservation, PaymentItemAllocation
 
@@ -76,6 +77,7 @@ def usage_totals(budgets):
         reservation__budget_item_id__in=ids).values("reservation__budget_item_id").annotate(amount=Sum("amount"))}
     active_payments = {row["reservation__budget_item_id"]: row["amount"] for row in PaymentItemAllocation.objects.filter(
         reservation__budget_item_id__in=ids, reservation__released_at__isnull=True).values("reservation__budget_item_id").annotate(amount=Sum("amount"))}
+    warning_percent = configured_budget_alert_value(HIGH_USAGE_PERCENT) if ids else None
     totals = {}
     for budget in budgets:
         hold = holds.get(budget.pk, {})
@@ -84,11 +86,16 @@ def usage_totals(budgets):
         reserved = max(ZERO, hold.get("amount", ZERO) - active_payments.get(budget.pk, ZERO))
         used = reserved + paid
         percent = used / budget.amount * 100 if budget.amount else ZERO
+        status = "normal"
+        if used >= budget.amount or quantity >= budget.maximum_quantity:
+            status = "out_of_budget"
+        elif warning_percent is not None and percent > warning_percent:
+            status = "high_usage"
         totals[budget.pk] = {"spent": paid, "reserved": reserved, "available": budget.amount - used,
             "quantity_used": quantity, "quantity_available": budget.maximum_quantity - quantity,
             "usage_percent": percent.quantize(CENT), "remaining": max(ZERO, budget.amount - used),
             "over_budget": max(ZERO, used - budget.amount),
-            "status": "out_of_budget" if used >= budget.amount or quantity >= budget.maximum_quantity else "high_usage" if percent > 50 else "normal"}
+            "status": status}
     return totals
 
 

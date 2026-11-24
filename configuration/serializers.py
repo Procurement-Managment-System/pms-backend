@@ -1,10 +1,12 @@
 from decimal import Decimal
 
+from django.core.exceptions import ValidationError as DjangoValidationError
 from rest_framework import serializers
 from core.record_codes import AutomaticCodeMixin
 from approvals.models import ApprovalLevel
 from requisitions.models import Requisition
 
+from .budget_alert_settings import HIGH_USAGE_PERCENT, REPEAT_DAYS
 from .models import (
     EscalationRule,
     FinancialPeriod,
@@ -143,6 +145,15 @@ class SystemSettingSerializer(serializers.ModelSerializer):
         )
         if value is not None:
             self._validate_value(value, value_type)
+        key = attrs.get("key", getattr(instance, "key", None))
+        if key in {HIGH_USAGE_PERCENT, REPEAT_DAYS}:
+            setting = SystemSetting(
+                key=key, value=attrs.get("value", getattr(instance, "value", "")), value_type=value_type,
+            )
+            try:
+                setting.clean()
+            except DjangoValidationError as error:
+                raise serializers.ValidationError(error.message_dict) from error
         if attrs.get('key', getattr(instance, 'key', None)) == 'emergency_deadline_days':
             configured = value if value is not None else getattr(instance, 'value', '')
             if value_type != SystemSetting.ValueType.INTEGER or not str(configured).isdigit() or int(configured) > 3650:

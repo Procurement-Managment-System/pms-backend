@@ -80,6 +80,27 @@ class P5BudgetHolderOrderTests(APITestCase):
         self.client.force_authenticate(self.other_holder)
         self.assertEqual(self.ids(), [others.pk])
 
+    def test_detail_requires_dispatched_order_in_holder_scope(self):
+        order = self.order(self.science)
+        undispatched = self.order(self.science, dispatched=False)
+        external = self.order(self.sports)
+        response = self.client.get(f"{URL}{order.pk}/")
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data["reference"], order.reference)
+        self.assertEqual(response.data["total"], "1500000.50")
+        self.assertEqual(response.data["delivery_address"], "Main store")
+        self.assertEqual(self.client.get(f"{URL}{external.pk}/").status_code, 404)
+        self.assertEqual(self.client.get(f"{URL}{undispatched.pk}/").status_code, 404)
+        self.assertEqual(self.client.patch(f"{URL}{order.pk}/", {}).status_code, 405)
+
+    def test_unattributed_order_is_hidden_in_a_department_with_multiple_owners(self):
+        order = self.order(self.science)
+        CostCenter.objects.create(
+            name="Other lab", code="P5-OTHER-LAB", department=self.science, owner=self.other_holder,
+        )
+        self.assertNotIn(order.pk, self.ids())
+        self.assertEqual(self.client.get(f"{URL}{order.pk}/").status_code, 404)
+
     def test_p5_department_filter(self):
         science = self.order(self.science)
         self.order(self.arts)

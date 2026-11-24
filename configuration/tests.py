@@ -367,7 +367,7 @@ class DocumentTemplateTests(APITestCase):
             self.assertEqual(
                 response.data["records"][tab][0]["value"], "Original requirement"
             )
-        self.assertEqual(SystemSetting.objects.count(), 3)
+        self.assertEqual(SystemSetting.objects.filter(key__startswith="workspace.test.").count(), 3)
 
 
 class ProcurementConfigurationAPITests(APITestCase):
@@ -495,7 +495,7 @@ class ProcurementConfigurationAPITests(APITestCase):
         call_command("seed_procurement_config", verbosity=0)
         self.assertEqual(ApprovalLevel.objects.count(), 5)
         self.assertEqual(ProcurementRule.objects.count(), 4)
-        self.assertEqual(SystemSetting.objects.count(), 19)
+        self.assertEqual(SystemSetting.objects.count(), 21)
         self.assertCountEqual(
             SystemSetting.objects.filter(key__startswith="stores.vendor_score.weight.").values_list(
                 "key", "value", "value_type",

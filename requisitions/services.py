@@ -309,6 +309,26 @@ def can_approve_requisition(user, requisition):
     return approval_level_for_user(user, requisition) is not None
 
 
+def has_budget_holder_duty_conflict(user, requisition, level):
+    """Keep Budget Holder approval independent across levels and submissions."""
+    prior_decisions = requisition.reviews.filter(reviewer=user).exclude(level=level)
+    if not (is_budget_holder_level(level) or is_budget_holder(user)):
+        return prior_decisions.filter(level__role__iregex=BUDGET_HOLDER_ROLE_PATTERN).exists()
+    if prior_decisions.exists():
+        return True
+    if not is_finance_level(level) and requisition.finance_budget_validations.filter(validated_by=user).exists():
+        return True
+    returns = AuditLog.objects.filter(
+        action=AuditLog.Action.RETURN, module="requisitions", actor=user,
+        object_type="requisitions.Requisition", object_id=str(requisition.pk),
+    ).values_list("changes", flat=True)
+    for changes in returns:
+        stage_id = changes.get("decision_level", {}).get("to", changes.get("current_level", {}).get("from"))
+        if stage_id is not None and stage_id != level.pk:
+            return True
+    return False
+
+
 def approval_level_for_user(user, requisition):
     """Resolve the caller's pending branch using the established role routing."""
     if (
@@ -327,6 +347,11 @@ def approval_level_for_user(user, requisition):
     for level in levels:
         if user.pk in excluded_approver_ids(level, requisition):
             continue
+        if is_budget_holder_level(level) and is_budget_holder(user):
+            from .budget_holder_scope import requests_in_holder_scope
+
+            if not requests_in_holder_scope(Requisition.objects.filter(pk=requisition.pk), user).exists():
+                continue
         approvers = get_approvers(level, requisition)
         eligible = user in approvers if approvers else bool(not requisition.workflow_route_id and (user.is_staff or user.is_superuser))
         if eligible:
@@ -341,10 +366,22 @@ def get_approvers(level, requisition):
     from approvals.routing import escalation_recipients
     rule, escalated = escalation_recipients(requisition, level)
     if rule and rule.transfer_approval and escalated:
-        return escalated
-    return covered_reviewers(base_approvers(level, requisition),
-        school=request_school(requisition),
-        excluded=excluded_approver_ids(level, requisition))
+        approvers = escalated
+    else:
+        approvers = covered_reviewers(
+            base_approvers(level, requisition), school=request_school(requisition),
+            excluded=excluded_approver_ids(level, requisition),
+        )
+    if not is_budget_holder_level(level):
+        return approvers
+
+    from .budget_holder_scope import requests_in_holder_scope
+
+    requests = Requisition.objects.filter(pk=requisition.pk)
+    return [
+        user for user in approvers
+        if not is_budget_holder(user) or requests_in_holder_scope(requests, user).exists()
+    ]
 
 
 def base_approvers(level, requisition):
@@ -680,6 +717,8 @@ def exception_request_fingerprint(requisition):
             'limit': str(stage.approval_level.approval_limit),
         } for stage in stages],
     }
+    if requisition.justification:
+        payload["request"]["justification"] = requisition.justification
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
 
 
@@ -787,7 +826,7 @@ def authorize_exception_route(requisition, *, route_id, reason, request):
     return requisition, True
 
 
-def approve_requisition(requisition, deciding_level=None):
+def approve_requisition(requisition, deciding_level=None, *, reviewer=None):
     """Record an approval decision.
 
     The requisition advances to the next approval level when one exists, and
@@ -814,7 +853,8 @@ def approve_requisition(requisition, deciding_level=None):
         # still performs its separate validation before its approval decision.
         from .budget import reserve_budget
 
-        reserve_budget(requisition)
+        holder = reviewer if is_budget_holder(reviewer) else None
+        reserve_budget(requisition, holder=holder)
     if parallel and pending_approval_levels(requisition):
         # The caller records this branch before advancing, under the request lock.
         resolve_approval_notifications(requisition)

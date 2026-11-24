@@ -16,7 +16,7 @@ from approvals.routing import covered_assignments
 from catalogue.models import CatalogueCategory, CatalogueItem
 from configuration.budget_alerts import process_budget_alerts
 from configuration.budget_item_views import BudgetItemListView
-from configuration.models import BudgetAllocation, BudgetItem, BudgetLine, FinancialPeriod, FinancialYear, WorkflowRoute, WorkflowRouteStage
+from configuration.models import BudgetAllocation, BudgetItem, BudgetLine, FinancialPeriod, FinancialYear, SystemSetting, WorkflowRoute, WorkflowRouteStage
 from configuration.services import organisation_today
 from departments.models import CostCenter, Department, DepartmentMembership, School
 from notifications.models import Notification
@@ -206,6 +206,68 @@ class ItemBudgetAccountingTests(TestCase):
         self.assertIsNone(data['department_budget']['request_total'])
         self.assertIsNone(data['department_budget']['available_after_request'])
 
+    def test_holder_review_blocks_approval_when_item_unit_does_not_match(self):
+        level = ApprovalLevel.objects.create(name="Budget", role="Budget Holder", order=1)
+        route = WorkflowRoute.objects.create(name="Budget review", code="BUD-REVIEW", requisition_type="goods")
+        WorkflowRouteStage.objects.create(route=route, name="Budget", order=1, approval_level=level)
+        requisition = self.request()
+        requisition.current_level = level
+        requisition.workflow_route = route
+        requisition.save(update_fields=["current_level", "workflow_route"])
+        requisition.items.update(unit="sack")
+
+        client = APIClient()
+        client.force_authenticate(self.holder)
+        response = client.get(f"/api/requisitions/review/{requisition.pk}/")
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertIn("unit changed", response.data["department_budget"]["item_budget_issue"])
+        self.assertFalse(response.data["can_approve"])
+        self.assertTrue(response.data["can_return"])
+        self.assertEqual(client.post(f"/api/requisitions/{requisition.pk}/approve/").status_code, 400)
+        self.assertFalse(requisition.item_budget_reservations.exists())
+
+    def test_other_cost_centre_holder_cannot_see_request_or_attachments(self):
+        intruder = get_user_model().objects.create_user(username="other-holder")
+        intruder.groups.add(self.holder.groups.get())
+        CostCenter.objects.create(
+            name="Other", code="FOOD-OTHER", department=self.department, owner=intruder,
+        )
+        level = ApprovalLevel.objects.create(name="Budget", role="Budget Holder", order=1)
+        route = WorkflowRoute.objects.create(name="Budget review", code="BUD-REVIEW", requisition_type="goods")
+        WorkflowRouteStage.objects.create(route=route, name="Budget", order=1, approval_level=level)
+        requisition = self.request()
+        requisition.current_level = level
+        requisition.workflow_route = route
+        requisition.save(update_fields=["current_level", "workflow_route"])
+        attachment = requisition.attachments.create(
+            file="private/budget.pdf", original_name="budget.pdf",
+        )
+        from .services import alert_approvers
+
+        alert_approvers(level, requisition)
+        self.assertTrue(Notification.objects.filter(recipient=self.holder, title="Budget action required").exists())
+        self.assertFalse(Notification.objects.filter(recipient=intruder, title="Budget action required").exists())
+
+        client = APIClient()
+        client.force_authenticate(intruder)
+        for url in ("/api/requisitions/", "/api/requisitions/review/"):
+            self.assertEqual(client.get(url).data["results"], [])
+        for suffix in ("", "tracking/", f"attachments/{attachment.pk}/file/", f"attachments/{attachment.pk}/download/"):
+            self.assertEqual(client.get(f"/api/requisitions/{requisition.pk}/{suffix}").status_code, 404)
+        response = client.get(f"/api/requisitions/review/{requisition.pk}/")
+        self.assertIn(response.status_code, (403, 404))
+        response = client.post(
+            f"/api/requisitions/{requisition.pk}/return/", {"reason": "Review the item quantities."},
+        )
+        self.assertEqual(response.status_code, 403)
+        requisition.refresh_from_db()
+        self.assertEqual(requisition.status, Requisition.Status.SUBMITTED)
+
+        client.force_authenticate(self.holder)
+        response = client.get(f"/api/requisitions/review/{requisition.pk}/")
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data["attachments"][0]["original_name"], "budget.pdf")
+
     def test_review_does_not_deduct_existing_reservation_twice(self):
         from .serializers import RequisitionReviewDetailSerializer
         request = self.request()
@@ -282,6 +344,21 @@ class ItemBudgetAccountingTests(TestCase):
         self.assertEqual(Notification.objects.filter(title="Out of budget", recipient=self.holder).count(), 1)
         self.assertEqual(item_usage(self.budget)["status"], "out_of_budget")
 
+    def test_admin_usage_threshold_controls_the_alert(self):
+        reserve_budget(self.request())
+        setting = SystemSetting.objects.get(key="budget.alert_high_usage_percent")
+        setting.value = "75"
+        setting.save(update_fields=["value"])
+        self.assertEqual(item_usage(self.budget)["status"], "normal")
+        self.assertEqual(process_budget_alerts(), 0)
+
+        setting.value = "55"
+        setting.save(update_fields=["value"])
+        self.assertEqual(item_usage(self.budget)["status"], "high_usage")
+        self.assertEqual(process_budget_alerts(), 1)
+        self.assertEqual(process_budget_alerts(), 0)
+        self.assertTrue(Notification.objects.filter(recipient=self.holder, title="High budget usage").exists())
+
     def test_exactly_half_is_not_high_usage(self):
         reserve_budget(self.request("50.00", 5))
         self.assertEqual(item_usage(self.budget)["status"], "normal")
@@ -319,6 +396,63 @@ class ItemBudgetAccountingTests(TestCase):
         # Exception routing never grants funds that have not been allocated.
         with self.assertRaises(ValidationError):
             reserve_budget(item)
+
+    def test_holder_can_refer_a_request_above_their_configured_approval_limit(self):
+        budget_level = ApprovalLevel.objects.create(
+            name="Budget", role="Budget Holder", order=1, approval_limit=Decimal("40.00"),
+        )
+        finance = get_user_model().objects.create_user(username="finance")
+        finance.groups.add(Group.objects.create(name="Finance"))
+        route = WorkflowRoute.objects.create(name="Budget review", code="BUD-REVIEW", requisition_type="goods")
+        WorkflowRouteStage.objects.create(route=route, name="Budget", order=1, approval_level=budget_level)
+        requisition = self.request()
+        requisition.current_level = budget_level
+        requisition.workflow_route = route
+        requisition.save(update_fields=["current_level", "workflow_route"])
+
+        client = APIClient()
+        client.force_authenticate(self.holder)
+        response = client.post(
+            f"/api/requisitions/{requisition.pk}/budget-exception/",
+            {"reason": "The amount exceeds my approval authority."}, format="json",
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        requisition.refresh_from_db()
+        self.assertIsNotNone(requisition.budget_exception_requested_at)
+        self.assertIsNone(requisition.budget_reserved_amount)
+        self.assertTrue(Notification.objects.filter(recipient=finance, title="Budget exception review").exists())
+
+    def test_holder_report_totals_and_requests_use_owned_budget_lines(self):
+        outside = CostCenter.objects.create(name="Outside", code="OUT-REPORT", department=self.department)
+        BudgetAllocation.objects.create(cost_center=outside, financial_year=self.year, amount="900.00")
+        request = self.request()
+        reserve_budget(request)
+        request.status = Requisition.Status.APPROVED
+        request.save(update_fields=["status"])
+        self.pay(request, "25.00")
+        unattributed = self.request()
+        unattributed.items.update(catalogue_item=None, custom_name="Unattributed purchase")
+
+        client = APIClient()
+        client.force_authenticate(self.holder)
+        spending = client.post(
+            "/api/reports/", {"report_type": "department_spending", "financial_year": self.year.pk}, format="json",
+        )
+        self.assertEqual(spending.status_code, 201, spending.data)
+        rows = {row["name"]: row["amount"] for row in spending.data["results"] if row["record_type"] == "summary"}
+        self.assertEqual(rows["Allocated"], "100.00")
+        self.assertEqual(rows["Committed"], "35.00")
+        self.assertEqual(rows["Spent"], "25.00")
+        self.assertEqual(rows["Available"], "40.00")
+
+        listing = client.post("/api/reports/", {"report_type": "department_requests"}, format="json")
+        self.assertEqual(listing.status_code, 201, listing.data)
+        self.assertEqual([row["id"] for row in listing.data["results"]], [request.pk])
+        report_url = f'/api/reports/{spending.data["id"]}/'
+        self.assertEqual(client.get(report_url).status_code, 200)
+        self.center.is_active = False
+        self.center.save(update_fields=["is_active"])
+        self.assertEqual(client.get(report_url).status_code, 404)
 
     def test_rolling_totals_use_payment_date(self):
         request = self.request()

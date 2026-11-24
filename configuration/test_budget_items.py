@@ -203,3 +203,6 @@ class BudgetItemTests(TestCase):
         response = read()
         self.assertEqual(response.data["count"], 1)
         self.assertEqual(response.data["results"][0]["item_code"], "ITM-1")
+        self.center.is_active = False
+        self.center.save(update_fields=["is_active"])
+        self.assertEqual(read().data["count"], 0)

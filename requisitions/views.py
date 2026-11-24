@@ -58,6 +58,7 @@ from departments.models import Department, DepartmentMembership
 from notifications.services import notify_user
 
 from .budget import available_financial_years, default_financial_year, department_budget, request_budget, validate_finance_budget
+from .budget_holder_scope import requests_in_holder_scope
 from .finance_escalation_serializers import (
     FinanceReviewDetailSerializer, FinanceReviewSerializer, finance_review_schema,
 )
@@ -122,6 +123,7 @@ from .services import (
     BUDGET_HOLDER_ROLE_PATTERN,
     budget_holder_departments,
     finance_budget_validated,
+    has_budget_holder_duty_conflict,
     is_budget_holder,
     is_budget_holder_level,
     is_finance_level,
@@ -440,7 +442,7 @@ class RequisitionAccessMixin:
             eligible = [item.pk for item in pending if approval_level_for_user(user, item) is not None]
             reviewed = RequisitionReview.objects.filter(reviewer=user).values('requisition_id')
             return queryset.filter(Q(requester=user) | Q(pk__in=eligible) | Q(pk__in=reviewed))
-        return queryset.filter(
+        queryset = queryset.filter(
             Q(requester=user)
             | ~Q(
                 status__in=[
@@ -449,6 +451,17 @@ class RequisitionAccessMixin:
                 ]
             )
         )
+        if (
+            self.request.method in ("GET", "HEAD")
+            and is_budget_holder(user)
+            and not is_finance_user(user)
+            and not CanAccessProcurement().has_permission(self.request, self)
+        ):
+            scoped = requests_in_holder_scope(queryset, user)
+            queryset = queryset.filter(
+                Q(requester=user) | Q(department__head=user) | Q(pk__in=scoped.values("pk"))
+            )
+        return queryset
 
     def get_object(self, pk):
         return get_object_or_404(self.get_queryset(), pk=pk)
@@ -1044,6 +1057,8 @@ class RequisitionApproveView(RequisitionAccessMixin, APIView):
                 {"detail": "You are not an approver for this requisition."},
                 status=status.HTTP_403_FORBIDDEN,
             )
+        if has_budget_holder_duty_conflict(user, requisition, level_before):
+            raise PermissionDenied("You already acted on this request at another approval stage.")
 
         # Finance validation applies to the Finance branch.
         if (
@@ -1089,6 +1104,7 @@ class RequisitionApproveView(RequisitionAccessMixin, APIView):
         level = approve_requisition(
             requisition,
             deciding_level=level_before,
+            reviewer=user,
         )
 
         requisition.refresh_from_db()
@@ -1442,6 +1458,7 @@ class RequisitionReturnView(RequisitionAccessMixin, APIView):
         reason = form.validated_data["reason"]
 
         before = snapshot(requisition)
+        deciding_level = approval_level_for_user(user, requisition) or requisition.current_level
         return_requisition(requisition, reason)
         requisition.refresh_from_db()
 
@@ -1454,7 +1471,10 @@ class RequisitionReturnView(RequisitionAccessMixin, APIView):
                 "Requisition returned for revision by the assigned reviewer. "
                 f"Reason: {reason}"
             ),
-            changes=diff(before, snapshot(requisition)),
+            changes={
+                **diff(before, snapshot(requisition)),
+                "decision_level": {"from": None, "to": deciding_level.pk if deciding_level else None},
+            },
         )
 
         return Response(
@@ -2048,11 +2068,13 @@ def _can_review(user, requisition):
     if is_department_head(user, requisition):
         return True
     if is_finance_user(user) and user.pk != requisition.requester_id:
-        if current_round_reviews(requisition).filter(reviewer=user, level__role__iregex=FINANCE_ROLE_PATTERN).exists():
+        if requisition.exception_authorized_by_id == user.pk or current_round_reviews(requisition).filter(
+            reviewer=user, level__role__iregex=FINANCE_ROLE_PATTERN,
+        ).exists():
             return True
     return bool(
         is_budget_holder(user)
-        and budget_holder_departments(user).filter(pk=requisition.department_id).exists()
+        and requests_in_holder_scope(Requisition.objects.filter(pk=requisition.pk), user).exists()
         and (
             any(is_budget_holder_level(level) for level in current_approval_levels(requisition))
             or requisition.budget_reserved_amount is not None
@@ -2103,9 +2125,7 @@ class RequisitionReviewListView(RequisitionAccessMixin, APIView):
         requisitions = self.get_queryset().filter(department__isnull=False)
         if is_budget_holder(user) and not (user.is_staff or user.is_superuser):
             # Include their department's budget decisions for the existing history tabs.
-            requisitions = requisitions.filter(
-                department__in=budget_holder_departments(user),
-            ).filter(
+            requisitions = requests_in_holder_scope(requisitions, user).filter(
                 Q(status=Requisition.Status.SUBMITTED, current_level__role__iregex=BUDGET_HOLDER_ROLE_PATTERN)
                 | Q(status=Requisition.Status.SUBMITTED, current_level__route_stages__is_parallel=True,
                     current_level__route_stages__route_id=F("workflow_route_id"),
@@ -2209,22 +2229,42 @@ class RequisitionReviewDetailView(RequisitionAccessMixin, APIView):
         from .budget_ledger import apply_budget_prices
         apply_budget_prices(requisition, request=request)
         deciding_level = approval_level_for_user(user, requisition)
-        can_approve = deciding_level is not None
+        can_approve = deciding_level is not None and not has_budget_holder_duty_conflict(
+            user, requisition, deciding_level,
+        )
         is_finance_stage = is_finance_level(deciding_level)
         can_validate_budget = bool(is_finance_stage and not finance_budget_validated(requisition))
+        scoped_holder = None
+        if is_budget_holder(user) and (
+            is_budget_holder_level(deciding_level)
+            or not (user.is_staff or user.is_superuser or is_finance_user(user) or is_department_head(user, requisition))
+        ):
+            scoped_holder = user
+        budget = request_budget(
+            requisition, holder=scoped_holder,
+            approval_level=deciding_level if is_budget_holder_level(deciding_level) else None,
+        )
         if is_finance_stage:
             can_approve = can_approve and finance_budget_validated(requisition)
         elif can_approve and is_budget_holder_level(deciding_level):
-            budget = request_budget(requisition)
+            try:
+                total = approval_request_total(requisition)
+            except ValidationError:
+                total = None
+            limit = deciding_level.approval_limit
             can_approve = bool(
                 budget and budget["has_budget"] and budget["financial_year"]
                 and not budget["financial_year"]["is_closed"]
                 and not budget["exceeds_available"]
+                and not budget["item_budget_issue"]
+                and total is not None and (limit is None or total <= limit)
             )
         data = self.serializer_class(
             requisition,
             context={
                 "request": request,
+                "request_budget": budget,
+                "budget_holder": scoped_holder,
                 "can_approve": can_approve and not requisition.budget_exception_requested_at,
                 "can_validate_budget": can_validate_budget,
                 "can_reject": requisition.status == Requisition.Status.SUBMITTED and _can_decide(user, requisition),
@@ -2406,7 +2446,8 @@ class DepartmentBudgetView(APIView):
             ).select_related('school').first()
             if membership:
                 school = membership.school
-        summary = department_budget(department, year, school=school)
+        holder = user if not (user.is_staff or user.is_superuser) and is_budget_holder(user) else None
+        summary = department_budget(department, year, school=school, holder=holder)
         summary["available_years"] = available_financial_years()
         return Response(
             DepartmentBudgetSerializer(summary).data, status=status.HTTP_200_OK

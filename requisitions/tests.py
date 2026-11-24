@@ -8,6 +8,7 @@ from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from decimal import Decimal
+from io import StringIO
 from threading import Barrier
 from unittest.mock import patch
 
@@ -37,6 +38,7 @@ from configuration.models import BudgetAllocation, BudgetLine, FinancialYear
 from configuration.services import organisation_today
 from departments.models import CostCenter, Department
 from notifications.models import Notification, NotificationEvent
+from reports.models import ReportRun, ReportType
 
 from configuration.models import WorkflowRoute, WorkflowRouteStage
 
@@ -4792,6 +4794,18 @@ class FinanceParallelReviewTests(BudgetHolderApprovalSetup, APITestCase):
         self.assertEqual(self.decide(requisition).status_code, 200)
         self.assertEqual(self.decide(requisition, self.finance_user).status_code, 200)
 
+    def test_return_history_records_the_holder_branch_when_finance_is_first(self):
+        self.route.stages.filter(approval_level=self.budget_level).update(order=3)
+        self.route.stages.filter(approval_level=self.finance_level).update(order=1)
+        requisition = self.pending()
+        self.assertEqual(requisition.current_level_id, self.finance_level.pk)
+        response = self.decide(requisition, action="return", reason="Correct the quantities.")
+        self.assertEqual(response.status_code, 200, response.data)
+        self.client.force_authenticate(self.user)
+        history = self.client.get(f"{BASE}{requisition.pk}/approval-history/").data["history"]
+        self.assertEqual(history[-1]["stage_id"], self.budget_level.pk)
+        self.assertEqual(history[-1]["approver_id"], self.holder.pk)
+
     def test_return_and_resubmission_reset_both_branches_and_notifications(self):
         requisition = self.pending()
         self.assertEqual(self.decide(requisition, self.finance_user).status_code, 200)
@@ -5071,6 +5085,28 @@ class BudgetHolderApprovalTests(BudgetHolderApprovalSetup, APITestCase):
         self.holder.save()
         self.assertEqual(self.decide(requisition).status_code, 403)
 
+    def test_budget_holder_cannot_approve_after_acting_at_another_stage(self):
+        requisition = self.pending()
+        prior_level = ApprovalLevel.objects.create(name="Earlier decision", role="Department Head", order=20)
+        RequisitionReview.objects.create(
+            requisition=requisition, reviewer=self.holder, level=prior_level,
+            decision=RequisitionReview.Decision.APPROVED,
+        )
+        self.client.force_authenticate(self.holder)
+        detail = self.client.get(f"{REVIEW_BASE}{requisition.pk}/")
+        self.assertEqual(detail.status_code, 200, detail.data)
+        self.assertFalse(detail.data["can_approve"])
+        self.assertEqual(self.decide(requisition).status_code, 403)
+        self.assertEqual(requisition.reviews.count(), 1)
+
+    def test_budget_holder_cannot_approve_the_later_finance_stage(self):
+        requisition = self.pending()
+        self.assertEqual(self.decide(requisition).status_code, 200)
+        self.holder.groups.add(self.finance_user.groups.get())
+        self.assertEqual(self.decide(requisition, self.holder).status_code, 403)
+        self.assertEqual(requisition.reviews.count(), 1)
+        self.assertEqual(self.decide(requisition, self.finance_user).status_code, 200)
+
     def test_admin_cannot_bypass_configured_assigned_holder(self):
         admin = make_user("budget-admin")
         admin.is_staff = True
@@ -5141,6 +5177,19 @@ class BudgetHolderApprovalTests(BudgetHolderApprovalSetup, APITestCase):
                 self.assertIsNone(requisition.current_level)
                 self.assertIsNone(requisition.budget_reserved_amount)
                 self.assertTrue(AuditLog.objects.filter(object_id=str(requisition.pk), action=AuditLog.Action.RETURN if action == "return" else AuditLog.Action.REJECT).exists())
+
+    def test_budget_holder_rejection_requires_a_reason_and_notifies_the_requester(self):
+        requisition = self.pending()
+        for payload in ({}, {"reason": "   "}):
+            response = self.decide(requisition, action="reject", **payload)
+            self.assertEqual(response.status_code, 400, response.data)
+        self.assertFalse(Notification.objects.filter(recipient=self.user, title="Requisition rejected").exists())
+
+        response = self.decide(requisition, action="reject", reason="Allocation no longer available.")
+        self.assertEqual(response.status_code, 200, response.data)
+        notice = Notification.objects.get(recipient=self.user, title="Requisition rejected")
+        self.assertIn("Allocation no longer available.", notice.message)
+        self.assertEqual(requisition.reviews.get().comment, "Allocation no longer available.")
 
     def test_return_and_resubmission_require_a_new_budget_check(self):
         requisition = self.pending()
@@ -5680,6 +5729,36 @@ class ConcurrentBudgetApprovalTests(BudgetHolderApprovalSetup, APITransactionTes
         self.assertEqual(department_budget(self.department, self.year)["available"], Decimal("80.00"))
 
 
+class BudgetHolderLegacyCommandTests(APITransactionTestCase):
+    def test_dry_run_lists_legacy_records_using_only_read_queries(self):
+        role, _ = Group.objects.get_or_create(name="Budget Holder")
+        department = Department.objects.create(name="Legacy department", code="LEGACY")
+        for code in ("LEGACY-A", "LEGACY-B"):
+            holder = make_user(code)
+            holder.groups.add(role)
+            CostCenter.objects.create(name=code, code=code, department=department, owner=holder)
+        requisition = Requisition.objects.create(
+            requester=holder, department=department, title="Legacy request",
+            status=Requisition.Status.SUBMITTED, submitted_at=timezone.now(),
+        )
+        report = ReportRun.objects.create(
+            report_type=ReportType.DEPARTMENT_SPENDING, title="Legacy spending", generated_by=holder,
+        )
+
+        def require_read_only(execute, sql, params, many, context):
+            self.assertIn(sql.split()[0].upper(), {"SELECT", "SET"}, sql)
+            return execute(sql, params, many, context)
+
+        output = StringIO()
+        with connection.execute_wrapper(require_read_only):
+            call_command("check_budget_holder_legacy", stdout=output)
+
+        summary = output.getvalue()
+        self.assertTrue(summary.startswith("DRY RUN"))
+        self.assertIn(f"#{requisition.pk} | Legacy department | LEGACY-A", summary)
+        self.assertIn(f"#{report.pk} | department_spending |", summary)
+
+
 class BudgetHolderReviewApiTests(BudgetHolderApprovalSetup, APITestCase):
     def test_review_queue_is_scoped_and_exposes_current_stage_permissions(self):
         mine = self.pending()
@@ -5727,6 +5806,17 @@ class BudgetHolderReviewApiTests(BudgetHolderApprovalSetup, APITestCase):
         self.assertEqual(response.data["department_budget"]["available"], "100.00")
         self.assertEqual(response.data["department_budget"]["available_after_request"], "80.00")
 
+    def test_review_uses_the_configured_holder_approval_limit(self):
+        requisition = self.pending()
+        self.budget_level.approval_limit = Decimal("19.99")
+        self.budget_level.save(update_fields=["approval_limit"])
+        self.client.force_authenticate(self.holder)
+        response = self.client.get(f"{REVIEW_BASE}{requisition.pk}/")
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertFalse(response.data["can_approve"])
+        self.assertTrue(response.data["can_return"])
+        self.assertEqual(self.decide(requisition).status_code, 403)
+
     def test_insufficient_or_closed_budget_disables_detail_approval(self):
         requisition = self.pending()
         self.client.force_authenticate(self.holder)
@@ -5743,7 +5833,7 @@ class BudgetHolderReviewApiTests(BudgetHolderApprovalSetup, APITestCase):
         requisition = self.pending()
         self.other_user.groups.add(self.holder.groups.get())
         self.client.force_authenticate(self.other_user)
-        self.assertEqual(self.client.get(f"{REVIEW_BASE}{requisition.pk}/").status_code, 403)
+        self.assertEqual(self.client.get(f"{REVIEW_BASE}{requisition.pk}/").status_code, 404)
         self.assertEqual(self.client.get(REVIEW_BASE).data["results"], [])
 
     def test_existing_budget_endpoint_defaults_to_the_holders_only_assigned_department(self):
@@ -5770,6 +5860,46 @@ class BudgetHolderReviewApiTests(BudgetHolderApprovalSetup, APITestCase):
         self.assertEqual(response.data["department"]["id"], other.pk)
         self.assertEqual(self.client.get(BUDGET_BASE, {"department": outside.pk}).status_code, 403)
         self.assertEqual(self.client.get(BUDGET_BASE, {"department": "bad"}).status_code, 400)
+
+    def test_budget_dashboard_excludes_unowned_and_inactive_centres(self):
+        other = CostCenter.objects.create(
+            name="Other allocation", code="OTHER-ALLOC", department=self.department, owner=self.other_user,
+        )
+        inactive = CostCenter.objects.create(
+            name="Inactive allocation", code="INACTIVE-ALLOC", department=self.department,
+            owner=self.holder, is_active=False,
+        )
+        for centre in (other, inactive):
+            BudgetAllocation.objects.create(cost_center=centre, financial_year=self.year, amount="500.00")
+        self.pending()
+        self.client.force_authenticate(self.holder)
+        response = self.client.get(BUDGET_BASE)
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data["allocated"], "100.00")
+        self.assertEqual(response.data["pending"], "0.00")
+        self.assertEqual([row["id"] for row in response.data["cost_centers"]], [self.center.pk])
+
+    def test_holder_can_list_assigned_departments_with_their_budget_totals(self):
+        second = Department.objects.create(name="Second budget", code="BH-SECOND")
+        centre = CostCenter.objects.create(
+            name="Second allocation", code="BH-SECOND-CC", department=second, owner=self.holder,
+        )
+        BudgetAllocation.objects.create(cost_center=centre, financial_year=self.year, amount="200.00")
+        outside = CostCenter.objects.create(
+            name="Other allocation", code="BH-OTHER-CC", department=second, owner=self.other_user,
+        )
+        BudgetAllocation.objects.create(cost_center=outside, financial_year=self.year, amount="1000.00")
+        self.client.force_authenticate(self.holder)
+        response = self.client.get("/api/budget-holder/budget-overview/", {"financial_year": self.year.pk})
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data["allocated"], "300.00")
+        self.assertEqual(response.data["available"], "300.00")
+        self.assertEqual(
+            {row["department"]["id"]: row["allocated"] for row in response.data["departments"]},
+            {self.department.pk: "100.00", second.pk: "200.00"},
+        )
+        self.client.force_authenticate(self.finance_user)
+        self.assertEqual(self.client.get("/api/budget-holder/budget-overview/").status_code, 403)
 
     def test_returned_requests_are_private_until_resubmitted(self):
         requisition = self.pending()

@@ -1,4 +1,5 @@
 from django.db import transaction
+from drf_spectacular.utils import extend_schema
 from rest_framework import serializers, status
 from rest_framework.exceptions import PermissionDenied
 from rest_framework.response import Response
@@ -39,11 +40,16 @@ class RequisitionMessagesView(RequisitionAccessMixin, APIView):
             raise PermissionDenied("Only the requester and reviewers can read or send messages.")
         return participants
 
+    @extend_schema(tags=["REQUISITIONS"], summary="List request messages", responses=RequestMessageSerializer(many=True))
     def get(self, request, pk):
         requisition = self.get_object(pk)
         self.check_participant(requisition)
         return Response(RequestMessageSerializer(requisition.messages.all(), many=True).data)
 
+    @extend_schema(
+        tags=["REQUISITIONS"], summary="Send a request message",
+        request=RequestMessageSerializer, responses={201: RequestMessageSerializer},
+    )
     @transaction.atomic
     def post(self, request, pk):
         requisition = self.get_locked_object(pk)
