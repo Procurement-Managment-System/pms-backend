@@ -21,7 +21,7 @@ The targeted `deliveries.tests` run passed all 21 tests in 2.719 seconds. The fu
 
 ## Audit
 
-Completed B1 in `82ca19b`. See [Budget Holder backend audit](budget-holder-audit.md) for the story matrix, endpoint permissions, schema diagnostics and frontend route gaps. Resume at B2 with BH-001. B2–B5 are pending.
+Completed B1 in `82ca19b`. See [Budget Holder backend audit](budget-holder-audit.md) for the story matrix, endpoint permissions, schema diagnostics and frontend route gaps.
 
 ## Story progress
 
@@ -31,7 +31,7 @@ Completed B1 in `82ca19b`. See [Budget Holder backend audit](budget-holder-audit
 - [x] BH-004 Budget Approval. Matched review action availability to configured approval limits and used the holder-scoped balance for reservations. All 1,485 tests passed.
 - [x] BH-005 Return for Correction. Approval history now records the actual returning branch in a parallel route. A holder outside the cost centre cannot return the request. All 1,486 tests passed.
 - [x] BH-006 Budget Rejection. Proved that the existing route rejects blank reasons, saves the reason and tells the requester. All 1,487 tests passed.
-- [ ] BH-007 Segregation of Duties
+- [x] BH-007 Segregation of Duties. Blocked repeat approval across stages, including sequential Finance and Budget Holder roles. All 1,489 tests passed.
 - [ ] BH-008 Exception Approval
 - [ ] BH-009 Budget Alerts
 - [ ] BH-010 Budget Reports

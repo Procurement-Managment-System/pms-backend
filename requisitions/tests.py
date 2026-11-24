@@ -5083,6 +5083,28 @@ class BudgetHolderApprovalTests(BudgetHolderApprovalSetup, APITestCase):
         self.holder.save()
         self.assertEqual(self.decide(requisition).status_code, 403)
 
+    def test_budget_holder_cannot_approve_after_acting_at_another_stage(self):
+        requisition = self.pending()
+        prior_level = ApprovalLevel.objects.create(name="Earlier decision", role="Department Head", order=20)
+        RequisitionReview.objects.create(
+            requisition=requisition, reviewer=self.holder, level=prior_level,
+            decision=RequisitionReview.Decision.APPROVED,
+        )
+        self.client.force_authenticate(self.holder)
+        detail = self.client.get(f"{REVIEW_BASE}{requisition.pk}/")
+        self.assertEqual(detail.status_code, 200, detail.data)
+        self.assertFalse(detail.data["can_approve"])
+        self.assertEqual(self.decide(requisition).status_code, 403)
+        self.assertEqual(requisition.reviews.count(), 1)
+
+    def test_budget_holder_cannot_approve_the_later_finance_stage(self):
+        requisition = self.pending()
+        self.assertEqual(self.decide(requisition).status_code, 200)
+        self.holder.groups.add(self.finance_user.groups.get())
+        self.assertEqual(self.decide(requisition, self.holder).status_code, 403)
+        self.assertEqual(requisition.reviews.count(), 1)
+        self.assertEqual(self.decide(requisition, self.finance_user).status_code, 200)
+
     def test_admin_cannot_bypass_configured_assigned_holder(self):
         admin = make_user("budget-admin")
         admin.is_staff = True

@@ -309,6 +309,26 @@ def can_approve_requisition(user, requisition):
     return approval_level_for_user(user, requisition) is not None
 
 
+def has_budget_holder_duty_conflict(user, requisition, level):
+    """Keep Budget Holder approval independent across levels and submissions."""
+    prior_decisions = requisition.reviews.filter(reviewer=user).exclude(level=level)
+    if not (is_budget_holder_level(level) or is_budget_holder(user)):
+        return prior_decisions.filter(level__role__iregex=BUDGET_HOLDER_ROLE_PATTERN).exists()
+    if prior_decisions.exists():
+        return True
+    if not is_finance_level(level) and requisition.finance_budget_validations.filter(validated_by=user).exists():
+        return True
+    returns = AuditLog.objects.filter(
+        action=AuditLog.Action.RETURN, module="requisitions", actor=user,
+        object_type="requisitions.Requisition", object_id=str(requisition.pk),
+    ).values_list("changes", flat=True)
+    for changes in returns:
+        stage_id = changes.get("decision_level", {}).get("to", changes.get("current_level", {}).get("from"))
+        if stage_id is not None and stage_id != level.pk:
+            return True
+    return False
+
+
 def approval_level_for_user(user, requisition):
     """Resolve the caller's pending branch using the established role routing."""
     if (

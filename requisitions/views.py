@@ -123,6 +123,7 @@ from .services import (
     BUDGET_HOLDER_ROLE_PATTERN,
     budget_holder_departments,
     finance_budget_validated,
+    has_budget_holder_duty_conflict,
     is_budget_holder,
     is_budget_holder_level,
     is_finance_level,
@@ -1056,6 +1057,8 @@ class RequisitionApproveView(RequisitionAccessMixin, APIView):
                 {"detail": "You are not an approver for this requisition."},
                 status=status.HTTP_403_FORBIDDEN,
             )
+        if has_budget_holder_duty_conflict(user, requisition, level_before):
+            raise PermissionDenied("You already acted on this request at another approval stage.")
 
         # Finance validation applies to the Finance branch.
         if (
@@ -2226,7 +2229,9 @@ class RequisitionReviewDetailView(RequisitionAccessMixin, APIView):
         from .budget_ledger import apply_budget_prices
         apply_budget_prices(requisition, request=request)
         deciding_level = approval_level_for_user(user, requisition)
-        can_approve = deciding_level is not None
+        can_approve = deciding_level is not None and not has_budget_holder_duty_conflict(
+            user, requisition, deciding_level,
+        )
         is_finance_stage = is_finance_level(deciding_level)
         can_validate_budget = bool(is_finance_stage and not finance_budget_validated(requisition))
         scoped_holder = None
