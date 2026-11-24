@@ -551,6 +551,24 @@ class RequisitionSerializer(serializers.ModelSerializer):
     procurement_method = serializers.SerializerMethodField()
     procurement_rule = serializers.SerializerMethodField()
     sourcing_status = serializers.SerializerMethodField()
+    estimated_total = serializers.SerializerMethodField()
+
+    @extend_schema_field(OpenApiTypes.DECIMAL)
+    def get_estimated_total(self, obj):
+        from .budget_ledger import matching_budget_items
+
+        items = list(obj.items.all())
+        if not items:
+            return None
+        plans = matching_budget_items(obj, items) if any(item.estimated_unit_cost is None for item in items) else {}
+        total = Decimal("0")
+        for item in items:
+            plan = plans.get(item.pk)
+            price = item.estimated_unit_cost if item.estimated_unit_cost is not None else (plan.unit_cost if plan else None)
+            if price is None:
+                return None
+            total += price * item.quantity
+        return total
 
     def get_attachments(self, obj):
         return RequisitionAttachmentSerializer(obj.attachments.all(), many=True, context=self.context).data
@@ -664,6 +682,7 @@ class RequisitionSerializer(serializers.ModelSerializer):
             "pending_approvers",
             "can_review",
             "budget_reserved_amount",
+            "estimated_total",
             "payment_status",
             "payment_status_display",
             "payment_totals",
@@ -1411,7 +1430,6 @@ class RequisitionReviewDetailSerializer(RequisitionSerializer):
 
     items = RequisitionReviewItemSerializer(many=True, read_only=True)
     requester_name = serializers.SerializerMethodField()
-    estimated_total = serializers.SerializerMethodField()
     attachments = RequisitionAttachmentSerializer(many=True, read_only=True)
     can_approve = serializers.SerializerMethodField()
     can_reject = serializers.SerializerMethodField()
@@ -1425,7 +1443,6 @@ class RequisitionReviewDetailSerializer(RequisitionSerializer):
 
     class Meta(RequisitionSerializer.Meta):
         fields = RequisitionSerializer.Meta.fields + [
-            "estimated_total",
             "attachments",
             "can_approve",
             "can_reject",
@@ -1524,23 +1541,6 @@ class RequisitionReviewDetailSerializer(RequisitionSerializer):
             return next_level(obj.current_level, obj) is None
         # Keep the established early-approval flag for the legacy workflow.
         return within_approval_limit(obj.current_level, obj)
-
-    @extend_schema_field(OpenApiTypes.DECIMAL)
-    def get_estimated_total(self, obj):
-        items = list(obj.items.all())
-        if not items:
-            return None
-        serializer = self.fields['items'].child
-        prices = [serializer.get_estimated_unit_cost(item) for item in items]
-        if any(price is None for price in prices):
-            return None
-        return sum(
-            (
-                price * item.quantity for item, price in zip(items, prices)
-            ),
-            Decimal("0"),
-        )
-
 
 class PaymentConfirmationSerializer(serializers.Serializer):
     procurement_reference = serializers.CharField(max_length=40)

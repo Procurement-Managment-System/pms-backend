@@ -117,6 +117,7 @@ class ItemBudgetAccountingTests(TestCase):
         request.items.update(estimated_unit_cost=None, unit='kg')
         data = RequisitionSerializer(request).data
         self.assertEqual(Decimal(data['items'][0]['estimated_unit_cost']), Decimal('10'))
+        self.assertEqual(Decimal(data['estimated_total']), Decimal('60'))
         self.assertEqual(data['cost_centre'], 'Food')
         self.assertIsNone(request.items.get().estimated_unit_cost)
 
@@ -127,6 +128,7 @@ class ItemBudgetAccountingTests(TestCase):
         request.save(update_fields=['department'])
         data = RequisitionSerializer(request).data
         self.assertIsNone(data['items'][0]['estimated_unit_cost'])
+        self.assertIsNone(data['estimated_total'])
         self.assertEqual(data['cost_centre'], '')
 
     def test_request_list_does_not_price_a_mismatched_unit(self):
@@ -134,6 +136,7 @@ class ItemBudgetAccountingTests(TestCase):
         request.items.update(estimated_unit_cost=None, unit='bag')
         data = RequisitionSerializer(request).data
         self.assertIsNone(data['items'][0]['estimated_unit_cost'])
+        self.assertIsNone(data['estimated_total'])
 
     def test_request_budget_excludes_other_school_allocations_and_reservations(self):
         other_school = School.objects.create(name='Other campus', code='OTH')
