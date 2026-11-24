@@ -315,7 +315,7 @@ def validate_finance_budget(requisition, validated_by):
     return validation, True
 
 
-def request_budget(requisition, *, holder=None):
+def request_budget(requisition, *, holder=None, approval_level=None):
     """What a purchase request means for its department's budget (DH-008 AC 2).
 
     A request that is still waiting is not part of the committed figure yet,
@@ -348,6 +348,7 @@ def request_budget(requisition, *, holder=None):
         except ValidationError as error:
             item_issue = " ".join(str(message) for messages in error.detail.values() for message in (messages if isinstance(messages, list) else [messages]))
     exceeds = after < 0 or "out of budget" in item_issue.lower()
+    approval_limit = approval_level.approval_limit if approval_level else None
     return {
         "financial_year": summary["financial_year"],
         "has_budget": summary["has_budget"],
@@ -360,7 +361,7 @@ def request_budget(requisition, *, holder=None):
         "available_after_request": after,
         "exceeds_available": exceeds,
         "item_budget_issue": item_issue,
-        "requires_exception": exceeds,
+        "requires_exception": exceeds or (approval_limit is not None and total > approval_limit),
     }
 
 def finance_budget_dashboard(*, year=None, campus=None, department=None):

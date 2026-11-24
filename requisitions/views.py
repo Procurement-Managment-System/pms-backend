@@ -2240,7 +2240,10 @@ class RequisitionReviewDetailView(RequisitionAccessMixin, APIView):
             or not (user.is_staff or user.is_superuser or is_finance_user(user) or is_department_head(user, requisition))
         ):
             scoped_holder = user
-        budget = request_budget(requisition, holder=scoped_holder)
+        budget = request_budget(
+            requisition, holder=scoped_holder,
+            approval_level=deciding_level if is_budget_holder_level(deciding_level) else None,
+        )
         if is_finance_stage:
             can_approve = can_approve and finance_budget_validated(requisition)
         elif can_approve and is_budget_holder_level(deciding_level):

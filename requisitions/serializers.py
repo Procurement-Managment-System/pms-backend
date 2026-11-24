@@ -1478,7 +1478,7 @@ class RequisitionReviewDetailSerializer(RequisitionSerializer):
             if obj.status == Requisition.Status.SUBMITTED and obj.budget_reserved_amount is None:
                 data['available_after_request'] = data['available'] - total
                 data['exceeds_available'] = data['exceeds_available'] or data['available_after_request'] < 0
-                data['requires_exception'] = data['exceeds_available']
+                data['requires_exception'] = data['requires_exception'] or data['exceeds_available']
         return RequestBudgetSerializer(data).data
 
     @extend_schema_field(ApprovalStageSerializer(many=True))

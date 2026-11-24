@@ -377,6 +377,31 @@ class ItemBudgetAccountingTests(TestCase):
         with self.assertRaises(ValidationError):
             reserve_budget(item)
 
+    def test_holder_can_refer_a_request_above_their_configured_approval_limit(self):
+        budget_level = ApprovalLevel.objects.create(
+            name="Budget", role="Budget Holder", order=1, approval_limit=Decimal("40.00"),
+        )
+        finance = get_user_model().objects.create_user(username="finance")
+        finance.groups.add(Group.objects.create(name="Finance"))
+        route = WorkflowRoute.objects.create(name="Budget review", code="BUD-REVIEW", requisition_type="goods")
+        WorkflowRouteStage.objects.create(route=route, name="Budget", order=1, approval_level=budget_level)
+        requisition = self.request()
+        requisition.current_level = budget_level
+        requisition.workflow_route = route
+        requisition.save(update_fields=["current_level", "workflow_route"])
+
+        client = APIClient()
+        client.force_authenticate(self.holder)
+        response = client.post(
+            f"/api/requisitions/{requisition.pk}/budget-exception/",
+            {"reason": "The amount exceeds my approval authority."}, format="json",
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        requisition.refresh_from_db()
+        self.assertIsNotNone(requisition.budget_exception_requested_at)
+        self.assertIsNone(requisition.budget_reserved_amount)
+        self.assertTrue(Notification.objects.filter(recipient=finance, title="Budget exception review").exists())
+
     def test_rolling_totals_use_payment_date(self):
         request = self.request()
         reserve_budget(request)
