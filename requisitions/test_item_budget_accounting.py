@@ -417,6 +417,38 @@ class ItemBudgetAccountingTests(TestCase):
         self.assertIsNone(requisition.budget_reserved_amount)
         self.assertTrue(Notification.objects.filter(recipient=finance, title="Budget exception review").exists())
 
+    def test_holder_report_totals_and_requests_use_owned_budget_lines(self):
+        outside = CostCenter.objects.create(name="Outside", code="OUT-REPORT", department=self.department)
+        BudgetAllocation.objects.create(cost_center=outside, financial_year=self.year, amount="900.00")
+        request = self.request()
+        reserve_budget(request)
+        request.status = Requisition.Status.APPROVED
+        request.save(update_fields=["status"])
+        self.pay(request, "25.00")
+        unattributed = self.request()
+        unattributed.items.update(catalogue_item=None, custom_name="Unattributed purchase")
+
+        client = APIClient()
+        client.force_authenticate(self.holder)
+        spending = client.post(
+            "/api/reports/", {"report_type": "department_spending", "financial_year": self.year.pk}, format="json",
+        )
+        self.assertEqual(spending.status_code, 201, spending.data)
+        rows = {row["name"]: row["amount"] for row in spending.data["results"] if row["record_type"] == "summary"}
+        self.assertEqual(rows["Allocated"], "100.00")
+        self.assertEqual(rows["Committed"], "35.00")
+        self.assertEqual(rows["Spent"], "25.00")
+        self.assertEqual(rows["Available"], "40.00")
+
+        listing = client.post("/api/reports/", {"report_type": "department_requests"}, format="json")
+        self.assertEqual(listing.status_code, 201, listing.data)
+        self.assertEqual([row["id"] for row in listing.data["results"]], [request.pk])
+        report_url = f'/api/reports/{spending.data["id"]}/'
+        self.assertEqual(client.get(report_url).status_code, 200)
+        self.center.is_active = False
+        self.center.save(update_fields=["is_active"])
+        self.assertEqual(client.get(report_url).status_code, 404)
+
     def test_rolling_totals_use_payment_date(self):
         request = self.request()
         reserve_budget(request)
