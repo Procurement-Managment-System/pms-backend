@@ -327,6 +327,11 @@ def approval_level_for_user(user, requisition):
     for level in levels:
         if user.pk in excluded_approver_ids(level, requisition):
             continue
+        if is_budget_holder_level(level) and is_budget_holder(user):
+            from .budget_holder_scope import requests_in_holder_scope
+
+            if not requests_in_holder_scope(Requisition.objects.filter(pk=requisition.pk), user).exists():
+                continue
         approvers = get_approvers(level, requisition)
         eligible = user in approvers if approvers else bool(not requisition.workflow_route_id and (user.is_staff or user.is_superuser))
         if eligible:

@@ -27,7 +27,7 @@ Completed B1 in `82ca19b`. See [Budget Holder backend audit](budget-holder-audit
 
 - [x] BH-001 Budget Dashboard. Scoped department dashboard allocations to active owned centres and item rows to active centres and departments. The full PostgreSQL suite passed 1,482 tests.
 - [x] BH-002 Budget Line Validation. Review actions now respect existing item-level validation failures. The full suite passed 1,483 tests.
-- [ ] BH-003 Request Review
+- [x] BH-003 Request Review. Scoped shared reads and attachments, review queues and Budget Holder decisions to assigned lines. All 1,484 tests passed.
 - [ ] BH-004 Budget Approval
 - [ ] BH-005 Return for Correction
 - [ ] BH-006 Budget Rejection
@@ -39,3 +39,4 @@ Completed B1 in `82ca19b`. See [Budget Holder backend audit](budget-holder-audit
 ## Decisions for the user
 
 - For a department shared between cost-centre owners, the dashboard counts activity that can be attributed to the holder's lines. Unattributed legacy activity stays in department-wide accounting.
+- Request scope uses the current submission's recorded holds first. Legacy requests without holds use dated item plans or an unambiguous owner of the applicable allocations. Ambiguous cross-owner requests are withheld until their budget attribution is clear.

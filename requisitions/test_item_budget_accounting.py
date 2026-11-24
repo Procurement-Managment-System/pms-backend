@@ -226,6 +226,37 @@ class ItemBudgetAccountingTests(TestCase):
         self.assertEqual(client.post(f"/api/requisitions/{requisition.pk}/approve/").status_code, 400)
         self.assertFalse(requisition.item_budget_reservations.exists())
 
+    def test_other_cost_centre_holder_cannot_see_request_or_attachments(self):
+        intruder = get_user_model().objects.create_user(username="other-holder")
+        intruder.groups.add(self.holder.groups.get())
+        CostCenter.objects.create(
+            name="Other", code="FOOD-OTHER", department=self.department, owner=intruder,
+        )
+        level = ApprovalLevel.objects.create(name="Budget", role="Budget Holder", order=1)
+        route = WorkflowRoute.objects.create(name="Budget review", code="BUD-REVIEW", requisition_type="goods")
+        WorkflowRouteStage.objects.create(route=route, name="Budget", order=1, approval_level=level)
+        requisition = self.request()
+        requisition.current_level = level
+        requisition.workflow_route = route
+        requisition.save(update_fields=["current_level", "workflow_route"])
+        attachment = requisition.attachments.create(
+            file="private/budget.pdf", original_name="budget.pdf",
+        )
+
+        client = APIClient()
+        client.force_authenticate(intruder)
+        for url in ("/api/requisitions/", "/api/requisitions/review/"):
+            self.assertEqual(client.get(url).data["results"], [])
+        for suffix in ("", "tracking/", f"attachments/{attachment.pk}/file/", f"attachments/{attachment.pk}/download/"):
+            self.assertEqual(client.get(f"/api/requisitions/{requisition.pk}/{suffix}").status_code, 404)
+        response = client.get(f"/api/requisitions/review/{requisition.pk}/")
+        self.assertIn(response.status_code, (403, 404))
+
+        client.force_authenticate(self.holder)
+        response = client.get(f"/api/requisitions/review/{requisition.pk}/")
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data["attachments"][0]["original_name"], "budget.pdf")
+
     def test_review_does_not_deduct_existing_reservation_twice(self):
         from .serializers import RequisitionReviewDetailSerializer
         request = self.request()

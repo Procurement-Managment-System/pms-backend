@@ -5743,7 +5743,7 @@ class BudgetHolderReviewApiTests(BudgetHolderApprovalSetup, APITestCase):
         requisition = self.pending()
         self.other_user.groups.add(self.holder.groups.get())
         self.client.force_authenticate(self.other_user)
-        self.assertEqual(self.client.get(f"{REVIEW_BASE}{requisition.pk}/").status_code, 403)
+        self.assertEqual(self.client.get(f"{REVIEW_BASE}{requisition.pk}/").status_code, 404)
         self.assertEqual(self.client.get(REVIEW_BASE).data["results"], [])
 
     def test_existing_budget_endpoint_defaults_to_the_holders_only_assigned_department(self):

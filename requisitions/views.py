@@ -58,6 +58,7 @@ from departments.models import Department, DepartmentMembership
 from notifications.services import notify_user
 
 from .budget import available_financial_years, default_financial_year, department_budget, request_budget, validate_finance_budget
+from .budget_holder_scope import requests_in_holder_scope
 from .finance_escalation_serializers import (
     FinanceReviewDetailSerializer, FinanceReviewSerializer, finance_review_schema,
 )
@@ -440,7 +441,7 @@ class RequisitionAccessMixin:
             eligible = [item.pk for item in pending if approval_level_for_user(user, item) is not None]
             reviewed = RequisitionReview.objects.filter(reviewer=user).values('requisition_id')
             return queryset.filter(Q(requester=user) | Q(pk__in=eligible) | Q(pk__in=reviewed))
-        return queryset.filter(
+        queryset = queryset.filter(
             Q(requester=user)
             | ~Q(
                 status__in=[
@@ -449,6 +450,17 @@ class RequisitionAccessMixin:
                 ]
             )
         )
+        if (
+            self.request.method in ("GET", "HEAD")
+            and is_budget_holder(user)
+            and not is_finance_user(user)
+            and not CanAccessProcurement().has_permission(self.request, self)
+        ):
+            scoped = requests_in_holder_scope(queryset, user)
+            queryset = queryset.filter(
+                Q(requester=user) | Q(department__head=user) | Q(pk__in=scoped.values("pk"))
+            )
+        return queryset
 
     def get_object(self, pk):
         return get_object_or_404(self.get_queryset(), pk=pk)
@@ -2048,11 +2060,13 @@ def _can_review(user, requisition):
     if is_department_head(user, requisition):
         return True
     if is_finance_user(user) and user.pk != requisition.requester_id:
-        if current_round_reviews(requisition).filter(reviewer=user, level__role__iregex=FINANCE_ROLE_PATTERN).exists():
+        if requisition.exception_authorized_by_id == user.pk or current_round_reviews(requisition).filter(
+            reviewer=user, level__role__iregex=FINANCE_ROLE_PATTERN,
+        ).exists():
             return True
     return bool(
         is_budget_holder(user)
-        and budget_holder_departments(user).filter(pk=requisition.department_id).exists()
+        and requests_in_holder_scope(Requisition.objects.filter(pk=requisition.pk), user).exists()
         and (
             any(is_budget_holder_level(level) for level in current_approval_levels(requisition))
             or requisition.budget_reserved_amount is not None
@@ -2103,9 +2117,7 @@ class RequisitionReviewListView(RequisitionAccessMixin, APIView):
         requisitions = self.get_queryset().filter(department__isnull=False)
         if is_budget_holder(user) and not (user.is_staff or user.is_superuser):
             # Include their department's budget decisions for the existing history tabs.
-            requisitions = requisitions.filter(
-                department__in=budget_holder_departments(user),
-            ).filter(
+            requisitions = requests_in_holder_scope(requisitions, user).filter(
                 Q(status=Requisition.Status.SUBMITTED, current_level__role__iregex=BUDGET_HOLDER_ROLE_PATTERN)
                 | Q(status=Requisition.Status.SUBMITTED, current_level__route_stages__is_parallel=True,
                     current_level__route_stages__route_id=F("workflow_route_id"),
