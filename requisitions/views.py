@@ -18,6 +18,11 @@ from rest_framework.views import APIView
 
 from django.utils import timezone
 
+_OFFICE_DOCUMENT_TYPES = {
+    "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+}
+
 
 class AwardConflict(APIException):
     status_code = status.HTTP_409_CONFLICT
@@ -1975,7 +1980,8 @@ class RequisitionAttachmentFileView(RequisitionAccessMixin, APIView):
             raise NotFound("The stored document could not be found.") from exc
 
         content_type = (
-            mimetypes.guess_type(attachment.original_name)[0]
+            _OFFICE_DOCUMENT_TYPES.get(attachment.original_name.rsplit(".", 1)[-1].lower())
+            or mimetypes.guess_type(attachment.original_name)[0]
             or "application/octet-stream"
         )
         response = FileResponse(

@@ -1,6 +1,7 @@
 """P4(a, e): start script migration flag and compose healthchecks."""
 
 import os
+import shutil
 import stat
 import subprocess
 import tempfile
@@ -17,14 +18,31 @@ echo "$(basename "$0") $*" >> "$CALLS"
 
 class P4StartScriptTests(SimpleTestCase):
     def run_start(self, **environment):
+        shell = shutil.which("sh")
+        if shell is None and os.name == "nt":
+            git = shutil.which("git")
+            if git:
+                candidate = Path(git).resolve().parent.parent / "usr" / "bin" / "sh.exe"
+                if candidate.is_file():
+                    shell = str(candidate)
+        if shell is None:
+            self.skipTest("A POSIX shell is required for deployment-script tests.")
         with tempfile.TemporaryDirectory(prefix="pms-p4-start-") as folder:
             calls = Path(folder) / "calls"
             for name in ("python", "gunicorn"):
                 path = Path(folder) / name
-                path.write_text(STUB)
+                path.write_text(STUB, newline="\n")
                 path.chmod(path.stat().st_mode | stat.S_IEXEC)
             env = {"PATH": f"{folder}:/usr/bin:/bin", "CALLS": str(calls), **environment}
-            result = subprocess.run(["sh", str(BASE_DIR / "docker" / "start.sh")], cwd=BASE_DIR, env=env,
+            command = [shell, str(BASE_DIR / "docker" / "start.sh")]
+            if os.name == "nt":
+                env.update({key: os.environ[key] for key in ("SYSTEMROOT", "WINDIR", "TEMP", "TMP") if key in os.environ})
+                env["PMS_TEST_BIN"] = folder
+                command = [shell, "-c", 'PATH="/usr/bin:/bin"; export PATH; '
+                           'CALLS="$(cygpath -u "$CALLS")"; export CALLS; '
+                           'PATH="$(cygpath -u "$PMS_TEST_BIN"):$PATH"; export PATH; '
+                           'exec sh "$(cygpath -u "$1")"', "pms-start-test", str(BASE_DIR / "docker" / "start.sh")]
+            result = subprocess.run(command, cwd=BASE_DIR, env=env,
                                     capture_output=True, text=True, timeout=30)
             self.assertEqual(result.returncode, 0, result.stderr)
             return calls.read_text().splitlines()

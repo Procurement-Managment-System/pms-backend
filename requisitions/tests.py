@@ -3357,6 +3357,7 @@ class RequisitionAttachmentFileTests(MyRequisitionTestBase):
         attachment = self.attach(requisition, "quote.docx", b"word document")
 
         response = self.client.get(self.file_url(requisition, attachment))
+        self.addCleanup(response.close)
 
         self.assertEqual(response.status_code, 200)
         self.assertTrue(response["Content-Disposition"].startswith("attachment;"))
@@ -3364,7 +3365,6 @@ class RequisitionAttachmentFileTests(MyRequisitionTestBase):
             response["Content-Type"],
             "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
         )
-        response.close()
 
     def test_another_user_cannot_open_a_draft_or_returned_request(self):
         for request_status in (
@@ -6740,6 +6740,7 @@ class ExceptionApprovalTests(ExceptionApprovalSetup, APITestCase):
         self.route.is_active = False
         self.route.save()
         result = simulate_route({'amount': Decimal('20'), 'available': Decimal('100'),
+                                 'requester_id': self.user.pk, 'department_id': self.department.pk,
                                  'eligible': True, 'emergency': False, 'requisition_type': 'goods'})
         self.assertTrue(result['blocked'])
         self.assertIn('No matching active approval route', result['reason'])
