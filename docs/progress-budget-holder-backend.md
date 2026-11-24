@@ -4,7 +4,7 @@
 - [x] B1 Read-only audit and standalone audit commit
 - [x] B2 Story fixes in BH order, with tests and full-suite verification for each commit
 - [x] B3 Scoped routes needed by the frontend
-- [ ] B4 End-to-end Budget Holder workflow tests
+- [x] B4 End-to-end Budget Holder workflow tests
 - [ ] B5 Final full suite, OpenAPI validation, and report
 
 ## Baseline
@@ -36,7 +36,7 @@ Completed B1 in `82ca19b`. See [Budget Holder backend audit](budget-holder-audit
 - [x] BH-009 Budget Alerts. High usage and reminder frequency now come from administrator settings. Verified changes to the threshold and repeat suppression on a fresh PostgreSQL test database. All 1,491 tests passed.
 - [x] BH-010 Budget Reports. Scoped report generation, spending totals and snapshot access to the holder’s active cost centres. All 1,492 tests passed.
 
-## Decisions for the user
+## DECISIONS FOR THE USER
 
 - For a department shared between cost-centre owners, the dashboard counts activity that can be attributed to the holder's lines. Unattributed legacy activity stays in department-wide accounting.
 - Request scope uses the current submission's recorded holds first. Legacy requests without holds use dated item plans or an unambiguous owner of the applicable allocations. Ambiguous cross-owner requests are withheld until their budget attribution is clear.
@@ -48,3 +48,7 @@ Completed B1 in `82ca19b`. See [Budget Holder backend audit](budget-holder-audit
 ## B3 verification
 
 All 12 focused tests and all 1,495 full-suite tests passed. Added `GET /api/budget-holder/budget-overview/` and `GET /api/budget-holder/purchase-orders/{id}/`. The existing order list and approval-request notices now use budget line scope.
+
+## B4 verification
+
+All seven workflow tests passed using distinct authenticated sessions. The suite covers returning and resubmitting a request through Finance, rejection notices, independent exception routing, self-approval, outside-holder access, configured alert delivery, and report totals. The workflow test also exposed the missing ordinary justification field. Migration `requisitions.0040_requisition_justification` adds it as optional, so existing requests remain valid. The full PostgreSQL suite passed all 1,502 tests with the migration applied.

@@ -48,6 +48,7 @@ class Requisition(models.Model):
         related_name="requisitions",
     )
     title = models.CharField(max_length=255)
+    justification = models.TextField(blank=True)
     # Optional while the requisition is a draft: the type is chosen before the
     # request is submitted (DH-003).
     request_type = models.CharField(max_length=20, choices=RequestType.choices, blank=True)

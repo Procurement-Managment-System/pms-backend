@@ -717,6 +717,8 @@ def exception_request_fingerprint(requisition):
             'limit': str(stage.approval_level.approval_limit),
         } for stage in stages],
     }
+    if requisition.justification:
+        payload["request"]["justification"] = requisition.justification
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
 
 

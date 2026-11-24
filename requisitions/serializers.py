@@ -667,6 +667,7 @@ class RequisitionSerializer(serializers.ModelSerializer):
             "budget_line_name",
             "category",
             "title",
+            "justification",
             "department",
             "department_name",
             "campus",
