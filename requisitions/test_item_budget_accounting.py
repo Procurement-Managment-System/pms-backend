@@ -206,6 +206,26 @@ class ItemBudgetAccountingTests(TestCase):
         self.assertIsNone(data['department_budget']['request_total'])
         self.assertIsNone(data['department_budget']['available_after_request'])
 
+    def test_holder_review_blocks_approval_when_item_unit_does_not_match(self):
+        level = ApprovalLevel.objects.create(name="Budget", role="Budget Holder", order=1)
+        route = WorkflowRoute.objects.create(name="Budget review", code="BUD-REVIEW", requisition_type="goods")
+        WorkflowRouteStage.objects.create(route=route, name="Budget", order=1, approval_level=level)
+        requisition = self.request()
+        requisition.current_level = level
+        requisition.workflow_route = route
+        requisition.save(update_fields=["current_level", "workflow_route"])
+        requisition.items.update(unit="sack")
+
+        client = APIClient()
+        client.force_authenticate(self.holder)
+        response = client.get(f"/api/requisitions/review/{requisition.pk}/")
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertIn("unit changed", response.data["department_budget"]["item_budget_issue"])
+        self.assertFalse(response.data["can_approve"])
+        self.assertTrue(response.data["can_return"])
+        self.assertEqual(client.post(f"/api/requisitions/{requisition.pk}/approve/").status_code, 400)
+        self.assertFalse(requisition.item_budget_reservations.exists())
+
     def test_review_does_not_deduct_existing_reservation_twice(self):
         from .serializers import RequisitionReviewDetailSerializer
         request = self.request()

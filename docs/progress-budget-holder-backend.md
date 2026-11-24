@@ -26,7 +26,7 @@ Completed B1 in `82ca19b`. See [Budget Holder backend audit](budget-holder-audit
 ## Story progress
 
 - [x] BH-001 Budget Dashboard. Scoped department dashboard allocations to active owned centres and item rows to active centres and departments. The full PostgreSQL suite passed 1,482 tests.
-- [ ] BH-002 Budget Line Validation
+- [x] BH-002 Budget Line Validation. Review actions now respect existing item-level validation failures. The full suite passed 1,483 tests.
 - [ ] BH-003 Request Review
 - [ ] BH-004 Budget Approval
 - [ ] BH-005 Return for Correction

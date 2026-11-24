@@ -2220,6 +2220,7 @@ class RequisitionReviewDetailView(RequisitionAccessMixin, APIView):
                 budget and budget["has_budget"] and budget["financial_year"]
                 and not budget["financial_year"]["is_closed"]
                 and not budget["exceeds_available"]
+                and not budget["item_budget_issue"]
             )
         data = self.serializer_class(
             requisition,
