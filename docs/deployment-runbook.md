@@ -50,8 +50,8 @@ Names and meaning only. Never paste values into tickets or chat.
 
 | Variable | Meaning |
 | --- | --- |
-| `EMAIL_BACKEND` | Default is console. Purchase order dispatch and supplier invitations are marked failed until a real transport is set. |
-| `EMAIL_HOST`, `EMAIL_PORT`, `EMAIL_HOST_USER`, `EMAIL_HOST_PASSWORD`, `EMAIL_USE_TLS`, `EMAIL_TIMEOUT`, `DEFAULT_FROM_EMAIL` | SMTP settings. |
+| `EMAIL_BACKEND` | Defaults to SMTP when `EMAIL_HOST_USER` and `EMAIL_HOST_PASSWORD` are set; otherwise console for local development/tests. Purchase order dispatch and supplier invitations are marked failed without a real transport, and supplier code requests fail with 503. |
+| `EMAIL_HOST`, `EMAIL_PORT`, `EMAIL_HOST_USER`, `EMAIL_HOST_PASSWORD`, `EMAIL_USE_TLS`, `EMAIL_TIMEOUT`, `DEFAULT_FROM_EMAIL` | SMTP settings. Set these on Render so suppliers receive verification-code emails. |
 
 ### Files and bootstrap
 

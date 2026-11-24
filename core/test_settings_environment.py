@@ -13,6 +13,7 @@ VARIABLES = (
     "SESSION_COOKIE_SECURE", "CSRF_COOKIE_SECURE", "SESSION_COOKIE_SAMESITE", "CSRF_COOKIE_SAMESITE",
     "SECURE_PROXY_SSL_HEADER", "USE_X_FORWARDED_HOST", "SECURE_HSTS_SECONDS", "SECURE_SSL_REDIRECT",
     "CACHE_BACKEND", "CACHE_LOCATION", "LOGIN_THROTTLE_RATE", "LOG_LEVEL", "DJANGO_LOG_LEVEL",
+    "EMAIL_BACKEND", "EMAIL_HOST_USER", "EMAIL_HOST_PASSWORD",
 )
 PROBE = """
 import json, django
@@ -25,7 +26,8 @@ print(json.dumps({
     "SECURE_HSTS_SECONDS": s.SECURE_HSTS_SECONDS, "SECURE_SSL_REDIRECT": s.SECURE_SSL_REDIRECT,
     "CSRF_TRUSTED_ORIGINS": s.CSRF_TRUSTED_ORIGINS, "CORS_ALLOWED_ORIGINS": s.CORS_ALLOWED_ORIGINS,
     "CORS_ALLOW_CREDENTIALS": s.CORS_ALLOW_CREDENTIALS, "CACHES": s.CACHES,
-    "LOGIN_THROTTLE_RATE": s.LOGIN_THROTTLE_RATE, "ROOT_LEVEL": s.LOGGING["root"]["level"],
+    "LOGIN_THROTTLE_RATE": s.LOGIN_THROTTLE_RATE, "EMAIL_BACKEND": s.EMAIL_BACKEND,
+    "ROOT_LEVEL": s.LOGGING["root"]["level"],
     "DJANGO_LEVEL": s.LOGGING["loggers"]["django"]["level"],
     "HANDLERS": sorted(s.LOGGING["handlers"]),
 }))
@@ -97,3 +99,30 @@ class P4SettingsDefaultTests(SimpleTestCase):
     def test_p4_log_level_defaults(self):
         values = load_settings(DEBUG="False")
         self.assertEqual((values["ROOT_LEVEL"], values["DJANGO_LEVEL"]), ("WARNING", "ERROR"))
+
+    def test_email_backend_defaults_to_console_without_smtp_credentials(self):
+        values = load_settings(DEBUG="False", EMAIL_HOST_USER="", EMAIL_HOST_PASSWORD="")
+        self.assertEqual(
+            values["EMAIL_BACKEND"], "django.core.mail.backends.console.EmailBackend"
+        )
+
+    def test_email_backend_uses_smtp_when_credentials_are_set(self):
+        values = load_settings(
+            DEBUG="False",
+            EMAIL_HOST_USER="sender@example.test",
+            EMAIL_HOST_PASSWORD="private-value",
+        )
+        self.assertEqual(
+            values["EMAIL_BACKEND"], "django.core.mail.backends.smtp.EmailBackend"
+        )
+
+    def test_explicit_email_backend_overrides_credential_detection(self):
+        values = load_settings(
+            DEBUG="False",
+            EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend",
+            EMAIL_HOST_USER="sender@example.test",
+            EMAIL_HOST_PASSWORD="private-value",
+        )
+        self.assertEqual(
+            values["EMAIL_BACKEND"], "django.core.mail.backends.locmem.EmailBackend"
+        )

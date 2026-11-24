@@ -32,7 +32,6 @@ from .serializers import (
     FrontendSupplierSerializer,
     SupplierProfileSerializer,
     SupplierRejectSerializer,
-    SupplierRegistrationSerializer,
     SupplierOnboardingRequestSerializer,
     SupplierOnboardingVerifySerializer,
     SupplierAccountLinkRequestSerializer,
@@ -80,17 +79,18 @@ class SupplierRegistrationView(APIView):
 
     @extend_schema(
         tags=["SUPPLIERS"],
-        summary="Register a supplier account",
-        request=SupplierRegistrationSerializer,
-        responses={201: SupplierProfileSerializer, 400: OpenApiTypes.OBJECT},
+        summary="Retired direct supplier registration endpoint",
+        responses={410: OpenApiTypes.OBJECT},
     )
     def post(self, request):
-        serializer = SupplierRegistrationSerializer(data=request.data)
-        serializer.is_valid(raise_exception=True)
-        supplier, _ = create_supplier_user(serializer.validated_data, request)
         return Response(
-            SupplierProfileSerializer(supplier).data,
-            status=status.HTTP_201_CREATED,
+            {
+                "detail": (
+                    "Direct supplier registration is no longer available. "
+                    "Request an email verification code instead."
+                )
+            },
+            status=status.HTTP_410_GONE,
         )
 
 
@@ -105,7 +105,11 @@ class SupplierOnboardingRequestCodeView(APIView):
         tags=["SUPPLIERS"],
         summary="Request a supplier onboarding verification code",
         request=SupplierOnboardingRequestSerializer,
-        responses={200: OpenApiTypes.OBJECT, 400: OpenApiTypes.OBJECT},
+        responses={
+            200: OpenApiTypes.OBJECT,
+            400: OpenApiTypes.OBJECT,
+            503: OpenApiTypes.OBJECT,
+        },
     )
     def post(self, request):
         serializer = SupplierOnboardingRequestSerializer(data=request.data)

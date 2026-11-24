@@ -153,7 +153,7 @@ See `docs/deployment-runbook.md`. It covers:
 
 - **Proxy configuration:** Caddy is outside this repository, so it was not checked that private files and `/admin/` are not exposed through it **(not verified)**.
 - **Throttle counts:** the default cache is per process, so DRF and sign-in throttles count per Gunicorn worker until a shared cache is configured. Behind a proxy the sign-in limit is effectively per username.
-- **Email:** console is the default transport. Purchase order dispatch and invitations are marked failed until SMTP is set.
+- **Email:** SMTP is selected automatically when `EMAIL_HOST_USER` and `EMAIL_HOST_PASSWORD` are set. Set SMTP on Render so suppliers receive verification-code emails; without a real transport, code requests fail with 503 and purchase order dispatch/invitations are marked failed.
 - **Visibility:** submitted requests are visible to every internal user through the shared requisition routes. Store Managers are the exception and see only their own.
 - **Missing features:** goods return notes, a supplier invoice and payment view, supplier contracts, supplier delivery documents, supplier document replacement, the support ticket service and Procurement supplier-category settings have no backend routes (see the frontend `docs/backend-requests.md`).
 - **Legacy code:** `shared_auth` is mostly legacy and partly routed.

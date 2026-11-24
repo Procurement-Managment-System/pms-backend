@@ -375,7 +375,7 @@ class SupplierApiNoLeakTests(APITestCase):
             "supplier-solicitation-attachment",
             "healthz",  # Public liveness check outside /api/; returns only a status word.
             "healthz-ready",  # Public readiness check outside /api/; returns only a status word.
-            "supplier-register",  # Public supplier self-registration.
+            "supplier-register",  # Retired public supplier registration endpoint.
             "supplier-register-request-code",  # Public onboarding code request.
             "supplier-register-verify",  # Public onboarding code verification.
             "supplier-profile",  # The linked supplier's own profile.
@@ -621,7 +621,7 @@ class StoreManagerRouteTests(APITestCase):
             ),
             "supplier-register": (
                 {"post", "options"},
-                "Supplier self-registration and its metadata are public.",
+                "Retired supplier registration endpoint is public but returns 410.",
             ),
             "stores-purchase-order-list": ({"get", "options"}, "Store Managers may list eligible purchase orders."),
             "stores-purchase-order-detail": ({"get", "options"}, "Store Managers may inspect dispatched purchase orders."),

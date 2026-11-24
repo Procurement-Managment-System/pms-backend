@@ -173,8 +173,10 @@ class DeliveryRecordView(RequisitionAccessMixin, APIView):
         )
 
         return Response(
-            DeliverySerializer(delivery).data, status=status.HTTP_200_OK
+            DeliverySerializer(delivery).data, status=status.HTTP_201_CREATED
         )
+
+
 class DeliverySettlementView(RequisitionAccessMixin, APIView):
     """Base for the requester's delivery decisions (confirm or report)."""
 
