@@ -1,4 +1,4 @@
-import mimetypes
+﻿import mimetypes
 
 from django.db import transaction
 from django.db.models import Exists, F, OuterRef, Q
@@ -35,13 +35,17 @@ from audit.services import (
 )
 from configuration.models import FinancialYear, WorkflowRouteStage
 from core.permissions import (
+    AuditorReadOnly,
+    CanAccessAudit,
     CanAccessFinance,
     CanAccessProcurement,
     FINANCE_ROLE_PATTERN,
     IsInternalUser,
+    IsNotAuditor,
     IsNotStoreManager,
     IsSystemAdmin,
     IsStoreManager,
+    is_auditor,
 )
 from departments.models import Department, DepartmentMembership
 from notifications.services import notify_user
@@ -131,7 +135,7 @@ MODULE = "requisitions"
 
 class SolicitationAccessMixin:
     authentication_classes = [SessionAuthentication]
-    permission_classes = [CanAccessProcurement]
+    permission_classes = [CanAccessProcurement, AuditorReadOnly]
     serializer_class = SolicitationSerializer
     queryset = Solicitation.objects.select_related("requisition", "created_by", "published_by", "procurement_rule").prefetch_related("invitations__supplier", "request_links__requisition__items__catalogue_item", "request_links__requisition__department", "request_links__requisition__attachments")
 
@@ -249,7 +253,7 @@ class SingleSourcePurchaseListCreateView(generics.ListCreateAPIView):
     """
 
     authentication_classes = [SessionAuthentication]
-    permission_classes = [CanAccessProcurement]
+    permission_classes = [CanAccessProcurement, AuditorReadOnly]
     serializer_class = SingleSourcePurchaseSerializer
     pagination_class = PageNumberPagination
     queryset = SingleSourcePurchase.objects.select_related("requisition", "supplier", "recorded_by")
@@ -263,7 +267,7 @@ class SingleSourcePurchaseListCreateView(generics.ListCreateAPIView):
 @extend_schema_view(get=extend_schema(tags=["SINGLE SOURCE"], summary="Review a single-source purchase"))
 class SingleSourcePurchaseDetailView(generics.RetrieveAPIView):
     authentication_classes = [SessionAuthentication]
-    permission_classes = [CanAccessProcurement]
+    permission_classes = [CanAccessProcurement, AuditorReadOnly]
     serializer_class = SingleSourcePurchaseSerializer
     queryset = SingleSourcePurchase.objects.select_related("requisition", "supplier", "recorded_by")
 
@@ -285,7 +289,7 @@ class BidEvaluationListCreateView(generics.ListCreateAPIView):
     """
 
     authentication_classes = [SessionAuthentication]
-    permission_classes = [CanAccessProcurement]
+    permission_classes = [CanAccessProcurement, AuditorReadOnly]
     serializer_class = BidEvaluationSerializer
     pagination_class = PageNumberPagination
     queryset = BidEvaluation.objects.select_related(
@@ -322,7 +326,7 @@ class BidEvaluationDetailView(generics.RetrieveAPIView):
     """Review a single bid evaluation (PROC-05)."""
 
     authentication_classes = [SessionAuthentication]
-    permission_classes = [CanAccessProcurement]
+    permission_classes = [CanAccessProcurement, AuditorReadOnly]
     serializer_class = BidEvaluationSerializer
     queryset = BidEvaluation.objects.select_related("requisition", "evaluated_by")
 
@@ -344,7 +348,7 @@ class ConflictOfInterestDeclarationListCreateView(generics.ListCreateAPIView):
     """
 
     authentication_classes = [SessionAuthentication]
-    permission_classes = [CanAccessProcurement]
+    permission_classes = [CanAccessProcurement, AuditorReadOnly]
     serializer_class = ConflictOfInterestDeclarationSerializer
     pagination_class = PageNumberPagination
     queryset = ConflictOfInterestDeclaration.objects.select_related(
@@ -365,7 +369,7 @@ class ConflictOfInterestDeclarationDetailView(generics.RetrieveAPIView):
     """Review a single COI declaration (PROC-05)."""
 
     authentication_classes = [SessionAuthentication]
-    permission_classes = [CanAccessProcurement]
+    permission_classes = [CanAccessProcurement, AuditorReadOnly]
     serializer_class = ConflictOfInterestDeclarationSerializer
     queryset = ConflictOfInterestDeclaration.objects.select_related(
         "requisition", "declared_by",
@@ -400,7 +404,11 @@ class RequisitionAccessMixin:
     """
 
     authentication_classes = [SessionAuthentication]
-    permission_classes = [IsAuthenticated, IsInternalUser, IsNotStoreManager]
+
+    def get_permissions(self):
+        if is_auditor(getattr(self.request, "user", None)):
+            return [CanAccessAudit(), AuditorReadOnly()]
+        return super().get_permissions()
 
     def get_queryset(self):
         queryset = Requisition.objects.filter(archived_at__isnull=True).select_related(
@@ -1095,7 +1103,7 @@ class RequisitionApproveView(RequisitionAccessMixin, APIView):
 
 class RequisitionFinanceBudgetValidationView(RequisitionAccessMixin, APIView):
     authentication_classes = [SessionAuthentication]
-    permission_classes = [IsAuthenticated, IsInternalUser, IsNotStoreManager]
+    permission_classes = [IsAuthenticated, IsInternalUser, IsNotStoreManager, IsNotAuditor]
 
     @extend_schema(
         tags=["FINANCE"],
@@ -1269,7 +1277,7 @@ class FinanceRequisitionRejectView(RequisitionAccessMixin, APIView):
     """
 
     authentication_classes = [SessionAuthentication]
-    permission_classes = [CanAccessFinance]
+    permission_classes = [CanAccessFinance, AuditorReadOnly]
 
     @extend_schema(
         tags=["FINANCE"],
@@ -1428,7 +1436,7 @@ class FinanceRequisitionReturnView(RequisitionAccessMixin, APIView):
     """
 
     authentication_classes = [SessionAuthentication]
-    permission_classes = [CanAccessFinance]
+    permission_classes = [CanAccessFinance, AuditorReadOnly]
 
     @extend_schema(
         tags=["FINANCE"],
@@ -1497,7 +1505,7 @@ class FinanceRequisitionReturnView(RequisitionAccessMixin, APIView):
 
 
 class RequisitionReceiveView(RequisitionAccessMixin, APIView):
-    permission_classes = [IsSystemAdmin]
+    permission_classes = [IsSystemAdmin, AuditorReadOnly]
 
     @extend_schema(
         tags=["REQUISITIONS"],
@@ -2186,7 +2194,7 @@ class RequisitionReviewDetailView(RequisitionAccessMixin, APIView):
 class FinanceReviewListView(RequisitionReviewListView):
     """The existing review queue scoped to the caller's pending Finance branch."""
 
-    permission_classes = [CanAccessFinance]
+    permission_classes = [CanAccessFinance, AuditorReadOnly]
 
     def get_review_queryset(self, user):
         return self.get_finance_review_queryset(user)
@@ -2202,14 +2210,14 @@ class FinanceReviewListView(RequisitionReviewListView):
     ),
 ))
 class FinanceReviewDetailView(RequisitionReviewDetailView):
-    permission_classes = [CanAccessFinance]
+    permission_classes = [CanAccessFinance, AuditorReadOnly]
 
 
 # Department budget (DH-008): a Department Head views their department's budget
 
 class DepartmentBudgetView(APIView):
     authentication_classes = [SessionAuthentication]
-    permission_classes = [IsAuthenticated, IsInternalUser, IsNotStoreManager]
+    permission_classes = [IsAuthenticated, IsInternalUser, IsNotStoreManager, IsNotAuditor]
 
     @extend_schema(
         tags=["BUDGETS"],
@@ -2313,7 +2321,7 @@ class DepartmentBudgetView(APIView):
 
 class FinanceDocumentVerificationListView(APIView):
     authentication_classes = [SessionAuthentication]
-    permission_classes = [CanAccessFinance]
+    permission_classes = [CanAccessFinance, AuditorReadOnly]
 
     @extend_schema(
         tags=["FINANCE"],
@@ -2353,7 +2361,7 @@ class FinanceDocumentVerificationListView(APIView):
     
 class FinanceDocumentVerificationDecisionView(APIView):
     authentication_classes = [SessionAuthentication]
-    permission_classes = [CanAccessFinance]
+    permission_classes = [CanAccessFinance, AuditorReadOnly]
 
     @extend_schema(
         tags=["FINANCE"],
@@ -2427,7 +2435,7 @@ class FinanceDocumentVerificationDecisionView(APIView):
     
 class FinancePaymentAccessMixin:
     authentication_classes = [SessionAuthentication]
-    permission_classes = [CanAccessFinance]
+    permission_classes = [CanAccessFinance, AuditorReadOnly]
 
     def get_queryset(self):
         return RequisitionPayment.objects.select_related("requisition", "confirmed_by")
@@ -2505,7 +2513,7 @@ class PaymentEvidenceView(FinancePaymentAccessMixin, APIView):
 
 
 class RequisitionAuthorizeExceptionView(RequisitionAccessMixin, APIView):
-    permission_classes = [CanAccessFinance]
+    permission_classes = [CanAccessFinance, AuditorReadOnly]
 
     @extend_schema(
         tags=["REQUISITIONS"], operation_id="requisition_authorize_exception",
@@ -2547,7 +2555,7 @@ class ExternalApprovalLinkListCreateView(generics.ListCreateAPIView):
     """
 
     authentication_classes = [SessionAuthentication]
-    permission_classes = [CanAccessProcurement]
+    permission_classes = [CanAccessProcurement, AuditorReadOnly]
     serializer_class = ExternalApprovalLinkSerializer
     pagination_class = PageNumberPagination
     queryset = ExternalApprovalLink.objects.select_related("requisition", "created_by")
@@ -2566,7 +2574,7 @@ class ExternalApprovalLinkDetailView(generics.RetrieveAPIView):
     """Review a single external approval link (PROC-06)."""
 
     authentication_classes = [SessionAuthentication]
-    permission_classes = [CanAccessProcurement]
+    permission_classes = [CanAccessProcurement, AuditorReadOnly]
     serializer_class = ExternalApprovalLinkSerializer
     queryset = ExternalApprovalLink.objects.select_related("requisition", "created_by")
 
@@ -2586,7 +2594,7 @@ class ExternalApprovalDecisionView(APIView):
     requisition without logging into the dashboard.
     """
 
-    permission_classes = [CanAccessProcurement]
+    permission_classes = [CanAccessProcurement, AuditorReadOnly]
 
     @extend_schema(
         tags=["PROCUREMENT"], operation_id="external_approval_decision",
@@ -2645,7 +2653,7 @@ class ExternalApprovalDecisionView(APIView):
 
 
 class SolicitationStartEvaluationView(generics.GenericAPIView):
-    permission_classes = [CanAccessProcurement]
+    permission_classes = [CanAccessProcurement, AuditorReadOnly]
 
     @extend_schema(tags=["RFQ / RFP"], summary="Move submitted quotes to evaluation", request=None, responses={200: OpenApiTypes.OBJECT, 400: OpenApiTypes.OBJECT})
     def post(self, request, pk):
@@ -2683,7 +2691,7 @@ class SolicitationStartEvaluationView(generics.GenericAPIView):
 
 
 class SolicitationAwardListCreateView(generics.GenericAPIView):
-    permission_classes = [CanAccessProcurement]
+    permission_classes = [CanAccessProcurement, AuditorReadOnly]
     serializer_class = AwardCreateSerializer
 
     @extend_schema(tags=["AWARDS"], summary="List draft and finalized awards", responses={200: AwardSerializer(many=True)})
@@ -2734,7 +2742,7 @@ class SolicitationAwardListCreateView(generics.GenericAPIView):
 
 
 class SolicitationAwardDetailView(generics.GenericAPIView):
-    permission_classes = [CanAccessProcurement]
+    permission_classes = [CanAccessProcurement, AuditorReadOnly]
     serializer_class = AwardSerializer
 
     @extend_schema(tags=["AWARDS"], summary="Retrieve an award", responses={200: AwardSerializer, 404: OpenApiTypes.OBJECT})
@@ -2744,7 +2752,7 @@ class SolicitationAwardDetailView(generics.GenericAPIView):
 
 
 class SolicitationAwardFinalizeView(generics.GenericAPIView):
-    permission_classes = [CanAccessProcurement]
+    permission_classes = [CanAccessProcurement, AuditorReadOnly]
     serializer_class = AwardSerializer
 
     @extend_schema(tags=["AWARDS"], summary="Finalize an award", request=None, responses={200: AwardSerializer, 409: OpenApiTypes.OBJECT})
@@ -2812,7 +2820,7 @@ class PurchaseOrderDeliveryUpdateListView(generics.GenericAPIView):
 
 
 class SolicitationClarificationListView(generics.GenericAPIView):
-    permission_classes = [CanAccessProcurement]
+    permission_classes = [CanAccessProcurement, AuditorReadOnly]
     serializer_class = SolicitationClarificationSerializer
 
     @extend_schema(tags=["RFQ CLARIFICATIONS"], summary="List RFQ clarifications", responses={200: SolicitationClarificationSerializer(many=True)})
@@ -2829,7 +2837,7 @@ class SolicitationClarificationListView(generics.GenericAPIView):
 
 
 class SolicitationClarificationRespondView(generics.GenericAPIView):
-    permission_classes = [CanAccessProcurement]
+    permission_classes = [CanAccessProcurement, AuditorReadOnly]
     serializer_class = SolicitationClarificationResponseSerializer
 
     @extend_schema(tags=["RFQ CLARIFICATIONS"], summary="Respond to an RFQ clarification", request=SolicitationClarificationResponseSerializer, responses={200: SolicitationClarificationSerializer, 400: OpenApiTypes.OBJECT})
@@ -3011,7 +3019,7 @@ class PurchaseOrderDetailView(generics.GenericAPIView):
 
 
 class RequisitionPurchaseOrderGenerateView(generics.GenericAPIView):
-    permission_classes = [CanAccessProcurement]
+    permission_classes = [CanAccessProcurement, AuditorReadOnly]
     serializer_class = PurchaseOrderSerializer
 
     @extend_schema(
@@ -3032,7 +3040,7 @@ class RequisitionPurchaseOrderGenerateView(generics.GenericAPIView):
 
 
 class PurchaseOrderDispatchView(generics.GenericAPIView):
-    permission_classes = [CanAccessProcurement]
+    permission_classes = [CanAccessProcurement, AuditorReadOnly]
     serializer_class = PurchaseOrderSerializer
 
     @extend_schema(
@@ -3048,3 +3056,4 @@ class PurchaseOrderDispatchView(generics.GenericAPIView):
         dispatch_purchase_order(order, request)
         order.refresh_from_db()
         return Response(PurchaseOrderSerializer(order).data, status=status.HTTP_200_OK)
+

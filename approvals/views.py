@@ -1,4 +1,4 @@
-from django.shortcuts import get_object_or_404
+﻿from django.shortcuts import get_object_or_404
 from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework import status
 from rest_framework.generics import GenericAPIView
@@ -6,7 +6,7 @@ from rest_framework.generics import GenericAPIView
 from rest_framework.response import Response
 
 from audit.services import audited_create, audited_delete, audited_update
-from core.permissions import IsAdminOrReadOnly
+from core.permissions import AuditorReadOnly, IsAdminOrReadOnly, AuditorReadOnly
 
 from .models import ApprovalLevel, ApprovalRule, Delegation
 from .serializers import (
@@ -26,7 +26,7 @@ IS_ACTIVE = OpenApiParameter(
 class ApprovalLevelBase:
     queryset = ApprovalLevel.objects.all()
     serializer_class = ApprovalLevelSerializer
-    permission_classes = [IsAdminOrReadOnly]
+    permission_classes = [IsAdminOrReadOnly, AuditorReadOnly]
 
     def get_queryset(self):
         queryset = super().get_queryset()
@@ -103,7 +103,7 @@ class ApprovalLevelDetailView(ApprovalLevelBase, GenericAPIView):
 class ApprovalRuleBase:
     queryset = ApprovalRule.objects.select_related("level")
     serializer_class = ApprovalRuleSerializer
-    permission_classes = [IsAdminOrReadOnly]
+    permission_classes = [IsAdminOrReadOnly, AuditorReadOnly]
 
     def get_queryset(self):
         queryset = super().get_queryset()
@@ -192,7 +192,7 @@ class ApprovalRuleDetailView(ApprovalRuleBase, GenericAPIView):
 class DelegationBase:
     queryset = Delegation.objects.select_related("delegator", "delegate")
     serializer_class = DelegationSerializer
-    permission_classes = [IsAdminOrReadOnly]
+    permission_classes = [IsAdminOrReadOnly, AuditorReadOnly]
 
     def get_queryset(self):
         queryset = super().get_queryset()
@@ -279,3 +279,4 @@ class DelegationDetailView(DelegationBase, GenericAPIView):
         instance = get_object_or_404(self.get_queryset(), pk=pk)
         audited_delete(instance, request, MODULE, notify=True)
         return Response(status=status.HTTP_204_NO_CONTENT)
+

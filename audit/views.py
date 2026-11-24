@@ -1,18 +1,41 @@
 
-from django.db.models import Q
+from django.db.models import Count, Q
 from django.shortcuts import get_object_or_404
+from django.utils import timezone
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework.generics import GenericAPIView
+from rest_framework.permissions import SAFE_METHODS
 from rest_framework.response import Response
+from rest_framework.views import APIView
 
-from core.permissions import CanAccessFinance, CanAccessProcurement
+from core.permissions import CanAccessAudit, CanAccessFinance, CanAccessProcurement, is_admin, is_auditor
 
 from .models import AuditLog, PROCUREMENT_MODULES
 from .serializers import AuditLogSerializer
 
 
 # -------------------------------------------------------------- Audit logs
+AUDITOR_MODULES = {
+    "approvals",
+    "audit",
+    "catalogue",
+    "configuration",
+    "contracts",
+    "dashboard",
+    "deliveries",
+    "departments",
+    "evaluations",
+    "finance",
+    "notifications",
+    "reports",
+    "requisitions",
+    "stores",
+    "suppliers",
+    "users",
+}
+
+
 class AuditLogBase:
     """Shared read-only audit trail browsing and filtering."""
 
@@ -22,18 +45,17 @@ class AuditLogBase:
     module_scope = PROCUREMENT_MODULES
 
     def _is_admin(self, user):
-        return bool(
-            user
-            and user.is_authenticated
-            and (user.is_staff or user.is_superuser)
-        )
+        return is_admin(user)
 
     def get_queryset(self):
         queryset = super().get_queryset()
         user = self.request.user
 
         if not self._is_admin(user):
-            queryset = queryset.filter(module__in=self.module_scope)
+            if is_auditor(user):
+                queryset = queryset.filter(module__in=AUDITOR_MODULES)
+            else:
+                queryset = queryset.filter(module__in=self.module_scope)
 
         params = self.request.query_params
 
@@ -77,6 +99,11 @@ class AuditLogBase:
 
 class AuditLogListView(AuditLogBase, GenericAPIView):
 
+    def get_permissions(self):
+        if self.request.method in SAFE_METHODS and is_auditor(getattr(self.request, "user", None)):
+            return [CanAccessAudit()]
+        return super().get_permissions()
+
     @extend_schema(
         summary="List audit logs",
         parameters=[
@@ -116,6 +143,11 @@ class AuditLogListView(AuditLogBase, GenericAPIView):
 
 class AuditLogDetailView(AuditLogBase, GenericAPIView):
 
+    def get_permissions(self):
+        if self.request.method in SAFE_METHODS and is_auditor(getattr(self.request, "user", None)):
+            return [CanAccessAudit()]
+        return super().get_permissions()
+
     @extend_schema(
         summary="Get an audit log entry",
         responses=AuditLogSerializer,
@@ -132,6 +164,11 @@ class FinanceAuditLogListView(AuditLogBase, GenericAPIView):
     permission_classes = [CanAccessFinance]
     module_scope = {"finance"}
 
+    def get_permissions(self):
+        if self.request.method in SAFE_METHODS and is_auditor(getattr(self.request, "user", None)):
+            return [CanAccessAudit()]
+        return super().get_permissions()
+
     @extend_schema(
         summary="List finance audit logs",
         responses=AuditLogSerializer(many=True),
@@ -146,3 +183,154 @@ class FinanceAuditLogListView(AuditLogBase, GenericAPIView):
             return self.get_paginated_response(serializer.data)
 
         return Response(self.get_serializer(queryset, many=True).data)
+
+
+class FinanceAuditLogDetailView(AuditLogBase, GenericAPIView):
+    """Finance audit history detail."""
+
+    permission_classes = [CanAccessFinance]
+    module_scope = {"finance"}
+
+    def get_permissions(self):
+        if self.request.method in SAFE_METHODS and is_auditor(getattr(self.request, "user", None)):
+            return [CanAccessAudit()]
+        return super().get_permissions()
+
+    @extend_schema(
+        summary="Get a finance audit log entry",
+        responses=AuditLogSerializer,
+        tags=["FINANCE"],
+    )
+    def get(self, request, pk):
+        instance = get_object_or_404(self.get_queryset(), pk=pk)
+        return Response(self.get_serializer(instance).data)
+
+
+class AuditorOverviewView(APIView):
+    """Read-only AU-001 overview for procurement, approvals, finance, exceptions, and audit."""
+
+    permission_classes = [CanAccessAudit]
+
+    @extend_schema(summary="Auditor dashboard overview", tags=["AUDIT LOGS"])
+    def get(self, request):
+        from approvals.models import ApprovalLevel, ApprovalRule, Delegation
+        from contracts.models import Contract
+        from deliveries.models import Delivery
+        from requisitions.models import Requisition, RequisitionPayment
+
+        now = timezone.now()
+        requisitions = Requisition.objects.all()
+        recent_requisitions = requisitions.select_related("department", "requester").order_by("-created_at")[:10]
+        recent_audit = AuditLog.objects.select_related("actor").filter(module__in=AUDITOR_MODULES).order_by("-created_at")[:10]
+
+        procurement_status = {row["status"]: row["count"] for row in requisitions.values("status").annotate(count=Count("id"))}
+        approval_actions = AuditLog.objects.filter(module="approvals").values("action").annotate(count=Count("id"))
+        approval_counts = {row["action"]: row["count"] for row in approval_actions}
+        payment_status = {row["payment_status"]: row["count"] for row in requisitions.values("payment_status").annotate(count=Count("id"))}
+
+        exceptions = requisitions.filter(
+            Q(is_emergency=True)
+            | Q(status__in=[Requisition.Status.RETURNED_FOR_REVISION, Requisition.Status.REJECTED, Requisition.Status.DISPUTED])
+            | Q(budget_exception_requested_at__isnull=False)
+            | Q(exception_authorized_at__isnull=False)
+            | Q(is_legal_hold=True)
+        ).select_related("department", "requester").order_by("-updated_at")[:10]
+
+        audit_counts = {
+            row["module"]: row["count"]
+            for row in AuditLog.objects.filter(module__in=AUDITOR_MODULES).values("module").annotate(count=Count("id"))
+        }
+
+        data = {
+            "procurement_activity": {
+                "counts": {
+                    "total_requisitions": requisitions.count(),
+                    "by_status": procurement_status,
+                    "purchase_orders": PurchaseOrderCount(),
+                    "deliveries": Delivery.objects.count(),
+                    "contracts": Contract.objects.count(),
+                },
+                "recent": [
+                    {
+                        "id": item.pk,
+                        "title": item.title,
+                        "status": item.status,
+                        "payment_status": item.payment_status,
+                        "department": getattr(item.department, "name", None),
+                        "requester": item.requester.get_username() if item.requester_id else None,
+                        "created_at": item.created_at,
+                        "submitted_at": item.submitted_at,
+                    }
+                    for item in recent_requisitions
+                ],
+            },
+            "approvals": {
+                "counts": {
+                    "pending_requisitions": requisitions.filter(status=Requisition.Status.SUBMITTED).count(),
+                    "approved_requisitions": requisitions.filter(status=Requisition.Status.APPROVED).count(),
+                    "returned_requisitions": requisitions.filter(status=Requisition.Status.RETURNED_FOR_REVISION).count(),
+                    "rejected_requisitions": requisitions.filter(status=Requisition.Status.REJECTED).count(),
+                    "active_delegations": Delegation.objects.filter(is_active=True).count(),
+                    "approval_levels": ApprovalLevel.objects.filter(is_active=True).count(),
+                    "approval_rules": ApprovalRule.objects.filter(is_active=True).count(),
+                    "approval_actions": approval_counts,
+                },
+                "recent": AuditLogSerializer(
+                    AuditLog.objects.select_related("actor").filter(module__in=["approvals", "requisitions"], action__in=["approve", "reject", "return", "submit"]).order_by("-created_at")[:10],
+                    many=True,
+                ).data,
+            },
+            "financial_records": {
+                "counts": {
+                    "by_payment_status": payment_status,
+                    "payments_recorded": RequisitionPayment.objects.count(),
+                    "budget_exception_requested": requisitions.filter(budget_exception_requested_at__isnull=False).count(),
+                    "budget_exception_authorized": requisitions.filter(exception_authorized_at__isnull=False).count(),
+                },
+                "recent_payments": list(
+                    RequisitionPayment.objects.select_related("requisition").order_by("-payment_date", "-id")[:10].values(
+                        "id", "requisition_id", "amount", "currency", "transaction_reference", "payment_date", "status", "confirmed_at"
+                    )
+                ),
+            },
+            "exceptions": {
+                "counts": {
+                    "emergency": requisitions.filter(is_emergency=True).count(),
+                    "returned": requisitions.filter(status=Requisition.Status.RETURNED_FOR_REVISION).count(),
+                    "rejected": requisitions.filter(status=Requisition.Status.REJECTED).count(),
+                    "disputed": requisitions.filter(status=Requisition.Status.DISPUTED).count(),
+                    "budget_exception_requested": requisitions.filter(budget_exception_requested_at__isnull=False).count(),
+                    "budget_exception_authorized": requisitions.filter(exception_authorized_at__isnull=False).count(),
+                    "legal_hold": requisitions.filter(is_legal_hold=True).count(),
+                },
+                "items": [
+                    {
+                        "id": item.pk,
+                        "title": item.title,
+                        "status": item.status,
+                        "department": getattr(item.department, "name", None),
+                        "is_emergency": item.is_emergency,
+                        "budget_exception_requested": item.budget_exception_requested_at is not None,
+                        "budget_exception_authorized": item.exception_authorized_at is not None,
+                        "is_legal_hold": item.is_legal_hold,
+                        "updated_at": item.updated_at,
+                    }
+                    for item in exceptions
+                ],
+            },
+            "audit_items": {
+                "counts": {
+                    "total": AuditLog.objects.filter(module__in=AUDITOR_MODULES).count(),
+                    "by_module": audit_counts,
+                },
+                "recent": AuditLogSerializer(recent_audit, many=True).data,
+            },
+            "generated_at": now,
+        }
+        return Response(data)
+
+
+def PurchaseOrderCount():
+    from requisitions.models import PurchaseOrder
+
+    return PurchaseOrder.objects.count()
