@@ -1,0 +1,24 @@
+# Budget Holder backend progress
+
+- [x] B0 Baseline full test suite
+- [x] B1 Read-only audit and standalone audit commit
+- [ ] B2 Story fixes in BH order, with tests and full-suite verification for each commit
+- [ ] B3 Scoped routes needed by the frontend
+- [ ] B4 End-to-end Budget Holder workflow tests
+- [ ] B5 Final full suite, OpenAPI validation, and report
+
+## Baseline
+
+Created `feature/budget-holder-check` from clean `dev` at `c106f3e` after a fast-forward update from `origin/dev`.
+
+`DATABASE_URL='' DEBUG=False .venv/bin/python manage.py test --noinput` against the configured PostgreSQL server ran 1,481 tests in 512.182 seconds. The baseline failed with 16 failures, all in `deliveries.tests`. The record-delivery endpoint returned HTTP 200 where the tests expected HTTP 201. There were no test errors or skips. The run used the unchanged code at `c106f3e`.
+
+The initial run stopped at B0.
+
+Siama Ismail's merge `c106f3e` changed the record-delivery response to HTTP 200 on creation while the schema and tests still expected HTTP 201. Fix `d4882d0` restores HTTP 201 for creation. Duplicate requests still return HTTP 400.
+
+The targeted `deliveries.tests` run passed all 21 tests in 2.719 seconds. The full suite passed all 1,481 tests in 455.645 seconds using the same PostgreSQL command above. No tests were skipped.
+
+## Audit
+
+Completed B1 in `82ca19b`. See [Budget Holder backend audit](budget-holder-audit.md) for the story matrix, endpoint permissions, schema diagnostics and frontend route gaps. Resume at B2 with BH-001. B2–B5 are pending.
