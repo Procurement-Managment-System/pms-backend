@@ -30,7 +30,7 @@ Completed B1 in `82ca19b`. See [Budget Holder backend audit](budget-holder-audit
 - [x] BH-003 Request Review. Scoped shared reads and attachments, review queues and Budget Holder decisions to assigned lines. All 1,484 tests passed.
 - [x] BH-004 Budget Approval. Matched review action availability to configured approval limits and used the holder-scoped balance for reservations. All 1,485 tests passed.
 - [x] BH-005 Return for Correction. Approval history now records the actual returning branch in a parallel route. A holder outside the cost centre cannot return the request. All 1,486 tests passed.
-- [ ] BH-006 Budget Rejection
+- [x] BH-006 Budget Rejection. Proved that the existing route rejects blank reasons, saves the reason and tells the requester. All 1,487 tests passed.
 - [ ] BH-007 Segregation of Duties
 - [ ] BH-008 Exception Approval
 - [ ] BH-009 Budget Alerts

@@ -5154,6 +5154,19 @@ class BudgetHolderApprovalTests(BudgetHolderApprovalSetup, APITestCase):
                 self.assertIsNone(requisition.budget_reserved_amount)
                 self.assertTrue(AuditLog.objects.filter(object_id=str(requisition.pk), action=AuditLog.Action.RETURN if action == "return" else AuditLog.Action.REJECT).exists())
 
+    def test_budget_holder_rejection_requires_a_reason_and_notifies_the_requester(self):
+        requisition = self.pending()
+        for payload in ({}, {"reason": "   "}):
+            response = self.decide(requisition, action="reject", **payload)
+            self.assertEqual(response.status_code, 400, response.data)
+        self.assertFalse(Notification.objects.filter(recipient=self.user, title="Requisition rejected").exists())
+
+        response = self.decide(requisition, action="reject", reason="Allocation no longer available.")
+        self.assertEqual(response.status_code, 200, response.data)
+        notice = Notification.objects.get(recipient=self.user, title="Requisition rejected")
+        self.assertIn("Allocation no longer available.", notice.message)
+        self.assertEqual(requisition.reviews.get().comment, "Allocation no longer available.")
+
     def test_return_and_resubmission_require_a_new_budget_check(self):
         requisition = self.pending()
         self.assertEqual(self.decide(requisition).status_code, 200)
