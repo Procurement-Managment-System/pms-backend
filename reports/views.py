@@ -23,13 +23,12 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from core.permissions import IsInternalUser, IsNotStoreManager
+from core.permissions import CanAccessAudit, CanAccessFinance, IsInternalUser, IsNotStoreManager, is_auditor
 
 
 from audit.models import AuditLog
 from audit.services import record_audit
 from core.temp_auth import current_user
-from core.permissions import CanAccessFinance
 from departments.models import Department
 from requisitions.services import is_budget_holder, budget_holder_departments
 
@@ -63,7 +62,7 @@ def _administrators_only(request, report_type):
     if not user.is_authenticated or not user.is_active:
         return True
 
-    if _is_admin(user):
+    if _is_admin(user) or is_auditor(user):
         return False
 
     if report_type in FINANCE_REPORT_TYPES:
@@ -84,7 +83,7 @@ def _visible_runs(request):
     if not user.is_authenticated or not user.is_active:
         return runs.none()
 
-    if _is_admin(user):
+    if _is_admin(user) or is_auditor(user):
         return runs
 
     if CanAccessFinance().has_permission(request, None):
@@ -175,13 +174,13 @@ class ReportTypeListView(APIView):
 
         if not user.is_authenticated or not user.is_active:
             allowed_types = set()
-        elif _is_admin(user):
+        elif _is_admin(user) or is_auditor(user):
             allowed_types = set(ReportType.values)
         elif is_budget_holder(user):
             allowed_types = set(DEPARTMENT_REPORT_TYPES)
         else:
-    # Preserve the existing catalogue for authenticated users.
-    # Actual generation remains protected by _administrators_only().
+            # Preserve the existing catalogue for authenticated users.
+            # Actual generation remains protected by _administrators_only().
             allowed_types = set(ReportType.values) - {*FINANCE_REPORT_TYPES, ReportType.CONSUMPTION}
 
         if CanAccessFinance().has_permission(request, self):

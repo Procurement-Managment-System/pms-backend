@@ -4,23 +4,38 @@ from rest_framework.exceptions import NotFound
 
 FINANCE_ROLE_PATTERN = r"^(finance|finance officer|cfo|chief financial officer)$"
 PROCUREMENT_ROLE_PATTERN = r"^(procurement|procurement officer|procurement manager)$"
+AUDITOR_ROLE_PATTERN = r"^(auditor)$"
+
+
+def is_auditor(user):
+    return bool(
+        user
+        and user.is_authenticated
+        and user.is_active
+        and user.groups.filter(name__iregex=AUDITOR_ROLE_PATTERN).exists()
+    )
+
+
+def is_admin(user):
+    return bool(user and user.is_authenticated and user.is_active and (user.is_staff or user.is_superuser))
 
 
 class CanAccessProcurement(BasePermission):
-    """Require an active procurement or administrator account."""
+    """Require an active procurement/administrator account; auditors get read-only access."""
 
     message = "Procurement access is required."
 
     def has_permission(self, request, view):
         user = request.user
-        return bool(
-            user and user.is_authenticated and user.is_active
-            and IsInternalUser().has_permission(request, view)
-            and IsNotStoreManager().has_permission(request, view)
-            and (user.is_staff or user.is_superuser or user.groups.filter(
-                name__iregex=PROCUREMENT_ROLE_PATTERN
-            ).exists())
-        )
+        if not (user and user.is_authenticated and user.is_active):
+            return False
+        if not IsInternalUser().has_permission(request, view) or not IsNotStoreManager().has_permission(request, view):
+            return False
+        if is_auditor(user):
+            return request.method in SAFE_METHODS
+        return bool(user.is_staff or user.is_superuser or user.groups.filter(
+            name__iregex=PROCUREMENT_ROLE_PATTERN
+        ).exists())
 
 
 class IsActiveUser(BasePermission):
@@ -46,6 +61,15 @@ class IsInternalUser(BasePermission):
         from suppliers.models import SupplierAccount
 
         return not SupplierAccount.objects.filter(user_id=user.pk).exists()
+
+
+class IsNotAuditor(BasePermission):
+    """Auditors have read-only oversight and cannot perform business actions."""
+
+    message = "Auditors have read-only access."
+
+    def has_permission(self, request, view):
+        return not is_auditor(getattr(request, "user", None))
 
 
 class IsNotSupplier(BasePermission):
@@ -130,19 +154,17 @@ class IsStoreManager(BasePermission):
 
 
 class IsSystemAdmin(BasePermission):
-    """Allow only authenticated staff/superusers."""
+    """Allow staff/superusers; auditors get read-only oversight access."""
 
     message = "System administrator access is required."
 
     def has_permission(self, request, view):
         user = request.user
-        return bool(
-            user
-            and user.is_authenticated
-            and IsInternalUser().has_permission(request, view)
-            and IsNotStoreManager().has_permission(request, view)
-            and (user.is_staff or user.is_superuser)
-        )
+        if not (user and user.is_authenticated and IsInternalUser().has_permission(request, view) and IsNotStoreManager().has_permission(request, view)):
+            return False
+        if is_auditor(user):
+            return request.method in SAFE_METHODS
+        return bool(user.is_staff or user.is_superuser)
 
 
 class IsStrictSystemAdmin(BasePermission):
@@ -158,6 +180,7 @@ class IsStrictSystemAdmin(BasePermission):
             and user.is_active
             and IsInternalUser().has_permission(request, view)
             and IsNotStoreManager().has_permission(request, view)
+            and IsNotAuditor().has_permission(request, view)
             and (user.is_staff or user.is_superuser)
         )
 
@@ -209,9 +232,27 @@ class IsStoreManagerReadOnly(BasePermission):
 
 
 class CanAccessFinance(BasePermission):
-    """Financial records require an active Finance account or administrator."""
+    """Finance/admin access; auditors get read-only oversight access."""
 
     message = "Finance access is required."
+
+    def has_permission(self, request, view):
+        user = request.user
+        if not (user and user.is_authenticated and user.is_active):
+            return False
+        if not IsInternalUser().has_permission(request, view) or not IsNotStoreManager().has_permission(request, view):
+            return False
+        if is_auditor(user):
+            return request.method in SAFE_METHODS
+        return bool(user.is_staff or user.is_superuser or user.groups.filter(
+            name__iregex=FINANCE_ROLE_PATTERN
+        ).exists())
+
+
+class CanAccessAudit(BasePermission):
+    """Read-only Auditor or administrator oversight access."""
+
+    message = "Auditor access is required."
 
     def has_permission(self, request, view):
         user = request.user
@@ -219,9 +260,7 @@ class CanAccessFinance(BasePermission):
             user and user.is_authenticated and user.is_active
             and IsInternalUser().has_permission(request, view)
             and IsNotStoreManager().has_permission(request, view)
-            and (user.is_staff or user.is_superuser or user.groups.filter(
-                name__iregex=FINANCE_ROLE_PATTERN
-            ).exists())
+            and (is_admin(user) or is_auditor(user))
         )
 
 
@@ -295,3 +334,23 @@ class IsBudgetHolder(BasePermission):
             and IsNotStoreManager().has_permission(request, view)
             and is_budget_holder(request.user)
         )
+
+
+class AuditorReadOnly(BasePermission):
+    """Allow auditors to view, but never mutate business records."""
+
+    message = "Auditors have read-only access."
+
+    def has_permission(self, request, view):
+        if is_auditor(getattr(request, "user", None)) and request.method not in SAFE_METHODS:
+            return False
+        return True
+
+
+class ReadOnlyForAuditor(BasePermission):
+    """Grant Auditor safe-method access on views that otherwise restrict by role."""
+
+    message = "Auditor access is required."
+
+    def has_permission(self, request, view):
+        return request.method in SAFE_METHODS and CanAccessAudit().has_permission(request, view)

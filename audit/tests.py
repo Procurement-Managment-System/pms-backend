@@ -26,10 +26,15 @@ class AuditLogAPITests(APITestCase):
         self.admin = _make_user("audit-admin", staff=True)
         self.user = _make_user("audit-user")
         self.procurement_officer = _make_user("procurement-officer", procurement_group=True)
+        self.auditor = _make_user("auditor-user")
+        from django.contrib.auth.models import Group
+        auditor_group, _ = Group.objects.get_or_create(name="Auditor")
+        self.auditor.groups.add(auditor_group)
         AuditLog.objects.create(actor=self.admin, module="configuration", action="create", details="created setting")
         AuditLog.objects.create(actor=self.admin, module="departments", action="update", details="changed department")
         AuditLog.objects.create(actor=self.admin, module="requisitions", action="approve", details="approved requisition")
         AuditLog.objects.create(actor=self.admin, module="suppliers", action="create", details="created supplier")
+        AuditLog.objects.create(actor=self.admin, module="finance", action="update", details="finance review")
 
     @requires_auth
     def test_procurement_access_required_for_audit_logs(self):
@@ -76,3 +81,74 @@ class AuditLogAPITests(APITestCase):
         self.client.force_authenticate(self.admin)
         response = self.client.post("/api/audit-logs/", {"module": "fake"}, format="json")
         self.assertEqual(response.status_code, status.HTTP_405_METHOD_NOT_ALLOWED)
+
+    @requires_auth
+    def test_auditor_can_view_procurement_and_finance_audit_logs_read_only(self):
+        self.client.force_authenticate(self.auditor)
+        procurement = self.client.get("/api/audit-logs/")
+        finance = self.client.get("/api/finance/audit-logs/")
+        overview = self.client.get("/api/audit/overview/")
+        self.assertEqual(procurement.status_code, status.HTTP_200_OK)
+        self.assertEqual(finance.status_code, status.HTTP_200_OK)
+        self.assertEqual(overview.status_code, status.HTTP_200_OK)
+        modules = {entry["module"] for entry in procurement.data["results"]}
+        self.assertIn("requisitions", modules)
+        self.assertIn("finance", modules)
+        self.assertIn("procurement_activity", overview.data)
+        self.assertIn("approvals", overview.data)
+        self.assertIn("financial_records", overview.data)
+        self.assertIn("exceptions", overview.data)
+        self.assertIn("audit_items", overview.data)
+        write = self.client.post("/api/audit-logs/", {"module": "fake"}, format="json")
+        self.assertIn(write.status_code, (status.HTTP_403_FORBIDDEN, status.HTTP_405_METHOD_NOT_ALLOWED))
+
+
+    @requires_auth
+    def test_auditor_cannot_mutate_business_records(self):
+        from requisitions.models import Requisition
+        from departments.models import Department
+        dept = Department.objects.create(name="Audit Dept", code="AUD", campus="Main")
+        req = Requisition.objects.create(requester=self.admin, department=dept, title="Test Req", request_type=Requisition.RequestType.GOODS, status=Requisition.Status.SUBMITTED)
+        self.client.force_authenticate(self.auditor)
+        self.assertEqual(self.client.post("/api/requisitions/", {"title":"x"}, format="json").status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(self.client.post(f"/api/requisitions/{req.pk}/approve/", {}, format="json").status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(self.client.post(f"/api/requisitions/{req.pk}/reject/", {"reason":"x"}, format="json").status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(self.client.patch(f"/api/users/{self.user.pk}/", {"first_name":"No"}, format="json").status_code, status.HTTP_403_FORBIDDEN)
+
+
+    @requires_auth
+    def test_auditor_read_only_access_to_domain_endpoints(self):
+        self.client.force_authenticate(self.auditor)
+        read_paths = [
+            "/api/requisitions/",
+            "/api/requisitions/review/",
+            "/api/approvals/",
+            "/api/contracts/",
+            "/api/suppliers/",
+            "/api/deliveries/",
+            "/api/reports/types/",
+            "/api/reports/",
+        ]
+        for path in read_paths:
+            with self.subTest(path=path):
+                response = self.client.get(path)
+                self.assertIn(response.status_code, (status.HTTP_200_OK, status.HTTP_404_NOT_FOUND))
+
+    @requires_auth
+    def test_auditor_cannot_mutate_domain_endpoints(self):
+        self.client.force_authenticate(self.auditor)
+        write_cases = [
+            ("post", "/api/requisitions/", {"title": "x"}),
+            ("post", "/api/approvals/", {}),
+            ("post", "/api/contracts/", {}),
+            ("post", "/api/suppliers/", {}),
+            ("post", "/api/deliveries/", {}),
+            ("post", "/api/reports/", {"report_type": "procurement_summary"}),
+        ]
+        for method, path, payload in write_cases:
+            with self.subTest(path=path):
+                response = getattr(self.client, method)(path, payload, format="json")
+                self.assertIn(
+                    response.status_code,
+                    (status.HTTP_403_FORBIDDEN, status.HTTP_405_METHOD_NOT_ALLOWED, status.HTTP_400_BAD_REQUEST, status.HTTP_404_NOT_FOUND),
+                )

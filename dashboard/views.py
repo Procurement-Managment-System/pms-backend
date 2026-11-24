@@ -13,7 +13,7 @@ from rest_framework.views import APIView
 
 from audit.models import AuditLog
 from audit.services import record_audit
-from core.permissions import IsInternalUser, IsNotStoreManager
+from core.permissions import IsInternalUser, IsNotStoreManager, is_auditor
 from departments.models import Campus, Department
 from configuration.models import FinancialYear
 from requisitions.budget import finance_budget_dashboard
@@ -338,6 +338,13 @@ class DepartmentDashboardView(APIView):
 class FinanceBudgetDashboardView(APIView):
     authentication_classes = [SessionAuthentication]
     permission_classes = [CanViewFinanceBudget]
+
+    def get_permissions(self):
+        if self.request.method in ("GET", "HEAD", "OPTIONS") and is_auditor(getattr(self.request, "user", None)):
+            from core.permissions import CanAccessAudit
+
+            return [CanAccessAudit()]
+        return [permission() for permission in self.permission_classes]
 
     @extend_schema(
         tags=["FINANCE"],

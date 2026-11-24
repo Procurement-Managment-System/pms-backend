@@ -1,4 +1,4 @@
-from django.conf import settings
+﻿from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.db import transaction
 from django.db.models import Q
@@ -18,6 +18,7 @@ from rest_framework.views import APIView
 from audit.models import AuditLog
 from audit.services import audited_create, audited_update, diff, record_audit, snapshot
 from core.permissions import (
+    AuditorReadOnly,
     CanAccessProcurement,
     IsActiveSupplier,
     IsSupplier,
@@ -586,7 +587,7 @@ class SupplierDocumentDownloadView(generics.GenericAPIView):
 
 
 class StaffSupplierDocumentListView(generics.GenericAPIView):
-    permission_classes = [CanAccessProcurement]
+    permission_classes = [CanAccessProcurement, AuditorReadOnly]
     serializer_class = SupplierDocumentSerializer
 
     @extend_schema(tags=["SUPPLIER DOCUMENTS"], summary="List documents for a supplier", responses={200: SupplierDocumentSerializer(many=True)})
@@ -596,7 +597,7 @@ class StaffSupplierDocumentListView(generics.GenericAPIView):
 
 
 class StaffSupplierDocumentDownloadView(generics.GenericAPIView):
-    permission_classes = [CanAccessProcurement]
+    permission_classes = [CanAccessProcurement, AuditorReadOnly]
     serializer_class = SupplierDocumentSerializer
 
     @extend_schema(tags=["SUPPLIER DOCUMENTS"], summary="Download a supplier document")
@@ -606,7 +607,7 @@ class StaffSupplierDocumentDownloadView(generics.GenericAPIView):
 
 
 class StaffSupplierDocumentReviewView(generics.GenericAPIView):
-    permission_classes = [CanAccessProcurement]
+    permission_classes = [CanAccessProcurement, AuditorReadOnly]
     serializer_class = SupplierDocumentReviewSerializer
 
     @extend_schema(tags=["SUPPLIER DOCUMENTS"], summary="Verify or reject a supplier document", request=SupplierDocumentReviewSerializer, responses={200: SupplierDocumentSerializer, 400: OpenApiTypes.OBJECT})
@@ -910,7 +911,7 @@ class SupplierPurchaseOrderDeliveryUpdateListView(generics.GenericAPIView):
 
 
 class SupplierApproveView(APIView):
-    permission_classes = [CanAccessProcurement]
+    permission_classes = [CanAccessProcurement, AuditorReadOnly]
 
     @extend_schema(
         tags=["SUPPLIERS"],
@@ -954,7 +955,7 @@ class SupplierApproveView(APIView):
 
 
 class SupplierRejectView(APIView):
-    permission_classes = [CanAccessProcurement]
+    permission_classes = [CanAccessProcurement, AuditorReadOnly]
 
     @extend_schema(
         tags=["SUPPLIERS"],
@@ -1002,7 +1003,7 @@ class SupplierRejectView(APIView):
 
 
 class SupplierListCreateView(APIView):
-    permission_classes = [CanAccessProcurement]
+    permission_classes = [CanAccessProcurement, AuditorReadOnly]
 
     @extend_schema(
         tags=["SUPPLIERS"],
@@ -1073,7 +1074,7 @@ class SupplierListCreateView(APIView):
 
 
 class SupplierDetailView(APIView):
-    permission_classes = [IsSystemAdmin]
+    permission_classes = [IsSystemAdmin, AuditorReadOnly]
 
     def get_object(self, pk):
         try:
@@ -1142,7 +1143,7 @@ class SupplierDetailView(APIView):
 
 
 class SupplierAccountLinkView(APIView):
-    permission_classes = [CanAccessProcurement]
+    permission_classes = [CanAccessProcurement, AuditorReadOnly]
 
     @extend_schema(
         tags=["SUPPLIERS"],
@@ -1236,13 +1237,13 @@ class SupplierAccountLinkView(APIView):
 
 
 class FrontendSupplierListView(generics.ListAPIView):
-    permission_classes = [IsAdminOrReadOnly]
+    permission_classes = [IsAdminOrReadOnly, AuditorReadOnly]
     serializer_class = FrontendSupplierSerializer
     queryset = Supplier.objects.order_by("name", "pk")
 
 
 class FrontendSupplierDetailView(generics.RetrieveUpdateAPIView):
-    permission_classes = [IsAdminOrReadOnly]
+    permission_classes = [IsAdminOrReadOnly, AuditorReadOnly]
     serializer_class = FrontendSupplierSerializer
     queryset = Supplier.objects.all()
     http_method_names = ["get", "patch", "head", "options"]
@@ -1255,7 +1256,7 @@ class FrontendSupplierDetailView(generics.RetrieveUpdateAPIView):
 
 
 class SupplierPerformanceView(APIView):
-    permission_classes = [CanAccessProcurement]
+    permission_classes = [CanAccessProcurement, AuditorReadOnly]
 
     def get_permissions(self):
         if settings.PMS_OPEN_ACCESS:
@@ -1274,7 +1275,7 @@ class SupplierPerformanceView(APIView):
 
 
 class SupplierFollowUpListView(generics.ListCreateAPIView):
-    permission_classes = [CanAccessProcurement]
+    permission_classes = [CanAccessProcurement, AuditorReadOnly]
     serializer_class = SupplierFollowUpSerializer
 
     def get_queryset(self):
@@ -1302,7 +1303,7 @@ class SupplierFollowUpListView(generics.ListCreateAPIView):
 
 
 class SupplierFollowUpDetailView(generics.RetrieveUpdateAPIView):
-    permission_classes = [CanAccessProcurement]
+    permission_classes = [CanAccessProcurement, AuditorReadOnly]
     serializer_class = SupplierFollowUpSerializer
     queryset = SupplierFollowUp.objects.select_related(
         "supplier", "created_by", "updated_by"
@@ -1317,3 +1318,4 @@ class SupplierFollowUpDetailView(generics.RetrieveUpdateAPIView):
             notify=False,
             updated_by=self.request.user,
         )
+
