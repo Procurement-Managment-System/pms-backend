@@ -241,8 +241,12 @@ def pending_approval_levels(requisition):
 BUDGET_HOLDER_ROLE_PATTERN = r"^budget[ _-]holder$"
 
 
+def is_budget_holder_role(role):
+    return bool(role and role.lower().replace("_", " ").replace("-", " ").strip() == "budget holder")
+
+
 def is_budget_holder_level(level):
-    return bool(level and level.role.lower().replace("_", " ").replace("-", " ").strip() == "budget holder")
+    return bool(level and is_budget_holder_role(level.role))
 
 
 def is_finance_level(level):
@@ -284,12 +288,14 @@ def is_budget_holder(user):
 
 
 def budget_holder_departments(user):
-    """Requests carry department budgets; existing cost-centre owners hold them."""
+    """Departments of the holder's schools where they own an active cost centre."""
     if not is_budget_holder(user):
         return Department.objects.none()
-    return Department.objects.filter(
+    from .budget_holder_scope import departments_in_holder_schools
+
+    return departments_in_holder_schools(Department.objects.filter(
         is_active=True, cost_centers__is_active=True, cost_centers__owner=user,
-    ).distinct()
+    ), user).distinct()
 
 
 def excluded_approver_ids(level, requisition):
@@ -388,13 +394,12 @@ def approval_level_for_user(user, requisition):
     for level in levels:
         if user.pk in excluded_approver_ids(level, requisition):
             continue
-        if is_budget_holder_level(level) and is_budget_holder(user):
-            from .budget_holder_scope import requests_in_holder_scope
-
-            if not requests_in_holder_scope(Requisition.objects.filter(pk=requisition.pk), user).exists():
-                continue
         approvers = get_approvers(level, requisition)
-        eligible = user in approvers if approvers else bool(not requisition.workflow_route_id and (user.is_staff or user.is_superuser))
+        if is_budget_holder_level(level) and is_budget_holder(user):
+            # School scope is checked on the principal, so active delegates qualify too.
+            eligible = user in approvers
+        else:
+            eligible = user in approvers if approvers else bool(not requisition.workflow_route_id and (user.is_staff or user.is_superuser))
         if eligible:
             return level
     return None
@@ -407,20 +412,24 @@ def get_approvers(level, requisition):
     from approvals.routing import escalation_recipients
     rule, escalated = escalation_recipients(requisition, level)
     if rule and rule.transfer_approval and escalated:
-        approvers = escalated
-    else:
-        approvers = covered_reviewers(
-            base_approvers(level, requisition), school=request_school(requisition),
-            excluded=excluded_approver_ids(level, requisition),
-        )
-    if not is_budget_holder_level(level):
-        return approvers
+        return escalated
+    principals = base_approvers(level, requisition)
+    if is_budget_holder_level(level):
+        # Only the heads of the request's school; their delegates then cover for them.
+        principals = budget_holders_for_request(principals, requisition)
+    return covered_reviewers(
+        principals, school=request_school(requisition),
+        excluded=excluded_approver_ids(level, requisition),
+    )
 
+
+def budget_holders_for_request(users, requisition):
+    """Keep non-holders; keep Budget Holders only when the request is in their school scope."""
     from .budget_holder_scope import requests_in_holder_scope
 
     requests = Requisition.objects.filter(pk=requisition.pk)
     return [
-        user for user in approvers
+        user for user in users
         if not is_budget_holder(user) or requests_in_holder_scope(requests, user).exists()
     ]
 
@@ -1098,8 +1107,11 @@ def apply_emergency_deadline_policy(requisition):
         requisition.is_emergency = True
 
 
-def approver_recipients(route):
-    """Return active users whose role matches a stage on ``route``."""
+def approver_recipients(route, requisition=None):
+    """Return active users whose role matches a stage on ``route``.
+
+    Budget Holder stages are limited to the heads of ``requisition``'s school.
+    """
 
     if route is None:
         return User.objects.none()
@@ -1112,9 +1124,16 @@ def approver_recipients(route):
     if not roles:
         return User.objects.none()
 
-    return User.objects.filter(
-        is_active=True, groups__name__in=roles
-    ).distinct()
+    holder_roles = [role for role in roles if is_budget_holder_role(role)]
+    users = User.objects.filter(
+        is_active=True, groups__name__in=[role for role in roles if role not in holder_roles],
+    )
+    if not holder_roles:
+        return users.distinct()
+    holders = User.objects.filter(is_active=True, groups__name__in=holder_roles).distinct()
+    if requisition is not None:
+        holders = User.objects.filter(pk__in=[user.pk for user in budget_holders_for_request(holders, requisition)])
+    return User.objects.filter(Q(pk__in=users.values("pk")) | Q(pk__in=holders.values("pk"))).distinct()
 
 
 def notify_emergency_approvers(requisition, route):
@@ -1131,7 +1150,7 @@ def notify_emergency_approvers(requisition, route):
         f"{requisition.emergency_justification}"
     )
 
-    recipients = approver_recipients(route).exclude(pk=requisition.requester_id)
+    recipients = approver_recipients(route, requisition).exclude(pk=requisition.requester_id)
     # Current approvers already received their keyed workflow alert above.
     notified = Notification.objects.filter(
         related_type=requisition._meta.label, related_id=str(requisition.pk),

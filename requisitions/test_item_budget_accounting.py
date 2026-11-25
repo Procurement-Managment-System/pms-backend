@@ -34,7 +34,7 @@ class ItemBudgetAccountingTests(TestCase):
         self.user = get_user_model().objects.create_user(username="requester")
         self.holder = get_user_model().objects.create_user(username="holder")
         self.holder.groups.add(Group.objects.create(name="Budget Holder"))
-        self.school = School.objects.create(name="Kibuli", code="KIB")
+        self.school = School.objects.create(name="Kibuli", code="KIB", owner=self.holder)
         self.department = Department.objects.create(name="Catering", code="CAT", campus="Kibuli")
         self.center = CostCenter.objects.create(name="Food", code="FOOD", department=self.department, owner=self.holder)
         today = organisation_today()
@@ -259,7 +259,7 @@ class ItemBudgetAccountingTests(TestCase):
         response = client.post(
             f"/api/requisitions/{requisition.pk}/return/", {"reason": "Review the item quantities."},
         )
-        self.assertEqual(response.status_code, 403)
+        self.assertEqual(response.status_code, 404)
         requisition.refresh_from_db()
         self.assertEqual(requisition.status, Requisition.Status.SUBMITTED)
 

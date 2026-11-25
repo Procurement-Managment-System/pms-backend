@@ -5057,15 +5057,16 @@ class BudgetHolderApprovalTests(BudgetHolderApprovalSetup, APITestCase):
         self.other_user.groups.add(self.holder.groups.get())
         other = Department.objects.create(name="Other budget", code="OTHER-B")
         CostCenter.objects.create(name="Other allocation", code="OTHER-CC", department=other, owner=self.other_user)
-        self.assertEqual(self.decide(requisition, self.other_user).status_code, 403)
+        self.assertEqual(self.decide(requisition, self.other_user).status_code, 404)
         self.center.is_active = False
         self.center.save()
-        self.assertEqual(self.decide(requisition).status_code, 403)
+        # An inactive centre or department takes the request out of the holder's scope.
+        self.assertEqual(self.decide(requisition).status_code, 404)
         self.center.is_active = True
         self.center.save()
         self.department.is_active = False
         self.department.save()
-        self.assertEqual(self.decide(requisition).status_code, 403)
+        self.assertEqual(self.decide(requisition).status_code, 404)
 
     def test_owner_without_budget_holder_role_and_inactive_user_cannot_approve(self):
         requisition = self.pending()
@@ -6387,7 +6388,7 @@ class BudgetHolderReturnTests(BudgetHolderApprovalSetup, APITestCase):
         requisition = self.pending()
         self.other_user.groups.add(self.holder.groups.get())
         response = self.decide(requisition, self.other_user, action='return', reason='Change costs.')
-        self.assertEqual(response.status_code, 403)
+        self.assertEqual(response.status_code, 404)
         self.assertFalse(self.return_audits(requisition).exists())
 
     def test_cost_centre_owner_without_budget_holder_role_cannot_return(self):
@@ -6401,7 +6402,9 @@ class BudgetHolderReturnTests(BudgetHolderApprovalSetup, APITestCase):
             with self.subTest(model=type(obj).__name__):
                 obj.is_active = False
                 obj.save()
-                self.assertEqual(self.return_request(requisition, reason='Change costs.').status_code, 403)
+                # Without the cost centre or department the request is outside the holder's scope.
+                expected = 404 if isinstance(obj, (CostCenter, Department)) else 403
+                self.assertEqual(self.return_request(requisition, reason='Change costs.').status_code, expected)
                 obj.is_active = True
                 obj.save()
         self.assertFalse(self.return_audits(requisition).exists())

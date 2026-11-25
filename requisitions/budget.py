@@ -209,6 +209,44 @@ def department_budget(department, year, *, school=None, holder=None):
     }
 
 
+def holder_department_schools(department, holder):
+    """The department's schools that ``holder`` heads; ``[None]`` when it has no school."""
+    linked = list(department.campuses.all())
+    if linked:
+        return [school for school in linked if school.owner_id == holder.pk]
+    named = Campus.objects.filter(name__iexact=department.campus).exclude(name="").first() if department.campus else None
+    if named is None:
+        return [None]
+    return [named] if named.owner_id == holder.pk else []
+
+
+def holder_department_budget(department, year, holder):
+    """A Budget Holder's figures for ``department``, counted only in the schools they head."""
+    parts = [
+        department_budget(department, year, school=school, holder=holder)
+        for school in holder_department_schools(department, holder)
+    ]
+    if len(parts) == 1:
+        return parts[0]
+    result = department_budget(department, None)
+    result["financial_year"] = _year_data(year)
+    centres = {}
+    for part in parts:
+        for key in ("pending", "committed", "spent"):
+            result[key] += part[key]
+        for centre in part["cost_centers"]:
+            centres.setdefault(centre["id"], centre)
+    result["cost_centers"] = sorted(centres.values(), key=lambda centre: centre["name"])
+    result["has_budget"] = bool(centres)
+    result["allocated"] = sum((centre["allocated"] for centre in centres.values()), ZERO)
+    result["available"] = result["allocated"] - result["committed"] - result["spent"]
+    used = result["committed"] + result["spent"]
+    result["utilization_percent"] = (
+        (used / result["allocated"] * 100).quantize(Decimal("0.01")) if result["allocated"] > 0 else None
+    )
+    return result
+
+
 @transaction.atomic
 def reserve_budget(requisition, *, holder=None):
     """Reserve a department budget inside the locked Finance transaction.

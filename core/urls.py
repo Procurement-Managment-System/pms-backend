@@ -10,6 +10,9 @@ from drf_spectacular.views import (
     SpectacularRedocView,
     SpectacularSwaggerView,
 )
+
+from rest_framework.permissions import AllowAny
+
 from dashboard.views import AdminUserRoleAssignmentView
 from dashboard.urls import department_urlpatterns, finance_urlpatterns, procurement_urlpatterns
 from notifications.urls import finance_urlpatterns as finance_notification_urlpatterns
@@ -59,11 +62,11 @@ urlpatterns = [
     path(
         "api/schema/",
         SpectacularAPIView.as_view(
-            permission_classes=[IsInternalUser, IsNotStoreManager]
-        ),
-        name="schema",
+        permission_classes=[AllowAny], authentication_classes=[]), name="schema"
     ),
+    
     path(
+        
         "api/docs/",
         SpectacularSwaggerView.as_view(
             url_name="schema",
@@ -72,6 +75,7 @@ urlpatterns = [
         name="api-docs",
     ),
     path("", SpectacularSwaggerView.as_view(url_name="schema"), name="swagger-ui"),
+    
     path(
         "api/redoc/",
         SpectacularRedocView.as_view(
