@@ -365,3 +365,56 @@ class BudgetHolderSchoolNotificationTests(SchoolScopeSetup, APITestCase):
         self.assertTrue(alerts)
         self.assertEqual({alert.recipient for alert in alerts}, {self.holder_b})
         self.assertTrue(all("Alpha School" not in alert.message for alert in alerts))
+
+
+class NoApprovalLimitTests(APITestCase):
+    def test_unconfigured_limit_never_blocks_any_stage(self):
+        for role in ("Department Head", "Budget Holder", "Finance"):
+            level = ApprovalLevel.objects.create(name=role, role=role, order=ApprovalLevel.objects.count() + 1)
+            with self.subTest(role=role):
+                self.assertIsNone(level.approval_limit)
+                self.assertIsNone(approval_limit_reason(level, Decimal("999999999.99")))
+
+    def test_configured_limit_still_blocks(self):
+        level = ApprovalLevel.objects.create(name="Capped", role="Budget Holder", order=1, approval_limit=Decimal("5.00"))
+        self.assertIsNotNone(approval_limit_reason(level, Decimal("5.01")))
+
+
+class NoApprovalLimitReviewTests(SchoolScopeSetup, APITestCase):
+    def test_budget_holder_without_limit_has_approve_available(self):
+        self.as_user(self.holder_a)
+        response = self.client.get(f"{BASE}review/{self.req_a.pk}/")
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertIsNone(response.data["approval_blocked_reason"])
+
+    def test_finance_without_limit_has_approve_available(self):
+        self.as_user(self.holder_a)
+        self.assertEqual(self.client.post(f"{BASE}{self.req_a.pk}/approve/", {}, format="json").status_code, 200)
+        self.as_user(self.finance)
+        self.client.post(f"{BASE}{self.req_a.pk}/finance-budget-validation/", format="json")
+        response = self.client.get(f"{BASE}review/{self.req_a.pk}/")
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertIsNone(response.data["approval_blocked_reason"])
+
+    def test_department_head_without_limit_has_approve_available(self):
+        head = user_in("science-head")
+        solo = Department.objects.create(name="Alpha Drama", code="ADRA", head=head)
+        solo.campuses.set([self.school_a])
+        level = ApprovalLevel.objects.create(name="Head review", role="Department Head", order=5)
+        route = WorkflowRoute.objects.create(
+            name="Head route", code="HEAD", requisition_type="goods", requester_department=solo, selection_priority=1,
+        )
+        WorkflowRouteStage.objects.create(route=route, name="Head", order=1, approval_level=level)
+        request = Requisition.objects.create(
+            requester=self.requester, school=self.school_a, department=solo, title="Drama costumes",
+            request_type=Requisition.RequestType.GOODS, workflow_route=route,
+        )
+        RequisitionItem.objects.create(
+            requisition=request, catalogue_item=self.item, quantity=1, estimated_unit_cost=Decimal("90000000.00"),
+        )
+        from .services import submit_requisition
+        submit_requisition(request)
+        self.as_user(head)
+        response = self.client.get(f"{BASE}review/{request.pk}/")
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertIsNone(response.data["approval_blocked_reason"])
