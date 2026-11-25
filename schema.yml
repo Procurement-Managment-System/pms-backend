@@ -3264,6 +3264,48 @@ paths:
                 type: object
                 additionalProperties: {}
           description: ''
+  /api/requisitions/review/{id}/:
+    get:
+      operationId: requisition_review_retrieve
+      description: 'Returns the request information, items with estimated costs, supporting
+        documents, budget impact and current status. Department Heads and assigned
+        Budget Holders may review their scoped requests. available_actions lists the
+        decisions the viewer may take now. approval_blocked_reason is null when approve
+        is available; otherwise it explains in plain English why the viewer cannot
+        approve: segregation of duties (they submitted the request or acted at another
+        stage), a total above their approval limit, the request not being at their
+        stage, or an outstanding budget, cost or Finance check. The approve endpoint
+        returns the same reasons.'
+      summary: View the details of a purchase request for review
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - REQUISITIONS
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RequisitionReviewDetail'
+          description: ''
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RequisitionError'
+          description: ''
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RequisitionError'
+          description: ''
   /api/requisitions/single-source/:
     get:
       operationId: api_requisitions_single_source_list
@@ -10495,6 +10537,12 @@ components:
           items:
             type: string
           readOnly: true
+        approval_blocked_reason:
+          type: string
+          nullable: true
+          description: Plain-English reason the viewer cannot approve now; null when
+            approve is available.
+          readOnly: true
         can_validate_budget:
           type: boolean
           description: Whether Finance may run the separate budget-validation action.
@@ -10525,6 +10573,7 @@ components:
           - $ref: '#/components/schemas/SingleSourcePurchase'
           readOnly: true
       required:
+      - approval_blocked_reason
       - approval_completes_workflow
       - approval_stages
       - attachments

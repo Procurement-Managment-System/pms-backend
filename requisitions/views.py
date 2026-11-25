@@ -111,7 +111,9 @@ from .sourcing import ensure_responses_reviewable, save_solicitation, publish_so
 from .services import (
     record_single_source_purchase,
     approval_stages,
+    approval_access,
     approval_level_for_user,
+    approval_limit_reason,
     current_approval_levels,
     current_round_reviews,
     pending_approval_levels,
@@ -123,7 +125,6 @@ from .services import (
     BUDGET_HOLDER_ROLE_PATTERN,
     budget_holder_departments,
     finance_budget_validated,
-    has_budget_holder_duty_conflict,
     is_budget_holder,
     is_budget_holder_level,
     is_finance_level,
@@ -1050,15 +1051,9 @@ class RequisitionApproveView(RequisitionAccessMixin, APIView):
         user = current_user(request)
 
         # Resolve the specific approval branch assigned to this reviewer.
-        level_before = approval_level_for_user(user, requisition)
-
-        if level_before is None:
-            return Response(
-                {"detail": "You are not an approver for this requisition."},
-                status=status.HTTP_403_FORBIDDEN,
-            )
-        if has_budget_holder_duty_conflict(user, requisition, level_before):
-            raise PermissionDenied("You already acted on this request at another approval stage.")
+        level_before, blocked_reason = approval_access(user, requisition)
+        if blocked_reason:
+            raise PermissionDenied(blocked_reason)
 
         # Finance validation applies to the Finance branch.
         if (
@@ -1074,13 +1069,9 @@ class RequisitionApproveView(RequisitionAccessMixin, APIView):
         # Enforce the approval limit of the reviewer's assigned branch.
         from .budget_ledger import apply_budget_prices
         apply_budget_prices(requisition, request=request)
-        total = approval_request_total(requisition)
-        limit = level_before.approval_limit
-
-        if limit is not None and total > limit:
-            raise PermissionDenied(
-                "The request total exceeds the reviewer's approval level's approval limit."
-            )
+        limit_reason = approval_limit_reason(level_before, approval_request_total(requisition))
+        if limit_reason:
+            raise PermissionDenied(limit_reason)
 
         before = snapshot(requisition)
 
@@ -2200,7 +2191,13 @@ class RequisitionReviewDetailView(RequisitionAccessMixin, APIView):
             "Returns the request information, items with estimated costs, "
             "supporting documents, budget impact and current status. Department Heads "
             "and assigned Budget Holders may review their scoped requests. "
-            "available_actions lists the decisions the viewer may take now."
+            "available_actions lists the decisions the viewer may take now. "
+            "approval_blocked_reason is null when approve is available; otherwise it "
+            "explains in plain English why the viewer cannot approve: segregation of "
+            "duties (they submitted the request or acted at another stage), a total "
+            "above their approval limit, the request not being at their stage, or an "
+            "outstanding budget, cost or Finance check. The approve endpoint returns "
+            "the same reasons."
         ),
         operation_id="requisition_review_retrieve",
         request=None,
@@ -2228,10 +2225,13 @@ class RequisitionReviewDetailView(RequisitionAccessMixin, APIView):
         # before computing review totals and approval availability.
         from .budget_ledger import apply_budget_prices
         apply_budget_prices(requisition, request=request)
-        deciding_level = approval_level_for_user(user, requisition)
-        can_approve = deciding_level is not None and not has_budget_holder_duty_conflict(
-            user, requisition, deciding_level,
-        )
+        deciding_level, blocked_reason = approval_access(user, requisition)
+        try:
+            total = approval_request_total(requisition)
+        except ValidationError:
+            total = None
+        blocked_reason = blocked_reason or approval_limit_reason(deciding_level, total)
+        can_approve = blocked_reason is None
         is_finance_stage = is_finance_level(deciding_level)
         can_validate_budget = bool(is_finance_stage and not finance_budget_validated(requisition))
         scoped_holder = None
@@ -2247,25 +2247,32 @@ class RequisitionReviewDetailView(RequisitionAccessMixin, APIView):
         if is_finance_stage:
             can_approve = can_approve and finance_budget_validated(requisition)
         elif can_approve and is_budget_holder_level(deciding_level):
-            try:
-                total = approval_request_total(requisition)
-            except ValidationError:
-                total = None
-            limit = deciding_level.approval_limit
             can_approve = bool(
                 budget and budget["has_budget"] and budget["financial_year"]
                 and not budget["financial_year"]["is_closed"]
                 and not budget["exceeds_available"]
                 and not budget["item_budget_issue"]
-                and total is not None and (limit is None or total <= limit)
+                and total is not None
             )
+        can_approve = can_approve and not requisition.budget_exception_requested_at
+        if not can_approve and blocked_reason is None:
+            # The caller holds this stage; a budget, cost or Finance check is outstanding.
+            if requisition.budget_exception_requested_at:
+                blocked_reason = "A budget exception was requested, so Finance must review this request first."
+            elif is_finance_stage:
+                blocked_reason = "Finance must validate the budget before approving this stage."
+            elif total is None:
+                blocked_reason = "Every item needs a positive quantity and estimated cost before approval."
+            else:
+                blocked_reason = "The available budget does not cover this request."
         data = self.serializer_class(
             requisition,
             context={
                 "request": request,
                 "request_budget": budget,
                 "budget_holder": scoped_holder,
-                "can_approve": can_approve and not requisition.budget_exception_requested_at,
+                "can_approve": can_approve,
+                "approval_blocked_reason": blocked_reason,
                 "can_validate_budget": can_validate_budget,
                 "can_reject": requisition.status == Requisition.Status.SUBMITTED and _can_decide(user, requisition),
                 "can_return": _can_return(user, requisition),
