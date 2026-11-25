@@ -1,4 +1,5 @@
 from django.urls import path
+from .quotation_files import QuotationCandidatesView, QuotationFilesView, QuotationFileDetailView, QuotationFileDownloadView
 from .budget_exceptions import RequestBudgetExceptionView, BudgetExceptionQueueView
 from .sourcing_downloads import SolicitationDownloadView, SupplierDocumentDownloadView, SupplierAttachmentDownloadView, SolicitationBatchView, SolicitationBatchPublishView, SolicitationOptionsView
 
@@ -53,6 +54,10 @@ from evaluations.committee_api import (
 from .attachment_downloads import RequisitionAttachmentDownloadView, SolicitationQuoteAttachmentDownloadView
 
 urlpatterns = [
+    path("quotation-files/items/", QuotationCandidatesView.as_view(), name="quotation-file-items"),
+    path("quotation-files/", QuotationFilesView.as_view(), name="quotation-files"),
+    path("quotation-files/<int:pk>/", QuotationFileDetailView.as_view(), name="quotation-file-detail"),
+    path("quotation-files/<int:pk>/download/", QuotationFileDownloadView.as_view(), name="quotation-file-download"),
     path("solicitations/<int:pk>/committee/", CommitteeOverviewView.as_view(), name="solicitation-committee"),
     path("solicitations/<int:pk>/committee/criteria/", CommitteeCriteriaView.as_view(), name="solicitation-committee-criteria"),
     path("solicitations/<int:pk>/committee/assignments/", CommitteeAssignmentCreateView.as_view(), name="solicitation-committee-assignments"),

@@ -65,6 +65,8 @@ def _check_procurement(request, requisition):
         raise PermissionDenied("You cannot process your own procurement request.")
     if requisition.status != Requisition.Status.APPROVED or requisition.is_archived:
         raise ValidationError({"requisition": "An approved, unarchived request is required."})
+    if requisition.items.filter(quotation_file_line__isnull=False).exists():
+        raise ValidationError({"requisition": "This request has prepared RFQ items. Remove the RFQ file before starting another sourcing document."})
     if SingleSourcePurchase.objects.filter(requisition=requisition).exists():
         raise ValidationError({"requisition": "This request is already processed as Single-Source."})
     if hasattr(requisition, "purchase_order"):

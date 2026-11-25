@@ -43,6 +43,8 @@ def record_single_source_purchase(*, requisition, supplier, justification, reque
         raise PermissionDenied("You cannot process your own procurement request.")
     if requisition.status != Requisition.Status.APPROVED:
         raise ValidationError({"requisition": "Only approved requests can be processed."})
+    if requisition.items.filter(quotation_file_line__isnull=False).exists():
+        raise ValidationError({"requisition": "This request has prepared RFQ items. Remove the RFQ file before starting another sourcing document."})
     if SingleSourcePurchase.objects.filter(requisition=requisition).exists():
         raise ValidationError({"requisition": "A single-source purchase is already recorded."})
     if hasattr(requisition, "solicitation") or hasattr(requisition, "sourcing_document_link"):

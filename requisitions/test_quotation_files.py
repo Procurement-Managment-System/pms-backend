@@ -1,0 +1,198 @@
+"""Supplier files, item reservations and access control for RFQ preparation."""
+from io import BytesIO
+from concurrent.futures import ThreadPoolExecutor
+from datetime import date, timedelta
+from threading import Barrier
+from unittest import skipUnless
+from unittest.mock import patch
+from zipfile import ZipFile
+from xml.etree import ElementTree
+
+from django.contrib.auth.models import Group
+from django.db import close_old_connections, connection
+from django.utils import timezone
+from openpyxl import load_workbook
+from rest_framework.test import APIClient, APITransactionTestCase
+
+from audit.models import AuditLog
+from departments.models import School
+from .models import QuotationDocument, QuotationDocumentItem, RequisitionItem
+from .tests import RequisitionTestBase, SolicitationSetup
+
+BASE = "/api/requisitions/quotation-files/"
+
+
+class QuotationFilesTests(SolicitationSetup, RequisitionTestBase):
+    def setUp(self):
+        super().setUp()
+        self.school = School.objects.create(name="Kibuli Nursery", code="KBN", address="School address", phone="0414000000")
+        self.requisition.school = self.school
+        self.requisition.save(update_fields=["school"])
+        self.first = self.requisition.items.first()
+        self.goods_item.category = "Classroom"
+        self.goods_item.unit = "Each"
+        self.goods_item.save()
+        self.first.estimated_unit_cost = "987654.32"
+        self.first.save()
+        self.second = RequisitionItem.objects.create(requisition=self.requisition, catalogue_item=self.services_item, quantity=3, unit="Day")
+
+    def prepare(self, ids=None, **extra):
+        return self.client.post(BASE, {"title": "Classroom RFQ", "items": ids or [self.first.pk],
+            "required_delivery_date": "2026-12-11", **extra}, format="json")
+
+    def test_candidates_are_individual_approved_items_without_internal_prices(self):
+        response = self.client.get(BASE + "items/")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual({item["id"] for item in response.data}, {self.first.pk, self.second.pk})
+        self.assertEqual(response.data[0]["category"], "Classroom")
+        self.assertNotIn("estimated_unit_cost", str(response.data))
+        self.assertNotIn("987654", str(response.data))
+
+    def test_partial_request_is_reserved_once_and_other_items_remain_available(self):
+        created = self.prepare()
+        self.assertEqual(created.status_code, 201, created.data)
+        self.assertEqual([item["id"] for item in self.client.get(BASE + "items/").data], [self.second.pk])
+        self.assertEqual(self.prepare().status_code, 400)
+        self.assertEqual(self.prepare([self.second.pk]).status_code, 201)
+        self.assertEqual(QuotationDocument.objects.count(), 2)
+        self.assertEqual(QuotationDocumentItem.objects.count(), 2)
+
+    def test_duplicate_or_unavailable_selection_does_not_create_a_partial_file(self):
+        self.assertEqual(self.prepare([self.first.pk, self.first.pk]).status_code, 400)
+        self.assertEqual(self.prepare([self.first.pk, 99999999]).status_code, 400)
+        self.assertEqual(QuotationDocument.objects.count(), 0)
+
+    def test_saved_file_is_a_snapshot_and_discard_releases_items(self):
+        created = self.prepare()
+        self.goods_item.name = "Changed later"
+        self.goods_item.save()
+        self.assertNotIn("Changed later", str(self.client.get(BASE).data))
+        self.assertEqual(self.client.delete(f'{BASE}{created.data["id"]}/').status_code, 204)
+        self.assertEqual(QuotationDocumentItem.objects.count(), 0)
+        self.assertEqual(self.prepare().status_code, 201)
+
+    def test_excel_has_one_supplier_table_blank_prices_formulas_and_correct_school(self):
+        created = self.prepare([self.first.pk, self.second.pk])
+        response = self.client.get(f'{BASE}{created.data["id"]}/download/?file_format=xlsx')
+        self.assertEqual(response.status_code, 200)
+        sheet = load_workbook(BytesIO(response.content)).active
+        self.assertEqual(sheet["A2"].value, "Kibuli Nursery")
+        self.assertEqual(sheet["A3"].value, "School address")
+        self.assertEqual(sheet["E12"].value, "UNIT COST")
+        self.assertIsNone(sheet["E13"].value)
+        self.assertFalse(sheet["E13"].protection.locked)
+        self.assertEqual(sheet["F13"].value, '=IF(E13="","",D13*E13)')
+        self.assertIn("SUM(F13:F14)", sheet["F15"].value)
+        self.assertIn("-N(F16)+N(F17)+N(F18)", sheet["F19"].value)
+        self.assertNotIn("987654", str([[cell.value for cell in row] for row in sheet]))
+        self.assertIn("attachment", response["Content-Disposition"])
+
+    def test_word_has_one_table_with_supplier_totals_and_blank_price_cells(self):
+        self.requisition.technical_specifications = 'Manufacturer details required'
+        self.requisition.save(update_fields=['technical_specifications'])
+        created = self.prepare([self.first.pk, self.second.pk], instructions="Deliver <safely> & promptly")
+        response = self.client.get(f'{BASE}{created.data["id"]}/download/?file_format=docx')
+        self.assertEqual(response.status_code, 200)
+        with ZipFile(BytesIO(response.content)) as archive:
+            xml = archive.read("word/document.xml")
+        document = ElementTree.fromstring(xml)
+        ns = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"}
+        self.assertEqual(len(document.findall(".//w:tbl", ns)), 1)
+        table_rows = document.findall(".//w:tbl/w:tr", ns)
+        self.assertEqual(len(table_rows), 8)
+        for row in table_rows[1:3]:
+            cells = row.findall("w:tc", ns)
+            self.assertFalse(''.join(cells[4].itertext()).strip())
+            self.assertFalse(''.join(cells[5].itertext()).strip())
+        for text in [b"TOTAL COST", b"VAT / tax", b"Payment terms", b"Offer valid until", b"Kibuli Nursery", b"Deliver &lt;safely&gt; &amp; promptly"]:
+            self.assertIn(text, xml)
+        self.assertNotIn(b"987654", xml)
+        self.assertIn(b"Manufacturer details required", xml)
+
+    def test_spreadsheet_does_not_execute_names_or_instructions_as_formulas(self):
+        self.school.name = '=HYPERLINK("https://example.invalid")'
+        self.school.save()
+        self.goods_item.name = '=1+1'
+        self.goods_item.save()
+        created = self.prepare(instructions="=2+2")
+        response = self.client.get(f'{BASE}{created.data["id"]}/download/')
+        sheet = load_workbook(BytesIO(response.content)).active
+        self.assertEqual(sheet["A2"].data_type, "s")
+        self.assertEqual(sheet["B13"].data_type, "s")
+        self.assertFalse(any(cell.data_type == 'f' and cell.column != 6 for row in sheet for cell in row))
+
+    def test_prepared_items_cannot_be_sourced_again_through_legacy_routes(self):
+        self.assertEqual(self.prepare().status_code, 201)
+        self.assertEqual(self.draft().status_code, 400)
+        response = self.client.post('/api/requisitions/single-source/', {"requisition": self.requisition.pk,
+            "supplier": self.suppliers[0].pk, "justification": "Only supplier"}, format="json")
+        self.assertEqual(response.status_code, 400)
+
+    def test_permissions_and_audit_cover_creation_download_and_removal(self):
+        created = self.prepare()
+        pk = created.data["id"]
+        self.client.get(f"{BASE}{pk}/download/")
+        self.client.force_authenticate(self.other_user)
+        self.assertEqual(self.client.get(BASE).status_code, 403)
+        self.assertEqual(self.client.get(f"{BASE}{pk}/download/").status_code, 403)
+        self.other_user.groups.add(Group.objects.get(name="Procurement Officer"))
+        self.assertEqual(self.client.delete(f"{BASE}{pk}/").status_code, 403)
+        self.client.force_authenticate(self.officer)
+        self.assertEqual(self.client.delete(f"{BASE}{pk}/").status_code, 204)
+        actions = set(AuditLog.objects.filter(object_id=str(pk), object_type__icontains="quotationdocument").values_list("action", flat=True))
+        self.assertTrue({"create", "view", "delete"}.issubset(actions))
+
+    def test_own_unapproved_and_archived_requests_are_unavailable(self):
+        self.requisition.requester = self.officer
+        self.requisition.save()
+        self.assertEqual(self.prepare().status_code, 400)
+        self.requisition.requester = self.user
+        self.requisition.status = "DRAFT"
+        self.requisition.save()
+        self.assertEqual(self.prepare().status_code, 400)
+        self.requisition.status = "APPROVED"
+        from django.utils import timezone
+        self.requisition.archived_at = timezone.now()
+        self.requisition.save()
+        self.assertEqual(self.prepare().status_code, 400)
+
+    def test_only_supported_download_formats_are_accepted(self):
+        pk = self.prepare().data["id"]
+        self.assertEqual(self.client.get(f"{BASE}{pk}/download/?file_format=html").status_code, 400)
+
+    @patch('requisitions.quotation_files.organisation_today', return_value=date(2027, 1, 1))
+    def test_issue_date_and_reference_year_follow_the_organisation_calendar(self, today):
+        created = self.prepare()
+        self.assertEqual(created.data['content']['issued_on'], '2027-01-01')
+        self.assertTrue(created.data['reference'].startswith('GH/RFQ/2027/'))
+
+
+@skipUnless(connection.vendor == "postgresql", "Requires PostgreSQL row locking")
+class ConcurrentQuotationFilesTests(SolicitationSetup, APITransactionTestCase):
+    def race(self, competitive=False):
+        barrier = Barrier(2)
+        item_id = self.requisition.items.first().pk
+
+        def create(index):
+            close_old_connections()
+            try:
+                client = APIClient()
+                client.force_authenticate(self.officer)
+                barrier.wait(timeout=30)
+                if competitive and index == 1:
+                    return client.post(self.url, {"requisition": self.requisition.pk, "kind": "RFQ",
+                        "instructions": "Supply the selected items.",
+                        "closing_at": (timezone.now() + timedelta(days=7)).isoformat()}, format="json").status_code
+                return client.post(BASE, {"title": "Concurrent RFQ", "items": [item_id]}, format="json").status_code
+            finally:
+                close_old_connections()
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            return sorted(executor.map(create, [0, 1]))
+
+    def test_concurrent_files_reserve_the_item_only_once(self):
+        self.assertEqual(self.race(), [201, 400])
+        self.assertEqual(QuotationDocumentItem.objects.count(), 1)
+
+    def test_preparation_and_competitive_sourcing_cannot_both_claim_a_request(self):
+        self.assertEqual(self.race(competitive=True), [201, 400])

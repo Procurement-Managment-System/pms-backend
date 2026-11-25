@@ -595,6 +595,33 @@ class PurchaseOrderDeliveryUpdate(models.Model):
         ordering = ["-created_at", "-pk"]
 
 
+class QuotationDocument(models.Model):
+    """Supplier-safe requirements prepared before selecting a sourcing route."""
+
+    title = models.CharField(max_length=150)
+    content = models.JSONField(default=dict, editable=False)
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="quotation_documents")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at", "-pk"]
+
+    @property
+    def reference(self):
+        year = self.content.get("issued_on", str(self.created_at.year))[:4]
+        return f"GH/RFQ/{year}/{self.pk:04d}"
+
+    def __str__(self):
+        return self.reference if self.pk else "New RFQ"
+
+
+class QuotationDocumentItem(models.Model):
+    """Reserve each approved line once while its quotation file is in use."""
+
+    document = models.ForeignKey(QuotationDocument, on_delete=models.CASCADE, related_name="item_links")
+    item = models.OneToOneField(RequisitionItem, on_delete=models.PROTECT, related_name="quotation_file_line")
+
+
 class Solicitation(models.Model):
     """An RFQ or RFP issued against an approved requisition."""
 
