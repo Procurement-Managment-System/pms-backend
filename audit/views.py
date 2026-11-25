@@ -1,7 +1,9 @@
 
-from django.db.models import Count, Q
+from django.db.models import Count, Q, Sum
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
+from django.utils.dateparse import parse_date
+from django.db.models.functions import TruncMonth
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework.generics import GenericAPIView
@@ -224,15 +226,34 @@ class AuditorOverviewView(APIView):
         from approvals.models import ApprovalLevel, ApprovalRule, Delegation
         from contracts.models import Contract
         from deliveries.models import Delivery
-        from requisitions.models import Requisition, RequisitionPayment
+        from requisitions.models import Requisition, RequisitionPayment, RequisitionReview, PurchaseOrder
+        from configuration.models import BudgetAllocation
+        from invoices.models import SupplierInvoice
 
         now = timezone.now()
-        requisitions = Requisition.objects.all()
+        start_text, end_text = request.query_params.get("date_from"), request.query_params.get("date_to")
+        start = parse_date(start_text) if start_text else None
+        end = parse_date(end_text) if end_text else None
+        if (start_text and start is None) or (end_text and end is None):
+            return Response({"detail": "Use YYYY-MM-DD for date_from and date_to."}, status=400)
+        if start and end and start > end:
+            return Response({"date_to": "Use a date on or after date_from."}, status=400)
+
+        def period(qs, field):
+            if start:
+                suffix = "__date__gte" if field.endswith("_at") else "__gte"
+                qs = qs.filter(**{f"{field}{suffix}": start})
+            if end:
+                suffix = "__date__lte" if field.endswith("_at") else "__lte"
+                qs = qs.filter(**{f"{field}{suffix}": end})
+            return qs
+
+        requisitions = period(Requisition.objects.all(), "created_at")
         recent_requisitions = requisitions.select_related("department", "requester").order_by("-created_at")[:10]
-        recent_audit = AuditLog.objects.select_related("actor").filter(module__in=AUDITOR_MODULES).order_by("-created_at")[:10]
+        recent_audit = period(AuditLog.objects.select_related("actor").filter(module__in=AUDITOR_MODULES), "created_at").order_by("-created_at")[:10]
 
         procurement_status = {row["status"]: row["count"] for row in requisitions.values("status").annotate(count=Count("id"))}
-        approval_actions = AuditLog.objects.filter(module="approvals").values("action").annotate(count=Count("id"))
+        approval_actions = period(AuditLog.objects.filter(module="approvals"), "created_at").values("action").annotate(count=Count("id"))
         approval_counts = {row["action"]: row["count"] for row in approval_actions}
         payment_status = {row["payment_status"]: row["count"] for row in requisitions.values("payment_status").annotate(count=Count("id"))}
 
@@ -246,7 +267,7 @@ class AuditorOverviewView(APIView):
 
         audit_counts = {
             row["module"]: row["count"]
-            for row in AuditLog.objects.filter(module__in=AUDITOR_MODULES).values("module").annotate(count=Count("id"))
+            for row in period(AuditLog.objects.filter(module__in=AUDITOR_MODULES), "created_at").values("module").annotate(count=Count("id"))
         }
 
         data = {
@@ -284,19 +305,19 @@ class AuditorOverviewView(APIView):
                     "approval_actions": approval_counts,
                 },
                 "recent": AuditLogSerializer(
-                    AuditLog.objects.select_related("actor").filter(module__in=["approvals", "requisitions"], action__in=["approve", "reject", "return", "submit"]).order_by("-created_at")[:10],
+                    period(AuditLog.objects.select_related("actor").filter(module__in=["approvals", "requisitions"], action__in=["approve", "reject", "return", "submit"]), "created_at").order_by("-created_at")[:10],
                     many=True,
                 ).data,
             },
             "financial_records": {
                 "counts": {
                     "by_payment_status": payment_status,
-                    "payments_recorded": RequisitionPayment.objects.count(),
+                    "payments_recorded": period(RequisitionPayment.objects.all(), "payment_date").count(),
                     "budget_exception_requested": requisitions.filter(budget_exception_requested_at__isnull=False).count(),
                     "budget_exception_authorized": requisitions.filter(exception_authorized_at__isnull=False).count(),
                 },
                 "recent_payments": list(
-                    RequisitionPayment.objects.select_related("requisition").order_by("-payment_date", "-id")[:10].values(
+                    period(RequisitionPayment.objects.select_related("requisition"), "payment_date").order_by("-payment_date", "-id")[:10].values(
                         "id", "requisition_id", "amount", "currency", "transaction_reference", "payment_date", "status", "confirmed_at"
                     )
                 ),
@@ -328,12 +349,39 @@ class AuditorOverviewView(APIView):
             },
             "audit_items": {
                 "counts": {
-                    "total": AuditLog.objects.filter(module__in=AUDITOR_MODULES).count(),
+                    "total": period(AuditLog.objects.filter(module__in=AUDITOR_MODULES), "created_at").count(),
                     "by_module": audit_counts,
                 },
                 "recent": AuditLogSerializer(recent_audit, many=True).data,
             },
             "generated_at": now,
+        }
+        from .models import AuditException
+        activity = period(AuditLog.objects.filter(module__in=AUDITOR_MODULES), "created_at")
+        grouped = activity.annotate(month=TruncMonth("created_at")).values("month").annotate(count=Count("id")).order_by("month")
+        exceptions_qs = period(AuditException.objects.all(), "created_at")
+        exception_counts = {row["exception_type"]: row["count"] for row in exceptions_qs.values("exception_type").annotate(count=Count("id"))}
+        reviews = period(RequisitionReview.objects.filter(decision="approved").select_related("requisition", "level"), "created_at")
+        on_time = total_eligible = 0
+        from notifications.services import approval_deadline
+        for review in reviews.iterator():
+            due = approval_deadline(review.requisition, review.level) if review.level_id else None
+            if due is not None:
+                total_eligible += 1
+                on_time += review.created_at <= due
+
+        budget = period(BudgetAllocation.objects.all(), "created_at").aggregate(total=Sum("amount"))["total"] or 0
+        committed = period(PurchaseOrder.objects.all(), "generated_at").aggregate(total=Sum("total"))["total"] or 0
+        invoiced = period(SupplierInvoice.objects.exclude(status="REJECTED"), "invoice_date").aggregate(total=Sum("amount"))["total"] or 0
+        paid = period(RequisitionPayment.objects.all(), "payment_date").aggregate(total=Sum("amount"))["total"] or 0
+        data["period_metrics"] = {
+            "date_from": start.isoformat() if start else None,
+            "date_to": end.isoformat() if end else None,
+            "money_totals": {"budget": budget, "committed": committed, "invoiced": invoiced, "paid": paid},
+            "monthly_activity": [{"month": row["month"].date().isoformat(), "count": row["count"]} for row in grouped],
+            "exception_counts_by_type": exception_counts,
+            "approvals_on_time": {"eligible": total_eligible, "on_time": on_time,
+                                  "share": round(on_time / total_eligible, 4) if total_eligible else None},
         }
         return Response(data)
 

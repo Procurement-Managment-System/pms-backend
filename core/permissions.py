@@ -4,7 +4,7 @@ from rest_framework.exceptions import NotFound
 
 FINANCE_ROLE_PATTERN = r"^(finance|finance officer|cfo|chief financial officer)$"
 PROCUREMENT_ROLE_PATTERN = r"^(procurement|procurement officer|procurement manager)$"
-AUDITOR_ROLE_PATTERN = r"^(auditor)$"
+AUDITOR_ROLE_PATTERN = r"^(auditor|internal auditor)$"
 
 
 def is_auditor(user):

@@ -32,7 +32,7 @@ from core.temp_auth import current_user
 from departments.models import Department
 from requisitions.services import is_budget_holder, budget_holder_departments
 
-from .models import DEPARTMENT_REPORT_TYPES, ReportRun, ReportType
+from .models import AUDITOR_REPORT_TYPES, DEPARTMENT_REPORT_TYPES, ReportRun, ReportType
 
 from .models import (
     FINANCE_REPORT_TYPES,
@@ -62,8 +62,10 @@ def _administrators_only(request, report_type):
     if not user.is_authenticated or not user.is_active:
         return True
 
-    if _is_admin(user) or is_auditor(user):
+    if _is_admin(user):
         return False
+    if is_auditor(user):
+        return report_type not in AUDITOR_REPORT_TYPES
 
     if report_type in FINANCE_REPORT_TYPES:
         return not CanAccessFinance().has_permission(request, None)
@@ -83,8 +85,10 @@ def _visible_runs(request):
     if not user.is_authenticated or not user.is_active:
         return runs.none()
 
-    if _is_admin(user) or is_auditor(user):
+    if _is_admin(user):
         return runs
+    if is_auditor(user):
+        return runs.filter(report_type__in=AUDITOR_REPORT_TYPES)
 
     department_runs = Q(report_type__in=DEPARTMENT_REPORT_TYPES, generated_by=user)
     if is_budget_holder(user):
@@ -179,8 +183,10 @@ class ReportTypeListView(APIView):
 
         if not user.is_authenticated or not user.is_active:
             allowed_types = set()
-        elif _is_admin(user) or is_auditor(user):
+        elif _is_admin(user):
             allowed_types = set(ReportType.values)
+        elif is_auditor(user):
+            allowed_types = set(AUDITOR_REPORT_TYPES)
         elif is_budget_holder(user):
             allowed_types = set(DEPARTMENT_REPORT_TYPES)
         else:
@@ -188,7 +194,7 @@ class ReportTypeListView(APIView):
             # Actual generation remains protected by _administrators_only().
             allowed_types = set(ReportType.values) - {*FINANCE_REPORT_TYPES, ReportType.CONSUMPTION}
 
-        if CanAccessFinance().has_permission(request, self):
+        if CanAccessFinance().has_permission(request, self) and not is_auditor(user):
             allowed_types.update(FINANCE_REPORT_TYPES)
         types = [
             {**item, "export_formats": REPORT_EXPORT_FORMATS}

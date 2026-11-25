@@ -209,6 +209,36 @@ class ReportsAPITests(APITestCase):
         self.assertEqual(self.client.get("/api/reports/").data["count"], 0)
 
 
+class AuditorReportsAPITests(APITestCase):
+    def setUp(self):
+        from django.contrib.auth.models import Group
+        self.auditor = User.objects.create_user(username="report-auditor", password="pass12345")
+        group, _ = Group.objects.get_or_create(name="Internal Auditor")
+        self.auditor.groups.add(group)
+        self.client.force_authenticate(self.auditor)
+
+    @requires_auth
+    def test_auditor_can_generate_list_and_export_audit_report(self):
+        listed = self.client.get("/api/reports/types/")
+        self.assertEqual(listed.status_code, status.HTTP_200_OK)
+        available = {item["report_type"] for item in listed.data}
+        self.assertTrue({"auditor_summary", "auditor_exceptions", "auditor_findings", "auditor_approvals", "auditor_trail"} <= available)
+        self.assertNotIn("system_configuration", available)
+
+        generated = self.client.post("/api/reports/", {"report_type": "auditor_summary"}, format="json")
+        self.assertEqual(generated.status_code, status.HTTP_201_CREATED, generated.data)
+        self.assertTrue(AuditLog.objects.filter(module="reports", object_id=str(generated.data["id"])).exists())
+        listed_runs = self.client.get("/api/reports/")
+        self.assertEqual(listed_runs.data["count"], 1)
+        exported = self.client.get(f"/api/reports/{generated.data['id']}/export/?export_format=json")
+        self.assertEqual(exported.status_code, status.HTTP_200_OK)
+
+    @requires_auth
+    def test_auditor_cannot_generate_non_auditor_system_report(self):
+        denied = self.client.post("/api/reports/", {"report_type": "system_configuration"}, format="json")
+        self.assertEqual(denied.status_code, status.HTTP_403_FORBIDDEN)
+
+
 class DepartmentReportsAPITests(APITestCase):
     """DH-010: a Department Head generates and downloads department reports."""
 

@@ -6,7 +6,7 @@ from django.contrib.auth import get_user_model
 from rest_framework import status
 from rest_framework.test import APITestCase
 
-from .models import AuditLog
+from .models import AuditException, AuditLog
 
 User = get_user_model()
 
@@ -152,3 +152,48 @@ class AuditLogAPITests(APITestCase):
                     response.status_code,
                     (status.HTTP_403_FORBIDDEN, status.HTTP_405_METHOD_NOT_ALLOWED, status.HTTP_400_BAD_REQUEST, status.HTTP_404_NOT_FOUND),
                 )
+
+    @requires_auth
+    def test_internal_auditor_role_and_new_read_routes(self):
+        from django.contrib.auth.models import Group
+        internal_auditor = _make_user("internal-auditor")
+        group, _ = Group.objects.get_or_create(name="Internal Auditor")
+        internal_auditor.groups.add(group)
+        self.client.force_authenticate(internal_auditor)
+        self.assertEqual(self.client.get("/api/audit/records/").status_code, status.HTTP_200_OK)
+        overview = self.client.get("/api/audit/overview/?date_from=2020-01-01&date_to=2030-01-01")
+        self.assertEqual(overview.status_code, status.HTTP_200_OK)
+        self.assertIn("money_totals", overview.data["period_metrics"])
+        self.assertIn("monthly_activity", overview.data["period_metrics"])
+        self.assertEqual(self.client.get("/api/audit/records/?type=unknown").status_code, status.HTTP_400_BAD_REQUEST)
+
+    @requires_auth
+    def test_auditor_can_create_exception_and_write_is_audited(self):
+        self.client.force_authenticate(self.auditor)
+        response = self.client.post("/api/audit/exceptions/", {
+            "record_type": "requisition", "record_id": "1", "exception_type": "budget",
+            "severity": "high", "description": "Budget approval needs review.",
+        }, format="json")
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED, response.data)
+        self.assertEqual(AuditException.objects.count(), 1)
+        self.assertTrue(AuditLog.objects.filter(module="audit", action="create", object_id=str(response.data["id"])).exists())
+
+    @requires_auth
+    def test_auditor_can_list_and_inspect_requisition_record(self):
+        from departments.models import Department
+        from requisitions.models import Requisition
+        department = Department.objects.create(name="Auditor Records", code="AUD-REC")
+        requisition = Requisition.objects.create(
+            requester=self.admin, department=department, title="Record review",
+            request_type=Requisition.RequestType.GOODS,
+            status=Requisition.Status.SUBMITTED,
+        )
+        self.client.force_authenticate(self.auditor)
+        listed = self.client.get("/api/audit/records/?type=requisition")
+        self.assertEqual(listed.status_code, status.HTTP_200_OK)
+        self.assertEqual(listed.data["count"], 1)
+        detail = self.client.get(f"/api/audit/records/requisition/{requisition.pk}/")
+        self.assertEqual(detail.status_code, status.HTTP_200_OK, detail.data)
+        self.assertEqual(detail.data["id"], requisition.pk)
+        self.assertIn("automatic_checks", detail.data)
+        self.assertIn("amounts", detail.data)

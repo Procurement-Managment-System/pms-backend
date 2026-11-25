@@ -32,6 +32,11 @@ class ReportType(models.TextChoices):
         "finance_document_verifications",
         "Finance document verifications",
     )
+    AUDITOR_SUMMARY = ("auditor_summary", "Audit summary")
+    AUDITOR_EXCEPTIONS = ("auditor_exceptions", "Audit exceptions")
+    AUDITOR_FINDINGS = ("auditor_findings", "Audit findings")
+    AUDITOR_APPROVALS = ("auditor_approvals", "Audit approvals")
+    AUDITOR_TRAIL = ("auditor_trail", "Audit trail")
 
 
 # The reports that belong to a department rather than to the administrators.
@@ -47,6 +52,11 @@ FINANCE_REPORT_TYPES = (
     ReportType.FINANCE_PAYMENTS,
     ReportType.FINANCE_PURCHASE_ORDERS,
     ReportType.FINANCE_DOCUMENT_VERIFICATIONS,
+)
+
+AUDITOR_REPORT_TYPES = (
+    ReportType.AUDITOR_SUMMARY, ReportType.AUDITOR_EXCEPTIONS,
+    ReportType.AUDITOR_FINDINGS, ReportType.AUDITOR_APPROVALS, ReportType.AUDITOR_TRAIL,
 )
 
 class ReportRun(models.Model):

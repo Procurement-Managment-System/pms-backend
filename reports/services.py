@@ -31,7 +31,7 @@ from requisitions.models import (
 from requisitions.services import requisition_total
 from django.db.models import Sum
 
-from .models import DEPARTMENT_REPORT_TYPES, ReportType
+from .models import AUDITOR_REPORT_TYPES, DEPARTMENT_REPORT_TYPES, ReportType
 from evaluations.models import SupplierEvaluation
 
 MAX_REPORT_ROWS = 10_000
@@ -40,6 +40,11 @@ REPORT_EXPORT_FORMATS = ("csv", "json")
 
 
 REPORT_CATALOG = [
+    {"report_type": ReportType.AUDITOR_SUMMARY, "name": "Audit summary", "description": "Period summary of procurement, finance, approvals, exceptions and audit activity.", "audience": "auditor", "filters": ["date_from", "date_to"]},
+    {"report_type": ReportType.AUDITOR_EXCEPTIONS, "name": "Audit exceptions", "description": "Recorded exceptions and their status.", "audience": "auditor", "filters": ["date_from", "date_to", "exception_type"]},
+    {"report_type": ReportType.AUDITOR_FINDINGS, "name": "Audit findings", "description": "Recorded findings, responsible managers and status.", "audience": "auditor", "filters": ["date_from", "date_to", "finding_area"]},
+    {"report_type": ReportType.AUDITOR_APPROVALS, "name": "Audit approvals", "description": "Approval decisions recorded by the workflow.", "audience": "auditor", "filters": ["date_from", "date_to"]},
+    {"report_type": ReportType.AUDITOR_TRAIL, "name": "Audit trail", "description": "Audit events recorded across all modules.", "audience": "auditor", "filters": ["date_from", "date_to", "module", "action"]},
     {
         "report_type": ReportType.CONSUMPTION,
         "name": "Stock consumption",
@@ -689,7 +694,74 @@ def _build_evaluation_recommendation(filters):
     return columns, rows
 
 
+def _build_auditor_report(report_type, filters):
+    from audit.models import AuditException, AuditFinding
+    if report_type == ReportType.AUDITOR_SUMMARY:
+        from audit.models import AuditLog
+        from invoices.models import SupplierInvoice
+        from requisitions.models import PurchaseOrder, Requisition, RequisitionPayment
+        logs = _date_filter(AuditLog.objects.all(), filters)
+        requisitions = _date_filter(Requisition.objects.all(), filters)
+        orders = _date_filter(PurchaseOrder.objects.all(), filters, "generated_at")
+        invoices = _date_filter(SupplierInvoice.objects.all(), filters, "invoice_date")
+        payments = _date_filter(RequisitionPayment.objects.all(), filters, "payment_date")
+        exceptions = _date_filter(AuditException.objects.all(), filters)
+        findings = _date_filter(AuditFinding.objects.all(), filters)
+        return ["measure", "count"], [
+            {"measure": "requisitions", "count": requisitions.count()},
+            {"measure": "purchase_orders", "count": orders.count()},
+            {"measure": "invoices", "count": invoices.count()},
+            {"measure": "payments", "count": payments.count()},
+            {"measure": "audit_events", "count": logs.count()},
+            {"measure": "exceptions", "count": exceptions.count()},
+            {"measure": "findings", "count": findings.count()},
+        ]
+    if report_type == ReportType.AUDITOR_EXCEPTIONS:
+        qs = _date_filter(AuditException.objects.all(), filters)
+        if filters.get("exception_type"):
+            qs = qs.filter(exception_type=filters["exception_type"])
+        cols = ["id", "record_type", "record_id", "exception_type", "severity", "description", "status", "finding_id", "created_at"]
+        rows = [{"id": o.pk, "record_type": o.record_type, "record_id": o.record_id,
+                 "exception_type": o.exception_type, "severity": o.severity,
+                 "description": o.description, "status": o.status, "finding_id": o.finding_id,
+                 "created_at": o.created_at.isoformat()}
+                for o in qs.order_by("-created_at", "-pk")[:MAX_REPORT_ROWS + 1]]
+        return cols, rows
+    if report_type == ReportType.AUDITOR_FINDINGS:
+        qs = _date_filter(AuditFinding.objects.all(), filters)
+        if filters.get("finding_area"):
+            qs = qs.filter(area=filters["finding_area"])
+        cols = ["id", "title", "area", "severity", "status", "responsible_id", "description", "created_at"]
+        rows = [{"id": o.pk, "title": o.title, "area": o.area, "severity": o.severity,
+                 "status": o.status, "responsible_id": o.responsible_id,
+                 "description": o.description, "created_at": o.created_at.isoformat()}
+                for o in qs.order_by("-created_at", "-pk")[:MAX_REPORT_ROWS + 1]]
+        return cols, rows
+    from audit.models import AuditLog
+    qs = _date_filter(AuditLog.objects.select_related("actor").all(), filters)
+    if report_type == ReportType.AUDITOR_APPROVALS:
+        qs = qs.filter(action__in=["approve", "reject", "return"], module__in=["approvals", "requisitions"])
+    else:
+        if filters.get("module"):
+            qs = qs.filter(module__iexact=filters["module"])
+        if filters.get("action"):
+            qs = qs.filter(action__iexact=filters["action"])
+    cols = ["id", "created_at", "actor", "action", "module", "object_type", "object_id", "object_repr", "details", "status"]
+    rows = [{"id": o.pk, "created_at": o.created_at.isoformat(),
+             "actor": o.actor.get_username() if o.actor_id else o.actor_name_snapshot,
+             "action": o.action, "module": o.module, "object_type": o.object_type,
+             "object_id": o.object_id, "object_repr": o.object_repr,
+             "details": o.details, "status": o.status}
+            for o in qs.order_by("-created_at", "-pk")[:MAX_REPORT_ROWS + 1]]
+    return cols, rows
+
+
 BUILDERS = {
+    ReportType.AUDITOR_SUMMARY: lambda filters: _build_auditor_report(ReportType.AUDITOR_SUMMARY, filters),
+    ReportType.AUDITOR_EXCEPTIONS: lambda filters: _build_auditor_report(ReportType.AUDITOR_EXCEPTIONS, filters),
+    ReportType.AUDITOR_FINDINGS: lambda filters: _build_auditor_report(ReportType.AUDITOR_FINDINGS, filters),
+    ReportType.AUDITOR_APPROVALS: lambda filters: _build_auditor_report(ReportType.AUDITOR_APPROVALS, filters),
+    ReportType.AUDITOR_TRAIL: lambda filters: _build_auditor_report(ReportType.AUDITOR_TRAIL, filters),
     ReportType.CONSUMPTION: _build_consumption,
     ReportType.SYSTEM_ACTIVITY: _build_system_activity,
     ReportType.PROCUREMENT_ACTIVITY: _build_procurement_activity,
