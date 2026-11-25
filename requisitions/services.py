@@ -329,6 +329,46 @@ def has_budget_holder_duty_conflict(user, requisition, level):
     return False
 
 
+APPROVAL_BLOCKED_REQUESTER = "You submitted this request, so you cannot approve it (segregation of duties)."
+APPROVAL_BLOCKED_OTHER_STAGE = (
+    "You already acted on this request at another approval stage, "
+    "so you cannot approve it (segregation of duties)."
+)
+APPROVAL_BLOCKED_NOT_AT_STAGE = "This request is not at your approval stage."
+
+
+def approval_access(user, requisition):
+    """Resolve the caller's approval branch, or a plain-English reason they have none.
+
+    Returns ``(level, reason)``. ``reason`` is None when the caller may decide
+    at ``level``, subject to the amount check in ``approval_limit_reason``.
+    The approve endpoint and the review screen both use this.
+    """
+    if user is not None and user.pk == requisition.requester_id:
+        return None, APPROVAL_BLOCKED_REQUESTER
+    level = approval_level_for_user(user, requisition)
+    if level is None:
+        if (
+            user is not None and requisition.status == Requisition.Status.SUBMITTED
+            and requisition.current_level_id is not None
+            and any(user.pk in excluded_approver_ids(pending, requisition)
+                    for pending in pending_approval_levels(requisition))
+        ):
+            return None, APPROVAL_BLOCKED_OTHER_STAGE
+        return None, APPROVAL_BLOCKED_NOT_AT_STAGE
+    if has_budget_holder_duty_conflict(user, requisition, level):
+        return level, APPROVAL_BLOCKED_OTHER_STAGE
+    return level, None
+
+
+def approval_limit_reason(level, total):
+    """Plain-English reason when ``total`` is above ``level``'s approval limit."""
+    limit = level.approval_limit if level is not None else None
+    if limit is None or total is None or total <= limit:
+        return None
+    return f"The request total of UGX {total:,.2f} is above your approval limit of UGX {limit:,.2f}."
+
+
 def approval_level_for_user(user, requisition):
     """Resolve the caller's pending branch using the established role routing."""
     if (
