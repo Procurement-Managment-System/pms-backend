@@ -32,12 +32,15 @@ def escalation_rule(requisition, level):
 def escalation_recipients(requisition, level, *, now=None):
     from django.contrib.auth import get_user_model
     from notifications.services import approval_deadline
-    from requisitions.services import excluded_approver_ids
+    from requisitions.services import budget_holders_for_request, excluded_approver_ids, is_budget_holder_role
     rule = escalation_rule(requisition, level)
     due_at = approval_deadline(requisition, level)
     if not rule or not rule.escalate_to_role or not due_at or due_at > (now or timezone.now()):
         return rule, []
     principals = get_user_model().objects.filter(is_active=True, groups__name__iexact=rule.escalate_to_role).distinct()
+    if is_budget_holder_role(rule.escalate_to_role):
+        # A role alone spans every school; keep the heads of this request's school.
+        principals = budget_holders_for_request(principals, requisition)
     school = request_school(requisition)
     return rule, covered_reviewers(principals, school=school, excluded=excluded_approver_ids(level, requisition))
 

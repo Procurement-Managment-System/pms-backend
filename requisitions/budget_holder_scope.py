@@ -7,6 +7,7 @@ to no Budget Holder. Departments linked to no school at all (legacy data)
 keep cost-centre scope alone.
 """
 
+from django.contrib.auth import get_user_model
 from django.db.models import Exists, F, OuterRef, Q, Subquery
 from django.db.models.functions import Coalesce, TruncDate
 
@@ -136,5 +137,32 @@ def holder_visible_requests(requests, user):
     scoped = requests_in_holder_scope(requests, user)
     visible = requests.filter(
         Q(requester=user) | Q(department__head=user) | Q(pk__in=scoped.values("pk"))
+        | Q(pk__in=covered_request_ids(requests, user))
     )
     return requests.filter(pk__in=visible.values("pk"))
+
+
+def covered_request_ids(requests, user):
+    """Pending requests the user may decide now as an active delegate of their school's head."""
+    from approvals.models import Delegation
+    from configuration.services import organisation_today
+
+    from .models import Requisition
+    from .services import approval_level_for_user, is_budget_holder
+
+    today = organisation_today()
+    principals = [
+        principal for principal in get_user_model().objects.filter(
+            pk__in=Delegation.objects.filter(
+                delegate=user, is_active=True, start_date__lte=today, end_date__gte=today,
+            ).values("delegator_id"),
+            is_active=True,
+        ) if is_budget_holder(principal)
+    ]
+    pending = requests.filter(status=Requisition.Status.SUBMITTED).select_related(None).prefetch_related(None)
+    ids = set()
+    for principal in principals:
+        for requisition in requests_in_holder_scope(pending, principal):
+            if requisition.pk not in ids and approval_level_for_user(user, requisition) is not None:
+                ids.add(requisition.pk)
+    return list(ids)

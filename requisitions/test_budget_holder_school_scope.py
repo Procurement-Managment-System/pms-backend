@@ -19,7 +19,7 @@ from notifications.models import Notification, NotificationEvent
 from notifications.services import process_finance_notifications
 from suppliers.models import Supplier
 
-from .models import PurchaseOrder, Requisition, RequisitionItem
+from .models import ItemBudgetReservation, PurchaseOrder, Requisition, RequisitionItem
 from .services import approval_limit_reason, notify_emergency_approvers
 
 User = get_user_model()
@@ -282,3 +282,86 @@ class BudgetHolderSchoolOrdersAndBudgetTests(SchoolScopeSetup, APITestCase):
         )
         pending = next(row for row in spending.data["results"] if row["name"] == "Pending")
         self.assertEqual(Decimal(pending["amount"]), Decimal("20.00"))
+
+
+class BudgetHolderSchoolNotificationTests(SchoolScopeSetup, APITestCase):
+    def test_approval_requests_go_only_to_the_request_school_head(self):
+        self.assertEqual(self.recipients(self.req_a), {"head-a"})
+        self.assertEqual(self.recipients(self.req_b), {"head-b"})
+        self.assertEqual(self.recipients(self.req_c), {"head-c"})
+        self.assertEqual(self.recipients(self.art_b), {"head-b"})
+        # School A has no Arts cost centre, so nobody at another school is asked.
+        self.assertNotIn("head-b", self.recipients(self.art_a))
+
+    def test_overdue_alerts_go_only_to_the_request_school_head(self):
+        process_finance_notifications(now=timezone.now() + timedelta(days=30))
+        self.assertEqual(self.recipients(self.req_a, NotificationEvent.APPROVAL_OVERDUE), {"head-a"})
+        self.assertEqual(self.recipients(self.req_b, NotificationEvent.APPROVAL_OVERDUE), {"head-b"})
+        self.assertNotIn("head-b", self.recipients(self.art_a, NotificationEvent.APPROVAL_OVERDUE))
+
+    def test_active_delegate_of_the_school_head_receives_instead(self):
+        deputy = user_in("deputy-a")
+        Delegation.objects.create(
+            delegator=self.holder_a, delegate=deputy, start_date=organisation_today(),
+            end_date=organisation_today() + timedelta(days=5),
+        )
+        request = self.submitted(self.school_a, self.science, "Delegated beakers")
+        self.assertEqual(self.recipients(request), {"deputy-a"})
+
+    def test_delegate_who_heads_another_school_still_covers_and_can_act(self):
+        Delegation.objects.create(
+            delegator=self.holder_a, delegate=self.holder_b, start_date=organisation_today(),
+            end_date=organisation_today() + timedelta(days=5),
+        )
+        request = self.submitted(self.school_a, self.science, "Covered beakers")
+        self.assertEqual(self.recipients(request), {"head-b"})
+        self.as_user(self.holder_b)
+        self.assertEqual(self.client.get(f"{BASE}review/{request.pk}/").status_code, 200)
+        # The cover is for School A's head only; School C stays hidden.
+        self.assertEqual(self.client.get(f"{BASE}review/{self.req_c.pk}/").status_code, 404)
+
+    def test_escalation_to_budget_holder_role_stays_in_the_school(self):
+        EscalationRule.objects.create(
+            name="Budget SLA", approval_level=self.budget_level, escalate_after_hours=1,
+            escalate_to_role="Budget Holder", transfer_approval=False, notify_delegator=False,
+        )
+        process_finance_notifications(now=timezone.now() + timedelta(days=3))
+        self.assertEqual(self.recipients(self.req_a, NotificationEvent.APPROVAL_OVERDUE), {"head-a"})
+        self.assertEqual(self.recipients(self.req_b, NotificationEvent.APPROVAL_OVERDUE), {"head-b"})
+
+    def test_emergency_alert_reaches_only_the_request_school_head(self):
+        Notification.objects.all().delete()
+        notify_emergency_approvers(self.req_a, self.route)
+        self.assertEqual(self.recipients(self.req_a), {"head-a", "school-finance"})
+
+    def test_budget_usage_alert_goes_only_to_the_head_of_the_item_school(self):
+        from configuration.budget_alerts import process_budget_alerts
+
+        category = CatalogueCategory.objects.create(name="Lab", code="LAB-1")
+        item = CatalogueItem.objects.create(name="Flasks", code="ITM-FLASK", unit="pc", category_record=category)
+        allocation = BudgetAllocation.objects.get(cost_center=self.centres["SCI-B"])
+        line = BudgetLine.objects.create(allocation=allocation, code="BL-LAB", name="Lab", amount=100)
+        # A School A item placed on School B's centre: School B's head must not hear about it.
+        for school in (self.school_a, self.school_b):
+            budget = BudgetItem.objects.create(
+                line=line, school=school, catalogue_item=item, category=category,
+                start_date=self.year.start_date, end_date=self.year.end_date, unit="pc",
+                unit_cost=10, maximum_quantity=1, amount=10,
+            )
+            request = Requisition.objects.create(
+                requester=self.requester, school=school, department=self.science, title="Flasks",
+                request_type="goods", status=Requisition.Status.APPROVED, submitted_at=timezone.now(),
+            )
+            row = RequisitionItem.objects.create(
+                requisition=request, catalogue_item=item, quantity=1, estimated_unit_cost=Decimal("10.00"),
+            )
+            ItemBudgetReservation.objects.create(
+                requisition=request, requisition_item=row, budget_item=budget,
+                submission_at=request.submitted_at, amount=Decimal("10.00"), quantity=1,
+            )
+        Notification.objects.all().delete()
+        process_budget_alerts()
+        alerts = list(Notification.objects.filter(event=NotificationEvent.BUDGET_EXHAUSTION))
+        self.assertTrue(alerts)
+        self.assertEqual({alert.recipient for alert in alerts}, {self.holder_b})
+        self.assertTrue(all("Alpha School" not in alert.message for alert in alerts))

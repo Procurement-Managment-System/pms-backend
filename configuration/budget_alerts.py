@@ -1,6 +1,7 @@
 """Send usage reminders on the configured interval and exhaustion immediately."""
 
 from django.db import transaction
+from django.db.models import F
 from django.utils import timezone
 
 from configuration.services import organisation_date
@@ -21,7 +22,9 @@ def process_budget_alerts():
         line__allocation__cost_center__is_active=True,
         line__allocation__cost_center__department__is_active=True,
         line__allocation__cost_center__owner__is_active=True,
-        line__allocation__cost_center__owner__groups__name__iregex=BUDGET_HOLDER_ROLE_PATTERN).select_related(
+        line__allocation__cost_center__owner__groups__name__iregex=BUDGET_HOLDER_ROLE_PATTERN,
+        # Only the head of the item's school hears about that school's budget.
+        school__owner=F("line__allocation__cost_center__owner")).select_related(
             "line__allocation__cost_center__owner", "catalogue_item", "school").distinct()
     created = 0
     # Batches bound aggregation memory and query parameter counts.
