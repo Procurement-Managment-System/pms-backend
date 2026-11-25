@@ -7,6 +7,7 @@ Emergency requests use the expedited route and its configured role holders.
 
 import hashlib
 import json
+import re
 from decimal import Decimal
 
 from django.contrib.auth import get_user_model
@@ -481,6 +482,10 @@ def alert_approvers(level, requisition, *, overdue=False):
     """
     if level is None:
         return
+
+    if re.search(r"board|committee", level.role or "", re.IGNORECASE):
+        from evaluations.board_services import notify_board_attention
+        notify_board_attention(requisition, level)
 
     label = "Emergency requisition" if requisition.is_emergency else "Requisition"
     if is_budget_holder_level(level):

@@ -373,6 +373,9 @@ class BoardRequisitionSerializer(serializers.Serializer):
     submitted_at = serializers.DateTimeField(allow_null=True)
     board_level = serializers.SerializerMethodField()
     requires_board_attention = serializers.SerializerMethodField()
+    required_date = serializers.DateField(allow_null=True)
+    assignment = serializers.SerializerMethodField()
+    deadline = serializers.SerializerMethodField()
 
     def get_department(self, obj):
         return obj.department.name if obj.department_id else None
@@ -391,16 +394,22 @@ class BoardRequisitionSerializer(serializers.Serializer):
     def get_requires_board_attention(self, obj):
         return True
 
+    def get_assignment(self, obj):
+        return self.context.get("board_assignment", [])
+
+    def get_deadline(self, obj):
+        return getattr(obj, "board_deadline", None)
+
 
 class BoardDecisionSerializer(serializers.Serializer):
     """Approve or reject a board-attention requisition."""
 
-    decision = serializers.ChoiceField(choices=["approved", "rejected"])
+    decision = serializers.ChoiceField(choices=["approved", "rejected", "clarification"])
     comment = serializers.CharField(required=False, allow_blank=True, default="")
 
     def validate(self, attrs):
-        if attrs["decision"] == "rejected" and not attrs.get("comment", "").strip():
+        if attrs["decision"] in {"rejected", "clarification"} and not attrs.get("comment", "").strip():
             raise serializers.ValidationError(
-                {"comment": "A reason is required when the Board rejects a request."}
+                {"comment": "A reason is required for rejection or clarification."}
             )
         return attrs

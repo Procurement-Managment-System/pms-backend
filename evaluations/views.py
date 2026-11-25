@@ -6,6 +6,7 @@ from rest_framework.exceptions import NotFound, PermissionDenied
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.response import Response
 from rest_framework.views import APIView
+from django.core.exceptions import ObjectDoesNotExist
 
 from audit.models import AuditLog
 from audit.services import record_audit
@@ -22,6 +23,7 @@ from .models import (
 )
 from .board_services import (
     board_attention_items,
+    board_exception_items,
     reconcile_board_notifications,
     record_board_decision,
 )
@@ -47,6 +49,12 @@ from .serializers import (  # noqa: F401
     BoardRequisitionSerializer,
     BoardDecisionSerializer,
 )
+
+
+class BoardQueuePagination(PageNumberPagination):
+    page_size = 20
+    page_size_query_param = "page_size"
+    max_page_size = 100
 
 
 class EvaluationTokenMixin:
@@ -800,23 +808,43 @@ class BoardRequisitionsForReviewView(APIView):
     )
     def get(self, request):
         from requisitions.services import approval_request_total
+        from notifications.services import approval_deadline
+        from .board_services import active_board_users
 
         reconcile_board_notifications()
 
         status_filter = request.query_params.get("status")
+        from requisitions.models import Requisition
+        if status_filter and status_filter not in Requisition.Status.values:
+            return Response({"status": ["Choose a valid requisition status."]}, status=400)
         items = []
         for requisition, level in board_attention_items():
             if status_filter and requisition.status != status_filter:
                 continue
             requisition.board_level_name = level.name
+            requisition.board_deadline = approval_deadline(requisition, level)
             try:
                 requisition.board_total = str(approval_request_total(requisition))
             except Exception:
                 requisition.board_total = "0.00"
             items.append(requisition)
 
-        serializer = BoardRequisitionSerializer(items, many=True)
-        return Response(serializer.data)
+        paginator = BoardQueuePagination()
+        page = paginator.paginate_queryset(items, request, view=self)
+        board_assignment = [
+            {"id": user.pk, "name": user.get_full_name() or user.get_username(), "email": user.email}
+            for user in active_board_users()
+        ]
+        data = BoardRequisitionSerializer(
+            page, many=True, context={"board_assignment": board_assignment}
+        ).data
+        response = paginator.get_paginated_response(data)
+        response.data["summary"] = {
+            "total": len(items),
+            "by_status": {"SUBMITTED": len(items)},
+            "exceptions": len(board_exception_items()),
+        }
+        return response
 
 
 class BoardRequisitionDecisionView(APIView):
@@ -857,3 +885,231 @@ class BoardRequisitionDecisionView(APIView):
             },
             status=status.HTTP_200_OK,
         )
+
+
+class BoardRequisitionPackageView(APIView):
+    authentication_classes = [SessionAuthentication]
+    permission_classes = [IsBoardMember]
+
+    def get(self, request, pk):
+        from django.shortcuts import get_object_or_404
+        from requisitions.models import Requisition
+        from requisitions.services import approval_request_total
+
+        requisition = get_object_or_404(
+            Requisition.objects.select_related("requester", "department", "current_level", "workflow_route")
+            .prefetch_related("items", "attachments", "reviews__reviewer", "reviews__level"),
+            pk=pk,
+        )
+        if not any(item.pk == requisition.pk for item, _ in board_attention_items()):
+            raise PermissionDenied("This procurement item is not at a Board approval stage.")
+        attachments = [
+            {
+                "id": file.pk,
+                "name": file.original_name,
+                "uploaded_at": file.uploaded_at,
+                "download_url": f"/api/evaluations/board/requisitions/{pk}/documents/{file.pk}/download/",
+            }
+            for file in requisition.attachments.all()
+        ]
+        items = [
+            {"name": line.display_name, "details": line.custom_details, "quantity": line.quantity,
+             "unit": line.unit, "estimated_unit_cost": line.estimated_unit_cost, "notes": line.notes}
+            for line in requisition.items.all()
+        ]
+        solicitation_data = None
+        try:
+            solicitation = requisition.solicitation
+        except ObjectDoesNotExist:
+            solicitation = None
+        if solicitation:
+            quotes = []
+            for invitation in solicitation.invitations.select_related("supplier").all():
+                try:
+                    quote = invitation.quote
+                except ObjectDoesNotExist:
+                    quote = None
+                if quote:
+                    quotes.append({
+                        "id": quote.pk, "supplier": invitation.supplier.name,
+                        "reference": quote.reference, "amount": str(quote.amount),
+                        "currency": quote.currency, "status": quote.status,
+                        "submitted_at": quote.submitted_at,
+                        "documents": [{
+                            "id": document.pk, "name": document.original_name,
+                            "download_url": f"/api/evaluations/board/requisitions/{pk}/quotes/{quote.pk}/documents/{document.pk}/download/",
+                        } for document in quote.attachments.all()],
+                    })
+            solicitation_data = {
+                "id": solicitation.pk, "reference": solicitation.reference,
+                "kind": solicitation.kind, "title": solicitation.title,
+                "status": solicitation.effective_status, "closing_at": solicitation.closing_at,
+                "quotes": quotes,
+            }
+        try:
+            purchase_order = requisition.purchase_order
+        except ObjectDoesNotExist:
+            purchase_order = None
+        return Response({
+            "id": requisition.pk, "title": requisition.title, "status": requisition.status,
+            "request_type": requisition.request_type, "justification": requisition.justification,
+            "department": requisition.department.name if requisition.department_id else None,
+            "requester": requisition.requester.get_full_name() or requisition.requester.username,
+            "required_date": requisition.required_date, "submitted_at": requisition.submitted_at,
+            "workflow_stage": requisition.current_level.name if requisition.current_level_id else None,
+            "total": str(approval_request_total(requisition)), "items": items,
+            "documents": attachments,
+            "solicitation": solicitation_data,
+            "purchase_order": ({"id": purchase_order.pk, "reference": purchase_order.reference,
+                                "total": str(purchase_order.total), "status": purchase_order.status}
+                               if purchase_order else None),
+        })
+
+
+class BoardRequisitionHistoryView(APIView):
+    authentication_classes = [SessionAuthentication]
+    permission_classes = [IsBoardMember]
+
+    def get(self, request, pk):
+        from django.shortcuts import get_object_or_404
+        from requisitions.models import Requisition, RequisitionReview
+
+        requisition = get_object_or_404(Requisition, pk=pk)
+        is_board_related = requisition.reviews.filter(level__role__iregex=r"board|committee").exists()
+        if not is_board_related and not any(item.pk == pk for item, _ in board_attention_items()):
+            raise PermissionDenied("No Board review history is available for this item.")
+        reviews = RequisitionReview.objects.filter(requisition=requisition, level__role__iregex=r"board|committee").select_related("reviewer", "level")
+        decisions = [{"kind": "decision", "decision": row.decision, "comment": row.comment,
+                      "actor": row.reviewer.get_full_name() or row.reviewer.username if row.reviewer else None,
+                      "timestamp": row.created_at, "stage": row.level.name if row.level else None}
+                     for row in reviews]
+        logs = AuditLog.objects.filter(object_type="requisitions.Requisition", object_id=str(pk), module__in=["evaluations", "requisitions"]).order_by("created_at")
+        transitions = [{"kind": "transition", "action": row.action, "details": row.details,
+                        "actor": row.actor_name_snapshot or None, "timestamp": row.created_at}
+                       for row in logs]
+        return Response(sorted(decisions + transitions, key=lambda row: row["timestamp"]))
+
+
+class BoardExceptionsView(APIView):
+    authentication_classes = [SessionAuthentication]
+    permission_classes = [IsBoardMember]
+
+    def get(self, request):
+        from requisitions.services import approval_request_total
+        rows = []
+        for requisition, level in board_exception_items():
+            rows.append({"id": requisition.pk, "title": requisition.title, "status": requisition.status,
+                         "reason": requisition.budget_exception_reason or requisition.exception_reason,
+                         "requested_at": requisition.budget_exception_requested_at or requisition.exception_authorized_at,
+                         "stage": level.name, "amount": str(approval_request_total(requisition))})
+        paginator = BoardQueuePagination()
+        page = paginator.paginate_queryset(rows, request, view=self)
+        return paginator.get_paginated_response(page)
+
+
+class BoardReportsView(APIView):
+    authentication_classes = [SessionAuthentication]
+    permission_classes = [IsBoardMember]
+
+    def get(self, request):
+        from django.utils.dateparse import parse_date
+        from django.utils import timezone
+        from requisitions.models import Requisition, RequisitionReview
+
+        reviews = RequisitionReview.objects.filter(level__role__iregex=r"board|committee").select_related("requisition", "reviewer", "level")
+        date_from = request.query_params.get("date_from")
+        date_to = request.query_params.get("date_to")
+        status_filter = request.query_params.get("status")
+        if date_from:
+            parsed = parse_date(date_from)
+            if parsed is None:
+                return Response({"date_from": ["Use YYYY-MM-DD."]}, status=400)
+            reviews = reviews.filter(created_at__date__gte=parsed)
+        if date_to:
+            parsed = parse_date(date_to)
+            if parsed is None:
+                return Response({"date_to": ["Use YYYY-MM-DD."]}, status=400)
+            reviews = reviews.filter(created_at__date__lte=parsed)
+        if date_from and date_to and parse_date(date_from) > parse_date(date_to):
+            return Response({"date_to": ["Must be on or after date_from."]}, status=400)
+        if status_filter:
+            if status_filter not in Requisition.Status.values:
+                return Response({"status": ["Choose a valid requisition status."]}, status=400)
+            reviews = reviews.filter(requisition__status=status_filter)
+        rows = [{"requisition_id": row.requisition_id, "title": row.requisition.title,
+                 "status": row.requisition.status, "decision": row.decision, "comment": row.comment,
+                 "actor": row.reviewer.get_full_name() or row.reviewer.username if row.reviewer else None,
+                 "stage": row.level.name if row.level else None, "timestamp": row.created_at}
+                for row in reviews.order_by("-created_at")[:1000]]
+        return Response({"filters": {"date_from": date_from, "date_to": date_to, "status": status_filter},
+                         "generated_at": timezone.now(), "summary": {"decision_count": len(rows),
+                         "approved": sum(row["decision"] == "approved" for row in rows),
+                         "rejected": sum(row["decision"] == "rejected" for row in rows)}, "results": rows})
+
+
+class BoardNotificationsView(APIView):
+    authentication_classes = [SessionAuthentication]
+    permission_classes = [IsBoardMember]
+
+    def get(self, request):
+        from notifications.models import Notification, NotificationEvent
+        from notifications.serializers import NotificationSerializer
+        from notifications.services import notification_requisitions
+        from django.utils import timezone
+        queryset = Notification.objects.filter(
+            recipient=request.user,
+            event__in=[NotificationEvent.BOARD_ATTENTION_REQUIRED, NotificationEvent.BOARD_DECISION_RECORDED],
+        ).order_by("-created_at")
+        paginator = BoardQueuePagination()
+        page = paginator.paginate_queryset(queryset, request, view=self)
+        notifications = list(page)
+        data = NotificationSerializer(
+            notifications, many=True,
+            context={"request": request, "requisitions": notification_requisitions(notifications),
+                     "now": timezone.now(), "decision_levels": {}},
+        ).data
+        return paginator.get_paginated_response(data)
+
+
+class BoardExceptionDecisionView(BoardRequisitionDecisionView):
+    def post(self, request, pk):
+        from django.shortcuts import get_object_or_404
+        from requisitions.models import Requisition
+        requisition = get_object_or_404(Requisition, pk=pk)
+        if not any(
+            item.pk == pk for item, _ in board_exception_items()
+        ):
+            raise PermissionDenied("This item has no exception awaiting a Board decision.")
+        return super().post(request, pk)
+
+
+class BoardDocumentDownloadView(APIView):
+    authentication_classes = [SessionAuthentication]
+    permission_classes = [IsBoardMember]
+
+    def get(self, request, pk, attachment_id):
+        from django.shortcuts import get_object_or_404
+        from core.files import private_file_response
+        from requisitions.models import RequisitionAttachment
+        attachment = get_object_or_404(RequisitionAttachment, pk=attachment_id, requisition_id=pk)
+        if not any(item.pk == pk for item, _ in board_attention_items()):
+            raise PermissionDenied("This procurement item is not at a Board approval stage.")
+        record_audit(action=AuditLog.Action.VIEW, module="evaluations", request=request,
+                     instance=attachment.requisition, details=f"Board member downloaded document {attachment.pk}.")
+        return private_file_response(attachment.file, attachment.original_name)
+
+
+class BoardQuoteDocumentDownloadView(BoardDocumentDownloadView):
+    def get(self, request, pk, quote_id, attachment_id):
+        from django.shortcuts import get_object_or_404
+        from core.files import private_file_response
+        from requisitions.models import SupplierQuoteAttachment
+        attachment = get_object_or_404(
+            SupplierQuoteAttachment, pk=attachment_id, quote_id=quote_id,
+            quote__invitation__solicitation__requisition_id=pk,
+        )
+        if not any(item.pk == pk for item, _ in board_attention_items()):
+            raise PermissionDenied("This procurement item is not at a Board approval stage.")
+        record_audit(action=AuditLog.Action.VIEW, module="evaluations", request=request,
+                     instance=attachment.quote, details=f"Board member downloaded quote document {attachment.pk}.")
+        return private_file_response(attachment.file, attachment.original_name)

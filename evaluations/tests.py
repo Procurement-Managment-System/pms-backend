@@ -698,9 +698,10 @@ class BoardMemberTests(APITestCase):
         self.client.force_authenticate(self.board_user)
         response = self.client.get(f"{self.base}/requisitions-for-review/")
         self.assertEqual(response.status_code, 200, response.data)
-        ids = [row["id"] for row in response.data]
+        ids = [row["id"] for row in response.data["results"]]
         self.assertIn(self.requisition.pk, ids)
-        self.assertEqual(response.data[0]["board_level"], "Board review")
+        self.assertEqual(response.data["results"][0]["board_level"], "Board review")
+        self.assertEqual(response.data["summary"]["total"], 1)
 
     def test_non_board_member_is_denied(self):
         self.client.force_authenticate(self.other_user)
@@ -740,6 +741,15 @@ class BoardMemberTests(APITestCase):
                 action=AuditLog.Action.APPROVE, object_id=str(self.requisition.pk)
             ).exists()
         )
+        duplicate = self.client.post(
+            f"{self.base}/requisitions/{self.requisition.pk}/decision/",
+            {"decision": "approved"}, format="json",
+        )
+        self.assertEqual(duplicate.status_code, 400)
+        from notifications.models import Notification, NotificationEvent
+        self.assertTrue(Notification.objects.filter(
+            recipient=self.board_user, event=NotificationEvent.BOARD_DECISION_RECORDED,
+        ).exists())
 
     def test_board_rejection_requires_reason(self):
         from requisitions.models import Requisition, RequisitionReview
@@ -779,6 +789,99 @@ class BoardMemberTests(APITestCase):
             format="json",
         )
         self.assertEqual(response.status_code, 403)
+
+    def test_board_package_and_history_require_board_stage(self):
+        self.client.force_authenticate(self.board_user)
+        package = self.client.get(f"{self.base}/requisitions/{self.requisition.pk}/")
+        self.assertEqual(package.status_code, 200, package.data)
+        self.assertEqual(package.data["items"][0]["name"], "Office chair")
+        self.assertEqual(package.data["documents"], [])
+        history = self.client.get(f"{self.base}/requisitions/{self.requisition.pk}/history/")
+        self.assertEqual(history.status_code, 200, history.data)
+        self.assertEqual(history.data, [])
+
+    def test_board_clarification_returns_item_to_requester_and_audits(self):
+        from audit.models import AuditLog
+        from requisitions.models import Requisition
+        self.client.force_authenticate(self.board_user)
+        response = self.client.post(
+            f"{self.base}/requisitions/{self.requisition.pk}/decision/",
+            {"decision": "clarification", "comment": "Please clarify specifications."},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        self.requisition.refresh_from_db()
+        self.assertEqual(self.requisition.status, Requisition.Status.RETURNED_FOR_REVISION)
+        self.assertTrue(AuditLog.objects.filter(
+            action=AuditLog.Action.RETURN, object_id=str(self.requisition.pk), module="evaluations"
+        ).exists())
+
+    def test_exception_queue_only_includes_board_stage_exception_requests(self):
+        from configuration.models import WorkflowRoute, WorkflowRouteStage
+        from django.utils import timezone
+        from decimal import Decimal
+        route = WorkflowRoute.objects.create(
+            name="Board exception", code="BOARD-EXCEPTION", is_exception_path=True,
+        )
+        WorkflowRouteStage.objects.create(
+            route=route, name="Board review", order=1, approval_level=self.board_level,
+        )
+        self.requisition.workflow_route = route
+        self.requisition.exception_reason = "Budget threshold exceeded"
+        self.requisition.exception_authorized_by = self.other_user
+        self.requisition.exception_authorized_at = timezone.now()
+        self.requisition.exception_authorized_amount = Decimal("100.00")
+        self.requisition.exception_fingerprint = "a" * 64
+        self.requisition.save(update_fields=["workflow_route", "exception_reason", "exception_authorized_by",
+                                             "exception_authorized_at", "exception_authorized_amount",
+                                             "exception_fingerprint"])
+        self.client.force_authenticate(self.board_user)
+        response = self.client.get(f"{self.base}/exceptions/")
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data["results"][0]["reason"], "Budget threshold exceeded")
+
+    def test_board_exception_decision_uses_configured_exception_route(self):
+        from configuration.models import WorkflowRoute, WorkflowRouteStage
+        from requisitions.models import Requisition
+        route = WorkflowRoute.objects.create(
+            name="Board exception", code="BOARD-EXCEPTION-DECISION", is_exception_path=True,
+        )
+        WorkflowRouteStage.objects.create(
+            route=route, name="Board review", order=1, approval_level=self.board_level,
+        )
+        self.requisition.workflow_route = route
+        self.requisition.save(update_fields=["workflow_route"])
+        self.client.force_authenticate(self.board_user)
+        response = self.client.post(
+            f"{self.base}/exceptions/{self.requisition.pk}/decision/",
+            {"decision": "approved", "comment": "Exception reviewed."}, format="json",
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        self.requisition.refresh_from_db()
+        self.assertEqual(self.requisition.status, Requisition.Status.APPROVED)
+
+    def test_board_reports_filter_invalid_dates_and_include_decisions(self):
+        from requisitions.models import RequisitionReview
+        RequisitionReview.objects.create(
+            requisition=self.requisition, reviewer=self.board_user, level=self.board_level,
+            decision=RequisitionReview.Decision.APPROVED, comment="Reviewed",
+        )
+        self.client.force_authenticate(self.board_user)
+        response = self.client.get(f"{self.base}/reports/")
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data["summary"]["approved"], 1)
+        invalid = self.client.get(f"{self.base}/reports/?date_from=yesterday")
+        self.assertEqual(invalid.status_code, 400)
+
+    def test_board_notifications_are_scoped_to_member(self):
+        self.client.force_authenticate(self.board_user)
+        self.client.get(f"{self.base}/requisitions-for-review/")
+        response = self.client.get(f"{self.base}/notifications/")
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data["count"], 1)
+        self.assertTrue(response.data["results"][0]["action_required"])
+        self.assertIn(f"/api/evaluations/board/requisitions/{self.requisition.pk}/",
+                      response.data["results"][0]["request_url"])
 
     def test_only_admins_manage_board_members(self):
         self.client.force_authenticate(self.other_user)
