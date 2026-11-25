@@ -5,7 +5,7 @@ from django.utils import timezone
 
 from configuration.services import organisation_date
 
-from notifications.models import Notification
+from notifications.models import Notification, NotificationEvent
 from requisitions.budget_ledger import usage_totals
 from requisitions.services import BUDGET_HOLDER_ROLE_PATTERN
 from .budget_alert_settings import REPEAT_DAYS, configured_budget_alert_value
@@ -44,6 +44,7 @@ def process_budget_alerts():
                         continue
                 title = "Out of budget" if usage["status"] == "out_of_budget" else "High budget usage"
                 Notification.objects.create(recipient=state.recipient, title=title,
+                    event=NotificationEvent.BUDGET_EXHAUSTION,
                     message=f"{item.catalogue_item.name} · {item.school.name}: {usage['usage_percent']}% used or reserved.",
                     related_type="configuration.BudgetItem", related_id=str(item.pk))
                 state.last_sent_at, state.last_status = now, usage["status"]
