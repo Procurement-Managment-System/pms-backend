@@ -61,3 +61,23 @@ Branch `feature/budget-holder-school-scope`, from `dev` at `26e519b`. This audit
 5. Budget totals for a holder are computed per school they head (overview, department budget, spending report). Department choices are limited to departments of their schools.
 6. Notifications: filter principals by school before applying delegation cover. Scope Budget Holder role escalation and emergency recipients the same way. Send item alerts only when the centre owner heads the item's school.
 7. Add tests proving that an unconfigured approval limit does not block the Department Head, Budget Holder or Finance stage.
+
+## Outcome
+
+| Commit | Area |
+| --- | --- |
+| `56a851f` | Seeing: school gate in `requests_in_holder_scope`; per-school budget totals (`holder_department_budget`) for the overview, department budget and spending report; department choices and budget items limited to the holder's schools. |
+| `52b1ad4` | Acting: decisions and budget-exception referral load the request through the holder scope, so another school's request returns 404. |
+| `d3eea83` | Receiving: school scope is checked on the principal before delegation cover. Budget Holder role escalation, emergency alerts and item usage alerts are school-scoped. Delegates can open the requests they currently cover. |
+| `7575407` | Approval limits: tests prove an unconfigured limit does not block the Department Head, Budget Holder or Finance stage. |
+
+The full suite grew from 1,521 to 1,548 tests, all passing. `requisitions/test_budget_holder_school_scope.py` holds the new tests.
+
+Existing tests changed in two ways: fixtures now make the holder the head of the request's school, and actions by an out-of-scope holder now expect 404 instead of 403.
+
+### Rules now in force
+
+- A request without a recorded school, in a department shared by several schools, is visible to no Budget Holder. Its approval alert falls back to administrators. The exception is a holder who heads every one of that department's schools.
+- In a shared department, a cost centre must name its school (`CostCenter.campus`) to count towards a school's allocation. Unlabelled centres count only in single-school departments.
+- A department linked to no school keeps the previous cost-centre scope.
+- Seeing a request still requires owning an active cost centre in its department, as well as heading its school.
