@@ -235,7 +235,7 @@ class BudgetHolderWorkflowTests(BudgetHolderApprovalSetup, TemporaryMediaMixin, 
         self.as_user(self.other_user)
         self.assertEqual(self.client.get(f"{REVIEW_BASE}{pk}/").status_code, 404)
         self.assertNotIn(pk, [row["id"] for row in self.client.get(REVIEW_BASE).data["results"]])
-        self.assertEqual(self.client.post(f"{BASE}{pk}/approve/").status_code, 403)
+        self.assertEqual(self.client.post(f"{BASE}{pk}/approve/").status_code, 404)
 
     def test_configured_usage_threshold_alert_is_visible_to_the_holder(self):
         school = School.objects.create(name="Kampala", code="KLA", owner=self.holder)

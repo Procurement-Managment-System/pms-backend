@@ -174,6 +174,32 @@ class BudgetHolderSchoolVisibilityTests(SchoolScopeSetup, APITestCase):
         self.assertEqual(self.client.get(f"{BASE}review/{request.pk}/").status_code, 404)
 
 
+class BudgetHolderSchoolActionTests(SchoolScopeSetup, APITestCase):
+    def test_actions_on_another_school_request_return_404_and_change_nothing(self):
+        self.as_user(self.holder_b)
+        for requisition in (self.req_a, self.art_a):
+            for action, payload in (
+                ("approve", {}),
+                ("return", {"reason": "Please correct the quantities."}),
+                ("reject", {"reason": "This is not within budget."}),
+                ("budget-exception", {"reason": "Needs an exception review."}),
+            ):
+                with self.subTest(requisition=requisition.title, action=action):
+                    response = self.client.post(f"{BASE}{requisition.pk}/{action}/", payload, format="json")
+                    self.assertEqual(response.status_code, 404, getattr(response, "data", None))
+            requisition.refresh_from_db()
+            self.assertEqual(requisition.status, Requisition.Status.SUBMITTED)
+            self.assertEqual(requisition.current_level, self.budget_level)
+            self.assertFalse(requisition.reviews.exists())
+
+    def test_holder_can_approve_own_school_request(self):
+        self.as_user(self.holder_a)
+        response = self.client.post(f"{BASE}{self.req_a.pk}/approve/", {}, format="json")
+        self.assertEqual(response.status_code, 200, response.data)
+        self.req_a.refresh_from_db()
+        self.assertEqual(self.req_a.current_level, self.finance_level)
+
+
 class BudgetHolderSchoolOrdersAndBudgetTests(SchoolScopeSetup, APITestCase):
     def order(self, requisition):
         Requisition.objects.filter(pk=requisition.pk).update(status=Requisition.Status.APPROVED)

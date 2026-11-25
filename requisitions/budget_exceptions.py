@@ -16,6 +16,7 @@ from core.permissions import AuditorReadOnly, CanAccessFinance, IsActiveUser, Is
 from notifications.models import Notification
 
 from .budget import request_budget
+from .budget_holder_scope import holder_visible_requests, limited_to_holder_scope
 from .models import Requisition
 from .serializers import RequisitionSerializer
 from .services import approval_level_for_user, is_budget_holder, is_budget_holder_level
@@ -78,11 +79,14 @@ class RequestBudgetExceptionView(GenericAPIView):
         tags=["BUDGET HOLDER"],
         summary="Refer a request for independent budget exception review",
         request=BudgetExceptionReasonSerializer,
-        responses={200: RequisitionSerializer, 400: OpenApiTypes.OBJECT, 403: OpenApiTypes.OBJECT},
+        responses={200: RequisitionSerializer, 400: OpenApiTypes.OBJECT, 403: OpenApiTypes.OBJECT, 404: OpenApiTypes.OBJECT},
     )
     @transaction.atomic
     def post(self, request, pk):
-        item = get_object_or_404(Requisition.objects.select_for_update(), pk=pk)
+        requests = Requisition.objects.all()
+        if limited_to_holder_scope(request, self):
+            requests = holder_visible_requests(requests, request.user)
+        item = get_object_or_404(requests.select_for_update(), pk=pk)
         level = approval_level_for_user(request.user, item)
         if item.requester_id == request.user.pk or not is_budget_holder_level(level):
             raise PermissionDenied("Only the assigned Budget Holder can refer this request.")

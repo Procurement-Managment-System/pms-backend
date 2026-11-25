@@ -58,7 +58,7 @@ from departments.models import Department, DepartmentMembership
 from notifications.services import notify_user
 
 from .budget import available_financial_years, default_financial_year, department_budget, holder_department_budget, request_budget, validate_finance_budget
-from .budget_holder_scope import requests_in_holder_scope
+from .budget_holder_scope import holder_visible_requests, limited_to_holder_scope, requests_in_holder_scope
 from .finance_escalation_serializers import (
     FinanceReviewDetailSerializer, FinanceReviewSerializer, finance_review_schema,
 )
@@ -452,16 +452,9 @@ class RequisitionAccessMixin:
                 ]
             )
         )
-        if (
-            self.request.method in ("GET", "HEAD")
-            and is_budget_holder(user)
-            and not is_finance_user(user)
-            and not CanAccessProcurement().has_permission(self.request, self)
-        ):
-            scoped = requests_in_holder_scope(queryset, user)
-            queryset = queryset.filter(
-                Q(requester=user) | Q(department__head=user) | Q(pk__in=scoped.values("pk"))
-            )
+        if limited_to_holder_scope(self.request, self):
+            # Reads and decisions alike: another school's request does not exist here.
+            queryset = holder_visible_requests(queryset, user)
         return queryset
 
     def get_object(self, pk):

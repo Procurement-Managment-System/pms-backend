@@ -259,7 +259,7 @@ class ItemBudgetAccountingTests(TestCase):
         response = client.post(
             f"/api/requisitions/{requisition.pk}/return/", {"reason": "Review the item quantities."},
         )
-        self.assertEqual(response.status_code, 403)
+        self.assertEqual(response.status_code, 404)
         requisition.refresh_from_db()
         self.assertEqual(requisition.status, Requisition.Status.SUBMITTED)
 

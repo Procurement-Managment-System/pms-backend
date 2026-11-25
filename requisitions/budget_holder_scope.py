@@ -112,3 +112,29 @@ def requests_in_holder_scope(requests, user):
             )
         )
     )
+
+
+def limited_to_holder_scope(request, view=None):
+    """A Budget Holder without Finance or Procurement access opens only their scope."""
+    from core.permissions import CanAccessProcurement
+
+    from .services import is_budget_holder, is_finance_user
+
+    user = request.user
+    return bool(
+        is_budget_holder(user) and not (user.is_staff or user.is_superuser)
+        and not is_finance_user(user)
+        and not CanAccessProcurement().has_permission(request, view)
+    )
+
+
+def holder_visible_requests(requests, user):
+    """Own requests, headed departments and the holder's school scope.
+
+    Filters by primary key so callers can still lock rows with select_for_update.
+    """
+    scoped = requests_in_holder_scope(requests, user)
+    visible = requests.filter(
+        Q(requester=user) | Q(department__head=user) | Q(pk__in=scoped.values("pk"))
+    )
+    return requests.filter(pk__in=visible.values("pk"))
