@@ -11,7 +11,7 @@ from rest_framework.response import Response
 from configuration.models import FinancialYear
 from core.permissions import IsBudgetHolder
 
-from .budget import ZERO, available_financial_years, default_financial_year, department_budget
+from .budget import ZERO, available_financial_years, default_financial_year, holder_department_budget
 from .serializers import BudgetDepartmentSerializer, BudgetFinancialYearSerializer, BudgetYearOptionSerializer
 from .services import budget_holder_departments
 
@@ -53,7 +53,7 @@ class BudgetHolderOverviewView(GenericAPIView):
             raise ValidationError({"financial_year": "The financial year must be a number."})
         year = get_object_or_404(FinancialYear, pk=int(raw_year)) if raw_year else default_financial_year()
         departments = [
-            department_budget(department, year, holder=request.user)
+            holder_department_budget(department, year, request.user)
             for department in budget_holder_departments(request.user).order_by("name", "pk")
         ]
         totals = {

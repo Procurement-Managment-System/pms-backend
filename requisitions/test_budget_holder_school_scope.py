@@ -1,0 +1,258 @@
+"""A Budget Holder (head of school) sees, acts on and hears about only their own school(s)."""
+
+from datetime import date, timedelta
+from decimal import Decimal
+
+from django.contrib.auth import get_user_model
+from django.contrib.auth.models import Group
+from django.utils import timezone
+from rest_framework.test import APITestCase
+
+from approvals.models import ApprovalLevel, Delegation
+from catalogue.models import CatalogueCategory, CatalogueItem
+from configuration.models import (
+    BudgetAllocation, BudgetItem, BudgetLine, EscalationRule, FinancialYear, WorkflowRoute, WorkflowRouteStage,
+)
+from configuration.services import organisation_today
+from departments.models import CostCenter, Department, School
+from notifications.models import Notification, NotificationEvent
+from notifications.services import process_finance_notifications
+from suppliers.models import Supplier
+
+from .models import PurchaseOrder, Requisition, RequisitionItem
+from .services import approval_limit_reason, notify_emergency_approvers
+
+User = get_user_model()
+BASE = "/api/requisitions/"
+
+
+def user_in(name, *groups):
+    user = User.objects.create_user(username=name, password="pass12345")
+    for group in groups:
+        user.groups.add(Group.objects.get_or_create(name=group)[0])
+    return user
+
+
+class SchoolScopeSetup:
+    """Schools A, B and C share one department; each head holds that school's centre."""
+
+    def setUp(self):
+        super().setUp()
+        self.holder_a = user_in("head-a", "Budget Holder")
+        self.holder_b = user_in("head-b", "Budget Holder")
+        self.holder_c = user_in("head-c", "Budget Holder")
+        self.finance = user_in("school-finance", "Finance")
+        self.requester = user_in("school-requester")
+        self.school_a = School.objects.create(name="Alpha School", code="ALPHA", owner=self.holder_a)
+        self.school_b = School.objects.create(name="Beta School", code="BETA", owner=self.holder_b)
+        self.school_c = School.objects.create(name="Gamma School", code="GAMMA", owner=self.holder_c)
+        # One department name at three schools: the case the department alone cannot separate.
+        self.science = Department.objects.create(name="Shared Science", code="SSCI")
+        self.science.campuses.set([self.school_a, self.school_b, self.school_c])
+        # A department where only School B has a cost centre.
+        self.arts = Department.objects.create(name="Shared Arts", code="SART")
+        self.arts.campuses.set([self.school_a, self.school_b])
+
+        today = organisation_today()
+        self.year = FinancialYear.objects.create(
+            name=f"FY {today.year}", start_date=date(today.year, 1, 1), end_date=date(today.year, 12, 31),
+        )
+        self.centres = {}
+        for code, department, school, owner in (
+            ("SCI-A", self.science, self.school_a, self.holder_a),
+            ("SCI-B", self.science, self.school_b, self.holder_b),
+            ("SCI-C", self.science, self.school_c, self.holder_c),
+            ("ART-B", self.arts, self.school_b, self.holder_b),
+        ):
+            centre = CostCenter.objects.create(
+                name=code, code=code, department=department, campus=school.name, owner=owner,
+            )
+            BudgetAllocation.objects.create(cost_center=centre, financial_year=self.year, amount="1000000.00")
+            self.centres[code] = centre
+
+        self.budget_level = ApprovalLevel.objects.create(name="Budget review", role="Budget Holder", order=10)
+        self.finance_level = ApprovalLevel.objects.create(name="Finance review", role="Finance", order=20)
+        self.route = WorkflowRoute.objects.create(name="School route", code="SCHOOL", requisition_type="goods")
+        WorkflowRouteStage.objects.create(route=self.route, name="Budget", order=1, approval_level=self.budget_level)
+        WorkflowRouteStage.objects.create(route=self.route, name="Finance", order=2, approval_level=self.finance_level)
+        self.item = CatalogueItem.objects.create(name="Beakers", type=CatalogueItem.ItemType.GOODS)
+
+        self.req_a = self.submitted(self.school_a, self.science, "Alpha beakers")
+        self.req_b = self.submitted(self.school_b, self.science, "Beta beakers")
+        self.req_c = self.submitted(self.school_c, self.science, "Gamma beakers")
+        self.art_a = self.submitted(self.school_a, self.arts, "Alpha paints")
+        self.art_b = self.submitted(self.school_b, self.arts, "Beta paints")
+
+    def submitted(self, school, department, title, *, amount="10.00", quantity=2):
+        from .services import submit_requisition
+
+        requisition = Requisition.objects.create(
+            requester=self.requester, school=school, department=department, title=title,
+            request_type=Requisition.RequestType.GOODS, workflow_route=self.route,
+        )
+        RequisitionItem.objects.create(
+            requisition=requisition, catalogue_item=self.item, quantity=quantity,
+            estimated_unit_cost=Decimal(amount),
+        )
+        submit_requisition(requisition)
+        requisition.refresh_from_db()
+        return requisition
+
+    def as_user(self, user):
+        self.client.force_authenticate(user)
+
+    def ids(self, url, **params):
+        response = self.client.get(url, params)
+        self.assertEqual(response.status_code, 200, response.data)
+        return {row["id"] for row in response.data["results"]}
+
+    def recipients(self, requisition, event=NotificationEvent.APPROVAL_REQUEST):
+        return set(Notification.objects.filter(
+            related_type="requisitions.Requisition", related_id=str(requisition.pk), event=event,
+        ).values_list("recipient__username", flat=True))
+
+
+class BudgetHolderSchoolVisibilityTests(SchoolScopeSetup, APITestCase):
+    def test_review_queue_lists_only_my_school_even_in_a_shared_department(self):
+        self.as_user(self.holder_a)
+        self.assertEqual(self.ids(f"{BASE}review/"), {self.req_a.pk})
+        self.as_user(self.holder_b)
+        self.assertEqual(self.ids(f"{BASE}review/"), {self.req_b.pk, self.art_b.pk})
+
+    def test_shared_request_list_hides_other_schools(self):
+        self.as_user(self.holder_b)
+        listed = self.ids(BASE, page_size=50)
+        self.assertNotIn(self.req_a.pk, listed)
+        self.assertNotIn(self.art_a.pk, listed)
+        self.assertNotIn(self.req_c.pk, listed)
+        self.assertTrue({self.req_b.pk, self.art_b.pk} <= listed)
+
+    def test_other_school_reads_return_404(self):
+        self.as_user(self.holder_b)
+        for requisition in (self.req_a, self.art_a, self.req_c):
+            for url in (
+                f"{BASE}review/{requisition.pk}/",
+                f"{BASE}{requisition.pk}/",
+                f"{BASE}{requisition.pk}/tracking/",
+                f"{BASE}{requisition.pk}/approval-history/",
+                f"{BASE}{requisition.pk}/attachments/999999/file/",
+            ):
+                with self.subTest(url=url):
+                    self.assertEqual(self.client.get(url).status_code, 404)
+
+    def test_own_school_detail_is_available(self):
+        self.as_user(self.holder_a)
+        response = self.client.get(f"{BASE}review/{self.req_a.pk}/")
+        self.assertEqual(response.status_code, 200, response.data)
+
+    def test_holder_of_two_schools_sees_both_and_only_those(self):
+        School.objects.filter(pk=self.school_b.pk).update(owner=self.holder_a)
+        CostCenter.objects.filter(code__in=["SCI-B", "ART-B"]).update(owner=self.holder_a)
+        self.as_user(self.holder_a)
+        self.assertEqual(
+            self.ids(f"{BASE}review/"), {self.req_a.pk, self.req_b.pk, self.art_a.pk, self.art_b.pk},
+        )
+        self.assertEqual(self.client.get(f"{BASE}review/{self.req_c.pk}/").status_code, 404)
+
+    def test_request_without_school_in_a_multi_school_department_belongs_to_nobody(self):
+        unclear = self.submitted(self.school_a, self.science, "Unclear beakers")
+        Requisition.objects.filter(pk=unclear.pk).update(school=None)
+        for holder in (self.holder_a, self.holder_b, self.holder_c):
+            self.as_user(holder)
+            self.assertEqual(self.client.get(f"{BASE}review/{unclear.pk}/").status_code, 404)
+
+    def test_request_without_school_in_a_single_school_department_uses_that_school(self):
+        solo = Department.objects.create(name="Alpha Music", code="AMUS")
+        solo.campuses.set([self.school_a])
+        centre = CostCenter.objects.create(name="MUS-A", code="MUS-A", department=solo, owner=self.holder_a)
+        BudgetAllocation.objects.create(cost_center=centre, financial_year=self.year, amount="500.00")
+        request = self.submitted(self.school_a, solo, "Drums")
+        Requisition.objects.filter(pk=request.pk).update(school=None)
+        self.as_user(self.holder_a)
+        self.assertIn(request.pk, self.ids(f"{BASE}review/"))
+        self.as_user(self.holder_b)
+        self.assertEqual(self.client.get(f"{BASE}review/{request.pk}/").status_code, 404)
+
+
+class BudgetHolderSchoolOrdersAndBudgetTests(SchoolScopeSetup, APITestCase):
+    def order(self, requisition):
+        Requisition.objects.filter(pk=requisition.pk).update(status=Requisition.Status.APPROVED)
+        supplier, _ = Supplier.objects.get_or_create(
+            name="Lab Supplies", defaults={"email": "lab@example.test", "status": "ACTIVE"},
+        )
+        return PurchaseOrder.objects.create(
+            requisition=requisition, supplier=supplier, supplier_name="Lab Supplies", supplier_email="lab@example.test",
+            requisition_title=requisition.title, department_name=requisition.department.name, lines=[],
+            total="20.00", delivery_address="Store", terms="30 days", generated_by=self.finance,
+            delivery_status=PurchaseOrder.DeliveryStatus.SENT, dispatched_at=timezone.now(),
+            dispatched_by=self.finance,
+        )
+
+    def test_purchase_orders_are_school_scoped(self):
+        mine, other = self.order(self.art_b), self.order(self.art_a)
+        self.as_user(self.holder_b)
+        self.assertEqual(self.ids("/api/budget-holder/purchase-orders/"), {mine.pk})
+        self.assertEqual(self.client.get(f"/api/budget-holder/purchase-orders/{other.pk}/").status_code, 404)
+        self.assertEqual(self.client.get(f"/api/budget-holder/purchase-orders/{mine.pk}/").status_code, 200)
+
+    def test_budget_items_on_my_centre_for_another_school_are_hidden(self):
+        category = CatalogueCategory.objects.create(name="Lab", code="LAB-2")
+        item = CatalogueItem.objects.create(name="Tubes", code="ITM-TUBE", unit="pc", category_record=category)
+        line = BudgetLine.objects.create(
+            allocation=BudgetAllocation.objects.get(cost_center=self.centres["SCI-B"]), code="BL-T", name="Tubes", amount=20,
+        )
+        rows = {
+            school.pk: BudgetItem.objects.create(
+                line=line, school=school, catalogue_item=item, category=category,
+                start_date=self.year.start_date, end_date=self.year.end_date, unit="pc",
+                unit_cost=10, maximum_quantity=1, amount=10,
+            ).pk
+            for school in (self.school_a, self.school_b)
+        }
+        self.as_user(self.holder_b)
+        self.assertEqual(self.ids("/api/budget-items/"), {rows[self.school_b.pk]})
+
+    def test_overview_totals_exclude_other_schools(self):
+        # Art B is 20.00 pending; Art A (School A) must not be counted for holder B.
+        self.as_user(self.holder_b)
+        response = self.client.get("/api/budget-holder/budget-overview/")
+        self.assertEqual(response.status_code, 200, response.data)
+        arts = next(row for row in response.data["departments"] if row["department"]["id"] == self.arts.pk)
+        self.assertEqual(Decimal(arts["pending"]), Decimal("20.00"))
+        science = next(row for row in response.data["departments"] if row["department"]["id"] == self.science.pk)
+        self.assertEqual(Decimal(science["pending"]), Decimal("20.00"))
+        self.assertEqual(Decimal(response.data["pending"]), Decimal("40.00"))
+        self.assertEqual(Decimal(response.data["allocated"]), Decimal("2000000.00"))
+
+    def test_department_budget_excludes_other_schools(self):
+        self.as_user(self.holder_b)
+        response = self.client.get(f"{BASE}budget/", {"department": self.arts.pk})
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(Decimal(response.data["pending"]), Decimal("20.00"))
+
+    def test_holder_departments_exclude_departments_of_other_schools_only(self):
+        # Holder C holds no centre in Arts and heads no Arts school.
+        self.as_user(self.holder_c)
+        response = self.client.get("/api/budget-holder/budget-overview/")
+        self.assertEqual([row["department"]["id"] for row in response.data["departments"]], [self.science.pk])
+
+    def test_reports_and_exports_are_school_scoped(self):
+        self.as_user(self.holder_b)
+        for report_type in ("department_requests", "department_procurement", "department_spending"):
+            with self.subTest(report_type=report_type):
+                response = self.client.post(
+                    "/api/reports/", {"report_type": report_type, "department": self.arts.pk}, format="json",
+                )
+                self.assertEqual(response.status_code, 201, response.data)
+                text = str(response.data["results"])
+                self.assertNotIn("Alpha paints", text)
+                if report_type != "department_spending":
+                    self.assertIn("Beta paints", text)
+                export = self.client.get(f"/api/reports/{response.data['id']}/export/", {"export_format": "csv"})
+                self.assertEqual(export.status_code, 200)
+                self.assertNotIn(b"Alpha paints", b"".join(export.streaming_content) if export.streaming else export.content)
+        spending = self.client.post(
+            "/api/reports/", {"report_type": "department_spending", "department": self.arts.pk}, format="json",
+        )
+        pending = next(row for row in spending.data["results"] if row["name"] == "Pending")
+        self.assertEqual(Decimal(pending["amount"]), Decimal("20.00"))

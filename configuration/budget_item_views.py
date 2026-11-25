@@ -27,7 +27,7 @@ def visible_items(user):
         return items
     if is_budget_holder(user):
         return items.filter(
-            line__allocation__cost_center__owner=user,
+            line__allocation__cost_center__owner=user, school__owner=user,
             line__allocation__cost_center__is_active=True,
             line__allocation__cost_center__department__is_active=True,
         )

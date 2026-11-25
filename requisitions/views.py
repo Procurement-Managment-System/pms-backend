@@ -57,7 +57,7 @@ from core.permissions import (
 from departments.models import Department, DepartmentMembership
 from notifications.services import notify_user
 
-from .budget import available_financial_years, default_financial_year, department_budget, request_budget, validate_finance_budget
+from .budget import available_financial_years, default_financial_year, department_budget, holder_department_budget, request_budget, validate_finance_budget
 from .budget_holder_scope import requests_in_holder_scope
 from .finance_escalation_serializers import (
     FinanceReviewDetailSerializer, FinanceReviewSerializer, finance_review_schema,
@@ -2454,7 +2454,10 @@ class DepartmentBudgetView(APIView):
             if membership:
                 school = membership.school
         holder = user if not (user.is_staff or user.is_superuser) and is_budget_holder(user) else None
-        summary = department_budget(department, year, school=school, holder=holder)
+        if holder is not None:
+            summary = holder_department_budget(department, year, holder)
+        else:
+            summary = department_budget(department, year, school=school)
         summary["available_years"] = available_financial_years()
         return Response(
             DepartmentBudgetSerializer(summary).data, status=status.HTTP_200_OK

@@ -18,7 +18,7 @@ from configuration.models import (
 )
 from configuration.services import filter_organisation_dates, organisation_today
 from departments.models import Department
-from requisitions.budget import default_financial_year, department_budget
+from requisitions.budget import default_financial_year, department_budget, holder_department_budget
 from requisitions.budget_holder_scope import requests_in_holder_scope
 from requisitions.models import (
     FinanceBudgetValidation,
@@ -360,7 +360,7 @@ def _build_department_spending(filters, department, *, holder=None):
     else:
         year = default_financial_year()
 
-    budget = department_budget(department, year, holder=holder)
+    budget = holder_department_budget(department, year, holder) if holder is not None else department_budget(department, year)
     year_name = year.name if year else None
     rows = []
 

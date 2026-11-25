@@ -1,27 +1,75 @@
-"""Budget Holder request visibility for current item plans and recorded holds."""
+"""Budget Holder request visibility: the holder's schools first, then budget lines.
 
-from django.db.models import Exists, OuterRef, Q
-from django.db.models.functions import TruncDate
+A Budget Holder is the head of a school (``School.owner``). A request belongs
+to its ``school``; when that is blank, to its department's only school. A
+request whose department has several schools and no recorded school belongs
+to no Budget Holder. Departments linked to no school at all (legacy data)
+keep cost-centre scope alone.
+"""
+
+from django.db.models import Exists, F, OuterRef, Q, Subquery
+from django.db.models.functions import Coalesce, TruncDate
 
 from configuration.models import BudgetAllocation, BudgetItem
 from configuration.services import ORGANISATION_TIME_ZONE
-from departments.models import CostCenter
+from departments.models import CostCenter, Department, School
 
 from .models import ItemBudgetReservation, RequisitionItem
 
+SchoolLink = Department.campuses.through
+
+
+def requests_in_holder_schools(requests, user):
+    """Requests whose school is one the user heads."""
+    links = SchoolLink.objects.filter(department_id=OuterRef("department_id"))
+    named = School.objects.filter(name__iexact=OuterRef("department__campus")).exclude(name="")
+    return requests.alias(
+        dept_has_school=Exists(links),
+        dept_owned_school=Exists(links.filter(school__owner=user)),
+        dept_foreign_school=Exists(links.exclude(school__owner=user)),
+        dept_named_school=Exists(named),
+        dept_named_owned=Exists(named.filter(owner=user)),
+    ).filter(
+        Q(school__owner=user)
+        | Q(school__isnull=True, dept_has_school=True, dept_owned_school=True, dept_foreign_school=False)
+        | Q(school__isnull=True, dept_has_school=False, dept_named_owned=True)
+        | Q(school__isnull=True, dept_has_school=False, dept_named_school=False)
+    )
+
+
+def departments_in_holder_schools(departments, user):
+    """Departments of a school the user heads, or linked to no school at all."""
+    links = SchoolLink.objects.filter(department_id=OuterRef("pk"))
+    named = School.objects.filter(name__iexact=OuterRef("campus")).exclude(name="")
+    return departments.alias(
+        has_school=Exists(links), owned_school=Exists(links.filter(school__owner=user)),
+        named_school=Exists(named), named_owned=Exists(named.filter(owner=user)),
+    ).filter(
+        Q(owned_school=True)
+        | Q(has_school=False, named_owned=True)
+        | Q(has_school=False, named_school=False)
+    )
+
 
 def requests_in_holder_scope(requests, user):
-    requests = requests.alias(
+    links = SchoolLink.objects.filter(department_id=OuterRef("department_id"))
+    requests = requests_in_holder_schools(requests, user).alias(
         budget_scope_day=TruncDate("submitted_at", tzinfo=ORGANISATION_TIME_ZONE),
+        scope_school_name=Coalesce(
+            F("school__name"), Subquery(links.values("school__name")[:1]), F("department__campus"),
+        ),
     )
+    # Only centres of the request's own school (or unlabelled ones) compete for it.
+    same_school = Q(campus="") | Q(campus__iexact=OuterRef("scope_school_name"))
     owned = CostCenter.objects.filter(
         department_id=OuterRef("department_id"), department__is_active=True,
         owner=user, is_active=True,
     )
     other_centres = CostCenter.objects.filter(
-        department_id=OuterRef("department_id"), is_active=True,
+        same_school, department_id=OuterRef("department_id"), is_active=True,
     ).exclude(owner=user)
     allocations = BudgetAllocation.objects.filter(
+        Q(cost_center__campus="") | Q(cost_center__campus__iexact=OuterRef("scope_school_name")),
         cost_center__department_id=OuterRef("department_id"), cost_center__is_active=True,
         financial_year__start_date__lte=OuterRef("budget_scope_day"),
         financial_year__end_date__gte=OuterRef("budget_scope_day"),

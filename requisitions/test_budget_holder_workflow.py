@@ -238,7 +238,7 @@ class BudgetHolderWorkflowTests(BudgetHolderApprovalSetup, TemporaryMediaMixin, 
         self.assertEqual(self.client.post(f"{BASE}{pk}/approve/").status_code, 403)
 
     def test_configured_usage_threshold_alert_is_visible_to_the_holder(self):
-        school = School.objects.create(name="Kampala", code="KLA")
+        school = School.objects.create(name="Kampala", code="KLA", owner=self.holder)
         self.department.campuses.add(school)
         self.center.campus = school.name
         self.center.save(update_fields=["campus"])

@@ -283,12 +283,14 @@ def is_budget_holder(user):
 
 
 def budget_holder_departments(user):
-    """Requests carry department budgets; existing cost-centre owners hold them."""
+    """Departments of the holder's schools where they own an active cost centre."""
     if not is_budget_holder(user):
         return Department.objects.none()
-    return Department.objects.filter(
+    from .budget_holder_scope import departments_in_holder_schools
+
+    return departments_in_holder_schools(Department.objects.filter(
         is_active=True, cost_centers__is_active=True, cost_centers__owner=user,
-    ).distinct()
+    ), user).distinct()
 
 
 def excluded_approver_ids(level, requisition):
