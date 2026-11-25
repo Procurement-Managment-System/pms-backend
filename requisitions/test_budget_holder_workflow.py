@@ -114,10 +114,15 @@ class BudgetHolderWorkflowTests(BudgetHolderApprovalSetup, TemporaryMediaMixin, 
         detail = self.as_user(self.holder).get(f"{REVIEW_BASE}{pk}/")
         self.assertTrue(detail.data["department_budget"]["requires_exception"])
         self.assertFalse(detail.data["can_approve"])
+        self.assertEqual(detail.data["approval_blocked_reason"], "The available budget does not cover this request.")
         referred = self.client.post(
             f"{BASE}{pk}/budget-exception/", {"reason": "Purchase exceeds the allocated budget."}, format="json",
         )
         self.assertEqual(referred.status_code, 200, referred.data)
+        self.assertEqual(
+            self.review_as(self.holder, pk)["approval_blocked_reason"],
+            "A budget exception was requested, so Finance must review this request first.",
+        )
         self.as_user(self.finance_user)
         queue = self.client.get(f"{BASE}budget-exceptions/")
         self.assertIn(pk, [row["id"] for row in queue.data["requests"]])
@@ -133,6 +138,93 @@ class BudgetHolderWorkflowTests(BudgetHolderApprovalSetup, TemporaryMediaMixin, 
         self.head_approve(pk)
         response = self.as_user(self.holder).post(f"{BASE}{pk}/approve/")
         self.assertEqual(response.status_code, 403)
+
+    def review_as(self, user, pk):
+        response = self.as_user(user).get(f"{REVIEW_BASE}{pk}/")
+        self.assertEqual(response.status_code, 200, response.data)
+        return response.data
+
+    def test_approval_blocked_reason_is_null_when_the_holder_can_approve(self):
+        pk = self.create_and_submit()
+        self.head_approve(pk)
+        data = self.review_as(self.holder, pk)
+        self.assertIn("approve", data["available_actions"])
+        self.assertIsNone(data["approval_blocked_reason"])
+
+    def test_approval_blocked_reason_explains_the_holder_submitted_the_request(self):
+        pk = self.create_and_submit(requester=self.holder)
+        self.head_approve(pk)
+        data = self.review_as(self.holder, pk)
+        reason = "You submitted this request, so you cannot approve it (segregation of duties)."
+        self.assertNotIn("approve", data["available_actions"])
+        self.assertEqual(data["approval_blocked_reason"], reason)
+        response = self.client.post(f"{BASE}{pk}/approve/")
+        self.assertEqual((response.status_code, response.data["detail"]), (403, reason))
+
+    def test_approval_blocked_reason_explains_the_holder_acted_at_another_stage(self):
+        self.department.head = self.holder
+        self.department.save(update_fields=["head"])
+        pk = self.create_and_submit()
+        approved = self.as_user(self.holder).post(f"{BASE}{pk}/approve/")
+        self.assertEqual(approved.status_code, 200, approved.data)
+        self.assertEqual(approved.data["current_level"], self.budget_level.pk)
+        data = self.review_as(self.holder, pk)
+        reason = (
+            "You already acted on this request at another approval stage, "
+            "so you cannot approve it (segregation of duties)."
+        )
+        self.assertNotIn("approve", data["available_actions"])
+        self.assertEqual(data["approval_blocked_reason"], reason)
+        response = self.client.post(f"{BASE}{pk}/approve/")
+        self.assertEqual((response.status_code, response.data["detail"]), (403, reason))
+
+    def test_approval_blocked_reason_explains_the_approval_limit(self):
+        self.budget_level.approval_limit = "40.00"
+        self.budget_level.save(update_fields=["approval_limit"])
+        pk = self.create_and_submit()
+        self.head_approve(pk)
+        data = self.review_as(self.holder, pk)
+        reason = "The request total of UGX 50.00 is above your approval limit of UGX 40.00."
+        self.assertNotIn("approve", data["available_actions"])
+        self.assertEqual(data["approval_blocked_reason"], reason)
+        response = self.client.post(f"{BASE}{pk}/approve/")
+        self.assertEqual((response.status_code, response.data["detail"]), (403, reason))
+
+    def test_approval_blocked_reason_explains_the_request_is_not_at_the_holders_stage(self):
+        pk = self.create_and_submit()
+        self.head_approve(pk)
+        approved = self.as_user(self.holder).post(f"{BASE}{pk}/approve/")
+        self.assertEqual(approved.status_code, 200, approved.data)
+        self.assertEqual(approved.data["current_level"], self.finance_level.pk)
+        data = self.review_as(self.holder, pk)
+        reason = "This request is not at your approval stage."
+        self.assertNotIn("approve", data["available_actions"])
+        self.assertEqual(data["approval_blocked_reason"], reason)
+        response = self.client.post(f"{BASE}{pk}/approve/")
+        self.assertEqual((response.status_code, response.data["detail"]), (403, reason))
+
+    def test_approval_blocked_reason_explains_finance_must_validate_first(self):
+        pk = self.create_and_submit()
+        self.head_approve(pk)
+        approved = self.as_user(self.holder).post(f"{BASE}{pk}/approve/")
+        self.assertEqual(approved.status_code, 200, approved.data)
+        data = self.review_as(self.finance_user, pk)
+        self.assertEqual(data["available_actions"][0], "validate_budget")
+        self.assertNotIn("approve", data["available_actions"])
+        self.assertEqual(
+            data["approval_blocked_reason"], "Finance must validate the budget before approving this stage.",
+        )
+
+    def test_approval_blocked_reason_explains_missing_item_costs(self):
+        pk = self.create_and_submit()
+        self.head_approve(pk)
+        Requisition.objects.get(pk=pk).items.update(estimated_unit_cost=None)
+        data = self.review_as(self.holder, pk)
+        self.assertNotIn("approve", data["available_actions"])
+        self.assertEqual(
+            data["approval_blocked_reason"],
+            "Every item needs a positive quantity and estimated cost before approval.",
+        )
 
     def test_holder_from_another_cost_centre_cannot_see_or_act(self):
         pk = self.create_and_submit()

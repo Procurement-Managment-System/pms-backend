@@ -1482,6 +1482,7 @@ class RequisitionReviewDetailSerializer(RequisitionSerializer):
     can_reject = serializers.SerializerMethodField()
     can_return = serializers.SerializerMethodField()
     available_actions = serializers.SerializerMethodField()
+    approval_blocked_reason = serializers.SerializerMethodField()
     can_validate_budget = serializers.SerializerMethodField()
     approval_completes_workflow = serializers.SerializerMethodField()
     department_budget = serializers.SerializerMethodField()
@@ -1495,6 +1496,7 @@ class RequisitionReviewDetailSerializer(RequisitionSerializer):
             "can_reject",
             "can_return",
             "available_actions",
+            "approval_blocked_reason",
             "can_validate_budget",
             "approval_completes_workflow",
             "department_budget",
@@ -1565,6 +1567,13 @@ class RequisitionReviewDetailSerializer(RequisitionSerializer):
         if self.context.get("can_return"):
             actions.append("return")
         return actions
+
+    @extend_schema_field(serializers.CharField(allow_null=True, help_text=(
+        "Plain-English reason the viewer cannot approve now; null when approve is available."
+    )))
+    def get_approval_blocked_reason(self, obj):
+        """Why the viewer cannot approve now, or null when they can (set by the view)."""
+        return self.context.get("approval_blocked_reason")
 
     @extend_schema_field(OpenApiTypes.BOOL)
     def get_can_validate_budget(self, obj):

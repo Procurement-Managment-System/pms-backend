@@ -19,7 +19,7 @@ from configuration.budget_item_views import BudgetItemListView
 from configuration.models import BudgetAllocation, BudgetItem, BudgetLine, FinancialPeriod, FinancialYear, SystemSetting, WorkflowRoute, WorkflowRouteStage
 from configuration.services import organisation_today
 from departments.models import CostCenter, Department, DepartmentMembership, School
-from notifications.models import Notification
+from notifications.models import Notification, NotificationEvent
 from reports.models import ReportType
 from reports.services import build_report_summary
 from .budget import default_financial_year, department_budget, finance_budget_dashboard, request_budget, reserve_budget, validate_finance_budget
@@ -343,6 +343,18 @@ class ItemBudgetAccountingTests(TestCase):
         self.assertEqual(process_budget_alerts(), 1)
         self.assertEqual(Notification.objects.filter(title="Out of budget", recipient=self.holder).count(), 1)
         self.assertEqual(item_usage(self.budget)["status"], "out_of_budget")
+
+    def test_budget_alerts_use_the_budget_exhaustion_event(self):
+        reserve_budget(self.request())
+        self.assertEqual(process_budget_alerts(), 1)
+        reserve_budget(self.request("40.00", 4))
+        self.assertEqual(process_budget_alerts(), 1)
+        notices = Notification.objects.filter(recipient=self.holder, related_type="configuration.BudgetItem")
+        self.assertEqual(
+            sorted(notices.values_list("title", "event")),
+            [("High budget usage", NotificationEvent.BUDGET_EXHAUSTION),
+             ("Out of budget", NotificationEvent.BUDGET_EXHAUSTION)],
+        )
 
     def test_admin_usage_threshold_controls_the_alert(self):
         reserve_budget(self.request())
