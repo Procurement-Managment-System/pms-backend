@@ -59,11 +59,11 @@ urlpatterns = [
     path(
         "api/schema/",
         SpectacularAPIView.as_view(
-            permission_classes=[IsInternalUser, IsNotStoreManager]
-        ),
-        name="schema",
+        permission_classes=[AllowAny], authentication_classes=[]), name="schema"
     ),
+    
     path(
+        
         "api/docs/",
         SpectacularSwaggerView.as_view(
             url_name="schema",
@@ -72,6 +72,7 @@ urlpatterns = [
         name="api-docs",
     ),
     path("", SpectacularSwaggerView.as_view(url_name="schema"), name="swagger-ui"),
+    
     path(
         "api/redoc/",
         SpectacularRedocView.as_view(
