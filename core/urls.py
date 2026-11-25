@@ -10,6 +10,9 @@ from drf_spectacular.views import (
     SpectacularRedocView,
     SpectacularSwaggerView,
 )
+
+from rest_framework.permissions import AllowAny
+
 from dashboard.views import AdminUserRoleAssignmentView
 from dashboard.urls import department_urlpatterns, finance_urlpatterns, procurement_urlpatterns
 from notifications.urls import finance_urlpatterns as finance_notification_urlpatterns
