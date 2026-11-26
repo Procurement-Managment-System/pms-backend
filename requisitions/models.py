@@ -611,7 +611,8 @@ class QuotationDocument(models.Model):
     @property
     def reference(self):
         year = self.content.get("issued_on", str(self.created_at.year))[:4]
-        return f"GH/RFQ/{year}/{self.pk:04d}"
+        kind = self.content.get("kind", "RFQ")
+        return f"GH/{kind}/{year}/{self.pk:04d}"
 
     def __str__(self):
         return self.reference if self.pk else "New RFQ"

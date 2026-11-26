@@ -3,10 +3,13 @@ from datetime import date
 from io import BytesIO
 from xml.sax.saxutils import escape
 from zipfile import ZIP_DEFLATED, ZipFile
+from textwrap import wrap
 
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Protection, Side
 from openpyxl.worksheet.datavalidation import DataValidation
+from pypdf import PdfWriter
+from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 
 NAVY = "1B2942"
 GOLD = "C8A34C"
@@ -34,13 +37,14 @@ def item_text(item, multiple_schools=False):
 
 def excel_document(document):
     content = document.content
+    heading = "REQUEST FOR PROPOSAL" if content.get("kind") == "RFP" else "REQUEST FOR QUOTATION"
     workbook = Workbook()
     sheet = workbook.active
     sheet.title = "Quotation"
     sheet.sheet_view.showGridLines = False
     for column, width in zip("ABCDEF", [7, 52, 13, 15, 19, 20]):
         sheet.column_dimensions[column].width = width
-    for row, text in enumerate(["GREENHILL SCHOOLS", *school_header(content), document.title, "REQUEST FOR QUOTATION"], 1):
+    for row, text in enumerate(["GREENHILL SCHOOLS", *school_header(content), document.title, heading], 1):
         sheet.merge_cells(start_row=row, start_column=1, end_row=row, end_column=6)
         sheet.cell(row, 1, text).data_type = "s"
         sheet.row_dimensions[row].height = 25 if row in (1, 6) else 20
@@ -142,15 +146,17 @@ def excel_document(document):
     return output.getvalue(), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
 
-def paragraph(text, bold=False, size=20, color=NAVY):
+def paragraph(text, bold=False, size=20, color=NAVY, shaded=False):
     runs = "".join(f'<w:r><w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial"/>{"<w:b/>" if bold else ""}<w:sz w:val="{size}"/><w:color w:val="{color}"/></w:rPr><w:t xml:space="preserve">{escape(line)}</w:t><w:br/></w:r>' for line in str(text).split("\n"))
-    return f'<w:p><w:pPr><w:spacing w:after="100"/></w:pPr>{runs}</w:p>'
+    shading = f'<w:shd w:fill="{NAVY}"/>' if shaded else ''
+    return f'<w:p><w:pPr>{shading}<w:spacing w:before="100" w:after="100"/></w:pPr>{runs}</w:p>'
 
 
 def word_document(document):
     content = document.content
+    heading = "REQUEST FOR PROPOSAL" if content.get("kind") == "RFP" else "REQUEST FOR QUOTATION"
     body = [paragraph("GREENHILL SCHOOLS", True, 36), *[paragraph(value, index == 0) for index, value in enumerate(school_header(content)) if value],
-            paragraph("REQUEST FOR QUOTATION", True, 32), paragraph(f"Reference: {document.reference}     Date issued: {display_date(content['issued_on'])}"),
+            paragraph(heading, True, 32, "FFFFFF", shaded=True), paragraph(f"Reference: {document.reference}     Date issued: {display_date(content['issued_on'])}"),
             paragraph("Supplier / business name: __________________________________________", True),
             paragraph("Required delivery date: " + display_date(content.get("required_delivery_date")), True),
             paragraph("Supplier's proposed delivery date: _________________________________")]
@@ -177,5 +183,104 @@ def word_document(document):
     return output.getvalue(), "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 
 
+def pdf_document(document):
+    """Supplier copy with request requirements and empty pricing cells."""
+    content = document.content
+    writer = PdfWriter()
+    fonts = {}
+    for key, name in (("F1", "Helvetica"), ("F2", "Helvetica-Bold")):
+        fonts[NameObject('/' + key)] = writer._add_object(DictionaryObject({
+            NameObject('/Type'): NameObject('/Font'), NameObject('/Subtype'): NameObject('/Type1'),
+            NameObject('/BaseFont'): NameObject('/' + name), NameObject('/Encoding'): NameObject('/WinAnsiEncoding'),
+        }))
+    commands = []
+    page_number = 1
+
+    def literal(value):
+        return str(value).replace('\\', '\\\\').replace('(', '\\(').replace(')', '\\)')
+
+    def text(x, y, value, size=9, bold=False, color='0.10 0.17 0.29'):
+        commands.append(f'BT /F{2 if bold else 1} {size} Tf {color} rg {x} {y} Td ({literal(value)}) Tj ET')
+
+    def rect(x, y, width, height, color):
+        commands.append(f'{color} rg {x} {y} {width} {height} re f')
+
+    def finish():
+        page = writer.add_blank_page(width=595, height=842)
+        page[NameObject('/Resources')] = DictionaryObject({NameObject('/Font'): DictionaryObject(fonts)})
+        text(42, 26, f'GREENHILL / {document.reference} / Page {page_number}', 8, color='0.40 0.48 0.58')
+        stream = DecodedStreamObject()
+        stream.set_data('\n'.join(commands).encode('cp1252', errors='replace'))
+        page[NameObject('/Contents')] = writer._add_object(stream)
+
+    def start():
+        text(42, 797, 'GREENHILL SCHOOLS', 20, True)
+        for index, line in enumerate(filter(None, school_header(content))):
+            text(42, 778 - index * 12, line, 9)
+        text(468, 797, 'PROCUREMENT', 9, True)
+        text(468, 783, 'SUPPLIER COPY', 8)
+        rect(42, 690, 511, 58, '0.09 0.16 0.27')
+        rect(42, 690, 4, 58, '0.77 0.60 0.29')
+        text(56, 726, 'REQUEST FOR', 11, True, '1 1 1')
+        text(56, 703, 'PROPOSAL' if content.get('kind') == 'RFP' else 'QUOTATION', 19, True, '1 1 1')
+        text(375, 726, 'REFERENCE NUMBER', 8, True, '1 1 1')
+        text(375, 710, document.reference, 10, True, '1 1 1')
+        text(375, 698, 'Issued ' + display_date(content.get('issued_on')), 8, color='1 1 1')
+        text(42, 665, 'REQUESTING SCHOOL / BUSINESS UNIT', 8, True)
+        text(42, 650, ', '.join(s.get('name', '') for s in content.get('schools', [])) or 'Not specified', 9)
+        text(42, 628, 'SUPPLIER / BUSINESS NAME: __________________________________________', 9, True)
+        rect(42, 585, 511, 29, '0.93 0.95 0.97')
+        text(50, 602, 'REQUIRED DELIVERY DATE', 8, True)
+        text(50, 590, display_date(content.get('required_delivery_date')) or 'Not specified', 9)
+        text(300, 602, 'SUPPLIER PROPOSED DATE', 8, True)
+        text(300, 590, '_________________________', 9)
+        text(42, 565, 'ITEMS & SPECIFICATIONS', 10, True)
+        rect(42, 540, 511, 18, '0.09 0.16 0.27')
+        for x, label in ((48, 'NO.'), (75, 'ITEM / SPECIFICATION'), (330, 'UOM'), (380, 'QTY'), (420, 'UNIT COST'), (485, 'TOTAL COST')):
+            text(x, 546, label, 7, True, '1 1 1')
+        return 540
+
+    y = start()
+    for number, item in enumerate(content['items'], 1):
+        lines = []
+        for line in item_text(item, len(content.get('schools', [])) > 1).splitlines():
+            lines.extend(wrap(line, width=43, break_long_words=True) or [''])
+        while lines:
+            if y < 115:
+                finish(); page_number += 1; commands.clear(); y = start()
+            count = min(len(lines), max(1, int((y - 95) // 12) - 1))
+            current, lines = lines[:count], lines[count:]
+            height = max(32, len(current) * 12 + 12)
+            rect(42, y - height, 511, height - 1, '0.96 0.97 0.98' if number % 2 == 0 else '1 1 1')
+            text(48, y - 15, str(number).zfill(2), 9)
+            for index, line in enumerate(current):
+                text(75, y - 15 - index * 12, line, 9, bold=index == 0)
+            text(330, y - 15, item.get('unit', ''), 9)
+            text(380, y - 15, item['quantity'], 9)
+            y -= height
+    if y < 180:
+        finish(); page_number += 1; commands.clear(); y = start()
+    for label in ('Subtotal', 'Discount', 'VAT / tax', 'Delivery / other charges', 'TOTAL QUOTATION · UGX'):
+        y -= 18
+        rect(300, y, 253, 17, '0.09 0.16 0.27' if label.startswith('TOTAL') else '0.94 0.96 0.98')
+        text(308, y + 5, label, 8, label.startswith('TOTAL'), '1 1 1' if label.startswith('TOTAL') else '0.10 0.17 0.29')
+    y -= 24
+    text(42, y, 'Payment terms: ____________________    Offer valid until: ____________________', 9, True)
+    text(42, y - 20, 'Authorised supplier representative: ________________________________________', 9, True)
+    y -= 42
+    if content.get('instructions'):
+        for line in ['Instructions:'] + [part for original in content['instructions'].splitlines() for part in (wrap(original, width=88) or [''])]:
+            if y < 55:
+                finish(); page_number += 1; commands.clear(); y = start() - 20
+            text(42, y, line, 9, line == 'Instructions:')
+            y -= 12
+    finish()
+    output = BytesIO()
+    writer.write(output)
+    return output.getvalue(), 'application/pdf'
+
+
 def generate_quotation_file(document, format):
+    if format == 'pdf':
+        return pdf_document(document)
     return excel_document(document) if format == "xlsx" else word_document(document)

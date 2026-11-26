@@ -50,6 +50,7 @@ def item_data(item):
 
 class QuotationInput(serializers.Serializer):
     title = serializers.CharField(max_length=150)
+    kind = serializers.ChoiceField(choices=('RFQ', 'RFP'), default='RFQ')
     items = serializers.ListField(child=serializers.IntegerField(min_value=1), min_length=1, max_length=2000)
     required_delivery_date = serializers.DateField(required=False, allow_null=True)
     instructions = serializers.CharField(required=False, allow_blank=True, max_length=5000)
@@ -110,6 +111,7 @@ class QuotationFilesView(QuotationAccess):
         chosen = [items[pk] for pk in ids]
         schools = {item.requisition.school_id: item.requisition.school for item in chosen if item.requisition.school_id}
         content = {
+            "kind": data["kind"],
             "schools": [{"name": school.name, "address": school.address, "phone": school.phone} for school in schools.values()],
             "items": [item_data(item) for item in chosen],
             "required_delivery_date": data.get("required_delivery_date").isoformat() if data.get("required_delivery_date") else None,
@@ -141,12 +143,13 @@ class QuotationFileDownloadView(QuotationAccess):
     def get(self, request, pk):
         document = get_object_or_404(QuotationDocument, pk=pk)
         format = request.query_params.get("file_format", "xlsx")
-        if format not in ("xlsx", "docx"):
-            raise ValidationError({"file_format": "Choose Excel or Word."})
+        if format not in ("xlsx", "docx", "pdf"):
+            raise ValidationError({"file_format": "Choose PDF, Excel or Word."})
         content, mime = generate_quotation_file(document, format)
         record_audit(action=AuditLog.Action.VIEW, module="requisitions", request=request, instance=document,
                      details=f"Quotation file downloaded as {format}.")
         response = HttpResponse(content, content_type=mime)
-        response["Content-Disposition"] = f'attachment; filename="RFQ-{document.pk:06d}.{format}"'
+        kind = document.content.get("kind", "RFQ")
+        response["Content-Disposition"] = f'attachment; filename="{kind}-{document.pk:06d}.{format}"'
         response["Cache-Control"] = "private, no-store"
         return response
