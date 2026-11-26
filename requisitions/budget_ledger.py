@@ -118,7 +118,7 @@ def reserve_items(requisition, year, *, persist=True):
         matches = [budget for budget in budgets if budget.school_id == requisition.school_id
                    and budget.catalogue_item_id == row.catalogue_item_id and budget.start_date <= day <= budget.end_date]
         if not matches:
-            raise ValidationError({"item_budget": f"{row.display_name}: out of budget. Request exception review."})
+            raise ValidationError({"item_budget": f"{row.display_name}: out of budget because no approved item budget matches this school and date. Check the item budget or request exception review."})
         if len(matches) != 1:
             raise ValidationError({"item_budget": f"{row.display_name}: multiple budget lines match. Ask the Budget Holder to correct them."})
         budget = matches[0]
@@ -137,7 +137,12 @@ def reserve_items(requisition, year, *, persist=True):
         amount_available = usage["available"] - sum((entry.amount for entry in same_budget), ZERO)
         quantity_available = usage["quantity_available"] - sum((entry.quantity for entry in same_budget), ZERO)
         if amount > amount_available or row.quantity > quantity_available:
-            raise ValidationError({"item_budget": f"{row.display_name}: out of budget. Request exception review."})
+            raise ValidationError({"item_budget": (
+                f"{row.display_name}: out of budget for this item. "
+                f"Available amount: {amount_available}; requested amount: {amount}. "
+                f"Available quantity: {quantity_available}; requested quantity: {row.quantity}. "
+                "Request exception review."
+            )})
         pending.append(ItemBudgetReservation(requisition=requisition, requisition_item=row,
             budget_item=budget, submission_at=requisition.submitted_at, amount=amount, quantity=row.quantity))
     if persist:

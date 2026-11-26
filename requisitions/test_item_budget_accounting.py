@@ -226,6 +226,42 @@ class ItemBudgetAccountingTests(TestCase):
         self.assertEqual(client.post(f"/api/requisitions/{requisition.pk}/approve/").status_code, 400)
         self.assertFalse(requisition.item_budget_reservations.exists())
 
+    def test_holder_review_distinguishes_department_balance_from_item_quantity(self):
+        level = ApprovalLevel.objects.create(name="Budget", role="Budget Holder", order=1)
+        route = WorkflowRoute.objects.create(name="Item budget review", code="ITEM-REVIEW", requisition_type="goods")
+        WorkflowRouteStage.objects.create(route=route, name="Budget", order=1, approval_level=level)
+        requisition = self.request(amount="55.00", quantity=11)
+        requisition.current_level = level
+        requisition.workflow_route = route
+        requisition.save(update_fields=["current_level", "workflow_route"])
+
+        client = APIClient()
+        client.force_authenticate(self.holder)
+        response = client.get(f"/api/requisitions/review/{requisition.pk}/")
+        self.assertEqual(response.status_code, 200, response.data)
+        budget = response.data["department_budget"]
+        self.assertEqual(Decimal(budget["available_after_request"]), Decimal("45"))
+        self.assertFalse(response.data["can_approve"])
+        self.assertTrue(budget["requires_exception"])
+        self.assertIn("Available quantity: 10", response.data["approval_blocked_reason"])
+        self.assertIn("requested quantity: 11", response.data["approval_blocked_reason"])
+
+        requisition.items.update(quantity=5, estimated_unit_cost=Decimal("10"))
+        response = client.get(f"/api/requisitions/review/{requisition.pk}/")
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertTrue(response.data["can_approve"])
+        self.assertFalse(response.data["department_budget"]["requires_exception"])
+        self.assertIsNone(response.data["approval_blocked_reason"])
+
+    def test_unmatched_item_explains_that_no_item_budget_matches(self):
+        requisition = self.request()
+        other = CatalogueItem.objects.create(name="Other item", code="ITM-OTHER", unit="kg")
+        requisition.items.update(catalogue_item=other)
+        budget = request_budget(requisition)
+        self.assertGreater(budget["available_after_request"], 0)
+        self.assertTrue(budget["requires_exception"])
+        self.assertIn("no approved item budget matches this school and date", budget["item_budget_issue"])
+
     def test_other_cost_centre_holder_cannot_see_request_or_attachments(self):
         intruder = get_user_model().objects.create_user(username="other-holder")
         intruder.groups.add(self.holder.groups.get())

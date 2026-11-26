@@ -2256,6 +2256,8 @@ class RequisitionReviewDetailView(RequisitionAccessMixin, APIView):
                 blocked_reason = "Finance must validate the budget before approving this stage."
             elif total is None:
                 blocked_reason = "Every item needs a positive quantity and estimated cost before approval."
+            elif budget and budget["item_budget_issue"]:
+                blocked_reason = budget["item_budget_issue"]
             else:
                 blocked_reason = "The available budget does not cover this request."
         data = self.serializer_class(
