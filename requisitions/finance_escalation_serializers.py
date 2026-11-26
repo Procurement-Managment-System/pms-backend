@@ -54,6 +54,20 @@ class FinanceReviewSerializer(RequisitionSerializer):
         return escalation_level(user, obj) is not None
 
 
+class FinanceBudgetQueueSerializer(serializers.ModelSerializer):
+    requester_name = serializers.SerializerMethodField()
+    department_name = serializers.CharField(source='department.name', read_only=True)
+    current_level_name = serializers.CharField(source='current_level.name', read_only=True, allow_null=True)
+    can_review = serializers.BooleanField(default=True, read_only=True)
+
+    class Meta:
+        model = RequisitionSerializer.Meta.model
+        fields = ('id', 'title', 'status', 'requester', 'requester_name', 'department_name', 'current_level_name', 'can_review')
+
+    def get_requester_name(self, obj) -> str:
+        return obj.requester.get_full_name().strip() or obj.requester.get_username()
+
+
 class FinanceReviewDetailSerializer(RequisitionReviewDetailSerializer, FinanceReviewSerializer):
     class Meta(RequisitionReviewDetailSerializer.Meta):
         fields = RequisitionReviewDetailSerializer.Meta.fields + ["escalation", "can_escalate"]
