@@ -4,7 +4,7 @@ from textwrap import wrap
 from xml.sax.saxutils import escape
 from zipfile import ZipFile, ZIP_DEFLATED
 
-from django.utils import timezone
+from configuration.services import format_kampala_datetime
 from pypdf import PdfWriter
 from pypdf.generic import DictionaryObject, NameObject, DecodedStreamObject
 from rest_framework.exceptions import ValidationError
@@ -36,12 +36,11 @@ def document_data(solicitation):
 
 def paragraphs(solicitation):
     data = document_data(solicitation)
-    date = lambda value: timezone.localtime(timezone.datetime.fromisoformat(value)).strftime("%d %b %Y, %H:%M EAT")
     lines = [("GreenHill Procurement", "brand"), (data["kind"].upper(), "heading"),
              (data["title"], "title"), (f'Reference: {data["reference"]}', "normal"),
-             (f'Closing: {date(data["closing_at"])}', "normal")]
+             (f'Closing: {format_kampala_datetime(data["closing_at"])}', "normal")]
     if data.get("opening_at"):
-        lines.append((f'Opening: {date(data["opening_at"])}', "normal"))
+        lines.append((f'Opening: {format_kampala_datetime(data["opening_at"])}', "normal"))
     if solicitation.status != "PUBLISHED":
         lines.append(("DRAFT - NOT ISSUED", "heading"))
     lines.extend([("Instructions and terms", "heading"), (data["instructions"], "normal")])
