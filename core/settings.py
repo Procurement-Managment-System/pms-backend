@@ -261,6 +261,8 @@ EMAIL_HOST_USER = config('EMAIL_HOST_USER', default='')
 EMAIL_HOST_PASSWORD = config('EMAIL_HOST_PASSWORD', default='')
 EMAIL_USE_TLS = config('EMAIL_USE_TLS', default=True, cast=bool)
 EMAIL_TIMEOUT = config('EMAIL_TIMEOUT', default=10, cast=int)
+EMAIL_REPLY_TO = config('EMAIL_REPLY_TO', default='')
+EMAIL_FOOTER_TEXT = config('EMAIL_FOOTER_TEXT', default='')
 EMAIL_BACKEND = config(
     'EMAIL_BACKEND',
     default=(
