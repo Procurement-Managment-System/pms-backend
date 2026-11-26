@@ -46,7 +46,9 @@ def solicitation_requests(solicitation):
 def validate_policy(solicitation, requests):
     from .services import approval_request_total
     if not solicitation.procurement_rule_id:
-        if len(requests) > 1 or solicitation.kind not in ["RFQ", "RFP"]:
+        from configuration.models import ProcurementRule
+        if (len(requests) > 1 or solicitation.kind not in ["RFQ", "RFP"]
+                or ProcurementRule.objects.filter(is_active=True).exists()):
             raise ValidationError({"procurement_rule": "Select an active sourcing rule for this document."})
         return
     rule = solicitation.procurement_rule
@@ -54,8 +56,20 @@ def validate_policy(solicitation, requests):
     total = sum(approval_request_total(r) for r in requests)
     if not rule.is_active or rule.procurement_method != expected or rule.currency != "UGX" or total < rule.min_amount or (rule.max_amount is not None and total > rule.max_amount):
         raise ValidationError({"procurement_rule": "The selected route must match an active UGX policy for the combined value of all selected requests."})
+    if rule.requires_rfq and solicitation.kind != "RFQ":
+        raise ValidationError({"procurement_rule": "This sourcing rule requires an RFQ."})
     if rule.requires_board_approval and any(not r.reviews.filter(decision="approved", level__role__iregex=r"board|committee").exists() for r in requests):
         raise ValidationError({"procurement_rule": "Record the required board approval for every selected request before publishing."})
+
+
+def validate_quote_minimum(solicitation):
+    """Apply the selected rule to actual supplier responses before award."""
+    if not solicitation.procurement_rule_id:
+        return
+    minimum = solicitation.procurement_rule.minimum_quotes
+    received = SupplierQuote.objects.filter(invitation__solicitation=solicitation).values('invitation__supplier_id').distinct().count()
+    if received < minimum:
+        raise ValidationError({"quotes": f"At least {minimum} supplier quotations are required; {received} received."})
 
 
 def _check_procurement(request, requisition):

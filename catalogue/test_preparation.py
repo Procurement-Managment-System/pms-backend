@@ -18,6 +18,12 @@ from .workbook_import import read_workbook
 
 
 class CataloguePreparationTests(TestCase):
+    def test_item_requires_unit_but_category_only_row_does_not(self):
+        with self.assertRaisesMessage(ValidationError, 'provide a unit of measure'):
+            normalize_rows([{'category': 'Office', 'name': 'Paper', 'unit': ''}])
+        rows = normalize_rows([{'category': 'Office', 'name': '', 'unit': ''}])
+        self.assertEqual(rows[0]['category'], 'Office')
+
     def read(self, workbook):
         stream = BytesIO()
         workbook.save(stream)

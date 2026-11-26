@@ -444,7 +444,9 @@ class RequisitionAttachment(models.Model):
 
 def payment_evidence_storage():
     """Receipts are served through the authenticated Finance endpoint only."""
-    return FileSystemStorage(location=settings.PRIVATE_MEDIA_ROOT)
+    from core.private_storage import private_document_storage
+
+    return private_document_storage()
 
 
 def payment_evidence_path(instance, filename):

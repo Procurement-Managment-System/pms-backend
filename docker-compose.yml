@@ -16,12 +16,16 @@ services:
       interval: 5s
       timeout: 5s
       retries: 10
+      # Recovery after an interrupted shutdown can take several minutes.
+      start_period: 10m
 
   backend:
     build: .
     env_file:
       - .env
     environment:
+      # This development stack uses the db service, even if .env has a remote URL.
+      DATABASE_URL: ""
       DB_HOST: db
       DB_PORT: "5432"
     depends_on:

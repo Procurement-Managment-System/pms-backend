@@ -37,6 +37,7 @@ ARCHIVABLE_STATUSES = {
     "VERIFIED",
 }
 CLOSED_WITHOUT_PAYMENT_STATUSES = {"REJECTED"}
+_POLICY_UNSET = object()
 
 
 def active_retention_policy(record_type=RetentionPolicy.RecordType.REQUISITION):
@@ -45,11 +46,12 @@ def active_retention_policy(record_type=RetentionPolicy.RecordType.REQUISITION):
     ).first()
 
 
-def evaluate_requisition_archive(requisition, policy=None, today=None):
+def evaluate_requisition_archive(requisition, policy=_POLICY_UNSET, today=None):
     """Return the AD-010 eligibility decision for one requisition."""
 
     today = today or organisation_today()
-    policy = policy if policy is not None else active_retention_policy()
+    if policy is _POLICY_UNSET:
+        policy = active_retention_policy()
     reasons = []
 
     if requisition.archived_at is not None:
@@ -131,6 +133,9 @@ def archive_requisition(requisition_id, request, reason=""):
             }
         )
 
+    from .archive_documents import move_request_documents
+
+    move_request_documents(requisition)
     before = snapshot(requisition)
     requisition.archived_at = timezone.now()
     requisition.archived_by = request.user
@@ -169,6 +174,9 @@ def restore_requisition(requisition_id, request):
     if requisition.archived_at is None:
         raise ValidationError({"detail": "This requisition is not archived."})
 
+    from .archive_documents import move_request_documents
+
+    move_request_documents(requisition, restore=True)
     before = snapshot(requisition)
     requisition.archived_at = None
     requisition.archived_by = None

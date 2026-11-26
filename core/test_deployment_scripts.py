@@ -52,13 +52,17 @@ class P4StartScriptTests(SimpleTestCase):
             "python manage.py collectstatic --noinput",
             "python manage.py migrate --noinput",
             "python manage.py bootstrap_cfo --from-env",
-            "gunicorn core.wsgi:application --bind 0.0.0.0:8000 --workers 3",
+            "gunicorn core.wsgi:application --bind 0.0.0.0:8000 --workers 3 --timeout 120",
         ])
 
     def test_p4_true_keeps_migrations_and_port_is_respected(self):
         calls = self.run_start(RUN_MIGRATIONS_ON_START="True", PORT="9100")
         self.assertIn("python manage.py migrate --noinput", calls)
-        self.assertEqual(calls[-1], "gunicorn core.wsgi:application --bind 0.0.0.0:9100 --workers 3")
+        self.assertEqual(calls[-1], "gunicorn core.wsgi:application --bind 0.0.0.0:9100 --workers 3 --timeout 120")
+
+    def test_gunicorn_timeout_can_be_configured(self):
+        calls = self.run_start(GUNICORN_TIMEOUT="180")
+        self.assertTrue(calls[-1].endswith("--timeout 180"))
 
     def test_p4_false_skips_only_migrations(self):
         for value in ("false", "FALSE", "0", "no", "off"):
@@ -91,6 +95,9 @@ class P4ComposeTests(SimpleTestCase):
         self.assertEqual(prod["scheduler"]["profiles"], ["scheduler"])
         dev = self.load("docker-compose.yml")["services"]
         self.assertEqual(dev["db"]["healthcheck"]["test"][0], "CMD-SHELL")
+        self.assertEqual(dev["db"]["healthcheck"]["start_period"], "10m")
+        self.assertEqual(dev["backend"]["environment"]["DATABASE_URL"], "")
+        self.assertEqual(dev["backend"]["environment"]["DB_HOST"], "db")
 
     def test_p4_healthcheck_host_comes_from_allowed_hosts(self):
         import importlib.util

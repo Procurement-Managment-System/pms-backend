@@ -347,6 +347,8 @@ def normalize_rows(rows, *, skip_existing=False, report=None):
         clean["type"] = {"": "goods", "good": "goods", "service": "services"}.get(
             clean["type"].lower(), clean["type"].lower()
         )
+        if clean['name'] and not clean['unit']:
+            raise ValidationError({'rows': f'Row {index}: provide a unit of measure for the item.'})
         if (
             not clean["category"]
             or len(clean["category"]) > 100

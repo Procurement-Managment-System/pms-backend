@@ -50,6 +50,7 @@ from .serializers import (
 )
 from .services import (
     organisation_today,
+    active_retention_policy,
     archive_requisition,
     attach_archive_evaluation,
     configuration_overview,
@@ -499,8 +500,9 @@ class ArchiveEligibleRequisitionListView(ArchiveRequisitionBase):
             == "true"
         )
         records = []
+        policy = active_retention_policy()
         for requisition in self.get_queryset().filter(archived_at__isnull=True):
-            evaluation = evaluate_requisition_archive(requisition)
+            evaluation = evaluate_requisition_archive(requisition, policy=policy)
             if evaluation["eligible"] or include_ineligible:
                 records.append(
                     attach_archive_evaluation(requisition, evaluation)
