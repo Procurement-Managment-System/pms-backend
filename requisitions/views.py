@@ -1056,7 +1056,7 @@ class RequisitionApproveView(RequisitionAccessMixin, APIView):
         ):
             raise ValidationError({
                 "finance_budget_validation": (
-                    "Finance must validate sufficient funds before approving this stage."
+                    "Validate the budget before approving this requisition."
                 )
             })
 
@@ -2254,7 +2254,7 @@ class RequisitionReviewDetailView(RequisitionAccessMixin, APIView):
             if requisition.budget_exception_requested_at:
                 blocked_reason = "A budget exception was requested, so Finance must review this request first."
             elif is_finance_stage:
-                blocked_reason = "Finance must validate the budget before approving this stage."
+                blocked_reason = "Validate the budget before approving this requisition."
             elif total is None:
                 blocked_reason = "Every item needs a positive quantity and estimated cost before approval."
             elif budget and budget["item_budget_issue"]:

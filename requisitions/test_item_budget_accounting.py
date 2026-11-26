@@ -283,6 +283,7 @@ class ItemBudgetAccountingTests(TestCase):
         self.assertEqual(Decimal(budget["available_after_request"]), Decimal("45"))
         self.assertFalse(response.data["can_approve"])
         self.assertTrue(budget["requires_exception"])
+        self.assertIn('exceeds', response.data['items'][0]['budget_details']['issue'])
         self.assertIn("Available quantity: 10", response.data["approval_blocked_reason"])
         self.assertIn("requested quantity: 11", response.data["approval_blocked_reason"])
 
@@ -290,6 +291,7 @@ class ItemBudgetAccountingTests(TestCase):
         response = client.get(f"/api/requisitions/review/{requisition.pk}/")
         self.assertEqual(response.status_code, 200, response.data)
         self.assertTrue(response.data["can_approve"])
+        self.assertEqual(response.data['items'][0]['budget_details']['issue'], '')
         self.assertFalse(response.data["department_budget"]["requires_exception"])
         self.assertIsNone(response.data["approval_blocked_reason"])
 

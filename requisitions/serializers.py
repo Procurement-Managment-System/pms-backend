@@ -1452,6 +1452,7 @@ class RequisitionReviewItemSerializer(RequisitionItemSerializer):
             "cost_centre": {"type": "string"},
             "start_date": {"type": "string", "format": "date"},
             "end_date": {"type": "string", "format": "date"},
+            "issue": {"type": "string"},
             **{
                 name: REVIEW_AMOUNT_SCHEMA
                 for name in ("allocated", "spent", "reserved", "available", "projected_remaining")
@@ -1472,10 +1473,18 @@ class RequisitionReviewItemSerializer(RequisitionItemSerializer):
         unreserved = sum((self._estimated_unit_cost(row) * row.quantity for row in root._review_budget_rows
             if self._budgets().get(row.pk) and self._budgets()[row.pk].pk == plan.pk
             and row.pk not in root._review_budget_holds and self._estimated_unit_cost(row) is not None), Decimal('0'))
+        unreserved_quantity = sum((row.quantity for row in root._review_budget_rows
+            if self._budgets().get(row.pk) and self._budgets()[row.pk].pk == plan.pk
+            and row.pk not in root._review_budget_holds), Decimal('0'))
+        issue = ''
+        if obj.unit and obj.unit != plan.unit:
+            issue = 'The item unit does not match its approved budget.'
+        elif unreserved > usage['available'] or unreserved_quantity > usage['quantity_available']:
+            issue = 'This item exceeds its available budget or quantity.'
         details = {'cost_centre': plan.line.allocation.cost_center.name, 'start_date': plan.start_date,
             'end_date': plan.end_date, 'allocated': plan.amount, 'spent': usage['spent'],
             'reserved': usage['reserved'], 'available': usage['available'],
-            'projected_remaining': usage['available'] - unreserved}
+            'projected_remaining': usage['available'] - unreserved, 'issue': issue}
         if self.context.get("budget_holder"):
             return {key: str(value) if isinstance(value, Decimal) else value for key, value in details.items()}
         return details

@@ -212,7 +212,7 @@ class BudgetHolderWorkflowTests(BudgetHolderApprovalSetup, TemporaryMediaMixin, 
         self.assertEqual(data["available_actions"][0], "validate_budget")
         self.assertNotIn("approve", data["available_actions"])
         self.assertEqual(
-            data["approval_blocked_reason"], "Finance must validate the budget before approving this stage.",
+            data["approval_blocked_reason"], "Validate the budget before approving this requisition.",
         )
 
     def test_approval_blocked_reason_explains_missing_item_costs(self):
