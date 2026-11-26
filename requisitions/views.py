@@ -127,6 +127,7 @@ from .services import (
     finance_budget_validated,
     is_budget_holder,
     is_budget_holder_level,
+    is_department_head_level,
     is_finance_level,
     is_finance_user,
     approve_requisition,
@@ -2239,7 +2240,7 @@ class RequisitionReviewDetailView(RequisitionAccessMixin, APIView):
         )
         if is_finance_stage:
             can_approve = can_approve and finance_budget_validated(requisition)
-        elif can_approve and is_budget_holder_level(deciding_level):
+        elif can_approve and (is_budget_holder_level(deciding_level) or is_department_head_level(deciding_level)):
             can_approve = bool(
                 budget and budget["has_budget"] and budget["financial_year"]
                 and not budget["financial_year"]["is_closed"]

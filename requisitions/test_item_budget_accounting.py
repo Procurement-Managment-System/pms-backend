@@ -226,6 +226,46 @@ class ItemBudgetAccountingTests(TestCase):
         self.assertEqual(client.post(f"/api/requisitions/{requisition.pk}/approve/").status_code, 400)
         self.assertFalse(requisition.item_budget_reservations.exists())
 
+    def test_department_head_checks_item_and_department_budgets_before_approval(self):
+        head = get_user_model().objects.create_user(username='department-head')
+        head.groups.add(Group.objects.create(name='Department Head'))
+        self.department.head = head
+        self.department.save(update_fields=['head'])
+        level = ApprovalLevel.objects.create(name='Department', role='Department Head', order=1)
+        route = WorkflowRoute.objects.create(name='Department review', code='HEAD-REVIEW', requisition_type='goods')
+        WorkflowRouteStage.objects.create(route=route, name='Department', order=1, approval_level=level)
+        requisition = self.request(amount='55', quantity=11)
+        requisition.current_level = level
+        requisition.workflow_route = route
+        requisition.save(update_fields=['current_level', 'workflow_route'])
+        client = APIClient()
+        client.force_authenticate(head)
+        detail = client.get(f'/api/requisitions/review/{requisition.pk}/')
+        self.assertEqual(detail.status_code, 200, detail.data)
+        self.assertFalse(detail.data['can_approve'])
+        self.assertIn('quantity', detail.data['approval_blocked_reason'].lower())
+        self.assertEqual(client.post(f'/api/requisitions/{requisition.pk}/approve/').status_code, 400)
+        self.assertFalse(requisition.item_budget_reservations.exists())
+        requisition.items.update(quantity=5, estimated_unit_cost=Decimal('10'))
+        self.allocation.amount = 40
+        self.allocation.save(update_fields=['amount'])
+        self.assertEqual(client.post(f'/api/requisitions/{requisition.pk}/approve/').status_code, 400)
+        self.allocation.amount = 100
+        self.allocation.save(update_fields=['amount'])
+        self.assertEqual(client.post(f'/api/requisitions/{requisition.pk}/approve/').status_code, 200)
+
+    def test_tracking_reports_the_recorded_return_stage(self):
+        from audit.models import AuditLog
+        from .serializers import RequisitionTrackingSerializer
+
+        requisition = self.request()
+        requisition.status = Requisition.Status.RETURNED_FOR_REVISION
+        requisition.save(update_fields=['status'])
+        AuditLog.objects.create(module='requisitions', object_type='requisitions.Requisition',
+            object_id=str(requisition.pk), action=AuditLog.Action.RETURN,
+            changes={'decision_level': {'from': None, 'to': 42}})
+        self.assertEqual(RequisitionTrackingSerializer(requisition).data['returned_level'], 42)
+
     def test_holder_review_distinguishes_department_balance_from_item_quantity(self):
         level = ApprovalLevel.objects.create(name="Budget", role="Budget Holder", order=1)
         route = WorkflowRoute.objects.create(name="Item budget review", code="ITEM-REVIEW", requisition_type="goods")

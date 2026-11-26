@@ -1023,6 +1023,7 @@ class RequisitionReviewSerializer(serializers.ModelSerializer):
 
 
 class RequisitionTrackingSerializer(serializers.ModelSerializer):
+    returned_level = serializers.SerializerMethodField()
     fulfilment = serializers.SerializerMethodField()
     status_display = serializers.CharField(
         source="get_status_display", read_only=True
@@ -1057,10 +1058,22 @@ class RequisitionTrackingSerializer(serializers.ModelSerializer):
             "submitted_at",
             "updated_at",
             "needs_changes",
+            "returned_level",
             "latest_review",
             "reviews",
         ]
         read_only_fields = fields
+
+    def get_returned_level(self, obj) -> int | None:
+        if obj.status != Requisition.Status.RETURNED_FOR_REVISION:
+            return None
+        audit = AuditLog.objects.filter(
+            module="requisitions", object_type="requisitions.Requisition",
+            object_id=str(obj.pk), action=AuditLog.Action.RETURN,
+        ).order_by('-created_at', '-pk').first()
+        if not audit:
+            return None
+        return audit.changes.get('decision_level', {}).get('to', audit.changes.get('current_level', {}).get('from'))
 
     @extend_schema_field(RequisitionReviewSerializer(allow_null=True))
     def get_latest_review(self, obj):

@@ -251,6 +251,10 @@ def is_budget_holder_level(level):
     return bool(level and is_budget_holder_role(level.role))
 
 
+def is_department_head_level(level):
+    return bool(level and level.role.strip().lower().replace('_', ' ').replace('-', ' ') in {'department head', 'head of department'})
+
+
 def is_finance_level(level):
     return bool(
         level
@@ -894,6 +898,18 @@ def approve_requisition(requisition, deciding_level=None, *, reviewer=None):
     if requisition.budget_exception_requested_at:
         raise ValidationError("This request is awaiting exception review.")
     previous_level = deciding_level or requisition.current_level
+    if is_department_head_level(previous_level):
+        from .budget import request_budget
+
+        budget = request_budget(requisition)
+        if not budget or not budget['has_budget'] or not budget['financial_year']:
+            raise ValidationError({'department_budget': 'No department budget is available for this school and financial year.'})
+        if budget['financial_year']['is_closed']:
+            raise ValidationError({'department_budget': 'The request financial year is closed.'})
+        if budget['item_budget_issue']:
+            raise ValidationError({'item_budget': budget['item_budget_issue']})
+        if budget['exceeds_available']:
+            raise ValidationError({'department_budget': 'The department budget does not cover this request.'})
     parallel = len(current_approval_levels(requisition)) > 1
     # Configured routes require every stage; matrix bands apply to legacy chains.
     if (
