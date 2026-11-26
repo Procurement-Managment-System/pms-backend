@@ -42,3 +42,12 @@ spreadsheet formulas. Internal estimates, budget balances and approval informati
 Files are generated in memory for download. They do not create upload folders or permanent
 copies in application media storage. Migration `0041_quotation_files` creates the two tables.
 Supplier invitations, public bidding and returned quotation processing are separate later stages.
+
+## Verification
+
+All 14 RFQ tests pass against isolated local PostgreSQL, including concurrent reservations,
+supplier-safe snapshots, permissions, audit records and actual Word/Excel generation.
+Migration consistency reports no missing migrations. Broad backend coverage includes all 1,568
+discovered tests: 1,367 confirmed successful test IDs from an interrupted run plus a passing
+201-test continuation. The catalogue test error in that first run passes on isolated recheck
+and in the continuation. Production and development Neon databases were not used.
