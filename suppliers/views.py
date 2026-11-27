@@ -45,6 +45,7 @@ from .serializers import (
     SupplierDocumentReviewSerializer,
 )
 from .registration_invitations import register_invited_supplier, require_invitation
+from .registration_rfq import deliver_registered_supplier_rfqs
 from .services import (
     create_supplier_user,
     issue_supplier_onboarding_code,
@@ -962,6 +963,7 @@ class SupplierApproveView(APIView):
             related=supplier,
             deduplication_key=f"supplier-approved:{supplier.pk}",
         )
+        transaction.on_commit(lambda: deliver_registered_supplier_rfqs(supplier.pk, request), robust=True)
         return Response(SupplierSerializer(supplier).data, status=status.HTTP_200_OK)
 
 

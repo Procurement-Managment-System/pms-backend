@@ -1,4 +1,4 @@
-from django.db.models import Q
+from django.db.models import OuterRef, Q, Subquery
 from django.utils import timezone
 from django.views.decorators.cache import never_cache
 from django.utils.decorators import method_decorator
@@ -11,7 +11,7 @@ from rest_framework.throttling import ScopedRateThrottle
 from audit.models import AuditLog
 from audit.services import record_audit
 from core.permissions import AuditorReadOnly, CanAccessProcurement
-from requisitions.models import Solicitation
+from requisitions.models import Solicitation, SolicitationInvitation
 
 from .models import SupplierRegistrationInvitation
 from .registration_invitations import (
@@ -36,13 +36,14 @@ class InvitationSerializer(serializers.ModelSerializer):
     status = serializers.ChoiceField(source="effective_status", choices=SupplierRegistrationInvitation.Status.choices)
     invited_by_name = serializers.SerializerMethodField()
     registered_supplier_status = serializers.CharField(source="registered_supplier.status", allow_null=True)
+    rfq_invitation_status = serializers.CharField(allow_null=True, default=None)
 
     class Meta:
         model = SupplierRegistrationInvitation
         fields = (
             "id", "email", "company_name", "invited_by",
             "invited_by_name", "solicitation", "status", "expires_at", "email_sent_at",
-            "last_error", "registered_supplier", "registered_supplier_status", "created_at", "updated_at",
+            "last_error", "registered_supplier", "registered_supplier_status", "rfq_invitation_status", "created_at", "updated_at",
         )
         read_only_fields = fields
 
@@ -93,7 +94,12 @@ class SupplierInvitationListView(generics.GenericAPIView):
         filters = InvitationFiltersSerializer(data=request.query_params)
         filters.is_valid(raise_exception=True)
         query = filters.validated_data
-        invitations = SupplierRegistrationInvitation.objects.select_related("invited_by", "registered_supplier")
+        deliveries = SolicitationInvitation.objects.filter(
+            solicitation_id=OuterRef("solicitation_id"), supplier_id=OuterRef("registered_supplier_id"),
+        )
+        invitations = SupplierRegistrationInvitation.objects.select_related(
+            "invited_by", "registered_supplier",
+        ).annotate(rfq_invitation_status=Subquery(deliveries.values("delivery_status")[:1]))
         if query.get("q"):
             invitations = invitations.filter(Q(email__icontains=query["q"]) | Q(company_name__icontains=query["q"]))
         if "solicitation" in query:
