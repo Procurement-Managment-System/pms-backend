@@ -3,6 +3,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
+from django.contrib.auth.models import Group
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import override_settings
 from django.urls import reverse
@@ -515,3 +516,23 @@ class ContractWorkflowTests(APITestCase):
             format="multipart",
         )
         self.assertIn(response.status_code, [401, 403])
+
+    @override_settings(PMS_OPEN_ACCESS=False)
+    def test_contract_officer_can_load_minimal_registration_lookups(self):
+        user = get_user_model().objects.create_user(username="contract-officer")
+        user.groups.add(Group.objects.create(name="Contract Officer"))
+        self.client.force_authenticate(user)
+        for resource, instance in (("supplier", self.supplier), ("department", self.department)):
+            response = self.client.get(reverse(f"contract-{resource}-lookup"))
+            self.assertEqual(response.status_code, 200)
+            self.assertIn({"id": instance.pk, "name": instance.name}, response.data)
+            self.assertTrue(all(set(row) == {"id", "name"} for row in response.data))
+        response = self.client.post(reverse("contract-list"), self.data, format="json")
+        self.assertEqual(response.status_code, 201, response.data)
+
+    @override_settings(PMS_OPEN_ACCESS=False)
+    def test_registration_lookups_deny_unrelated_roles(self):
+        user = get_user_model().objects.create_user(username="unrelated-user")
+        self.client.force_authenticate(user)
+        for resource in ("supplier", "department"):
+            self.assertEqual(self.client.get(reverse(f"contract-{resource}-lookup")).status_code, 403)

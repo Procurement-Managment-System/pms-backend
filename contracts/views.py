@@ -11,6 +11,8 @@ from rest_framework.views import APIView
 
 from audit.services import record_audit, snapshot
 from core.permissions import AuditorReadOnly, IsNotStoreManager, IsNotSupplier, is_auditor
+from departments.models import Department
+from suppliers.models import Supplier
 from .models import (
     Contract,
     ContractChange,
@@ -125,6 +127,14 @@ class ContractExtractView(APIView):
 
     def post(self, request):
         return Response(extract_contract(request.FILES.get("file")))
+
+
+class ContractLookupView(APIView):
+    permission_classes = [ContractAccess, AuditorReadOnly]
+
+    def get(self, request, resource):
+        model = Supplier if resource == "suppliers" else Department
+        return Response(list(model.objects.order_by("name").values("id", "name")))
 
 
 class ContractView(APIView):
