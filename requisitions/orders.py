@@ -11,7 +11,7 @@ from rest_framework.exceptions import PermissionDenied, ValidationError
 
 from audit.models import AuditLog
 from audit.services import record_audit
-from configuration.services import organisation_today
+from configuration.services import format_kampala_datetime, organisation_today
 from core.email import email_transport_configured
 from core.permissions import CanAccessProcurement
 from notifications.services import notify_user
@@ -173,7 +173,11 @@ def deliver_purchase_order(order_id, request):
             raise ValueError("The supplier is no longer active.")
         email = EmailMessage(
             f"Purchase Order {order.reference}",
-            f"Please fulfil the attached Purchase Order {order.reference} for {order.total} UGX according to its delivery terms.",
+            f"Please fulfil the attached Purchase Order {order.reference} for {order.total} UGX according to its delivery terms.\n"
+            f"Total: UGX {order.total:,.2f}\n"
+            f"Expected delivery: {format_kampala_datetime(order.expected_delivery_date) if order.expected_delivery_date else 'As agreed'}\n"
+            "Questions about this order: reply to this email.\n"
+            f"To acknowledge or dispute this order, sign in to the supplier portal: {settings.FRONTEND_URL.rstrip('/')}",
             settings.DEFAULT_FROM_EMAIL, [order.supplier_email],
         )
         from configuration.document_templates import approved_order_document

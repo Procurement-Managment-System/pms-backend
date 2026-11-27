@@ -20,6 +20,7 @@ from rest_framework.views import APIView
 
 from audit.models import AuditLog
 from audit.services import record_audit
+from configuration.services import format_kampala_datetime
 from core.permissions import CanAccessProcurement, PROCUREMENT_ROLE_PATTERN
 from notifications.models import NotificationEvent
 from notifications.services import notify_users
@@ -269,8 +270,9 @@ def _send_invite(assignment, request, *, resend=False):
     )
     url = f"{settings.FRONTEND_URL.rstrip('/')}/committee-evaluation/{raw}"
     subject = f"Evaluation committee invitation: {assignment.committee.solicitation.reference}"
+    deadline = format_kampala_datetime(assignment.committee.deadline) if assignment.committee.deadline else "Not specified"
     body = (f"You have been invited to evaluate bids for {assignment.committee.solicitation.reference}.\n"
-            f"Deadline: {assignment.committee.deadline or 'Not specified'}\nLink expires: {expires}\n\n{url}")
+            f"Deadline: {deadline}\nLink expires: {format_kampala_datetime(expires)}\n\n{url}")
     try:
         sent = send_mail(subject, body, settings.DEFAULT_FROM_EMAIL, [assignment.member.email], fail_silently=False)
         if not sent:
@@ -302,7 +304,9 @@ def process_committee_reminders(*, now=None):
         try:
             subject = f"Reminder: committee evaluation due {assignment.committee.solicitation.reference}"
             body = (f"Please complete your evaluation for {assignment.committee.solicitation.reference}. "
-                    f"Your existing secure link remains valid until {assignment.link_expires_at}.")
+                    f"Your existing secure link remains valid until {format_kampala_datetime(assignment.link_expires_at)}.\n"
+                    f"Evaluation deadline: {format_kampala_datetime(assignment.committee.deadline)}\n"
+                    "Use the secure link in your earlier invitation email.")
             if not send_mail(subject, body, settings.DEFAULT_FROM_EMAIL, [assignment.member.email], fail_silently=False):
                 raise RuntimeError("Email provider did not accept the reminder.")
             assignment.reminder_sent_at = now

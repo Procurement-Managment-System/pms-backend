@@ -217,3 +217,31 @@ Old rows can only be removed by a deliberate database maintenance procedure, car
 2. Record the retention decision, who approved it and the cut-off date.
 3. Delete with SQL inside one transaction, scoped by `created_at` (for example `DELETE FROM audit_auditlog WHERE created_at < '<cut-off>'`), after checking the row count with a `SELECT`.
 4. Record what was removed and when in the change log kept outside the application.
+
+## Branded supplier email
+
+Set `DEFAULT_FROM_EMAIL` to a sender authorised by the SMTP provider. To
+show a sender name, use the format `Display Name <address>`, for example
+`GreenHill Procurement <procurement@example.org>`.
+
+Set `FRONTEND_URL` to the exact public address that recipients open in a
+browser. Use the public HTTPS address for production so supplier and committee
+links work outside the server.
+
+Set `EMAIL_BACKEND=core.email_backend.BrandedSMTPEmailBackend` to enable
+`EMAIL_REPLY_TO` and `EMAIL_FOOTER_TEXT`. Use a monitored mailbox for replies.
+The footer applies to plain-text bodies. Put a literal `\n` between footer
+lines in the environment setting. Leave either setting empty to disable it.
+
+On the Droplet, use the provider's SMTP submission endpoint on port `2525`
+and match the provider's TLS requirements. Use a controlled test mailbox for
+verification. The following command sends a real test email when run against
+SMTP, so run it only when ready to verify production delivery:
+
+```bash
+python manage.py sendtestemail test-mailbox@example.org
+```
+
+In the received message, check the From display name, Reply-To address and
+plain-text footer. Verify the public URL separately with a staging workflow
+email, since the Django test email does not include procurement links.
