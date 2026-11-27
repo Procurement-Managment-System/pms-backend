@@ -8,7 +8,7 @@ The existing feature branch predates the email-polish merge.
 | Task | Status | Commit | Notes |
 |---|---|---|---|
 | S1 | DONE | `cc124bb` | Full suite matched the 38 baseline IDs. |
-| S2 | TODO | | Retire manual creation |
+| S2 | BLOCKED | | Four existing tests in suppliers/tests.py assert 201 or 400 on manual POST. The allowed class-level override cannot preserve those assertions with the required 410. No implementation edited or stashed. |
 | S3 | TODO | | Invitation API and registration gate |
 | S4 | TODO | | RFQ after approval |
 | S5 | TODO | | Documentation and checks |
