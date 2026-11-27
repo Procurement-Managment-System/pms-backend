@@ -136,7 +136,7 @@ def issue_registration_invitation(request, *, data=None, pk=None):
             if pk is None:
                 solicitation = data.get("solicitation")
                 if solicitation:
-                    if solicitation.kind != Solicitation.Kind.RFQ or solicitation.closing_at <= now:
+                    if solicitation.kind not in {Solicitation.Kind.RFQ, Solicitation.Kind.RFP, Solicitation.Kind.RESTRICTED_TENDER} or solicitation.closing_at <= now:
                         raise ValidationError({"solicitation": "Choose an RFQ that is still open."})
                     for requisition in solicitation_requests(solicitation):
                         _check_procurement(request, requisition, solicitation.prepared_quotation)

@@ -112,3 +112,13 @@ class RegistrationRFQTests(APITestCase):
         draft.requisition.archived_at = self.now
         draft.requisition.save(update_fields=["archived_at"])
         self.assertEqual(self.client.post(invitation_list, payload).status_code, 400)
+
+    def test_restricted_tender_and_rfp_accept_registration_invitations(self):
+        for index, kind in enumerate((Solicitation.Kind.RESTRICTED_TENDER, Solicitation.Kind.RFP)):
+            solicitation = self.rfq(published=False)
+            solicitation.kind = kind
+            solicitation.save(update_fields=["kind"])
+            response = self.client.post(reverse("supplier-invitation-list"), {
+                "email": f"new-{index}@example.test", "solicitation": solicitation.pk,
+            })
+            self.assertEqual(response.status_code, 201, response.data)
