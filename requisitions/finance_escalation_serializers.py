@@ -31,9 +31,24 @@ class FinanceEscalationSerializer(serializers.ModelSerializer):
 class FinanceReviewSerializer(RequisitionSerializer):
     escalation = serializers.SerializerMethodField()
     can_escalate = serializers.SerializerMethodField()
+    finance_outcome = serializers.SerializerMethodField()
 
     class Meta(RequisitionSerializer.Meta):
-        fields = RequisitionSerializer.Meta.fields + ["escalation", "can_escalate"]
+        fields = RequisitionSerializer.Meta.fields + ["escalation", "can_escalate", "finance_outcome"]
+
+    def get_finance_outcome(self, obj) -> str:
+        from core.permissions import FINANCE_ROLE_PATTERN
+        from .services import approval_level_for_user, is_finance_level
+        if obj.status == 'RETURNED_FOR_REVISION':
+            return 'Returned'
+        if obj.status == 'REJECTED':
+            return 'Rejected'
+        user = getattr(self.context.get('request'), 'user', None)
+        if is_finance_level(approval_level_for_user(user, obj)):
+            return 'In Review'
+        if obj.reviews.filter(level__role__iregex=FINANCE_ROLE_PATTERN, decision='approved').exists():
+            return 'Approved'
+        return 'In Review'
 
     def latest_escalation(self, obj):
         escalations = getattr(obj, "review_escalations", None)
@@ -70,7 +85,7 @@ class FinanceBudgetQueueSerializer(serializers.ModelSerializer):
 
 class FinanceReviewDetailSerializer(RequisitionReviewDetailSerializer, FinanceReviewSerializer):
     class Meta(RequisitionReviewDetailSerializer.Meta):
-        fields = RequisitionReviewDetailSerializer.Meta.fields + ["escalation", "can_escalate"]
+        fields = RequisitionReviewDetailSerializer.Meta.fields + ["escalation", "can_escalate", "finance_outcome"]
 
 
 def finance_review_schema(component):
@@ -86,8 +101,9 @@ def finance_review_schema(component):
                         "allOf": [{"$ref": "#/components/schemas/FinanceEscalation"}],
                     },
                     "can_escalate": {"type": "boolean"},
+                    "finance_outcome": {"type": "string", "enum": ["In Review", "Approved", "Returned", "Rejected"]},
                 },
-                "required": ["escalation", "can_escalate"],
+                "required": ["escalation", "can_escalate", "finance_outcome"],
             },
         ],
     }

@@ -1352,12 +1352,16 @@ class FinanceRequisitionRejectView(RequisitionAccessMixin, APIView):
                 status=status.HTTP_403_FORBIDDEN,
             )
 
+        level_before = approval_level_for_user(user, requisition)
+        if not is_finance_level(level_before):
+            return Response({"detail": "You are not the current Finance approver for this requisition."},
+                            status=status.HTTP_403_FORBIDDEN)
+
         form = RequisitionRejectSerializer(data=request.data)
         form.is_valid(raise_exception=True)
         reason = form.validated_data["reason"].strip()
 
         before = snapshot(requisition)
-        level_before = requisition.current_level
         with transaction.atomic():
             reject_requisition(requisition, reason)
             RequisitionReview.objects.create(
@@ -1520,6 +1524,11 @@ class FinanceRequisitionReturnView(RequisitionAccessMixin, APIView):
                 status=status.HTTP_403_FORBIDDEN,
             )
 
+        level_before = approval_level_for_user(user, requisition)
+        if not is_finance_level(level_before):
+            return Response({"detail": "You are not the current Finance approver for this requisition."},
+                            status=status.HTTP_403_FORBIDDEN)
+
         form = RequisitionReturnForRevisionSerializer(data=request.data)
         form.is_valid(raise_exception=True)
         reason = form.validated_data["reason"]
@@ -1537,7 +1546,8 @@ class FinanceRequisitionReturnView(RequisitionAccessMixin, APIView):
                 "Requisition returned for revision by Finance. "
                 f"Reason: {reason}"
             ),
-            changes=diff(before, snapshot(requisition)),
+            changes={**diff(before, snapshot(requisition)),
+                     "decision_level": {"from": None, "to": level_before.pk}},
         )
 
         return Response(
@@ -2042,6 +2052,37 @@ class MyRequisitionAttachmentDetailView(MyRequisitionAccessMixin, APIView):
 
 # Request review (DH-004): a Department Head reviews their department's requests
 
+def finance_audit_request_ids():
+    """Finance returns and older parallel rejections are identified by audit."""
+    ids = AuditLog.objects.filter(
+        module=MODULE, object_type='requisitions.Requisition',
+    ).filter(
+        Q(action=AuditLog.Action.RETURN, details__startswith='Requisition returned for revision by Finance.')
+        | Q(action=AuditLog.Action.REJECT, details__startswith='Requisition rejected at Finance level'),
+    ).values_list('object_id', flat=True)
+    return [int(value) for value in ids if str(value).isdigit()]
+
+
+def finance_notified_request_ids():
+    from notifications.models import Notification, NotificationEvent
+    ids = Notification.objects.filter(related_type='requisitions.Requisition',
+        event=NotificationEvent.APPROVAL_REQUEST, approval_level__role__iregex=FINANCE_ROLE_PATTERN,
+    ).values_list('related_id', flat=True)
+    return [int(value) for value in ids if str(value).isdigit()]
+
+
+def has_finance_history(requisition):
+    from notifications.models import Notification, NotificationEvent
+    return (requisition.reviews.filter(level__role__iregex=FINANCE_ROLE_PATTERN).exists()
+            or Notification.objects.filter(related_type='requisitions.Requisition', related_id=str(requisition.pk),
+                event=NotificationEvent.APPROVAL_REQUEST, approval_level__role__iregex=FINANCE_ROLE_PATTERN).exists()
+            or AuditLog.objects.filter(module=MODULE, object_type='requisitions.Requisition',
+                object_id=str(requisition.pk)).filter(
+                    Q(action=AuditLog.Action.RETURN, details__startswith='Requisition returned for revision by Finance.')
+                    | Q(action=AuditLog.Action.REJECT, details__startswith='Requisition rejected at Finance level'),
+                ).exists())
+
+
 def _can_review(user, requisition):
     """Review access includes the current stage's assigned delegate."""
     if approval_level_for_user(user, requisition) is not None:
@@ -2053,6 +2094,8 @@ def _can_review(user, requisition):
     if is_department_head(user, requisition):
         return True
     if is_finance_user(user) and user.pk != requisition.requester_id:
+        if has_finance_history(requisition):
+            return True
         if requisition.exception_authorized_by_id == user.pk or current_round_reviews(requisition).filter(
             reviewer=user, level__role__iregex=FINANCE_ROLE_PATTERN,
         ).exists():
@@ -2289,6 +2332,7 @@ class RequisitionReviewDetailView(RequisitionAccessMixin, APIView):
 
 @extend_schema_view(get=extend_schema(
     tags=["FINANCE"], operation_id="finance_review_list",
+    parameters=[OpenApiParameter('history', str, description='Set to 1 to include requests previously reviewed or returned by Finance.')],
     responses={
         200: {
             "allOf": [
@@ -2305,7 +2349,7 @@ class RequisitionReviewDetailView(RequisitionAccessMixin, APIView):
     description=(
         "Paginated Finance work queue, with title search. Includes the pending Finance "
         "branch of parallel Finance/Budget Holder steps and sequential Finance stages. "
-        "Own requests and completed Finance decisions are excluded. Active Finance "
+        "Own requests and completed Finance decisions are excluded by default; history=1 includes Finance history. Active Finance "
         "users or administrators are required, including in open-access mode. "
         "Approve with POST /api/requisitions/{id}/approve/. Return or reject with "
         "POST /api/finance/review/{id}/return/ or POST /api/finance/review/{id}/reject/."
@@ -2325,6 +2369,14 @@ class FinanceReviewListView(RequisitionReviewListView):
 
     def get_review_queryset(self, user):
         queryset = self.get_finance_review_queryset(user)
+        if self.request.query_params.get('history') == '1':
+            reviewed = RequisitionReview.objects.filter(level__role__iregex=FINANCE_ROLE_PATTERN).values('requisition_id')
+            ids = finance_audit_request_ids() + finance_notified_request_ids()
+            visible = Requisition.objects.filter(archived_at__isnull=True).exclude(requester=user)
+            queryset = visible.filter(Q(pk__in=queryset.values('pk')) | Q(pk__in=reviewed) | Q(pk__in=ids)).select_related(
+                'requester', 'department', 'school', 'current_level', 'workflow_route',
+                'single_source_purchase__supplier', 'sourcing_document_link__solicitation', 'solicitation',
+            ).prefetch_related('items__catalogue_item', 'payments', 'attachments')
         if self.request.query_params.get('summary') == 'budget':
             return queryset.prefetch_related(None)
         return queryset.prefetch_related(Prefetch(
@@ -2351,6 +2403,14 @@ class FinanceReviewListView(RequisitionReviewListView):
 class FinanceReviewDetailView(RequisitionReviewDetailView):
     permission_classes = [CanAccessFinance, AuditorReadOnly]
     serializer_class = FinanceReviewDetailSerializer
+
+    def get_object(self, pk):
+        user = current_user(self.request)
+        candidate = Requisition.objects.filter(pk=pk, status=Requisition.Status.RETURNED_FOR_REVISION,
+            archived_at__isnull=True).exclude(requester=user).first()
+        if candidate and is_finance_user(user) and has_finance_history(candidate):
+            return candidate
+        return super().get_object(pk)
 
 
 # Department budget (DH-008): a Department Head views their department's budget
