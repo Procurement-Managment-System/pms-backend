@@ -53,7 +53,13 @@ def validate_policy(solicitation, requests):
         return
     rule = solicitation.procurement_rule
     expected = {"RFQ": "rfq", "RFP": "rfp", "OPEN_TENDER": "open_tender", "RESTRICTED_TENDER": "restricted_tender"}[solicitation.kind]
-    total = sum(approval_request_total(r) for r in requests)
+    if solicitation.prepared_quotation_id:
+        items = [link.item for link in solicitation.prepared_quotation.item_links.select_related("item")]
+        if not items or any(item.quantity <= 0 or item.estimated_unit_cost is None or item.estimated_unit_cost <= 0 for item in items):
+            raise ValidationError({"items": "Every selected item needs a positive quantity and estimated cost."})
+        total = sum((item.quantity * item.estimated_unit_cost for item in items), Decimal("0.00"))
+    else:
+        total = sum(approval_request_total(r) for r in requests)
     if not rule.is_active or rule.procurement_method != expected or rule.currency != "UGX" or total < rule.min_amount or (rule.max_amount is not None and total > rule.max_amount):
         raise ValidationError({"procurement_rule": "The selected route must match an active UGX policy for the combined value of all selected requests."})
     if rule.requires_rfq and solicitation.kind != "RFQ":

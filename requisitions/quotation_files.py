@@ -67,16 +67,18 @@ class QuotationInput(serializers.Serializer):
 
 class QuotationOutput(serializers.ModelSerializer):
     reference = serializers.CharField(read_only=True)
+    sourcing_id = serializers.IntegerField(source="sourcing_solicitation.id", read_only=True, allow_null=True, default=None)
 
     class Meta:
         model = QuotationDocument
-        fields = ["id", "reference", "title", "created_at", "content"]
+        fields = ["id", "reference", "title", "created_at", "content", "sourcing_id"]
         read_only_fields = fields
 
 
 def document_data(document):
     return {"id": document.pk, "reference": document.reference, "title": document.title,
-            "created_at": document.created_at.isoformat(), "content": document.content}
+            "created_at": document.created_at.isoformat(), "content": document.content,
+            "sourcing_id": getattr(getattr(document, "sourcing_solicitation", None), "pk", None)}
 
 
 class QuotationAccess(APIView):
@@ -97,7 +99,7 @@ class QuotationCandidatesView(QuotationAccess):
 class QuotationFilesView(QuotationAccess):
     @extend_schema(tags=["RFQ files"], responses=QuotationOutput(many=True))
     def get(self, request):
-        return Response([document_data(document) for document in QuotationDocument.objects.all()])
+        return Response([document_data(document) for document in QuotationDocument.objects.select_related("sourcing_solicitation")])
 
     @transaction.atomic
     @extend_schema(tags=["RFQ files"], request=QuotationInput, responses={201: QuotationOutput})
