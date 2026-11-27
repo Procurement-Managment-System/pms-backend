@@ -215,6 +215,23 @@ class BudgetHolderWorkflowTests(BudgetHolderApprovalSetup, TemporaryMediaMixin, 
             data["approval_blocked_reason"], "Validate the budget before approving this requisition.",
         )
 
+    def test_finance_budget_queue_has_same_scope_as_full_review_queue(self):
+        pk = self.create_and_submit()
+        self.head_approve(pk)
+        approved = self.as_user(self.holder).post(f'{BASE}{pk}/approve/')
+        self.assertEqual(approved.status_code, 200, approved.data)
+        client = self.as_user(self.finance_user)
+        full = client.get('/api/finance/review/')
+        summary = client.get('/api/finance/review/?summary=budget')
+        self.assertEqual(full.status_code, 200, full.data)
+        self.assertEqual(summary.status_code, 200, summary.data)
+        self.assertEqual([row['id'] for row in summary.data['results']], [row['id'] for row in full.data['results']])
+        row = summary.data['results'][0]
+        self.assertEqual(row['id'], pk)
+        self.assertTrue(row['can_review'])
+        self.assertNotIn('items', row)
+        self.assertNotIn('attachments', row)
+
     def test_approval_blocked_reason_explains_missing_item_costs(self):
         pk = self.create_and_submit()
         self.head_approve(pk)

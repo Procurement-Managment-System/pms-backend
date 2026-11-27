@@ -60,7 +60,7 @@ from notifications.services import notify_user
 from .budget import available_financial_years, default_financial_year, department_budget, holder_department_budget, request_budget, validate_finance_budget
 from .budget_holder_scope import holder_visible_requests, limited_to_holder_scope, requests_in_holder_scope
 from .finance_escalation_serializers import (
-    FinanceReviewDetailSerializer, FinanceReviewSerializer, finance_review_schema,
+    FinanceBudgetQueueSerializer, FinanceReviewDetailSerializer, FinanceReviewSerializer, finance_review_schema,
 )
 from .models import FinanceEscalation, PurchaseOrder, Requisition, RequisitionPayment, RequisitionReview, RequisitionAttachment, SingleSourcePurchase, SpecificationDelegation, BidEvaluation, ConflictOfInterestDeclaration, ExternalApprovalLink
 from .models import Solicitation, SupplierQuote, Award, SupplierQuoteStatusChange
@@ -2071,6 +2071,9 @@ def _can_review(user, requisition):
 class RequisitionReviewListView(RequisitionAccessMixin, APIView):
     serializer_class = RequisitionSerializer
 
+    def get_review_serializer_class(self):
+        return self.serializer_class
+
     @extend_schema(
         tags=["REQUISITIONS"],
         summary="List purchase requests available for review",
@@ -2102,7 +2105,7 @@ class RequisitionReviewListView(RequisitionAccessMixin, APIView):
         paginator.page_size_query_param = "page_size"
         page = paginator.paginate_queryset(requisitions, request, view=self)
         return paginator.get_paginated_response(
-            self.serializer_class(page, many=True, context={"request": request}).data
+            self.get_review_serializer_class()(page, many=True, context={"request": request}).data
         )
 
     def get_review_queryset(self, user):
@@ -2155,7 +2158,7 @@ class RequisitionReviewListView(RequisitionAccessMixin, APIView):
         reviews = RequisitionReview.objects.filter(
             requisition_id=OuterRef("pk"), created_at__gte=OuterRef("submitted_at"),
         )
-        candidates = self.get_queryset().filter(
+        candidates = self.get_queryset().prefetch_related(None).filter(
             status=Requisition.Status.SUBMITTED, department__isnull=False,
         ).exclude(requester=user).alias(
             at_parallel_step=Exists(stages.filter(is_parallel=True, approval_level_id=OuterRef("current_level_id"))),
@@ -2315,8 +2318,16 @@ class FinanceReviewListView(RequisitionReviewListView):
 
     serializer_class = FinanceReviewSerializer
 
+    def get_review_serializer_class(self):
+        if self.request.query_params.get('summary') == 'budget':
+            return FinanceBudgetQueueSerializer
+        return self.serializer_class
+
     def get_review_queryset(self, user):
-        return self.get_finance_review_queryset(user).prefetch_related(Prefetch(
+        queryset = self.get_finance_review_queryset(user)
+        if self.request.query_params.get('summary') == 'budget':
+            return queryset.prefetch_related(None)
+        return queryset.prefetch_related(Prefetch(
             "finance_escalations",
             queryset=FinanceEscalation.objects.select_related("escalated_by").order_by("-submission_at")[:1],
             to_attr="review_escalations",

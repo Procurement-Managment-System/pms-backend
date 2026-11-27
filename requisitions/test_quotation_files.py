@@ -109,6 +109,32 @@ class QuotationFilesTests(SolicitationSetup, RequisitionTestBase):
         self.assertNotIn(b"987654", xml)
         self.assertIn(b"Manufacturer details required", xml)
 
+    def test_proposal_document_uses_proposal_heading_and_preserves_requirements(self):
+        created = self.prepare(kind='RFP')
+        self.assertEqual(created.status_code, 201, created.data)
+        self.assertIn('/RFP/', created.data['reference'])
+        response = self.client.get(f'{BASE}{created.data["id"]}/download/?file_format=docx')
+        self.assertEqual(response.status_code, 200)
+        with ZipFile(BytesIO(response.content)) as archive:
+            xml = archive.read('word/document.xml')
+        self.assertIn(b'REQUEST FOR PROPOSAL', xml)
+        self.assertIn(b'w:shd w:fill="1B2942"', xml)
+        self.assertNotIn(b'987654', xml)
+
+    def test_pdf_is_a_styled_supplier_document_with_request_data(self):
+        from pypdf import PdfReader
+        created = self.prepare(kind='RFP', instructions='Deliver promptly')
+        response = self.client.get(f'{BASE}{created.data["id"]}/download/?file_format=pdf')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response['Content-Type'], 'application/pdf')
+        reader = PdfReader(BytesIO(response.content))
+        text = '\n'.join(page.extract_text() for page in reader.pages)
+        self.assertIn('PROPOSAL', text)
+        self.assertIn('Kibuli Nursery', text)
+        self.assertIn(self.goods_item.name, text)
+        self.assertIn('Deliver promptly', text)
+        self.assertNotIn('987654', text)
+
     def test_spreadsheet_does_not_execute_names_or_instructions_as_formulas(self):
         self.school.name = '=HYPERLINK("https://example.invalid")'
         self.school.save()

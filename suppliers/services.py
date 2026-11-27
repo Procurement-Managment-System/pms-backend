@@ -134,7 +134,9 @@ def issue_supplier_onboarding_code(email):
             message=(
                 f"Your supplier registration verification code is {code}. "
                 f"It expires in "
-                f"{int(SUPPLIER_ONBOARDING_CODE_TTL.total_seconds() // 60)} minutes."
+                f"{int(SUPPLIER_ONBOARDING_CODE_TTL.total_seconds() // 60)} minutes.\n"
+                "Enter this code on the supplier registration page to continue.\n"
+                "If you did not request this code, you can ignore this email."
             ),
             from_email=settings.DEFAULT_FROM_EMAIL,
             recipient_list=[email],
