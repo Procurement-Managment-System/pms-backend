@@ -79,6 +79,45 @@ class QuotationFilesTests(SolicitationSetup, RequisitionTestBase):
         self.assertEqual(response.status_code, 400)
         self.assertTrue(QuotationDocument.objects.filter(pk=quotation.pk).exists())
 
+    def test_linked_prepared_rfq_can_be_published_without_exposing_other_items(self):
+        created = self.prepare()
+        quotation = QuotationDocument.objects.get(pk=created.data["id"])
+        draft = self.draft(prepared_quotation=quotation.pk)
+        self.assertEqual(draft.status_code, 201, draft.data)
+        solicitation = Solicitation.objects.get(pk=draft.data["id"])
+        response = self.client.post(
+            f"{self.url}{solicitation.pk}/publish/",
+            {"suppliers": [supplier.pk for supplier in self.suppliers]}, format="json",
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        solicitation.refresh_from_db()
+        self.assertEqual(solicitation.status, Solicitation.Status.PUBLISHED)
+        self.assertEqual(len(solicitation.requirements["lots"][0]["items"]), 1)
+        self.assertEqual(solicitation.requirements["lots"][0]["items"][0]["name"], quotation.content["items"][0]["name"])
+
+    def test_linked_rfq_does_not_bypass_another_prepared_file(self):
+        first = self.prepare()
+        self.assertEqual(self.prepare([self.second.pk]).status_code, 201)
+        solicitation = Solicitation.objects.create(
+            requisition=self.requisition, prepared_quotation_id=first.data["id"],
+            kind=Solicitation.Kind.RFQ, instructions="Please quote",
+            closing_at=timezone.now() + timedelta(days=10), created_by=self.officer,
+        )
+        response = self.client.post(
+            f"{self.url}{solicitation.pk}/publish/",
+            {"suppliers": [supplier.pk for supplier in self.suppliers]}, format="json",
+        )
+        self.assertEqual(response.status_code, 400)
+
+    def test_prepared_quotation_cannot_be_attached_to_a_different_request(self):
+        created = self.prepare()
+        other = self.make_requisition(user=self.other_user)
+        other.status = other.Status.APPROVED
+        other.save(update_fields=["status"])
+        response = self.draft(requisition=other.pk, prepared_quotation=created.data["id"])
+        self.assertEqual(response.status_code, 400, response.data)
+        self.assertFalse(Solicitation.objects.exists())
+
     def test_duplicate_or_unavailable_selection_does_not_create_a_partial_file(self):
         self.assertEqual(self.prepare([self.first.pk, self.first.pk]).status_code, 400)
         self.assertEqual(self.prepare([self.first.pk, 99999999]).status_code, 400)

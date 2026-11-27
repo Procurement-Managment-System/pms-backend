@@ -72,14 +72,17 @@ def validate_quote_minimum(solicitation):
         raise ValidationError({"quotes": f"At least {minimum} supplier quotations are required; {received} received."})
 
 
-def _check_procurement(request, requisition):
+def _check_procurement(request, requisition, prepared_quotation=None):
     if not CanAccessProcurement().has_permission(request, None):
         raise PermissionDenied("Procurement access is required.")
     if requisition.requester_id == request.user.pk:
         raise PermissionDenied("You cannot process your own procurement request.")
     if requisition.status != Requisition.Status.APPROVED or requisition.is_archived:
         raise ValidationError({"requisition": "An approved, unarchived request is required."})
-    if requisition.items.filter(quotation_file_line__isnull=False).exists():
+    prepared_items = requisition.items.filter(quotation_file_line__isnull=False)
+    if prepared_quotation is not None:
+        prepared_items = prepared_items.exclude(quotation_file_line__document=prepared_quotation)
+    if prepared_items.exists():
         raise ValidationError({"requisition": "This request has prepared RFQ items. Remove the RFQ file before starting another sourcing document."})
     if SingleSourcePurchase.objects.filter(requisition=requisition).exists():
         raise ValidationError({"requisition": "This request is already processed as Single-Source."})
@@ -97,8 +100,15 @@ def save_solicitation(serializer, request):
         raise ValidationError({"requisitions": "Select each request only once."})
     locked = {r.pk: r for r in Requisition.objects.select_for_update().filter(pk__in=ids).order_by("pk")}
     requests = [locked[pk] for pk in ids]
+    quotation = serializer.validated_data.get("prepared_quotation", getattr(serializer.instance, "prepared_quotation", None))
+    if quotation is not None:
+        from .models import QuotationDocument
+        quotation = QuotationDocument.objects.select_for_update().get(pk=quotation.pk)
+        quotation_request_ids = set(quotation.item_links.values_list("item__requisition_id", flat=True))
+        if not quotation_request_ids or quotation_request_ids != set(ids):
+            raise ValidationError({"prepared_quotation": "Select exactly the requests in the prepared quotation."})
     for requisition in requests:
-        _check_procurement(request, requisition)
+        _check_procurement(request, requisition, quotation)
         if Solicitation.objects.filter(requisition=requisition).exclude(pk=serializer.instance.pk if serializer.instance else None).exists() or SolicitationRequisition.objects.filter(requisition=requisition).exclude(solicitation=serializer.instance).exists():
             raise ValidationError({"requisitions": "A selected request already belongs to another sourcing document."})
     before = {}
@@ -135,7 +145,7 @@ def publish_solicitation(solicitation, suppliers, request):
     solicitation = Solicitation.objects.select_for_update().get(pk=solicitation.pk)
     for requisition in requests:
         requisition.refresh_from_db()
-        _check_procurement(request, requisition)
+        _check_procurement(request, requisition, solicitation.prepared_quotation)
     if solicitation.status == Solicitation.Status.PUBLISHED:
         return solicitation
     if solicitation.closing_at <= timezone.now():
@@ -247,7 +257,7 @@ def deliver_invitation(invitation_id, url, request):
 def retry_invitations(solicitation, request):
     requisition = Requisition.objects.select_for_update().get(pk=solicitation.requisition_id)
     solicitation = Solicitation.objects.select_for_update().get(pk=solicitation.pk)
-    _check_procurement(request, requisition)
+    _check_procurement(request, requisition, solicitation.prepared_quotation)
     if solicitation.effective_status != Solicitation.Status.PUBLISHED:
         raise ValidationError("Only open published solicitations can send invitations.")
     for invitation in solicitation.invitations.exclude(delivery_status=SolicitationInvitation.DeliveryStatus.SENT):

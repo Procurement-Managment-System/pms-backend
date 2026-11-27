@@ -139,7 +139,7 @@ def issue_registration_invitation(request, *, data=None, pk=None):
                     if solicitation.kind != Solicitation.Kind.RFQ or solicitation.closing_at <= now:
                         raise ValidationError({"solicitation": "Choose an RFQ that is still open."})
                     for requisition in solicitation_requests(solicitation):
-                        _check_procurement(request, requisition)
+                        _check_procurement(request, requisition, solicitation.prepared_quotation)
                 invitation = SupplierRegistrationInvitation(invited_by=request.user, **data)
             else:
                 invitation = SupplierRegistrationInvitation.objects.select_for_update().filter(pk=pk).first()

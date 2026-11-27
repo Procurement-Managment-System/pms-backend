@@ -131,7 +131,7 @@ class SolicitationSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Solicitation
-        fields = ["id", "reference", "title", "requisition", "requisitions", "requisition_ids", "requisition_title", "kind", "procurement_rule", "instructions", "opening_at", "closing_at", "document", "shared_attachment_ids", "status", "effective_status", "created_by", "created_at", "published_by", "published_at", "invitations"]
+        fields = ["id", "reference", "title", "requisition", "requisitions", "requisition_ids", "requisition_title", "prepared_quotation", "kind", "procurement_rule", "instructions", "opening_at", "closing_at", "document", "shared_attachment_ids", "status", "effective_status", "created_by", "created_at", "published_by", "published_at", "invitations"]
         read_only_fields = ["id", "status", "created_by", "created_at", "published_by", "published_at"]
         extra_kwargs = {"requisition": {"validators": [], "required": False}}
 
@@ -145,6 +145,8 @@ class SolicitationSerializer(serializers.ModelSerializer):
         return document_data(obj)
 
     def validate(self, attrs):
+        if self.instance and "prepared_quotation" in attrs and attrs["prepared_quotation"] != self.instance.prepared_quotation:
+            raise serializers.ValidationError({"prepared_quotation": "The prepared quotation cannot be changed."})
         if self.instance and "requisition" in attrs and attrs["requisition"].pk != self.instance.requisition_id:
             raise serializers.ValidationError({"requisition": "The requisition cannot be changed."})
         if not self.instance and not attrs.get("requisitions") and not attrs.get("requisition"):
