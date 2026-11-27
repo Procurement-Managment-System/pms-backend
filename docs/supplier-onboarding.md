@@ -55,10 +55,10 @@ response endpoints use their existing contracts.
 - Use the deployment's configured `EMAIL_BACKEND` and
   `DEFAULT_FROM_EMAIL`. Invitation mail uses Django's normal transport.
 
-## Remaining manual creation path
+## Manual registration
 
-The staff `POST /api/suppliers/` still creates suppliers. Retiring it is
-blocked because existing tests explicitly require successful creation and
-validation on that route. Complete that change before relying on an
-invitation-only policy for staff-created suppliers. Django admin, seeds and
-test helpers were outside the retirement scope.
+The staff `POST /api/suppliers/` returns 410 without creating a supplier.
+Use a supplier invitation or invite an unregistered address from an RFQ.
+`GET /api/suppliers/` still lists suppliers, and the frontend registry
+has no create method. Django admin, management commands and seeds are
+outside the API change.

@@ -8,12 +8,12 @@ The existing feature branch predates the email-polish merge.
 | Task | Status | Commit | Notes |
 |---|---|---|---|
 | S1 | DONE | `cc124bb` | Full suite matched the 38 baseline IDs. |
-| S2 | BLOCKED | | Four existing tests in suppliers/tests.py assert 201 or 400 on manual POST. The allowed class-level override cannot preserve those assertions with the required 410. No implementation edited or stashed. |
+| S2 | DONE | `0ad12b3` | Staff POST returns 410 without writes. Four existing tests updated with owner approval. Added Procurement regression coverage. |
 | S3 | DONE | `74ebf87`, `3e44cb8`, `25ad057` | 1,597 tests, same 38 baseline IDs. Schema counts unchanged. |
 | S4 | DONE | `1a044a4`, `132d035` | 1,602 tests, same 38 baseline IDs. |
 | S5 | DONE | `2563c2f` | 1,602 tests, same 38 baseline IDs. Django and migration checks clean. Schema 67 warnings and 268 errors, unchanged. |
 
-## S1 inventory
+## S1 inventory (before S2)
 
 - `SupplierListCreateView.post` writes a supplier through `SupplierSerializer` and `audited_create`. Procurement and permitted administrators can use it. The separate supplier detail API and the frontend registry list and detail APIs can read or update existing suppliers, with no create method.
 - The public code request issues and emails a code without creating a supplier. `SupplierOnboardingVerifyView.post` verifies it and calls `create_supplier_user`, which creates a pending supplier, enabled native user, Supplier group membership and primary supplier account link. The old direct public route already returns 410.
