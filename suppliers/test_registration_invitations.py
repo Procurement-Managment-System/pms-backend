@@ -65,6 +65,23 @@ class SupplierRegistrationInvitationTests(APITestCase):
         self.assertFalse({"token_hash", "link", "email_sent"} & set(listed))
         self.assertNotIn(self.token(response), str(listed))
 
+    def test_procurement_must_use_an_invitation_to_add_a_supplier(self):
+        registry = reverse("supplier-list")
+        before = self.client.get(registry)
+        rejected = self.client.post(registry, {"name": "Manual supplier", "email": self.email}, format="json")
+
+        self.assertEqual(before.status_code, 200)
+        self.assertEqual(rejected.status_code, 410)
+        self.assertEqual(rejected.data, {
+            "detail": (
+                "Suppliers can no longer be registered manually. "
+                "Send a supplier invitation or invite them from an RFQ."
+            ),
+        })
+        self.assertEqual(self.client.get(registry).data, before.data)
+        self.assertFalse(Supplier.objects.filter(email=self.email).exists())
+        self.assertEqual(self.invite().status_code, 201)
+
     def test_duplicate_and_existing_addresses_conflict(self):
         self.assertEqual(self.invite().status_code, 201)
         duplicate = self.invite(email=self.email.upper())

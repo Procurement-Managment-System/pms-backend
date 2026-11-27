@@ -146,6 +146,8 @@ class SupplierAPITests(APITestCase):
 
     def test_admin_creates_supplier_and_records_audit(self):
         self.client.force_authenticate(self.admin)
+        supplier_count = Supplier.objects.count()
+        create_audit_count = AuditLog.objects.filter(module="suppliers", action=AuditLog.Action.CREATE).count()
         response = self.client.post(
             self.list_url,
             {
@@ -155,18 +157,11 @@ class SupplierAPITests(APITestCase):
             },
             format="json",
         )
-        self.assertEqual(response.status_code, status.HTTP_201_CREATED, response.data)
-        self.assertEqual(response.data["name"], "Green Hill Goods")
-        self.assertEqual(response.data["email"], "orders@greenhill.example")
-        self.assertEqual(response.data["status"], Supplier.Status.ACTIVE)
-        self.assertEqual(response.data["updated_by"], self.admin.pk)
-        self.assertIn("updated_at", response.data)
-        self.assertTrue(
-            AuditLog.objects.filter(
-                module="suppliers",
-                action=AuditLog.Action.CREATE,
-                object_id=str(response.data["id"]),
-            ).exists()
+        self.assertEqual(response.status_code, status.HTTP_410_GONE, response.data)
+        self.assertEqual(Supplier.objects.count(), supplier_count)
+        self.assertEqual(
+            AuditLog.objects.filter(module="suppliers", action=AuditLog.Action.CREATE).count(),
+            create_audit_count,
         )
 
     def test_invalid_supplier_data_returns_400(self):
@@ -181,7 +176,7 @@ class SupplierAPITests(APITestCase):
         ]
         for data in invalid_data:
             response = self.client.post(self.list_url, data, format="json")
-            self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+            self.assertEqual(response.status_code, status.HTTP_410_GONE)
 
     def test_registration_number_must_be_unique_when_provided(self):
         self.client.force_authenticate(self.admin)
@@ -194,7 +189,7 @@ class SupplierAPITests(APITestCase):
             },
             format="json",
         )
-        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(response.status_code, status.HTTP_410_GONE)
 
     def test_patch_persists_updates_and_audits_field_diff(self):
         self.client.force_authenticate(self.admin)
@@ -2390,7 +2385,7 @@ class SupplierPermissionAndRaceAcceptanceTests(APITransactionTestCase):
             },
             format="json",
         )
-        self.assertEqual(created.status_code, 201, created.data)
+        self.assertEqual(created.status_code, 410, created.data)
         patched = self.client.patch(
             reverse("supplier-detail", args=[supplier.pk]),
             {"business_type": "Industrial"},

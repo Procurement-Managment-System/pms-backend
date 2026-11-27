@@ -1067,23 +1067,21 @@ class SupplierListCreateView(APIView):
 
     @extend_schema(
         tags=["SUPPLIERS"],
-        summary="Create a supplier",
+        summary="Retired manual supplier registration",
         operation_id="supplier_create",
-        request=SupplierSerializer,
-        responses={201: SupplierSerializer, 400: OpenApiTypes.OBJECT},
+        request=None,
+        responses={410: SupplierErrorSerializer},
     )
     def post(self, request):
-        serializer = SupplierSerializer(data=request.data)
-        serializer.is_valid(raise_exception=True)
-        user = request.user if request.user.is_authenticated else None
-        audited_create(
-            serializer,
-            request,
-            "suppliers",
-            notify=False,
-            updated_by=user,
+        return Response(
+            {
+                "detail": (
+                    "Suppliers can no longer be registered manually. "
+                    "Send a supplier invitation or invite them from an RFQ."
+                )
+            },
+            status=status.HTTP_410_GONE,
         )
-        return Response(serializer.data, status=status.HTTP_201_CREATED)
 
 
 class SupplierDetailView(APIView):
