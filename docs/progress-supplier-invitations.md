@@ -11,7 +11,7 @@ The existing feature branch predates the email-polish merge.
 | S2 | BLOCKED | | Four existing tests in suppliers/tests.py assert 201 or 400 on manual POST. The allowed class-level override cannot preserve those assertions with the required 410. No implementation edited or stashed. |
 | S3 | DONE | `74ebf87`, `3e44cb8`, `25ad057` | 1,597 tests, same 38 baseline IDs. Schema counts unchanged. |
 | S4 | DONE | `1a044a4`, `132d035` | 1,602 tests, same 38 baseline IDs. |
-| S5 | TODO | | Documentation and checks |
+| S5 | DONE | `2563c2f` | 1,602 tests, same 38 baseline IDs. Django and migration checks clean. Schema 67 warnings and 268 errors, unchanged. |
 
 ## S1 inventory
 
