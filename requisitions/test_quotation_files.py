@@ -95,7 +95,7 @@ class QuotationFilesTests(SolicitationSetup, RequisitionTestBase):
         self.assertEqual(len(solicitation.requirements["lots"][0]["items"]), 1)
         self.assertEqual(solicitation.requirements["lots"][0]["items"][0]["name"], quotation.content["items"][0]["name"])
 
-    def test_linked_rfq_does_not_bypass_another_prepared_file(self):
+    def test_items_from_one_request_can_be_sourced_in_separate_rfqs(self):
         first = self.prepare()
         self.assertEqual(self.prepare([self.second.pk]).status_code, 201)
         solicitation = Solicitation.objects.create(
@@ -107,7 +107,27 @@ class QuotationFilesTests(SolicitationSetup, RequisitionTestBase):
             f"{self.url}{solicitation.pk}/publish/",
             {"suppliers": [supplier.pk for supplier in self.suppliers]}, format="json",
         )
-        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.status_code, 200, response.data)
+        other_file = QuotationDocument.objects.exclude(pk=first.data["id"]).get()
+        other = self.draft(prepared_quotation=other_file.pk)
+        self.assertEqual(other.status_code, 201, other.data)
+        second_response = self.client.post(
+            f"{self.url}{other.data['id']}/publish/",
+            {"suppliers": [supplier.pk for supplier in self.suppliers]}, format="json",
+        )
+        self.assertEqual(second_response.status_code, 200, second_response.data)
+        self.assertNotEqual(
+            response.data["document"]["lots"][0]["items"][0]["name"],
+            second_response.data["document"]["lots"][0]["items"][0]["name"],
+        )
+
+    def test_unused_items_remain_available_after_starting_a_prepared_rfq(self):
+        created = self.prepare()
+        draft = self.draft(prepared_quotation=created.data["id"])
+        self.assertEqual(draft.status_code, 201, draft.data)
+        available = self.client.get(BASE + "items/")
+        self.assertEqual(available.status_code, 200)
+        self.assertEqual([item["id"] for item in available.data], [self.second.pk])
 
     def test_prepared_quotation_cannot_be_attached_to_a_different_request(self):
         created = self.prepare()

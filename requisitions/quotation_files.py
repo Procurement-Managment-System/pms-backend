@@ -23,11 +23,15 @@ def available_items(user):
         requisition__status=Requisition.Status.APPROVED,
         requisition__archived_at__isnull=True,
         quotation_file_line__isnull=True,
-        requisition__solicitation__isnull=True,
-        requisition__sourcing_document_link__isnull=True,
         requisition__single_source_purchase__isnull=True,
         requisition__purchase_order__isnull=True,
-    ).exclude(requisition__requester=user).select_related(
+    ).exclude(requisition__requester=user).exclude(
+        requisition__solicitations__prepared_quotation__isnull=True,
+        requisition__solicitations__isnull=False,
+    ).exclude(
+        requisition__sourcing_document_links__solicitation__prepared_quotation__isnull=True,
+        requisition__sourcing_document_links__isnull=False,
+    ).select_related(
         "catalogue_item__category_record", "requisition__school", "requisition__department",
     ).order_by("requisition_id", "pk")
 

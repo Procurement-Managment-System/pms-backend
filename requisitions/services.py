@@ -47,7 +47,7 @@ def record_single_source_purchase(*, requisition, supplier, justification, reque
         raise ValidationError({"requisition": "This request has prepared RFQ items. Remove the RFQ file before starting another sourcing document."})
     if SingleSourcePurchase.objects.filter(requisition=requisition).exists():
         raise ValidationError({"requisition": "A single-source purchase is already recorded."})
-    if hasattr(requisition, "solicitation") or hasattr(requisition, "sourcing_document_link"):
+    if requisition.solicitations.exists() or requisition.sourcing_document_links.exists():
         raise ValidationError({"requisition": "Competitive sourcing is already recorded for this request."})
     if hasattr(requisition, "purchase_order"):
         raise ValidationError({"requisition": "A Purchase Order already exists for this request."})

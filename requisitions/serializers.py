@@ -578,8 +578,8 @@ class RequisitionSerializer(serializers.ModelSerializer):
         return RequisitionAttachmentSerializer(obj.attachments.all(), many=True, context=self.context).data
 
     def _sourcing_document(self, obj):
-        link = getattr(obj, "sourcing_document_link", None)
-        return link.solicitation if link else getattr(obj, "solicitation", None)
+        link = obj.sourcing_document_links.select_related("solicitation").first()
+        return link.solicitation if link else obj.solicitations.first()
 
     def get_procurement_method(self, obj) -> str | None:
         document = self._sourcing_document(obj)
@@ -1094,8 +1094,8 @@ class RequisitionTrackingSerializer(serializers.ModelSerializer):
     def get_fulfilment(self, obj):
         order = getattr(obj, "purchase_order", None)
         delivery = getattr(obj, "delivery", None)
-        solicitation = getattr(obj, "solicitation", None)
-        sourcing_link = getattr(obj, "sourcing_document_link", None)
+        solicitation = obj.solicitations.exists()
+        sourcing_link = obj.sourcing_document_links.exists()
         return {
             "sourcing_started": bool(solicitation or sourcing_link or getattr(obj, "single_source_purchase", None)),
             "order_issued_at": order.dispatched_at if order else None,

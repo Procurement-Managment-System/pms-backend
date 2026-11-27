@@ -103,6 +103,9 @@ def paragraphs(solicitation):
 
 
 def generate_document(solicitation, format="pdf"):
+    if solicitation.prepared_quotation_id:
+        from .quotation_templates import generate_quotation_file
+        return generate_quotation_file(solicitation.prepared_quotation, format)
     lines = paragraphs(solicitation)
     output = BytesIO()
     if format == "docx":

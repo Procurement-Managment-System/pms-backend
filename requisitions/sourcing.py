@@ -79,10 +79,7 @@ def _check_procurement(request, requisition, prepared_quotation=None):
         raise PermissionDenied("You cannot process your own procurement request.")
     if requisition.status != Requisition.Status.APPROVED or requisition.is_archived:
         raise ValidationError({"requisition": "An approved, unarchived request is required."})
-    prepared_items = requisition.items.filter(quotation_file_line__isnull=False)
-    if prepared_quotation is not None:
-        prepared_items = prepared_items.exclude(quotation_file_line__document=prepared_quotation)
-    if prepared_items.exists():
+    if prepared_quotation is None and requisition.items.filter(quotation_file_line__isnull=False).exists():
         raise ValidationError({"requisition": "This request has prepared RFQ items. Remove the RFQ file before starting another sourcing document."})
     if SingleSourcePurchase.objects.filter(requisition=requisition).exists():
         raise ValidationError({"requisition": "This request is already processed as Single-Source."})
@@ -109,7 +106,12 @@ def save_solicitation(serializer, request):
             raise ValidationError({"prepared_quotation": "Select exactly the requests in the prepared quotation."})
     for requisition in requests:
         _check_procurement(request, requisition, quotation)
-        if Solicitation.objects.filter(requisition=requisition).exclude(pk=serializer.instance.pk if serializer.instance else None).exists() or SolicitationRequisition.objects.filter(requisition=requisition).exclude(solicitation=serializer.instance).exists():
+        prior = Solicitation.objects.filter(requisition=requisition).exclude(pk=serializer.instance.pk if serializer.instance else None)
+        links = SolicitationRequisition.objects.filter(requisition=requisition).exclude(solicitation=serializer.instance)
+        if quotation is not None:
+            prior = prior.filter(prepared_quotation__isnull=True)
+            links = links.filter(solicitation__prepared_quotation__isnull=True)
+        if prior.exists() or links.exists():
             raise ValidationError({"requisitions": "A selected request already belongs to another sourcing document."})
     before = {}
     if serializer.instance:

@@ -918,10 +918,7 @@ class BoardRequisitionPackageView(APIView):
             for line in requisition.items.all()
         ]
         solicitation_data = None
-        try:
-            solicitation = requisition.solicitation
-        except ObjectDoesNotExist:
-            solicitation = None
+        solicitation = requisition.solicitations.first()
         if solicitation:
             quotes = []
             for invitation in solicitation.invitations.select_related("supplier").all():

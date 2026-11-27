@@ -638,7 +638,7 @@ class Solicitation(models.Model):
         DRAFT = "DRAFT", "Draft"
         PUBLISHED = "PUBLISHED", "Published"
 
-    requisition = models.OneToOneField(Requisition, on_delete=models.PROTECT, related_name="solicitation")
+    requisition = models.ForeignKey(Requisition, on_delete=models.PROTECT, related_name="solicitations")
     prepared_quotation = models.OneToOneField(
         QuotationDocument, on_delete=models.PROTECT, null=True, blank=True,
         related_name="sourcing_solicitation",
@@ -684,11 +684,12 @@ class Solicitation(models.Model):
 class SolicitationRequisition(models.Model):
     """Each approved request belongs to at most one competitive sourcing document."""
     solicitation = models.ForeignKey(Solicitation, on_delete=models.CASCADE, related_name="request_links")
-    requisition = models.OneToOneField(Requisition, on_delete=models.PROTECT, related_name="sourcing_document_link")
+    requisition = models.ForeignKey(Requisition, on_delete=models.PROTECT, related_name="sourcing_document_links")
     order = models.PositiveIntegerField(default=0)
 
     class Meta:
         ordering = ["order", "pk"]
+        constraints = [models.UniqueConstraint(fields=["solicitation", "requisition"], name="unique_sourcing_request")]
 
 
 class SolicitationInvitation(models.Model):

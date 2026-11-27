@@ -429,8 +429,7 @@ class RequisitionAccessMixin:
         queryset = Requisition.objects.filter(archived_at__isnull=True).select_related(
             "requester", "department", "school", "current_level", "workflow_route",
             "single_source_purchase__supplier",
-            "sourcing_document_link__solicitation", "solicitation",
-        ).prefetch_related("items__catalogue_item", "payments", "attachments")
+        ).prefetch_related("sourcing_document_links__solicitation", "solicitations", "items__catalogue_item", "payments", "attachments")
         user = current_user(self.request)
         if user is None:
             return queryset.none()
@@ -2375,8 +2374,8 @@ class FinanceReviewListView(RequisitionReviewListView):
             visible = Requisition.objects.filter(archived_at__isnull=True).exclude(requester=user)
             queryset = visible.filter(Q(pk__in=queryset.values('pk')) | Q(pk__in=reviewed) | Q(pk__in=ids)).select_related(
                 'requester', 'department', 'school', 'current_level', 'workflow_route',
-                'single_source_purchase__supplier', 'sourcing_document_link__solicitation', 'solicitation',
-            ).prefetch_related('items__catalogue_item', 'payments', 'attachments')
+                'single_source_purchase__supplier',
+            ).prefetch_related('sourcing_document_links__solicitation', 'solicitations', 'items__catalogue_item', 'payments', 'attachments')
         if self.request.query_params.get('summary') == 'budget':
             return queryset.prefetch_related(None)
         return queryset.prefetch_related(Prefetch(
