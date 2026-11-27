@@ -12,7 +12,7 @@ from rest_framework.exceptions import PermissionDenied, ValidationError
 
 from audit.models import AuditLog
 from audit.services import diff, record_audit, snapshot
-from configuration.services import format_kampala_datetime, get_setting
+from configuration.services import format_kampala_datetime
 from core.email import email_transport_configured
 from core.permissions import CanAccessProcurement
 from notifications.services import notify_user
@@ -41,41 +41,6 @@ def ensure_responses_reviewable(solicitation):
 def solicitation_requests(solicitation):
     linked = [link.requisition for link in solicitation.request_links.select_related("requisition__department").prefetch_related("requisition__items__catalogue_item", "requisition__attachments")]
     return linked or [solicitation.requisition]
-
-
-def validate_policy(solicitation, requests):
-    from .services import approval_request_total
-    if not solicitation.procurement_rule_id:
-        from configuration.models import ProcurementRule
-        if (len(requests) > 1 or solicitation.kind not in ["RFQ", "RFP"]
-                or ProcurementRule.objects.filter(is_active=True).exists()):
-            raise ValidationError({"procurement_rule": "Select an active sourcing rule for this document."})
-        return
-    rule = solicitation.procurement_rule
-    expected = {"RFQ": "rfq", "RFP": "rfp", "OPEN_TENDER": "open_tender", "RESTRICTED_TENDER": "restricted_tender", "DIRECT": "direct"}[solicitation.kind]
-    if solicitation.prepared_quotation_id:
-        items = [link.item for link in solicitation.prepared_quotation.item_links.select_related("item")]
-        if not items or any(item.quantity <= 0 or item.estimated_unit_cost is None or item.estimated_unit_cost <= 0 for item in items):
-            raise ValidationError({"items": "Every selected item needs a positive quantity and estimated cost."})
-        total = sum((item.quantity * item.estimated_unit_cost for item in items), Decimal("0.00"))
-    else:
-        total = sum(approval_request_total(r) for r in requests)
-    if not rule.is_active or rule.procurement_method != expected or rule.currency != "UGX" or total < rule.min_amount or (rule.max_amount is not None and total > rule.max_amount):
-        raise ValidationError({"procurement_rule": "The selected route must match an active UGX policy for the combined value of all selected requests."})
-    if rule.requires_rfq and solicitation.kind != "RFQ" and not (solicitation.prepared_quotation_id and solicitation.prepared_quotation.content.get("kind", "RFQ") == "RFQ"):
-        raise ValidationError({"procurement_rule": "This sourcing rule requires an RFQ."})
-    if rule.requires_board_approval and any(not r.reviews.filter(decision="approved", level__role__iregex=r"board|committee").exists() for r in requests):
-        raise ValidationError({"procurement_rule": "Record the required board approval for every selected request before publishing."})
-
-
-def validate_quote_minimum(solicitation):
-    """Apply the selected rule to actual supplier responses before award."""
-    if not solicitation.procurement_rule_id:
-        return
-    minimum = solicitation.procurement_rule.minimum_quotes
-    received = SupplierQuote.objects.filter(invitation__solicitation=solicitation).values('invitation__supplier_id').distinct().count()
-    if received < minimum:
-        raise ValidationError({"quotes": f"At least {minimum} supplier quotations are required; {received} received."})
 
 
 def _check_procurement(request, requisition, prepared_quotation=None):
@@ -138,7 +103,6 @@ def save_solicitation(serializer, request):
     if set(shared) - set(RequisitionAttachment.objects.filter(requisition_id__in=ids).values_list("pk", flat=True)):
         raise ValidationError({"shared_attachment_ids": "Only attachments from the selected requests can be shared."})
     saved = serializer.save(**({"created_by": request.user, "requisition": requests[0]} if not serializer.instance else {}))
-    validate_policy(saved, requests)
     for index, requisition in enumerate(requests):
         SolicitationRequisition.objects.get_or_create(solicitation=saved, requisition=requisition, defaults={"order": index})
     record_audit(action=AuditLog.Action.UPDATE if before else AuditLog.Action.CREATE,
@@ -158,10 +122,7 @@ def publish_solicitation(solicitation, suppliers, request):
         return solicitation
     if solicitation.closing_at <= timezone.now():
         raise ValidationError({"closing_at": "The closing date must be in the future."})
-    validate_policy(solicitation, requests)
-    minimum = max(1, solicitation.procurement_rule.minimum_quotes if solicitation.procurement_rule_id else 0)
-    if solicitation.kind != "DIRECT":
-        minimum = max(minimum, int(get_setting("procurement.rfq_min_suppliers", 3)))
+    minimum = 1 if solicitation.kind == "DIRECT" else 3
     if solicitation.kind == "OPEN_TENDER":
         suppliers = list(Supplier.objects.filter(status=Supplier.Status.ACTIVE).exclude(email=""))
     ids = [supplier.pk for supplier in suppliers]

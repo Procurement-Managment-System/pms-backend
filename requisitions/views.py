@@ -2994,13 +2994,12 @@ class SolicitationAwardFinalizeView(generics.GenericAPIView):
 
     @extend_schema(tags=["AWARDS"], summary="Finalize an award", request=None, responses={200: AwardSerializer, 409: OpenApiTypes.OBJECT})
     def post(self, request, pk, award_id):
-        from .sourcing import transition_quote_status, validate_quote_minimum
+        from .sourcing import transition_quote_status
         from notifications.models import NotificationEvent
         with transaction.atomic():
             award = Award.objects.select_for_update().select_related("winning_quote", "solicitation").get(pk=award_id, solicitation_id=pk)
             if award.status == Award.Status.FINALIZED:
                 raise AwardConflict("Award has already been finalized.")
-            validate_quote_minimum(award.solicitation)
             award.status = Award.Status.FINALIZED
             award.finalized_at = timezone.now()
             award.save(update_fields=["status", "finalized_at"])

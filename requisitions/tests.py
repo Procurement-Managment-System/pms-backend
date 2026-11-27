@@ -7354,18 +7354,16 @@ class CombinedSourcingTests(SolicitationSetup, RequisitionTestBase):
         self.assertNotIn("DRAFT - NOT ISSUED", PdfReader(BytesIO(mail.outbox[0].attachments[0][1])).pages[0].extract_text())
         self.assertEqual(self.combined(requisitions=[self.second.pk]).status_code, 400)
 
-    def test_rechecks_every_request_and_combined_policy_before_publication(self):
+    def test_rechecks_requests_but_does_not_require_administrator_policy(self):
         created = self.combined()
         pk = created.data["id"]
         self.second.status = Requisition.Status.REJECTED; self.second.save()
         self.assertEqual(self.publish(pk).status_code, 400)
         self.second.status = Requisition.Status.APPROVED; self.second.save()
         self.rule.is_active = False; self.rule.save()
-        self.assertEqual(self.publish(pk).status_code, 400)
-        self.rule.is_active = True; self.rule.max_amount = 1; self.rule.save()
-        self.assertEqual(self.publish(pk).status_code, 400)
+        self.assertEqual(self.publish(pk).status_code, 200)
         from .models import SolicitationInvitation
-        self.assertFalse(SolicitationInvitation.objects.exists())
+        self.assertEqual(SolicitationInvitation.objects.count(), 3)
 
     def test_rejects_unapproved_duplicate_self_processed_and_already_sourced_lots(self):
         for ids in ([self.requisition.pk, self.requisition.pk], [self.requisition.pk, 999999]):
