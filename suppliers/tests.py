@@ -288,6 +288,7 @@ class SupplierLegacyRegistrationTests(APITestCase):
         )
 
 
+@override_settings(SUPPLIER_REGISTRATION_INVITATION_REQUIRED=False)
 class SupplierOnboardingOTPTests(APITestCase):
     """Supplier self-onboarding with an emailed one-time verification code."""
 
