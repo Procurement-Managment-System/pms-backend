@@ -639,6 +639,10 @@ class Solicitation(models.Model):
         PUBLISHED = "PUBLISHED", "Published"
 
     requisition = models.OneToOneField(Requisition, on_delete=models.PROTECT, related_name="solicitation")
+    prepared_quotation = models.OneToOneField(
+        QuotationDocument, on_delete=models.PROTECT, null=True, blank=True,
+        related_name="sourcing_solicitation",
+    )
     kind = models.CharField(max_length=20, choices=Kind.choices)
     title = models.CharField(max_length=150, blank=True)
     procurement_rule = models.ForeignKey("configuration.ProcurementRule", null=True, blank=True, on_delete=models.PROTECT)

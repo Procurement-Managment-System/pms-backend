@@ -13,6 +13,8 @@ from rest_framework.exceptions import ValidationError
 def document_data(solicitation):
     if solicitation.status == "PUBLISHED" and solicitation.requirements:
         return solicitation.requirements
+    if solicitation.prepared_quotation_id:
+        return prepared_document_data(solicitation)
     from .sourcing import solicitation_requests
     requests = solicitation_requests(solicitation)
     lots = []
@@ -32,6 +34,42 @@ def document_data(solicitation):
             "closing_at": solicitation.closing_at.isoformat(),
             "opening_at": solicitation.opening_at.isoformat() if solicitation.opening_at else None,
             "lots": lots}
+
+
+def prepared_document_data(solicitation):
+    """Render only the items saved in the supplier-facing quotation."""
+    quotation = solicitation.prepared_quotation
+    content = quotation.content
+    grouped = {}
+    for item in content.get("items", []):
+        request_id = item["requisition_id"]
+        if request_id not in grouped:
+            grouped[request_id] = {
+                "number": len(grouped) + 1,
+                "requisition_id": request_id,
+                "reference": item.get("reference", ""),
+                "title": quotation.title,
+                "department": item.get("department", ""),
+                "scope": "",
+                "specifications": "",
+                "items": [],
+                "attachments": [],
+            }
+        grouped[request_id]["items"].append({
+            "name": item.get("name", ""),
+            "details": item.get("details", ""),
+            "quantity": item.get("quantity"),
+            "unit": item.get("unit", ""),
+        })
+    return {
+        "reference": quotation.reference,
+        "title": quotation.title,
+        "kind": "Request for proposal" if content.get("kind") == "RFP" else "Request for quotation",
+        "instructions": content.get("instructions", ""),
+        "closing_at": solicitation.closing_at.isoformat(),
+        "opening_at": solicitation.opening_at.isoformat() if solicitation.opening_at else None,
+        "lots": list(grouped.values()),
+    }
 
 
 def paragraphs(solicitation):

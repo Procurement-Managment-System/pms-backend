@@ -132,6 +132,8 @@ class QuotationFileDetailView(QuotationAccess):
         document = get_object_or_404(QuotationDocument.objects.select_for_update(), pk=pk)
         if document.created_by_id != request.user.pk and not (request.user.is_staff or request.user.is_superuser):
             raise PermissionDenied("Only the author or an administrator can remove this file.")
+        if hasattr(document, "sourcing_solicitation"):
+            raise ValidationError("This file is linked to a sourcing document and cannot be removed.")
         record_audit(action=AuditLog.Action.DELETE, module="requisitions", request=request, instance=document,
                      details="Quotation file removed; approved items released.")
         document.delete()

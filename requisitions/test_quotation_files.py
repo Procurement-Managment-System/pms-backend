@@ -16,7 +16,8 @@ from rest_framework.test import APIClient, APITransactionTestCase
 
 from audit.models import AuditLog
 from departments.models import School
-from .models import QuotationDocument, QuotationDocumentItem, RequisitionItem
+from .models import QuotationDocument, QuotationDocumentItem, RequisitionItem, Solicitation
+from .sourcing_documents import document_data
 from .tests import RequisitionTestBase, SolicitationSetup
 
 BASE = "/api/requisitions/quotation-files/"
@@ -56,6 +57,27 @@ class QuotationFilesTests(SolicitationSetup, RequisitionTestBase):
         self.assertEqual(self.prepare([self.second.pk]).status_code, 201)
         self.assertEqual(QuotationDocument.objects.count(), 2)
         self.assertEqual(QuotationDocumentItem.objects.count(), 2)
+
+    def test_sourcing_uses_only_saved_quotation_items(self):
+        created = self.prepare()
+        quotation = QuotationDocument.objects.get(pk=created.data["id"])
+        solicitation = Solicitation.objects.create(
+            requisition=self.requisition, prepared_quotation=quotation,
+            kind=Solicitation.Kind.RFQ, instructions="Provide a quote",
+            closing_at=timezone.now() + timedelta(days=10), created_by=self.user,
+        )
+        self.goods_item.name = "Changed after preparation"
+        self.goods_item.save()
+        result = document_data(solicitation)
+        self.assertEqual(result["reference"], quotation.reference)
+        self.assertEqual(len(result["lots"]), 1)
+        self.assertEqual(len(result["lots"][0]["items"]), 1)
+        self.assertEqual(result["lots"][0]["items"][0]["name"], quotation.content["items"][0]["name"])
+        self.assertNotIn(self.second.catalogue_item.name, str(result))
+        self.assertNotIn("987654", str(result))
+        response = self.client.delete(f"{BASE}{quotation.pk}/")
+        self.assertEqual(response.status_code, 400)
+        self.assertTrue(QuotationDocument.objects.filter(pk=quotation.pk).exists())
 
     def test_duplicate_or_unavailable_selection_does_not_create_a_partial_file(self):
         self.assertEqual(self.prepare([self.first.pk, self.first.pk]).status_code, 400)
