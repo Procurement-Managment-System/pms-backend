@@ -5,6 +5,7 @@ from django.http import FileResponse
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from rest_framework import serializers
+from rest_framework.exceptions import PermissionDenied
 from rest_framework.permissions import BasePermission
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -184,6 +185,12 @@ class ContractView(APIView):
 
     @transaction.atomic
     def post(self, request):
+        user = request.user
+        if (user.is_authenticated
+            and user.groups.filter(name__iregex=r"^(contract officer|contracts officer|contract manager)$").exists()
+            and not user.is_superuser
+            and not user.groups.filter(name__iregex=r"^(procurement|procurement officer|procurement manager)$").exists()):
+            raise PermissionDenied("Contracts must be registered by procurement.")
         serializer = ContractSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         upload = request.FILES.get("file")

@@ -528,7 +528,7 @@ class ContractWorkflowTests(APITestCase):
             self.assertIn({"id": instance.pk, "name": instance.name}, response.data)
             self.assertTrue(all(set(row) == {"id", "name"} for row in response.data))
         response = self.client.post(reverse("contract-list"), self.data, format="json")
-        self.assertEqual(response.status_code, 201, response.data)
+        self.assertEqual(response.status_code, 403, response.data)
 
     @override_settings(PMS_OPEN_ACCESS=False)
     def test_registration_lookups_deny_unrelated_roles(self):
