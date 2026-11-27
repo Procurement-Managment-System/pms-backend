@@ -52,7 +52,7 @@ def validate_policy(solicitation, requests):
             raise ValidationError({"procurement_rule": "Select an active sourcing rule for this document."})
         return
     rule = solicitation.procurement_rule
-    expected = {"RFQ": "rfq", "RFP": "rfp", "OPEN_TENDER": "open_tender", "RESTRICTED_TENDER": "restricted_tender"}[solicitation.kind]
+    expected = {"RFQ": "rfq", "RFP": "rfp", "OPEN_TENDER": "open_tender", "RESTRICTED_TENDER": "restricted_tender", "DIRECT": "direct"}[solicitation.kind]
     if solicitation.prepared_quotation_id:
         items = [link.item for link in solicitation.prepared_quotation.item_links.select_related("item")]
         if not items or any(item.quantity <= 0 or item.estimated_unit_cost is None or item.estimated_unit_cost <= 0 for item in items):
@@ -62,7 +62,7 @@ def validate_policy(solicitation, requests):
         total = sum(approval_request_total(r) for r in requests)
     if not rule.is_active or rule.procurement_method != expected or rule.currency != "UGX" or total < rule.min_amount or (rule.max_amount is not None and total > rule.max_amount):
         raise ValidationError({"procurement_rule": "The selected route must match an active UGX policy for the combined value of all selected requests."})
-    if rule.requires_rfq and solicitation.kind != "RFQ":
+    if rule.requires_rfq and solicitation.kind != "RFQ" and not (solicitation.prepared_quotation_id and solicitation.prepared_quotation.content.get("kind", "RFQ") == "RFQ"):
         raise ValidationError({"procurement_rule": "This sourcing rule requires an RFQ."})
     if rule.requires_board_approval and any(not r.reviews.filter(decision="approved", level__role__iregex=r"board|committee").exists() for r in requests):
         raise ValidationError({"procurement_rule": "Record the required board approval for every selected request before publishing."})
@@ -159,13 +159,17 @@ def publish_solicitation(solicitation, suppliers, request):
     if solicitation.closing_at <= timezone.now():
         raise ValidationError({"closing_at": "The closing date must be in the future."})
     validate_policy(solicitation, requests)
-    minimum = max(1, int(get_setting("procurement.rfq_min_suppliers", 3)), solicitation.procurement_rule.minimum_quotes if solicitation.procurement_rule_id else 0)
+    minimum = max(1, solicitation.procurement_rule.minimum_quotes if solicitation.procurement_rule_id else 0)
+    if solicitation.kind != "DIRECT":
+        minimum = max(minimum, int(get_setting("procurement.rfq_min_suppliers", 3)))
     if solicitation.kind == "OPEN_TENDER":
         suppliers = list(Supplier.objects.filter(status=Supplier.Status.ACTIVE).exclude(email=""))
     ids = [supplier.pk for supplier in suppliers]
     if len(ids) != len(set(ids)):
         raise ValidationError({"suppliers": "Select each supplier only once."})
     suppliers = list(Supplier.objects.select_for_update().filter(pk__in=ids).order_by("pk"))
+    if solicitation.kind == "DIRECT" and len(suppliers) != 1:
+        raise ValidationError({"suppliers": "Direct procurement requires exactly one supplier."})
     if len(suppliers) < minimum:
         raise ValidationError({"suppliers": f"Invite at least {minimum} suppliers."})
     inactive_suppliers = [

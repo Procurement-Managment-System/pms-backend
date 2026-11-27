@@ -633,6 +633,7 @@ class Solicitation(models.Model):
         RFP = "RFP", "Request for proposal"
         OPEN_TENDER = "OPEN_TENDER", "Open tender"
         RESTRICTED_TENDER = "RESTRICTED_TENDER", "Restricted tender"
+        DIRECT = "DIRECT", "Direct procurement"
 
     class Status(models.TextChoices):
         DRAFT = "DRAFT", "Draft"
@@ -660,7 +661,7 @@ class Solicitation(models.Model):
     class Meta:
         ordering = ["-created_at", "-pk"]
         constraints = [
-            models.CheckConstraint(condition=Q(kind__in=["RFQ", "RFP", "OPEN_TENDER", "RESTRICTED_TENDER"]), name="solicitation_kind_valid"),
+            models.CheckConstraint(condition=Q(kind__in=["RFQ", "RFP", "OPEN_TENDER", "RESTRICTED_TENDER", "DIRECT"]), name="solicitation_kind_valid"),
             models.CheckConstraint(condition=~Q(instructions=""), name="solicitation_instructions_required"),
             models.CheckConstraint(condition=(
                 Q(status="DRAFT", published_at__isnull=True, published_by__isnull=True)

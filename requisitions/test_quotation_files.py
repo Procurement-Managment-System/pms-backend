@@ -95,6 +95,19 @@ class QuotationFilesTests(SolicitationSetup, RequisitionTestBase):
         self.assertEqual(len(solicitation.requirements["lots"][0]["items"]), 1)
         self.assertEqual(solicitation.requirements["lots"][0]["items"][0]["name"], quotation.content["items"][0]["name"])
 
+    def test_direct_procurement_requires_one_supplier(self):
+        from configuration.models import ProcurementRule
+        rule = ProcurementRule.objects.create(name="Direct", code="DIRECT-TEST", procurement_method="direct", min_amount=0, max_amount=100000000, minimum_quotes=1, requires_rfq=True)
+        quotation = self.prepare()
+        draft = self.draft(kind="DIRECT", prepared_quotation=quotation.data["id"], procurement_rule=rule.pk)
+        self.assertEqual(draft.status_code, 201, draft.data)
+        url = f"{self.url}{draft.data['id']}/publish/"
+        response = self.client.post(url, {"suppliers": [supplier.pk for supplier in self.suppliers[:2]]}, format="json")
+        self.assertEqual(response.status_code, 400, response.data)
+        response = self.client.post(url, {"suppliers": [self.suppliers[0].pk]}, format="json")
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(len(response.data["invitations"]), 1)
+
     def test_items_from_one_request_can_be_sourced_in_separate_rfqs(self):
         first = self.prepare()
         self.assertEqual(self.prepare([self.second.pk]).status_code, 201)
