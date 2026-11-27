@@ -240,6 +240,7 @@ SPECTACULAR_SETTINGS = {
     'ENUM_NAME_OVERRIDES': {
         'SolicitationKindEnum': 'requisitions.models.Solicitation.Kind',
         'SupplierDocumentStatusEnum': 'suppliers.models.SupplierDocument.Status',
+        'SupplierRegistrationInvitationStatusEnum': 'suppliers.models.SupplierRegistrationInvitation.Status',
         'SupplierInvoiceStatusEnum': 'invoices.models.SupplierInvoice.Status',
         'RequisitionStatusEnum': 'requisitions.models.Requisition.Status',
         'RequisitionPaymentStatusEnum': 'requisitions.models.RequisitionPayment.Status',
@@ -261,6 +262,8 @@ EMAIL_HOST_USER = config('EMAIL_HOST_USER', default='')
 EMAIL_HOST_PASSWORD = config('EMAIL_HOST_PASSWORD', default='')
 EMAIL_USE_TLS = config('EMAIL_USE_TLS', default=True, cast=bool)
 EMAIL_TIMEOUT = config('EMAIL_TIMEOUT', default=10, cast=int)
+EMAIL_REPLY_TO = config('EMAIL_REPLY_TO', default='')
+EMAIL_FOOTER_TEXT = config('EMAIL_FOOTER_TEXT', default='')
 EMAIL_BACKEND = config(
     'EMAIL_BACKEND',
     default=(
@@ -317,6 +320,11 @@ CSRF_COOKIE_NAME = 'greenhill_pms_csrftoken'
 FRONTEND_URL = config(
     'FRONTEND_URL',
     default='http://127.0.0.1:5173',
+)
+
+SUPPLIER_INVITATION_VALID_DAYS = config("SUPPLIER_INVITATION_VALID_DAYS", default=14, cast=int)
+SUPPLIER_REGISTRATION_INVITATION_REQUIRED = config(
+    "SUPPLIER_REGISTRATION_INVITATION_REQUIRED", default=True, cast=bool,
 )
 
 SESSION_COOKIE_SAMESITE = config('SESSION_COOKIE_SAMESITE', default='Lax' if DEBUG else 'None')

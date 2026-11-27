@@ -178,3 +178,8 @@ Tags as written in the schema. This list was taken from the generated schema, so
 | Notifications and audit | NOTIFICATIONS, NOTIFICATION TEMPLATES, NOTIFICATION RULES, AUDIT LOGS, ADMIN DASHBOARD |
 
 Health checks (`/healthz`, `/healthz/ready`) and sign-in routes are plain Django views, so they are not in the schema.
+
+## Supplier registration invitations
+
+See [Supplier onboarding](supplier-onboarding.md) for the invitation and
+verification routes, email configuration, and RFQ handoff after approval.

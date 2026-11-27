@@ -49,6 +49,7 @@ def role(name, group):
     return user
 
 
+@__import__("django.test", fromlist=["override_settings"]).override_settings(SUPPLIER_REGISTRATION_INVITATION_REQUIRED=False)
 class P8LifecycleTests(BudgetHolderApprovalSetup, TemporaryMediaMixin, APITestCase):
     payload = RequisitionTestBase.payload
 

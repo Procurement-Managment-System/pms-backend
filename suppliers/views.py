@@ -44,6 +44,8 @@ from .serializers import (
     SupplierDocumentSerializer,
     SupplierDocumentReviewSerializer,
 )
+from .registration_invitations import register_invited_supplier, require_invitation
+from .registration_rfq import deliver_registered_supplier_rfqs
 from .services import (
     create_supplier_user,
     issue_supplier_onboarding_code,
@@ -114,6 +116,8 @@ class SupplierOnboardingRequestCodeView(APIView):
     def post(self, request):
         serializer = SupplierOnboardingRequestSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
+        if settings.SUPPLIER_REGISTRATION_INVITATION_REQUIRED:
+            require_invitation(serializer.validated_data["invitation_token"], serializer.validated_data["email"])
         issue_supplier_onboarding_code(serializer.validated_data["email"])
         return Response(
             {"detail": "A verification code has been sent to your email."},
@@ -142,8 +146,12 @@ class SupplierOnboardingVerifyView(APIView):
         serializer.is_valid(raise_exception=True)
         data = dict(serializer.validated_data)
         code = data.pop("code")
-        verify_supplier_onboarding_code(data["email"], code)
-        supplier, _ = create_supplier_user(data, request)
+        token = data.pop("invitation_token", None)
+        if settings.SUPPLIER_REGISTRATION_INVITATION_REQUIRED:
+            supplier, _ = register_invited_supplier(token, code, data, request)
+        else:
+            verify_supplier_onboarding_code(data["email"], code)
+            supplier, _ = create_supplier_user(data, request)
         return Response(
             SupplierProfileSerializer(supplier).data,
             status=status.HTTP_201_CREATED,
@@ -955,6 +963,7 @@ class SupplierApproveView(APIView):
             related=supplier,
             deduplication_key=f"supplier-approved:{supplier.pk}",
         )
+        transaction.on_commit(lambda: deliver_registered_supplier_rfqs(supplier.pk, request), robust=True)
         return Response(SupplierSerializer(supplier).data, status=status.HTTP_200_OK)
 
 
@@ -1058,23 +1067,21 @@ class SupplierListCreateView(APIView):
 
     @extend_schema(
         tags=["SUPPLIERS"],
-        summary="Create a supplier",
+        summary="Retired manual supplier registration",
         operation_id="supplier_create",
-        request=SupplierSerializer,
-        responses={201: SupplierSerializer, 400: OpenApiTypes.OBJECT},
+        request=None,
+        responses={410: SupplierErrorSerializer},
     )
     def post(self, request):
-        serializer = SupplierSerializer(data=request.data)
-        serializer.is_valid(raise_exception=True)
-        user = request.user if request.user.is_authenticated else None
-        audited_create(
-            serializer,
-            request,
-            "suppliers",
-            notify=False,
-            updated_by=user,
+        return Response(
+            {
+                "detail": (
+                    "Suppliers can no longer be registered manually. "
+                    "Send a supplier invitation or invite them from an RFQ."
+                )
+            },
+            status=status.HTTP_410_GONE,
         )
-        return Response(serializer.data, status=status.HTTP_201_CREATED)
 
 
 class SupplierDetailView(APIView):

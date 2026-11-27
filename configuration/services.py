@@ -488,6 +488,15 @@ def organisation_date(value):
     return timezone.localtime(value, ORGANISATION_TIME_ZONE).date()
 
 
+def format_kampala_datetime(value):
+    if isinstance(value, str):
+        value = datetime.fromisoformat(value)
+    if isinstance(value, datetime):
+        local = timezone.localtime(value, ORGANISATION_TIME_ZONE)
+        return f"{local.day} {local:%B %Y, %H:%M} EAT"
+    return f"{value.day} {value:%B %Y}"
+
+
 def filter_organisation_dates(queryset, field, filters):
     if start := filters.get("date_from"):
         queryset = queryset.filter(**{

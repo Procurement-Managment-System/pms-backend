@@ -378,6 +378,7 @@ class SupplierApiNoLeakTests(APITestCase):
             "supplier-register",  # Retired public supplier registration endpoint.
             "supplier-register-request-code",  # Public onboarding code request.
             "supplier-register-verify",  # Public onboarding code verification.
+            "supplier-invitation-lookup",  # Public lookup requires a valid invitation token.
             "supplier-profile",  # The linked supplier's own profile.
             "supplier-document-list",  # Active and pending linked suppliers may manage own documents.
             "supplier-document-detail",  # Linked suppliers may access their own documents.
@@ -645,6 +646,10 @@ class StoreManagerRouteTests(APITestCase):
             "stores-sage-sync-retry": ({"post", "options"}, "Store Managers may retry SAGE sync."),
             "stores-receipt-verify": ({"post", "options"}, "Store Managers may verify receipt drafts."),
             "stores-receipt-detail": ({"get", "patch", "options"}, "Store Managers may review and edit draft receipts."),
+            "supplier-invitation-lookup": (
+                {"get", "options"},
+                "Invitation lookup is public, with metadata available only to the token holder.",
+            ),
             "supplier-register-request-code": (
                 {"post", "options"},
                 "Supplier onboarding code requests are public.",

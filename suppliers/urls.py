@@ -39,7 +39,18 @@ from .views import (
 
 from requisitions.attachment_downloads import SupplierQuotationAttachmentDownloadView
 
+from .invitation_views import (
+    SupplierInvitationListView,
+    SupplierInvitationLookupView,
+    SupplierInvitationResendView,
+    SupplierInvitationRevokeView,
+)
+
 urlpatterns = [
+    path("suppliers/invitations/", SupplierInvitationListView.as_view(), name="supplier-invitation-list"),
+    path("suppliers/invitations/<int:pk>/resend/", SupplierInvitationResendView.as_view(), name="supplier-invitation-resend"),
+    path("suppliers/invitations/<int:pk>/revoke/", SupplierInvitationRevokeView.as_view(), name="supplier-invitation-revoke"),
+    path("suppliers/register/invitation/<str:token>/", SupplierInvitationLookupView.as_view(), name="supplier-invitation-lookup"),
     path(
         "suppliers/register/",
         SupplierRegistrationView.as_view(),

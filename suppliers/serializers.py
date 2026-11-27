@@ -1,6 +1,7 @@
 import re
 
 from catalogue.models import CatalogueCategory
+from django.conf import settings
 from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.contrib.auth import get_user_model
@@ -281,7 +282,16 @@ class SupplierRegistrationSerializer(SupplierSerializer):
         return attrs
 
 
-class SupplierOnboardingRequestSerializer(serializers.Serializer):
+class SupplierInvitationTokenSerializer(serializers.Serializer):
+    invitation_token = serializers.CharField(max_length=128, write_only=True)
+
+    def get_fields(self):
+        fields = super().get_fields()
+        fields["invitation_token"].required = settings.SUPPLIER_REGISTRATION_INVITATION_REQUIRED
+        return fields
+
+
+class SupplierOnboardingRequestSerializer(SupplierInvitationTokenSerializer):
     """Request an email verification code before supplier registration."""
 
     email = serializers.EmailField()
@@ -298,7 +308,7 @@ class SupplierOnboardingRequestSerializer(serializers.Serializer):
         return email
 
 
-class SupplierOnboardingVerifySerializer(SupplierRegistrationSerializer):
+class SupplierOnboardingVerifySerializer(SupplierInvitationTokenSerializer, SupplierRegistrationSerializer):
     """Complete supplier registration by confirming the emailed code."""
 
     code = serializers.RegexField(
@@ -307,7 +317,7 @@ class SupplierOnboardingVerifySerializer(SupplierRegistrationSerializer):
     )
 
     class Meta(SupplierRegistrationSerializer.Meta):
-        fields = SupplierRegistrationSerializer.Meta.fields + ["code"]
+        fields = SupplierRegistrationSerializer.Meta.fields + ["code", "invitation_token"]
 
 
 class SupplierPortalAccessField(serializers.ChoiceField):
