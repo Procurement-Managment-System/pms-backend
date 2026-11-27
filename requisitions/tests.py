@@ -4580,6 +4580,39 @@ class FinanceParallelReviewTests(BudgetHolderApprovalSetup, APITestCase):
         self.client.force_authenticate(self.finance_user)
         return self.client.get(f"{FINANCE_REVIEW_BASE}{requisition.pk}/")
 
+    def test_finance_history_includes_decisions_but_pending_queue_remains_actionable(self):
+        waiting = self.pending()
+        approved = self.pending()
+        self.assertEqual(self.decide(approved, self.finance_user).status_code, 200)
+        self.client.force_authenticate(self.finance_user)
+        self.assertEqual(self.client.post(f'{FINANCE_REVIEW_BASE}{approved.pk}/return/', {'reason': 'This is no longer my stage.'}, format='json').status_code, 403)
+        self.assertEqual(self.client.post(f'{FINANCE_REVIEW_BASE}{approved.pk}/reject/', {'reason': 'This is no longer my stage.'}, format='json').status_code, 403)
+        returned = self.pending()
+        self.client.force_authenticate(self.finance_user)
+        response = self.client.post(f'{FINANCE_REVIEW_BASE}{returned.pk}/return/', {'reason': 'Please correct the budget details.'}, format='json')
+        self.assertEqual(response.status_code, 200, response.data)
+        rejected = self.pending()
+        self.client.force_authenticate(self.finance_user)
+        response = self.client.post(f'{FINANCE_REVIEW_BASE}{rejected.pk}/reject/', {'reason': 'The costs cannot be supported.'}, format='json')
+        self.assertEqual(response.status_code, 200, response.data)
+        returned_by_holder = self.pending()
+        self.assertEqual(self.decide(returned_by_holder, self.holder, action='return', reason='Please correct this request.').status_code, 200)
+        self.client.force_authenticate(self.finance_user)
+        pending = self.client.get(FINANCE_REVIEW_BASE)
+        self.assertEqual({row['id'] for row in pending.data['results']}, {waiting.pk})
+        history = self.client.get(FINANCE_REVIEW_BASE, {'history': '1'})
+        self.assertEqual(history.status_code, 200, history.data)
+        outcomes = {row['id']: row['finance_outcome'] for row in history.data['results']}
+        self.assertEqual(outcomes, {waiting.pk: 'In Review', approved.pk: 'Approved', returned.pk: 'Returned', rejected.pk: 'Rejected', returned_by_holder.pk: 'Returned'})
+        self.assertEqual(self.client.get(f'{FINANCE_REVIEW_BASE}{returned.pk}/').status_code, 200)
+        self.route.stages.update(is_parallel=False)
+        unrelated = self.pending()
+        self.assertEqual(self.decide(unrelated, self.holder, action='return', reason='Please correct this request.').status_code, 200)
+        self.client.force_authenticate(self.finance_user)
+        history = self.client.get(FINANCE_REVIEW_BASE, {'history': '1'})
+        self.assertNotIn(unrelated.pk, [row['id'] for row in history.data['results']])
+        self.assertEqual(self.client.get(f'{FINANCE_REVIEW_BASE}{unrelated.pk}/').status_code, 404)
+
     def test_configured_head_then_parallel_finance_and_holder_then_cfo(self):
         head_level = ApprovalLevel.objects.create(name='Head review', role='Department Head', order=0)
         cfo_level = ApprovalLevel.objects.create(name='CFO review', role='CFO', order=30)
@@ -5353,6 +5386,7 @@ class FinanceDecisionTests(BudgetHolderApprovalSetup, APITestCase):
 
     def test_finance_reject_marks_requisition_rejected_with_reason(self):
         requisition = self.pending()
+        self.assertEqual(self.decide(requisition).status_code, 200)
         response = self.finance_reject(requisition)
         self.assertEqual(response.status_code, 200, response.data)
         requisition.refresh_from_db()
@@ -5367,6 +5401,7 @@ class FinanceDecisionTests(BudgetHolderApprovalSetup, APITestCase):
 
     def test_finance_reject_requires_a_reason(self):
         requisition = self.pending()
+        self.assertEqual(self.decide(requisition).status_code, 200)
         response = self.finance_reject(requisition, reason="")
         self.assertEqual(response.status_code, 400)
         requisition.refresh_from_db()
@@ -5374,6 +5409,7 @@ class FinanceDecisionTests(BudgetHolderApprovalSetup, APITestCase):
 
     def test_finance_return_marks_requisition_returned_with_reason(self):
         requisition = self.pending()
+        self.assertEqual(self.decide(requisition).status_code, 200)
         response = self.finance_return(requisition)
         self.assertEqual(response.status_code, 200, response.data)
         requisition.refresh_from_db()
@@ -5385,6 +5421,7 @@ class FinanceDecisionTests(BudgetHolderApprovalSetup, APITestCase):
 
     def test_finance_return_requires_a_reason(self):
         requisition = self.pending()
+        self.assertEqual(self.decide(requisition).status_code, 200)
         response = self.finance_return(requisition, reason="")
         self.assertEqual(response.status_code, 400)
         requisition.refresh_from_db()
@@ -5396,6 +5433,13 @@ class FinanceDecisionTests(BudgetHolderApprovalSetup, APITestCase):
         requisition.save(update_fields=["requester"])
         response = self.finance_reject(requisition)
         self.assertEqual(response.status_code, 403)
+        requisition.refresh_from_db()
+        self.assertEqual(requisition.status, Requisition.Status.SUBMITTED)
+
+    def test_finance_cannot_decide_before_its_stage(self):
+        requisition = self.pending()
+        self.assertEqual(self.finance_reject(requisition).status_code, 403)
+        self.assertEqual(self.finance_return(requisition).status_code, 403)
         requisition.refresh_from_db()
         self.assertEqual(requisition.status, Requisition.Status.SUBMITTED)
 
