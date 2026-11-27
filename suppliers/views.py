@@ -44,6 +44,7 @@ from .serializers import (
     SupplierDocumentSerializer,
     SupplierDocumentReviewSerializer,
 )
+from .registration_invitations import register_invited_supplier, require_invitation
 from .services import (
     create_supplier_user,
     issue_supplier_onboarding_code,
@@ -114,6 +115,8 @@ class SupplierOnboardingRequestCodeView(APIView):
     def post(self, request):
         serializer = SupplierOnboardingRequestSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
+        if settings.SUPPLIER_REGISTRATION_INVITATION_REQUIRED:
+            require_invitation(serializer.validated_data["invitation_token"], serializer.validated_data["email"])
         issue_supplier_onboarding_code(serializer.validated_data["email"])
         return Response(
             {"detail": "A verification code has been sent to your email."},
@@ -142,8 +145,12 @@ class SupplierOnboardingVerifyView(APIView):
         serializer.is_valid(raise_exception=True)
         data = dict(serializer.validated_data)
         code = data.pop("code")
-        verify_supplier_onboarding_code(data["email"], code)
-        supplier, _ = create_supplier_user(data, request)
+        token = data.pop("invitation_token", None)
+        if settings.SUPPLIER_REGISTRATION_INVITATION_REQUIRED:
+            supplier, _ = register_invited_supplier(token, code, data, request)
+        else:
+            verify_supplier_onboarding_code(data["email"], code)
+            supplier, _ = create_supplier_user(data, request)
         return Response(
             SupplierProfileSerializer(supplier).data,
             status=status.HTTP_201_CREATED,
