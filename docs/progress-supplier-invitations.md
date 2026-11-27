@@ -7,7 +7,7 @@ The existing feature branch predates the email-polish merge.
 
 | Task | Status | Commit | Notes |
 |---|---|---|---|
-| S1 | TODO | | Inventory |
+| S1 | DONE | `cc124bb` | Full suite matched the 38 baseline IDs. |
 | S2 | TODO | | Retire manual creation |
 | S3 | TODO | | Invitation API and registration gate |
 | S4 | TODO | | RFQ after approval |
