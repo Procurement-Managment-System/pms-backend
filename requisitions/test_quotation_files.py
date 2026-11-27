@@ -129,6 +129,25 @@ class QuotationFilesTests(SolicitationSetup, RequisitionTestBase):
         self.assertEqual(available.status_code, 200)
         self.assertEqual([item["id"] for item in available.data], [self.second.pk])
 
+    def test_prepared_rfq_can_combine_items_from_multiple_requests(self):
+        from configuration.models import ProcurementRule
+        rule = ProcurementRule.objects.create(name="RFQ test", code="RFQ-TEST", procurement_method="rfq", min_amount=0, max_amount=100000000, minimum_quotes=3)
+        other = self.make_requisition(user=self.other_user)
+        other.status = other.Status.APPROVED
+        other.save(update_fields=["status"])
+        other_item = other.items.first()
+        response = self.prepare([self.first.pk, other_item.pk])
+        self.assertEqual(response.status_code, 201, response.data)
+        draft = self.draft(
+            requisitions=[self.requisition.pk, other.pk],
+            prepared_quotation=response.data["id"],
+            procurement_rule=rule.pk,
+        )
+        self.assertEqual(draft.status_code, 201, draft.data)
+        items = [item for lot in draft.data["document"]["lots"] for item in lot["items"]]
+        self.assertEqual(len(items), 2)
+        self.assertEqual({lot["requisition_id"] for lot in draft.data["document"]["lots"]}, {self.requisition.pk, other.pk})
+
     def test_prepared_quotation_cannot_be_attached_to_a_different_request(self):
         created = self.prepare()
         other = self.make_requisition(user=self.other_user)
