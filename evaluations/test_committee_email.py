@@ -143,3 +143,44 @@ class CommitteeEmailTests(SolicitationSetup, RequisitionTestBase):
         assignment.refresh_from_db()
         self.assertIsNotNone(assignment.reminder_sent_at)
         self.assertEqual(assignment.delivery_status, CommitteeAssignment.DeliveryStatus.SENT)
+
+    def test_invitation_text_keeps_old_lines_and_adds_guidance(self):
+        self.invite()
+        assignment = CommitteeAssignment.objects.select_related("committee").get()
+        body = mail.outbox[0].body
+        token = body.split("/committee-evaluation/")[1].split()[0]
+        reference = self.solicitation.reference
+        old_text = (
+            f"You have been invited to evaluate bids for {reference}.\n"
+            f"Deadline: {format_kampala_datetime(assignment.committee.deadline)}\n"
+            f"Link expires: {format_kampala_datetime(assignment.link_expires_at)}\n\n"
+            f"https://pms.example.test/committee-evaluation/{token}"
+        )
+        self.assertIn(old_text, body)
+        self.assertTrue(body.startswith("Dear Grace Member,\n"))
+        for line in [
+            "Open the link, state any conflict of interest, then score the bids.",
+            "This link is personal. Please do not forward it.",
+            "If you were not expecting this invitation, you can ignore this email or contact the procurement office.",
+        ]:
+            self.assertIn(line, body.splitlines())
+        self.assertEqual(body.splitlines()[-1], "GreenHill Procurement")
+        self.assertEqual(mail.outbox[0].subject, f"Evaluation committee invitation: {reference}")
+
+    def test_reminder_text_keeps_old_lines_and_adds_resend_hint(self):
+        assignment = self.due_assignment()
+        committee_api.process_committee_reminders()
+        body = mail.outbox[0].body
+        reference = self.solicitation.reference
+        old_text = (
+            f"Please complete your evaluation for {reference}. "
+            f"Your existing secure link remains valid until {format_kampala_datetime(assignment.link_expires_at)}.\n"
+            f"Evaluation deadline: {format_kampala_datetime(assignment.committee.deadline)}\n"
+            "Use the secure link in your earlier invitation email."
+        )
+        self.assertIn(old_text, body)
+        self.assertEqual(
+            body.splitlines()[-1],
+            "If you cannot find your invitation email, ask the procurement office to resend it.",
+        )
+        self.assertEqual(mail.outbox[0].subject, f"Reminder: committee evaluation due {reference}")

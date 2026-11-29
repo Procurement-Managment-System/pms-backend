@@ -275,6 +275,12 @@ def _send_invite(assignment, request, *, resend=False):
     deadline = format_kampala_datetime(assignment.committee.deadline) if assignment.committee.deadline else "Not specified"
     body = (f"You have been invited to evaluate bids for {assignment.committee.solicitation.reference}.\n"
             f"Deadline: {deadline}\nLink expires: {format_kampala_datetime(expires)}\n\n{url}")
+    name = (getattr(assignment.member, "full_name", "") or "").strip() or "committee member"
+    body = (f"Dear {name},\n\n{body}\n\n"
+            "Open the link, state any conflict of interest, then score the bids.\n"
+            "This link is personal. Please do not forward it.\n"
+            "If you were not expecting this invitation, you can ignore this email or contact the procurement office.\n\n"
+            "GreenHill Procurement")
     try:
         if not email_transport_configured():
             # Do not report a console-only "delivery" as sent; Procurement can resend later.
@@ -325,7 +331,8 @@ def process_committee_reminders(*, now=None):
             body = (f"Please complete your evaluation for {assignment.committee.solicitation.reference}. "
                     f"Your existing secure link remains valid until {format_kampala_datetime(assignment.link_expires_at)}.\n"
                     f"Evaluation deadline: {format_kampala_datetime(assignment.committee.deadline)}\n"
-                    "Use the secure link in your earlier invitation email.")
+                    "Use the secure link in your earlier invitation email.\n"
+                    "If you cannot find your invitation email, ask the procurement office to resend it.")
             if not send_mail(subject, body, settings.DEFAULT_FROM_EMAIL, [assignment.member.email], fail_silently=False):
                 raise RuntimeError("Email provider did not accept the reminder.")
             assignment.reminder_sent_at = now
