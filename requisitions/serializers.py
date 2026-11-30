@@ -554,6 +554,7 @@ class RequisitionSerializer(serializers.ModelSerializer):
     procurement_method = serializers.SerializerMethodField()
     procurement_rule = serializers.SerializerMethodField()
     sourcing_status = serializers.SerializerMethodField()
+    purchase_order_award = serializers.SerializerMethodField()
     estimated_total = serializers.SerializerMethodField()
 
     @extend_schema_field(OpenApiTypes.DECIMAL)
@@ -592,6 +593,24 @@ class RequisitionSerializer(serializers.ModelSerializer):
     def get_sourcing_status(self, obj) -> str:
         document = self._sourcing_document(obj)
         return document.effective_status if document else ("COMPLETED" if getattr(obj, "single_source_purchase", None) else "NOT_ASSIGNED")
+
+    def get_purchase_order_award(self, obj):
+        """Identify a finalized award accepted by the existing order workflow."""
+        if obj.status != Requisition.Status.APPROVED or obj.request_type != Requisition.RequestType.GOODS or obj.is_archived:
+            return None
+        document = obj.solicitations.first()
+        if not document or document.effective_status != "CLOSED":
+            return None
+        if hasattr(obj, "purchase_order"):
+            return None
+        if not BidEvaluation.objects.filter(requisition=obj, recommendation=BidEvaluation.Recommendation.AWARD).exists():
+            return None
+        award = Award.objects.filter(
+            requisition=obj, solicitation=document, status=Award.Status.FINALIZED,
+            winning_quote__status=SupplierQuote.Status.AWARDED,
+            winning_quote__invitation__solicitation=document,
+        ).values("solicitation_id", "winning_quote_id").first()
+        return award
     workflow_route_is_exception = serializers.BooleanField(source="workflow_route.is_exception_path", read_only=True, default=False)
     exception_authorization_valid = serializers.SerializerMethodField()
     payment_status_display = serializers.CharField(source="get_payment_status_display", read_only=True)
@@ -692,7 +711,7 @@ class RequisitionSerializer(serializers.ModelSerializer):
             "payment_status_display",
             "payment_totals",
             "single_source_purchase",
-            "attachments", "procurement_method", "procurement_rule", "sourcing_status",
+            "attachments", "procurement_method", "procurement_rule", "sourcing_status", "purchase_order_award",
             "workflow_route",
             "workflow_route_name",
             "workflow_route_is_exception", "exception_authorized_by", "exception_authorized_at",
