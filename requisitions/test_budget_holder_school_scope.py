@@ -400,6 +400,9 @@ class NoApprovalLimitReviewTests(SchoolScopeSetup, APITestCase):
         head = user_in("science-head")
         solo = Department.objects.create(name="Alpha Drama", code="ADRA", head=head)
         solo.campuses.set([self.school_a])
+        # Department Head approval checks the department budget, so give it one.
+        centre = CostCenter.objects.create(name="ADRA-A", code="ADRA-A", department=solo, campus=self.school_a.name)
+        BudgetAllocation.objects.create(cost_center=centre, financial_year=self.year, amount="100000000.00")
         level = ApprovalLevel.objects.create(name="Head review", role="Department Head", order=5)
         route = WorkflowRoute.objects.create(
             name="Head route", code="HEAD", requisition_type="goods", requester_department=solo, selection_priority=1,

@@ -27,7 +27,7 @@ class KampalaEmailTests(TestCase):
         solicitation = SimpleNamespace(
             reference="RFQ-SAMPLE", title="Sample", instructions="Submit a quote.",
             closing_at=self.closing, status="PUBLISHED", effective_status="PUBLISHED",
-            requisition=requisition, request_links=Mock(),
+            requisition=requisition, request_links=Mock(), prepared_quotation_id=None,
         )
         solicitation.request_links.select_related.return_value.prefetch_related.return_value = []
         solicitation.requirements = {

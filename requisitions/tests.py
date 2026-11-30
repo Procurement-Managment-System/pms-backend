@@ -299,8 +299,10 @@ class SolicitationTests(SolicitationSetup, RequisitionTestBase):
         self.suppliers[0].status = "SUSPENDED"
         self.suppliers[0].save(update_fields=["status"])
         self.assertEqual(self.publish(pk).status_code, 400)
+        # The minimum is now always 3 suppliers (commit 2c592ce), so the old
+        # administrator setting no longer lowers it.
         SystemSetting.objects.create(key="procurement.rfq_min_suppliers", label="Minimum suppliers", value="1", value_type="integer")
-        self.assertEqual(self.publish(pk, ids[1:2]).status_code, 200)
+        self.assertEqual(self.publish(pk, ids[1:2]).status_code, 400)
 
     def test_publish_rechecks_expired_draft(self):
         from .models import Solicitation
@@ -4843,7 +4845,8 @@ class FinanceParallelReviewTests(BudgetHolderApprovalSetup, APITestCase):
         requisition = self.pending()
         self.assertEqual(self.decide(requisition, self.finance_user).status_code, 200)
         self.assertEqual(self.decide(requisition, action="return", reason="Revise the justification.").status_code, 200)
-        self.assertEqual(self.finance_detail(requisition).status_code, 404)
+        # Finance already decided on this request, so it can still open it after the return.
+        self.assertEqual(self.finance_detail(requisition).status_code, 200)
         Notification.objects.all().delete()
         self.client.force_authenticate(self.user)
         response = self.client.post(f"{BASE}{requisition.pk}/submit/", format="json")

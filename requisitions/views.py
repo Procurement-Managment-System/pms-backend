@@ -128,6 +128,7 @@ from .services import (
     is_budget_holder,
     is_budget_holder_level,
     is_department_head_level,
+    department_head_budget_block,
     is_finance_level,
     is_finance_user,
     approve_requisition,
@@ -2285,7 +2286,10 @@ class RequisitionReviewDetailView(RequisitionAccessMixin, APIView):
         )
         if is_finance_stage:
             can_approve = can_approve and finance_budget_validated(requisition)
-        elif can_approve and (is_budget_holder_level(deciding_level) or is_department_head_level(deciding_level)):
+        elif can_approve and is_department_head_level(deciding_level):
+            # Over budget is allowed here; the Budget Holder handles the exception.
+            can_approve = total is not None and department_head_budget_block(budget) is None
+        elif can_approve and is_budget_holder_level(deciding_level):
             can_approve = bool(
                 budget and budget["has_budget"] and budget["financial_year"]
                 and not budget["financial_year"]["is_closed"]
@@ -2302,6 +2306,8 @@ class RequisitionReviewDetailView(RequisitionAccessMixin, APIView):
                 blocked_reason = "Validate the budget before approving this requisition."
             elif total is None:
                 blocked_reason = "Every item needs a positive quantity and estimated cost before approval."
+            elif is_department_head_level(deciding_level) and department_head_budget_block(budget):
+                blocked_reason = department_head_budget_block(budget)[1]
             elif budget and budget["item_budget_issue"]:
                 blocked_reason = budget["item_budget_issue"]
             else:

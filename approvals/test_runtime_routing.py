@@ -8,9 +8,9 @@ from approvals.models import ApprovalLevel, Delegation
 from approvals.routing import covered_reviewers
 from audit.models import AuditLog
 from catalogue.models import CatalogueSubmission
-from configuration.models import EscalationRule, WorkflowRoute, WorkflowRouteStage, ConfigurationChange
+from configuration.models import BudgetAllocation, EscalationRule, FinancialYear, WorkflowRoute, WorkflowRouteStage, ConfigurationChange
 from configuration.services import organisation_today
-from departments.models import Department, School
+from departments.models import CostCenter, Department, School
 from notifications.models import Notification, NotificationEvent
 from notifications.services import process_finance_notifications
 from requisitions.models import Requisition, RequisitionItem
@@ -30,6 +30,12 @@ class RuntimeRoutingTests(APITestCase):
         self.school = School.objects.create(name='Kibuli', code='KIB', owner=self.head)
         self.department = Department.objects.create(name='Science', code='SCI', campus='Kibuli', head=self.head)
         self.department.campuses.add(self.school)
+        # Department Head approval checks the department budget, so give it one.
+        today = organisation_today()
+        year = FinancialYear.objects.create(name='Routing year', start_date=today.replace(month=1, day=1),
+            end_date=today.replace(month=12, day=31))
+        centre = CostCenter.objects.create(name='Science budget', code='SCI-ROUTING', department=self.department)
+        BudgetAllocation.objects.create(cost_center=centre, financial_year=year, amount='1000.00')
         self.level = ApprovalLevel.objects.create(name='Department review', role='Department Head', order=1)
         self.next_level = ApprovalLevel.objects.create(name='Finance review', role='Finance', order=2)
         self.route = WorkflowRoute.objects.create(name='Normal', code='WF-1')

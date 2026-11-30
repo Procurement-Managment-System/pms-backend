@@ -255,6 +255,22 @@ def is_department_head_level(level):
     return bool(level and level.role.strip().lower().replace('_', ' ').replace('-', ' ') in {'department head', 'head of department'})
 
 
+def department_head_budget_block(budget):
+    """Why a Department Head cannot pass a request on, or None.
+
+    Being over budget does not stop the Department Head: the request goes on
+    to the Budget Holder, who decides whether to ask for a budget exception.
+    """
+    if not budget or not budget['has_budget'] or not budget['financial_year']:
+        return 'department_budget', 'No department budget is available for this school and financial year.'
+    if budget['financial_year']['is_closed']:
+        return 'department_budget', 'The request financial year is closed.'
+    issue = budget['item_budget_issue']
+    if issue and 'out of budget' not in issue.lower():
+        return 'item_budget', issue
+    return None
+
+
 def is_finance_level(level):
     return bool(
         level
@@ -901,15 +917,10 @@ def approve_requisition(requisition, deciding_level=None, *, reviewer=None):
     if is_department_head_level(previous_level):
         from .budget import request_budget
 
-        budget = request_budget(requisition)
-        if not budget or not budget['has_budget'] or not budget['financial_year']:
-            raise ValidationError({'department_budget': 'No department budget is available for this school and financial year.'})
-        if budget['financial_year']['is_closed']:
-            raise ValidationError({'department_budget': 'The request financial year is closed.'})
-        if budget['item_budget_issue']:
-            raise ValidationError({'item_budget': budget['item_budget_issue']})
-        if budget['exceeds_available']:
-            raise ValidationError({'department_budget': 'The department budget does not cover this request.'})
+        block = department_head_budget_block(request_budget(requisition))
+        if block:
+            field, message = block
+            raise ValidationError({field: message})
     parallel = len(current_approval_levels(requisition)) > 1
     # Configured routes require every stage; matrix bands apply to legacy chains.
     if (

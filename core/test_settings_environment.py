@@ -15,7 +15,21 @@ VARIABLES = (
     "CACHE_BACKEND", "CACHE_LOCATION", "LOGIN_THROTTLE_RATE", "LOG_LEVEL", "DJANGO_LOG_LEVEL",
     "EMAIL_BACKEND", "EMAIL_HOST_USER", "EMAIL_HOST_PASSWORD",
 )
-PROBE = """
+# python-decouple also reads the developer's .env file, so a variable that is
+# set there would leak into these "not set" checks. Hide the tested names.
+HIDE_LOCAL_ENV = """
+import json as _json, decouple
+from pathlib import Path as _Path
+_env_file = _Path.cwd() / ".env"
+if _env_file.exists():
+    _repository = decouple.RepositoryEnv(str(_env_file))
+    for _name in _json.loads(%r):
+        _repository.data.pop(_name, None)
+else:
+    _repository = decouple.RepositoryEmpty()
+decouple.config = decouple.Config(_repository)
+""" % json.dumps(VARIABLES)
+PROBE = HIDE_LOCAL_ENV + """
 import json, django
 django.setup()
 from django.conf import settings as s
