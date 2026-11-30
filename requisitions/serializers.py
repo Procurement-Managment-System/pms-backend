@@ -43,12 +43,14 @@ class PurchaseOrderSerializer(serializers.ModelSerializer):
             "supplier_address", "requisition_title", "department_name", "lines", "line_prices", "total", "currency",
             "delivery_address", "expected_delivery_date", "terms", "generated_by", "generated_at",
             "delivery_status", "delivery_attempts", "last_error", "dispatched_at", "dispatched_by",
+            "signing_state", "signed_by", "signed_at", "distribution_recipient_ids",
             "latest_delivery_update",
         ]
         read_only_fields = [
             "id", "receiving_status", "supplier_name", "supplier_email", "supplier_address", "requisition_title", "department_name",
             "lines", "total", "currency", "generated_by", "generated_at", "delivery_status", "delivery_attempts",
             "last_error", "dispatched_at", "dispatched_by",
+            "signing_state", "signed_by", "signed_at", "distribution_recipient_ids",
         ]
         extra_kwargs = {"requisition": {"validators": []}, "quote": {"validators": []}}
 
