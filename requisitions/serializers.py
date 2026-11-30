@@ -130,16 +130,25 @@ class SolicitationSerializer(serializers.ModelSerializer):
     reference = serializers.CharField(read_only=True)
     document = serializers.SerializerMethodField()
     shared_attachment_ids = serializers.ListField(child=serializers.IntegerField(min_value=1), required=False)
+    public_link = serializers.SerializerMethodField()
 
     class Meta:
         model = Solicitation
-        fields = ["id", "reference", "title", "requisition", "requisitions", "requisition_ids", "requisition_title", "prepared_quotation", "kind", "procurement_rule", "instructions", "opening_at", "closing_at", "document", "shared_attachment_ids", "status", "effective_status", "created_by", "created_at", "published_by", "published_at", "invitations"]
+        fields = ["id", "reference", "title", "requisition", "requisitions", "requisition_ids", "requisition_title", "prepared_quotation", "kind", "procurement_rule", "instructions", "opening_at", "closing_at", "document", "shared_attachment_ids", "status", "effective_status", "created_by", "created_at", "published_by", "published_at", "invitations", "public_link"]
         read_only_fields = ["id", "status", "created_by", "created_at", "published_by", "published_at"]
         extra_kwargs = {"requisition": {"validators": [], "required": False}}
 
     def get_requisition_ids(self, obj) -> list[int]:
         from .sourcing import solicitation_requests
         return [r.pk for r in solicitation_requests(obj)]
+
+    def get_public_link(self, obj) -> str | None:
+        if obj.kind != "OPEN_TENDER" or obj.status != "PUBLISHED":
+            return None
+        from django.conf import settings
+        from urllib.parse import quote
+        from suppliers.public_tender import tender_token
+        return f"{settings.FRONTEND_URL.rstrip('/')}?supplierOnboarding={quote(tender_token(obj), safe='')}"
 
     @extend_schema_field(OpenApiTypes.OBJECT)
     def get_document(self, obj):
@@ -159,7 +168,7 @@ class SolicitationSerializer(serializers.ModelSerializer):
 
 
 class SolicitationPublishSerializer(serializers.Serializer):
-    suppliers = serializers.PrimaryKeyRelatedField(queryset=Supplier.objects.all(), many=True, allow_empty=False)
+    suppliers = serializers.PrimaryKeyRelatedField(queryset=Supplier.objects.all(), many=True, allow_empty=True)
 
 
 class SupplierQuoteLineSerializer(serializers.Serializer):
