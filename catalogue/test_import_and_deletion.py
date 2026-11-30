@@ -33,7 +33,7 @@ class ImportAndCategoryDeletionTests(APITestCase):
         self.assertEqual(result.status_code, 200, result.data)
 
     def test_upload_skips_existing_item_and_imports_only_new_rows(self):
-        result = self.upload('Category,Item,Description\nClassroom,paper,Uploaded description\nClassroom,Pencil,New item\n')
+        result = self.upload('Category,Item,Description,Unit\nClassroom,paper,Uploaded description,Each\nClassroom,Pencil,New item,Each\n')
         self.assertEqual([row['name'] for row in result.data['rows']], ['Pencil'])
         self.assertNotIn('item_id', result.data['rows'][0])
         self.assertTrue(any('Skipped 1' in message for message in result.data['import_report']))
@@ -60,7 +60,7 @@ class ImportAndCategoryDeletionTests(APITestCase):
         self.assertEqual(self.item.code, 'ITM-0099')
 
     def test_repeated_rows_become_one_item_in_all_uploaded_categories(self):
-        result = self.upload('Category,Item\nOffice,Pencil\nClassroom,Pencil\n')
+        result = self.upload('Category,Item,Unit\nOffice,Pencil,Each\nClassroom,Pencil,Each\n')
         self.assertEqual(len(result.data['rows']), 1)
         self.approve(result)
         pencil = CatalogueItem.objects.get(name='Pencil')
@@ -111,7 +111,7 @@ class ImportAndCategoryDeletionTests(APITestCase):
 
     def test_upload_does_not_restore_deleted_category_by_reusing_an_old_item(self):
         self.assertEqual(self.client.delete(self.url).status_code, 204)
-        result = self.upload('Category,Item\nOffice,Paper\nOffice,New item\n')
+        result = self.upload('Category,Item,Unit\nOffice,Paper,Each\nOffice,New item,Each\n')
         self.assertFalse(CatalogueCategory.objects.filter(name='Office').exists())
         self.approve(result)
         self.item.refresh_from_db()
@@ -136,7 +136,7 @@ class ImportAndCategoryDeletionTests(APITestCase):
     def test_pending_item_edit_cannot_restore_a_deleted_membership(self):
         result = self.client.post(reverse('catalogue-submissions'), {'rows': [{
             'item_id': self.item.pk, 'name': self.item.name, 'code': self.item.code,
-            'category': 'Classroom', 'type': 'goods'}]}, format='json')
+            'category': 'Classroom', 'type': 'goods', 'unit': 'Each'}]}, format='json')
         self.assertEqual(result.status_code, 201, result.data)
         self.assertEqual(self.client.delete(self.url).status_code, 204)
         self.client.force_authenticate(self.finance)
@@ -146,7 +146,7 @@ class ImportAndCategoryDeletionTests(APITestCase):
         self.assertFalse(self.item.is_active)
 
     def test_upload_skips_matching_codes_even_if_name_differs(self):
-        result = self.upload('Category,Item,Code\nClassroom,Different name,ITM-0099\nClassroom,New item,\n')
+        result = self.upload('Category,Item,Code,Unit\nClassroom,Different name,ITM-0099,Each\nClassroom,New item,,Each\n')
         self.assertEqual([row['name'] for row in result.data['rows']], ['New item'])
         self.approve(result)
         self.item.refresh_from_db()
@@ -154,15 +154,15 @@ class ImportAndCategoryDeletionTests(APITestCase):
         self.assertEqual(set(self.item.categories.values_list('name', flat=True)), {'Office'})
 
     def test_upload_skips_pending_items_and_sends_other_new_items(self):
-        self.upload('Category,Item\nOffice,Pencil\n')
-        result = self.upload('Category,Item\nClassroom,pencil\nClassroom,Chalk\n')
+        self.upload('Category,Item,Unit\nOffice,Pencil,Each\n')
+        result = self.upload('Category,Item,Unit\nClassroom,pencil,Each\nClassroom,Chalk,Each\n')
         self.assertEqual([row['name'] for row in result.data['rows']], ['Chalk'])
         self.approve(result)
         self.assertEqual(CatalogueItem.objects.filter(name='Chalk').count(), 1)
         self.assertFalse(CatalogueItem.objects.filter(name='Pencil').exists())
 
     def test_preview_shows_only_new_items_and_does_not_create_a_submission(self):
-        upload = SimpleUploadedFile('catalogue.csv', b'Category,Item\nClassroom,PAPER\nClassroom,Chalk\n')
+        upload = SimpleUploadedFile('catalogue.csv', b'Category,Item,Unit\nClassroom,PAPER,Each\nClassroom,Chalk,Each\n')
         result = self.client.post(reverse('catalogue-submissions'), {'file': upload, 'action': 'preview'}, format='multipart')
         self.assertEqual(result.status_code, 200, result.data)
         self.assertEqual([row['name'] for row in result.data['rows']], ['Chalk'])
@@ -174,9 +174,9 @@ class ImportAndCategoryDeletionTests(APITestCase):
         from openpyxl import Workbook
         workbook = Workbook()
         sheet = workbook.active
-        sheet.append(['Category', 'Item'])
-        sheet.append(['Classroom', 'Paper'])
-        sheet.append(['Classroom', 'Chalk'])
+        sheet.append(['Category', 'Item', 'Unit'])
+        sheet.append(['Classroom', 'Paper', 'Each'])
+        sheet.append(['Classroom', 'Chalk', 'Each'])
         stream = BytesIO()
         workbook.save(stream)
         upload = SimpleUploadedFile('catalogue.xlsx', stream.getvalue())

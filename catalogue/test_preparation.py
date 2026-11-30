@@ -122,8 +122,8 @@ class CataloguePreparationTests(TestCase):
         salary = CatalogueItem.objects.create(name='Teacher allowance', code='KEEP-1', category=category.name, category_record=category)
         salary.categories.add(category)
         book = Workbook()
-        book.active.append(['Category', 'Item'])
-        book.active.append(['Office', 'Paper'])
+        book.active.append(['Category', 'Item', 'Unit'])
+        book.active.append(['Office', 'Paper', 'Ream'])
         stream = BytesIO()
         book.save(stream)
         upload = SimpleUploadedFile('source.xlsx', stream.getvalue())
@@ -148,8 +148,8 @@ class CataloguePreparationTests(TestCase):
         salary = CatalogueItem.objects.create(name='Basic Salaries', code='OLD-1', category=category.name, category_record=category)
         salary.categories.add(category)
         book = Workbook()
-        book.active.append(['Category', 'Item', 'School types'])
-        book.active.append(['Office', 'Paper', 'primary'])
+        book.active.append(['Category', 'Item', 'School types', 'Unit'])
+        book.active.append(['Office', 'Paper', 'primary', 'Ream'])
         stream = BytesIO()
         book.save(stream)
         upload = SimpleUploadedFile('source.xlsx', stream.getvalue())
@@ -172,7 +172,7 @@ class CataloguePreparationTests(TestCase):
         self.assertEqual(paper.category_record.school_types, ['primary'])
 
     def test_csv_template_retains_extra_categories_and_types(self):
-        upload = SimpleUploadedFile('source.csv', b'Category,Item,Categories,School types\nOffice,Paper,Office | Classroom,"primary,nursery"\n')
+        upload = SimpleUploadedFile('source.csv', b'Category,Item,Categories,School types,Unit\nOffice,Paper,Office | Classroom,"primary,nursery",Ream\n')
         row = extract_rows(upload)[0]
         self.assertEqual(row['categories'], ['Office', 'Classroom'])
         self.assertEqual(row['school_types'], ['nursery', 'primary'])

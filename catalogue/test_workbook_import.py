@@ -46,10 +46,10 @@ class WorkbookImportTests(TestCase):
 
     def test_flat_tables_combine_repeated_items(self):
         book = Workbook()
-        book.active.append(['Category', 'Item', 'Type'])
-        book.active.append(['Office', 'Pens', 'goods'])
+        book.active.append(['Category', 'Item', 'Type', 'Unit'])
+        book.active.append(['Office', 'Pens', 'goods', 'Box'])
         self.assertEqual(extract_rows(self.upload(book))[0]['name'], 'Pens')
-        book.active.append(['Office', 'Pens', 'goods'])
+        book.active.append(['Office', 'Pens', 'goods', 'Box'])
         self.assertEqual(len(extract_rows(self.upload(book))), 1)
 
     def test_unstructured_sheet_is_not_treated_as_catalogue(self):
@@ -60,9 +60,9 @@ class WorkbookImportTests(TestCase):
 
     def test_flat_item_in_different_categories_keeps_one_identity(self):
         book = Workbook()
-        book.active.append(['Category', 'Item', 'Type'])
-        book.active.append(['Office', 'Pens', 'goods'])
-        book.active.append(['Classroom', 'Pens', 'goods'])
+        book.active.append(['Category', 'Item', 'Type', 'Unit'])
+        book.active.append(['Office', 'Pens', 'goods', 'Box'])
+        book.active.append(['Classroom', 'Pens', 'goods', 'Box'])
         rows = extract_rows(self.upload(book))
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]['categories'], ['Office', 'Classroom'])
