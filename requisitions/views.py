@@ -3145,7 +3145,7 @@ class SolicitationClarificationRespondView(generics.GenericAPIView):
 
 
 class PurchaseOrderListView(generics.GenericAPIView):
-    permission_classes = [CanAccessProcurement | IsStoreManager]
+    permission_classes = [CanAccessProcurement | IsStoreManager | CanAccessFinance]
     serializer_class = PurchaseOrderSerializer
 
     def get_permissions(self):
@@ -3167,6 +3167,13 @@ class PurchaseOrderListView(generics.GenericAPIView):
             "delivery_updates", queryset=PurchaseOrderDeliveryUpdate.objects.all()[:1],
             to_attr="_latest_delivery_updates",
         ))
+        if not CanAccessProcurement().has_permission(request, self):
+            if request.user.groups.filter(name__iregex=r"^(cfo|chief financial officer)$").exists():
+                orders = orders.filter(Q(signing_state="PENDING_CFO") | Q(signing_state="SIGNED"))
+            elif CanAccessFinance().has_permission(request, self):
+                orders = orders.filter(signing_state="SIGNED", delivery_status="SENT", distribution_recipient_ids__contains=[request.user.pk])
+            elif IsStoreManager().has_permission(request, self):
+                orders = orders.filter(Q(signing_state="UNSIGNED", delivery_status="SENT") | Q(signing_state="SIGNED", delivery_status="SENT", distribution_recipient_ids__contains=[request.user.pk]))
         supplier = request.query_params.get("supplier", "").strip()
         if supplier:
             if not supplier.isdecimal():
@@ -3229,7 +3236,7 @@ class PurchaseOrderListView(generics.GenericAPIView):
         paginator.page_size_query_param = "page_size"
         paginator.max_page_size = 100
         page = paginator.paginate_queryset(orders, request, view=self)
-        if CanAccessProcurement().has_permission(request, self):
+        if CanAccessProcurement().has_permission(request, self) or CanAccessFinance().has_permission(request, self):
             serializer = PurchaseOrderSerializer(page, many=True, context={"request": request})
         else:
             serializer = StoreManagerPurchaseOrderSerializer(page, many=True, context={"request": request})
@@ -3237,7 +3244,7 @@ class PurchaseOrderListView(generics.GenericAPIView):
 
 
 class PurchaseOrderDetailView(generics.GenericAPIView):
-    permission_classes = [CanAccessProcurement | IsStoreManager]
+    permission_classes = [CanAccessProcurement | IsStoreManager | CanAccessFinance]
     serializer_class = PurchaseOrderSerializer
 
     def get_permissions(self):
@@ -3257,7 +3264,14 @@ class PurchaseOrderDetailView(generics.GenericAPIView):
             ),
             pk=pk,
         )
-        if CanAccessProcurement().has_permission(request, self):
+        if not CanAccessProcurement().has_permission(request, self) and CanAccessFinance().has_permission(request, self):
+            is_cfo = request.user.groups.filter(name__iregex=r"^(cfo|chief financial officer)$").exists()
+            if not ((is_cfo and order.signing_state in ("PENDING_CFO", "SIGNED")) or (order.signing_state == "SIGNED" and order.delivery_status == "SENT" and request.user.pk in order.distribution_recipient_ids)):
+                raise PermissionDenied("This purchase order has not been shared with you.")
+        elif not CanAccessProcurement().has_permission(request, self) and IsStoreManager().has_permission(request, self):
+            if order.delivery_status != "SENT" or (order.signing_state == "SIGNED" and request.user.pk not in order.distribution_recipient_ids):
+                raise PermissionDenied("This purchase order has not been shared with you.")
+        if CanAccessProcurement().has_permission(request, self) or CanAccessFinance().has_permission(request, self):
             data = PurchaseOrderSerializer(order, context={"request": request}).data
         else:
             data = StoreManagerPurchaseOrderSerializer(order, context={"request": request}).data
@@ -3285,6 +3299,19 @@ class RequisitionPurchaseOrderGenerateView(generics.GenericAPIView):
         return Response(PurchaseOrderSerializer(order).data, status=status.HTTP_201_CREATED)
 
 
+class PurchaseOrderTemplateView(generics.GenericAPIView):
+    permission_classes = [CanAccessProcurement]
+
+    def get(self, request, pk):
+        from django.http import HttpResponse
+        from .purchase_order_template import purchase_order_workbook
+
+        order = get_object_or_404(PurchaseOrder, pk=pk)
+        response = HttpResponse(purchase_order_workbook(order), content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+        response["Content-Disposition"] = f'attachment; filename="{order.reference}.xlsx"'
+        return response
+
+
 class PurchaseOrderDispatchView(generics.GenericAPIView):
     permission_classes = [CanAccessProcurement, AuditorReadOnly]
     serializer_class = PurchaseOrderSerializer
@@ -3299,6 +3326,6 @@ class PurchaseOrderDispatchView(generics.GenericAPIView):
         from .orders import dispatch_purchase_order
 
         order = get_object_or_404(PurchaseOrder, pk=pk)
-        dispatch_purchase_order(order, request)
+        dispatch_purchase_order(order, request, request.data.get("recipients", []))
         order.refresh_from_db()
         return Response(PurchaseOrderSerializer(order).data, status=status.HTTP_200_OK)

@@ -131,7 +131,7 @@ def publish_solicitation(solicitation, suppliers, request):
     suppliers = list(Supplier.objects.select_for_update().filter(pk__in=ids).order_by("pk"))
     if solicitation.kind == "DIRECT" and len(suppliers) != 1:
         raise ValidationError({"suppliers": "Direct procurement requires exactly one supplier."})
-    if len(suppliers) < minimum:
+    if solicitation.kind != "OPEN_TENDER" and len(suppliers) < minimum:
         raise ValidationError({"suppliers": f"Invite at least {minimum} suppliers."})
     inactive_suppliers = [
         f"{item.name} ({item.status})"
