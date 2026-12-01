@@ -84,7 +84,7 @@ class PurchaseOrderRecipientsView(APIView):
 
 
 class PurchaseOrderDocumentView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, IsInternalUser]
 
     def get(self, request, pk):
         order = get_object_or_404(PurchaseOrder, pk=pk)

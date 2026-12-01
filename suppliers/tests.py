@@ -1299,7 +1299,7 @@ class SupplierPurchaseOrderAcceptanceTests(APITestCase):
         self.client.force_authenticate(self.procurement)
         with override_settings(EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend"):
             with self.captureOnCommitCallbacks(execute=True):
-                response = self.client.post(dispatch_url)
+                response = self.client.post(dispatch_url, recipients, format="json")
         self.assertEqual(response.status_code, 200, response.data)
         order.refresh_from_db()
         self.assertEqual(order.delivery_status, PurchaseOrder.DeliveryStatus.SENT)

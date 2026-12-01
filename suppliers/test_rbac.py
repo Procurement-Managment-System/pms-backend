@@ -13,6 +13,7 @@ from django.db import connection
 from django.test import override_settings
 from django.test.client import RequestFactory
 from django.urls import URLPattern, URLResolver, get_resolver, reverse
+from django.utils import timezone
 from rest_framework.test import APIRequestFactory, APITestCase, force_authenticate
 from rest_framework import serializers
 
@@ -667,6 +668,10 @@ class StoreManagerRouteTests(APITestCase):
                 {"get"},
                 "Store Managers may read purchase orders.",
             ),
+            "purchase-order-document": (
+                {"get", "options"},
+                "Store Managers may download orders that were signed and sent to them.",
+            ),
             "purchase-order-signature": (
                 {"get", "options"},
                 "Store Managers may check whether they have a signature saved; only procurement and CFO can set one.",
@@ -792,6 +797,8 @@ class StoreManagerRouteTests(APITestCase):
             # Store Managers see orders that were signed and sent to them.
             signing_state="SIGNED",
             delivery_status="SENT",
+            dispatched_at=timezone.now(),
+            dispatched_by=self.manager,
             distribution_recipient_ids=[self.manager.pk],
         )
 
