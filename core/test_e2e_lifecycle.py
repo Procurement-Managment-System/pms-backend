@@ -204,9 +204,20 @@ class P8LifecycleTests(BudgetHolderApprovalSetup, TemporaryMediaMixin, APITestCa
         }, format="json")
         self.assertEqual(generated.status_code, 201, generated.data)
         order = PurchaseOrder.objects.get(requisition=request)
+        # An order is sent only once it is signed (signing has its own tests in
+        # requisitions.test_purchase_order_readiness), with Store Manager and
+        # Finance copies and an active CFO with an email address.
+        PurchaseOrder.objects.filter(pk=order.pk).update(signing_state="SIGNED", signed_document=b"Signed order")
+        for user, address in ((self.store, "p8-store@example.test"), (self.invoice_recorder, "p8-finance@example.test")):
+            user.email = address
+            user.save(update_fields=["email"])
+        cfo = role("p8-cfo", "CFO")
+        cfo.email = "p8-cfo@example.test"
+        cfo.save(update_fields=["email"])
         outbox = len(mail.outbox)
         with self.captureOnCommitCallbacks(execute=True):
-            dispatched = client.post(reverse("purchase-order-dispatch", args=[order.pk]), {}, format="json")
+            dispatched = client.post(reverse("purchase-order-dispatch", args=[order.pk]),
+                                     {"recipients": [self.store.pk, self.invoice_recorder.pk]}, format="json")
         self.assertEqual(dispatched.status_code, 200, dispatched.data)
         order.refresh_from_db()
         self.assertEqual(order.status, "DISPATCHED")

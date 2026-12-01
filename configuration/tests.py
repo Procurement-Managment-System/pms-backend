@@ -316,19 +316,23 @@ class DocumentTemplateTests(APITestCase):
         self.assertEqual(self.generate().status_code, 403)
 
     @override_settings(EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend")
-    def test_purchase_order_email_uses_approved_word_template(self):
+    def test_purchase_order_email_attaches_signed_excel_not_word_template(self):
         from django.core import mail
         from rest_framework.test import APIRequestFactory
         from requisitions.orders import deliver_purchase_order
 
+        # A saved Word template no longer changes the emailed order.
         self.saved(self.upload())
+        self.order.signing_state = "SIGNED"
+        self.order.signed_document = b"Signed order"
+        self.order.save(update_fields=["signing_state", "signed_document"])
         request = APIRequestFactory().post("/orders/dispatch/")
         request.user = self.admin
         deliver_purchase_order(self.order.pk, request)
         self.order.refresh_from_db()
         self.assertEqual(self.order.delivery_status, "SENT")
         self.assertEqual(len(mail.outbox), 1)
-        self.assertTrue(mail.outbox[0].attachments[0].filename.endswith(".docx"))
+        self.assertTrue(mail.outbox[0].attachments[0].filename.endswith(".xlsx"))
 
     def test_contract_document_uses_order_without_inventing_contract_data(self):
         self.saved(self.upload(self.word("{{reference}} {{terms}}"), kind="contract"))

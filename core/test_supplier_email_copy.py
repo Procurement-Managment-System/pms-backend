@@ -6,7 +6,6 @@ from unittest.mock import Mock, patch
 from django.core import mail
 from django.test import TestCase, override_settings
 
-from configuration import document_templates
 from requisitions import orders
 from suppliers import services
 
@@ -27,7 +26,7 @@ class SupplierEmailCopyTests(TestCase):
         ])
         self.assertEqual(mail.outbox[0].attachments, [])
 
-    def test_order_includes_delivery_amount_and_portal_without_changing_attachment(self):
+    def test_order_includes_delivery_amount_portal_and_signed_excel(self):
         order = SimpleNamespace(
             pk=1, reference="PO-SAMPLE", supplier=SimpleNamespace(status="ACTIVE"),
             supplier_email="supplier@example.test", supplier_name="Supplier",
@@ -36,6 +35,7 @@ class SupplierEmailCopyTests(TestCase):
             requisition=SimpleNamespace(requester=Mock()), generated_at=datetime(2026, 11, 21, tzinfo=UTC),
             expected_delivery_date=date(2026, 12, 3), terms="School hours", lines=[],
             total=Decimal("125000.00"), delivery_status="PENDING", delivery_attempts=0, save=Mock(),
+            signing_state="SIGNED", signed_document=b"Signed order bytes", distribution_recipient_ids=[],
         )
         request = SimpleNamespace(user=Mock())
         with (
@@ -43,14 +43,10 @@ class SupplierEmailCopyTests(TestCase):
             patch.object(orders, "_check_order_access"),
             patch.object(orders, "record_audit"),
             patch.object(orders, "notify_user"),
-            patch.object(document_templates, "approved_order_document") as approved,
         ):
             records.select_for_update.return_value.select_related.return_value.get.return_value = order
-            approved.return_value = None
             orders.deliver_purchase_order(order.pk, request)
-            fallback = str(orders.purchase_order_document(order))
 
-            approved.return_value = (b"Sample PDF bytes", "application/pdf", ".pdf")
             order.delivery_status = "FAILED"
             order.expected_delivery_date = None
             orders.deliver_purchase_order(order.pk, request)
@@ -62,6 +58,8 @@ class SupplierEmailCopyTests(TestCase):
             "Questions about this order: reply to this email.",
             "To acknowledge or dispute this order, sign in to the supplier portal: https://portal.example.test",
         ])
-        self.assertEqual(mail.outbox[0].attachments, [("PO-SAMPLE.html", fallback, "text/html")])
+        excel = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        # Every order email attaches the signed Excel purchase order.
+        self.assertEqual(mail.outbox[0].attachments, [("PO-SAMPLE.xlsx", b"Signed order bytes", excel)])
         self.assertIn("Expected delivery: As agreed", mail.outbox[1].body)
-        self.assertEqual(mail.outbox[1].attachments, [("PO-SAMPLE.pdf", b"Sample PDF bytes", "application/pdf")])
+        self.assertEqual(mail.outbox[1].attachments, [("PO-SAMPLE.xlsx", b"Signed order bytes", excel)])
