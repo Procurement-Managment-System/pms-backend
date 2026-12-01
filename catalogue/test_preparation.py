@@ -119,7 +119,7 @@ class CataloguePreparationTests(TestCase):
 
     def test_correction_proposes_payroll_retirement_without_publishing_it(self):
         category = CatalogueCategory.objects.create(name='Staff Allowances', code='CAT-1', type='goods')
-        salary = CatalogueItem.objects.create(name='Teacher allowance', code='KEEP-1', category=category.name, category_record=category)
+        salary = CatalogueItem.objects.create(name='Teacher allowance', code='KEEP-1', unit='Each', category=category.name, category_record=category)
         salary.categories.add(category)
         book = Workbook()
         book.active.append(['Category', 'Item', 'Unit'])
@@ -145,7 +145,7 @@ class CataloguePreparationTests(TestCase):
         finance = get_user_model().objects.create_user(username='source-finance')
         finance.groups.add(Group.objects.create(name='Finance'))
         category = CatalogueCategory.objects.create(name='Payroll', code='CAT-OLD', type='goods')
-        salary = CatalogueItem.objects.create(name='Basic Salaries', code='OLD-1', category=category.name, category_record=category)
+        salary = CatalogueItem.objects.create(name='Basic Salaries', code='OLD-1', unit='Each', category=category.name, category_record=category)
         salary.categories.add(category)
         book = Workbook()
         book.active.append(['Category', 'Item', 'School types', 'Unit'])

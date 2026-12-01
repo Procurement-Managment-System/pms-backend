@@ -28,7 +28,7 @@ class WorkbookImportTests(TestCase):
         other = book.create_sheet('NURSERY')
         other.append([None, 'Office supplies'])
         other['B1'].font = Font(bold=True)
-        other.append([None, 'Pens', 'Each'])
+        other.append([None, 'Pens', 'Box'])
         other.append([None, 'Paper', 'Ream'])
         reference = book.create_sheet('Account codes')
         reference.append(['Particular', None, 'Account code'])

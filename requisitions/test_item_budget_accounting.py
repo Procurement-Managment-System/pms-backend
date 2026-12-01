@@ -226,7 +226,7 @@ class ItemBudgetAccountingTests(TestCase):
         self.assertEqual(client.post(f"/api/requisitions/{requisition.pk}/approve/").status_code, 400)
         self.assertFalse(requisition.item_budget_reservations.exists())
 
-    def test_department_head_checks_item_and_department_budgets_before_approval(self):
+    def test_department_head_passes_over_budget_request_to_budget_holder(self):
         head = get_user_model().objects.create_user(username='department-head')
         head.groups.add(Group.objects.create(name='Department Head'))
         self.department.head = head
@@ -242,17 +242,14 @@ class ItemBudgetAccountingTests(TestCase):
         client.force_authenticate(head)
         detail = client.get(f'/api/requisitions/review/{requisition.pk}/')
         self.assertEqual(detail.status_code, 200, detail.data)
-        self.assertFalse(detail.data['can_approve'])
-        self.assertIn('quantity', detail.data['approval_blocked_reason'].lower())
-        self.assertEqual(client.post(f'/api/requisitions/{requisition.pk}/approve/').status_code, 400)
-        self.assertFalse(requisition.item_budget_reservations.exists())
-        requisition.items.update(quantity=5, estimated_unit_cost=Decimal('10'))
-        self.allocation.amount = 40
-        self.allocation.save(update_fields=['amount'])
-        self.assertEqual(client.post(f'/api/requisitions/{requisition.pk}/approve/').status_code, 400)
-        self.allocation.amount = 100
-        self.allocation.save(update_fields=['amount'])
+        # The Department Head still sees that the request is over budget...
+        self.assertIn('out of budget', detail.data['department_budget']['item_budget_issue'].lower())
+        # ...but may approve it: the Budget Holder decides on the budget exception.
+        self.assertTrue(detail.data['can_approve'])
+        self.assertIsNone(detail.data['approval_blocked_reason'])
         self.assertEqual(client.post(f'/api/requisitions/{requisition.pk}/approve/').status_code, 200)
+        # Nothing is reserved at the Department Head stage.
+        self.assertFalse(requisition.item_budget_reservations.exists())
 
     def test_tracking_reports_the_recorded_return_stage(self):
         from audit.models import AuditLog
