@@ -19,6 +19,14 @@ from .views import (
     BoardAgendaItemDetailView,
     BoardRequisitionsForReviewView,
     BoardRequisitionDecisionView,
+    BoardRequisitionPackageView,
+    BoardRequisitionHistoryView,
+    BoardExceptionsView,
+    BoardExceptionDecisionView,
+    BoardReportsView,
+    BoardNotificationsView,
+    BoardDocumentDownloadView,
+    BoardQuoteDocumentDownloadView,
 )
 from .committee_api import (
     CommitteeOverviewView, CommitteeCriteriaView, CommitteeAssignmentCreateView,
@@ -121,4 +129,12 @@ urlpatterns = [
         BoardRequisitionDecisionView.as_view(),
         name="board-requisition-decision",
     ),
+    path("board/requisitions/<int:pk>/", BoardRequisitionPackageView.as_view(), name="board-requisition-package"),
+    path("board/requisitions/<int:pk>/history/", BoardRequisitionHistoryView.as_view(), name="board-requisition-history"),
+    path("board/requisitions/<int:pk>/documents/<int:attachment_id>/download/", BoardDocumentDownloadView.as_view(), name="board-document-download"),
+    path("board/requisitions/<int:pk>/quotes/<int:quote_id>/documents/<int:attachment_id>/download/", BoardQuoteDocumentDownloadView.as_view(), name="board-quote-document-download"),
+    path("board/exceptions/", BoardExceptionsView.as_view(), name="board-exceptions"),
+    path("board/exceptions/<int:pk>/decision/", BoardExceptionDecisionView.as_view(), name="board-exception-decision"),
+    path("board/reports/", BoardReportsView.as_view(), name="board-reports"),
+    path("board/notifications/", BoardNotificationsView.as_view(), name="board-notifications"),
 ]

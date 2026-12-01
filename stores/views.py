@@ -41,12 +41,10 @@ from .serializers import (
 )
 from .services import (
     calculate_vendor_overall,
-    is_receivable_status,
     is_receiving_eligible,
+    receivable_purchase_orders,
     lock_receipt_with_order,
     po_line_progress,
-    purchase_order_matches,
-    verified_receipt_totals,
     verify_receipt,
 )
 
@@ -75,22 +73,8 @@ class StorePurchaseOrderListView(GenericAPIView):
         responses=StorePurchaseOrderSerializer(many=True),
     )
     def get(self, request):
-        query = request.query_params.get("q", "").strip().casefold()
-        orders = PurchaseOrder.objects.filter(
-            dispatched_at__isnull=False,
-        ).order_by("-generated_at", "-pk")
-        candidates = [
-            order for order in orders
-            if is_receivable_status(order.status) and (not query or purchase_order_matches(order, query))
-        ]
-        received = verified_receipt_totals([order.pk for order in candidates])
-        eligible = []
-        for order in candidates:
-            progress = list(po_line_progress(order, received.get(order.pk, {})))
-            if is_receiving_eligible(order, progress):
-                order.outstanding_qty = sum(line["outstanding_qty"] for line in progress)
-                eligible.append(order)
-        page = self.paginate_queryset(eligible)
+        orders = receivable_purchase_orders(request.query_params.get("q", ""))
+        page = self.paginate_queryset(orders)
         return self.get_paginated_response(self.get_serializer(page, many=True).data)
 
 

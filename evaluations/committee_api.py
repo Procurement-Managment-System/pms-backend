@@ -20,6 +20,8 @@ from rest_framework.views import APIView
 
 from audit.models import AuditLog
 from audit.services import record_audit
+from configuration.services import format_kampala_datetime
+from core.email import email_transport_configured
 from core.permissions import CanAccessProcurement, PROCUREMENT_ROLE_PATTERN
 from notifications.models import NotificationEvent
 from notifications.services import notify_users
@@ -34,6 +36,7 @@ from .models import (
 from .permissions import IsNotSupplierOrStoreManager
 
 CENT = Decimal("0.01")
+EMAIL_NOT_SET_UP = "Email is not set up on this server."
 
 
 class CommitteeResponseSchemaSerializer(serializers.Serializer):
@@ -269,9 +272,19 @@ def _send_invite(assignment, request, *, resend=False):
     )
     url = f"{settings.FRONTEND_URL.rstrip('/')}/committee-evaluation/{raw}"
     subject = f"Evaluation committee invitation: {assignment.committee.solicitation.reference}"
+    deadline = format_kampala_datetime(assignment.committee.deadline) if assignment.committee.deadline else "Not specified"
     body = (f"You have been invited to evaluate bids for {assignment.committee.solicitation.reference}.\n"
-            f"Deadline: {assignment.committee.deadline or 'Not specified'}\nLink expires: {expires}\n\n{url}")
+            f"Deadline: {deadline}\nLink expires: {format_kampala_datetime(expires)}\n\n{url}")
+    name = (getattr(assignment.member, "full_name", "") or "").strip() or "committee member"
+    body = (f"Dear {name},\n\n{body}\n\n"
+            "Open the link, state any conflict of interest, then score the bids.\n"
+            "This link is personal. Please do not forward it.\n"
+            "If you were not expecting this invitation, you can ignore this email or contact the procurement office.\n\n"
+            "GreenHill Procurement")
     try:
+        if not email_transport_configured():
+            # Do not report a console-only "delivery" as sent; Procurement can resend later.
+            raise RuntimeError(EMAIL_NOT_SET_UP)
         sent = send_mail(subject, body, settings.DEFAULT_FROM_EMAIL, [assignment.member.email], fail_silently=False)
         if not sent:
             raise RuntimeError("Email provider did not accept the invitation.")
@@ -298,11 +311,28 @@ def process_committee_reminders(*, now=None):
     ).exclude(status__in=["SUBMITTED", "RECUSED", "REVOKED"]).select_related(
         "member", "committee__solicitation",
     )
+    configured = email_transport_configured()
     for assignment in candidates:
+        if not configured:
+            # The job repeats every few minutes; tell Procurement once per assignment.
+            assignment.last_error = EMAIL_NOT_SET_UP
+            assignment.delivery_status = CommitteeAssignment.DeliveryStatus.FAILED
+            assignment.save(update_fields=["last_error", "delivery_status"])
+            notify_users(
+                _procurement_users(), event=NotificationEvent.COMMITTEE_INVITATION_FAILED,
+                title="Committee reminder failed",
+                message=f"Could not email {assignment.member.email}: {EMAIL_NOT_SET_UP}",
+                related=assignment.committee,
+                deduplication_key=f"committee-reminder-email-not-set-up:{assignment.pk}",
+            )
+            continue
         try:
             subject = f"Reminder: committee evaluation due {assignment.committee.solicitation.reference}"
             body = (f"Please complete your evaluation for {assignment.committee.solicitation.reference}. "
-                    f"Your existing secure link remains valid until {assignment.link_expires_at}.")
+                    f"Your existing secure link remains valid until {format_kampala_datetime(assignment.link_expires_at)}.\n"
+                    f"Evaluation deadline: {format_kampala_datetime(assignment.committee.deadline)}\n"
+                    "Use the secure link in your earlier invitation email.\n"
+                    "If you cannot find your invitation email, ask the procurement office to resend it.")
             if not send_mail(subject, body, settings.DEFAULT_FROM_EMAIL, [assignment.member.email], fail_silently=False):
                 raise RuntimeError("Email provider did not accept the reminder.")
             assignment.reminder_sent_at = now

@@ -26,6 +26,7 @@ from .views import (
     StaffSupplierDocumentDownloadView,
     StaffSupplierDocumentReviewView,
     SupplierRFQListView,
+    SupplierPublicTenderClaimView,
     SupplierRFQDetailView,
     SupplierRFQClarificationListView,
     SupplierRFQQuoteView,
@@ -37,7 +38,20 @@ from .views import (
     SupplierPurchaseOrderDeliveryUpdateListView,
 )
 
+from requisitions.attachment_downloads import SupplierQuotationAttachmentDownloadView
+
+from .invitation_views import (
+    SupplierInvitationListView,
+    SupplierInvitationLookupView,
+    SupplierInvitationResendView,
+    SupplierInvitationRevokeView,
+)
+
 urlpatterns = [
+    path("suppliers/invitations/", SupplierInvitationListView.as_view(), name="supplier-invitation-list"),
+    path("suppliers/invitations/<int:pk>/resend/", SupplierInvitationResendView.as_view(), name="supplier-invitation-resend"),
+    path("suppliers/invitations/<int:pk>/revoke/", SupplierInvitationRevokeView.as_view(), name="supplier-invitation-revoke"),
+    path("suppliers/register/invitation/<str:token>/", SupplierInvitationLookupView.as_view(), name="supplier-invitation-lookup"),
     path(
         "suppliers/register/",
         SupplierRegistrationView.as_view(),
@@ -58,12 +72,14 @@ urlpatterns = [
     path("suppliers/me/documents/<int:pk>/", SupplierDocumentDetailView.as_view(), name="supplier-document-detail"),
     path("suppliers/me/documents/<int:pk>/download/", SupplierDocumentDownloadView.as_view(), name="supplier-document-download"),
     path("suppliers/me/rfqs/", SupplierRFQListView.as_view(), name="supplier-rfq-list"),
+    path("suppliers/me/public-tender/claim/", SupplierPublicTenderClaimView.as_view(), name="supplier-public-tender-claim"),
     path("suppliers/me/rfqs/<int:invitation_id>/", SupplierRFQDetailView.as_view(), name="supplier-rfq-detail"),
     path("suppliers/me/rfqs/<int:invitation_id>/clarifications/", SupplierRFQClarificationListView.as_view(), name="supplier-rfq-clarification-list"),
     path("suppliers/me/rfqs/<int:invitation_id>/quote/", SupplierRFQQuoteView.as_view(), name="supplier-rfq-quote"),
     path("suppliers/me/rfqs/<int:invitation_id>/quote/attachments/", SupplierRFQQuoteAttachmentView.as_view(), name="supplier-rfq-quote-attachments"),
     path("suppliers/me/quotations/", SupplierQuotationListView.as_view(), name="supplier-quotation-list"),
     path("suppliers/me/quotations/<int:pk>/", SupplierQuotationDetailView.as_view(), name="supplier-quotation-detail"),
+    path("suppliers/me/quotations/<int:quotation_id>/attachments/<int:attachment_id>/download/", SupplierQuotationAttachmentDownloadView.as_view(), name="supplier-quotation-attachment-download"),
     path("suppliers/me/awards/", SupplierAwardListView.as_view(), name="supplier-award-list"),
     path("suppliers/me/awards/<int:pk>/", SupplierAwardDetailView.as_view(), name="supplier-award-detail"),
     path(

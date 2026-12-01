@@ -43,7 +43,8 @@ def board_attention_items():
 
     queryset = Requisition.objects.filter(
         status=Requisition.Status.SUBMITTED,
-    ).select_related("department", "requester", "current_level")
+        current_level__role__iregex=BOARD_LEVEL_PATTERN,
+    ).select_related("department", "requester", "current_level", "workflow_route")
     items = []
     for requisition in queryset:
         level = pending_board_level(requisition)
@@ -78,6 +79,8 @@ def notify_board_attention(requisition, level):
             f"decision at '{level.name}'."
         ),
         related=requisition,
+        approval_level=level,
+        submission_at=requisition.submitted_at,
         deduplication_key=(
             f"board-attention:{requisition.pk}:{requisition.submitted_at}:{level.pk}"
         ),
@@ -92,6 +95,16 @@ def reconcile_board_notifications():
 
     for requisition, level in board_attention_items():
         notify_board_attention(requisition, level)
+
+
+def board_exception_items():
+    """Authorized exception-route requests currently awaiting a Board stage."""
+    return [
+        (requisition, level)
+        for requisition, level in board_attention_items()
+        if requisition.workflow_route_id
+        and requisition.workflow_route.is_exception_path
+    ]
 
 
 @transaction.atomic
@@ -122,6 +135,7 @@ def record_board_decision(requisition, *, user, decision, comment="", request=No
     valid = {
         RequisitionReview.Decision.APPROVED,
         RequisitionReview.Decision.REJECTED,
+        "clarification",
     }
     if decision not in valid:
         raise ValidationError(
@@ -129,9 +143,9 @@ def record_board_decision(requisition, *, user, decision, comment="", request=No
         )
 
     comment = (comment or "").strip()
-    if decision == RequisitionReview.Decision.REJECTED and not comment:
+    if decision in {RequisitionReview.Decision.REJECTED, "clarification"} and not comment:
         raise ValidationError(
-            {"comment": "A reason is required when the Board rejects a request."}
+            {"comment": "A reason is required for rejection or clarification."}
         )
 
     before = snapshot(requisition)
@@ -147,6 +161,12 @@ def record_board_decision(requisition, *, user, decision, comment="", request=No
         approve_requisition(requisition, deciding_level=level)
         action = AuditLog.Action.APPROVE
         details = f"Board approval recorded at '{level.name}'."
+    elif decision == "clarification":
+        from requisitions.services import return_requisition
+
+        return_requisition(requisition, comment)
+        action = AuditLog.Action.RETURN
+        details = f"Board requested clarification at '{level.name}'. Request returned to requester. Details: {comment}"
     else:
         reject_requisition(requisition, comment)
         RequisitionReview.objects.create(
@@ -168,4 +188,13 @@ def record_board_decision(requisition, *, user, decision, comment="", request=No
         details=details,
         changes=diff(before, snapshot(requisition)),
     )
+    if decision in {RequisitionReview.Decision.APPROVED, RequisitionReview.Decision.REJECTED, "clarification"}:
+        notify_users(
+            list(active_board_users()),
+            event=NotificationEvent.BOARD_DECISION_RECORDED,
+            title="Board decision recorded",
+            message=f"The Board recorded {decision} for '{requisition.title}'.",
+            related=requisition,
+            deduplication_key=f"board-decision:{requisition.pk}:{requisition.updated_at}:{decision}",
+        )
     return requisition

@@ -31,9 +31,24 @@ class FinanceEscalationSerializer(serializers.ModelSerializer):
 class FinanceReviewSerializer(RequisitionSerializer):
     escalation = serializers.SerializerMethodField()
     can_escalate = serializers.SerializerMethodField()
+    finance_outcome = serializers.SerializerMethodField()
 
     class Meta(RequisitionSerializer.Meta):
-        fields = RequisitionSerializer.Meta.fields + ["escalation", "can_escalate"]
+        fields = RequisitionSerializer.Meta.fields + ["escalation", "can_escalate", "finance_outcome"]
+
+    def get_finance_outcome(self, obj) -> str:
+        from core.permissions import FINANCE_ROLE_PATTERN
+        from .services import approval_level_for_user, is_finance_level
+        if obj.status == 'RETURNED_FOR_REVISION':
+            return 'Returned'
+        if obj.status == 'REJECTED':
+            return 'Rejected'
+        user = getattr(self.context.get('request'), 'user', None)
+        if is_finance_level(approval_level_for_user(user, obj)):
+            return 'In Review'
+        if obj.reviews.filter(level__role__iregex=FINANCE_ROLE_PATTERN, decision='approved').exists():
+            return 'Approved'
+        return 'In Review'
 
     def latest_escalation(self, obj):
         escalations = getattr(obj, "review_escalations", None)
@@ -54,9 +69,23 @@ class FinanceReviewSerializer(RequisitionSerializer):
         return escalation_level(user, obj) is not None
 
 
+class FinanceBudgetQueueSerializer(serializers.ModelSerializer):
+    requester_name = serializers.SerializerMethodField()
+    department_name = serializers.CharField(source='department.name', read_only=True)
+    current_level_name = serializers.CharField(source='current_level.name', read_only=True, allow_null=True)
+    can_review = serializers.BooleanField(default=True, read_only=True)
+
+    class Meta:
+        model = RequisitionSerializer.Meta.model
+        fields = ('id', 'title', 'status', 'requester', 'requester_name', 'department_name', 'current_level_name', 'can_review')
+
+    def get_requester_name(self, obj) -> str:
+        return obj.requester.get_full_name().strip() or obj.requester.get_username()
+
+
 class FinanceReviewDetailSerializer(RequisitionReviewDetailSerializer, FinanceReviewSerializer):
     class Meta(RequisitionReviewDetailSerializer.Meta):
-        fields = RequisitionReviewDetailSerializer.Meta.fields + ["escalation", "can_escalate"]
+        fields = RequisitionReviewDetailSerializer.Meta.fields + ["escalation", "can_escalate", "finance_outcome"]
 
 
 def finance_review_schema(component):
@@ -72,8 +101,9 @@ def finance_review_schema(component):
                         "allOf": [{"$ref": "#/components/schemas/FinanceEscalation"}],
                     },
                     "can_escalate": {"type": "boolean"},
+                    "finance_outcome": {"type": "string", "enum": ["In Review", "Approved", "Returned", "Rejected"]},
                 },
-                "required": ["escalation", "can_escalate"],
+                "required": ["escalation", "can_escalate", "finance_outcome"],
             },
         ],
     }

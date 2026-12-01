@@ -16,12 +16,16 @@ services:
       interval: 5s
       timeout: 5s
       retries: 10
+      # Recovery after an interrupted shutdown can take several minutes.
+      start_period: 10m
 
   backend:
     build: .
     env_file:
       - .env
     environment:
+      # This development stack uses the db service, even if .env has a remote URL.
+      DATABASE_URL: ""
       DB_HOST: db
       DB_PORT: "5432"
     depends_on:
@@ -34,6 +38,12 @@ services:
       # generated inside the container, are written back to the host.
       - .:/app
     command: sh -c "python manage.py migrate && python manage.py runserver 0.0.0.0:8000"
+    healthcheck:
+      test: ["CMD", "python", "docker/healthcheck.py"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
 
 volumes:
   postgres_data:

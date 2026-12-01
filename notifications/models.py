@@ -31,6 +31,8 @@ class NotificationEvent(models.TextChoices):
     GENERAL = "general", "General"
     INVOICE_DECISION = "invoice_decision", "Invoice Decision"
     SUPPLIER_REGISTRATION = "supplier_registration", "Supplier Registration"
+    SUPPLIER_INVITATION_REGISTERED = "supplier_invitation_registered", "Invited Supplier Registered"
+    SUPPLIER_INVITATION_APPROVED = "supplier_invitation_approved", "Invited Supplier Approved"
     SUPPLIER_APPROVED = "supplier_approved", "Supplier Approved"
     SUPPLIER_REJECTED = "supplier_rejected", "Supplier Rejected"
     PO_ACKNOWLEDGED = "po_acknowledged", "Purchase Order Acknowledged"

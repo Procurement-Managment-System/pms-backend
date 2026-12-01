@@ -1,4 +1,6 @@
 from django.urls import path
+from .route_handoff import RouteHandoffCorrectionView
+from .archive_views import ArchiveStorageStatusView
 from .budget_item_views import BudgetItemListView
 from .organisation_imports import OrganisationImportPreviewView, OrganisationImportSubmitView
 from .budget_documents import (
@@ -41,6 +43,7 @@ from .views import (
 )
 
 urlpatterns = [
+    path("archive/storage/", ArchiveStorageStatusView.as_view(), name="archive-storage-status"),
     path("budget-items/", BudgetItemListView.as_view(), name="budget-item-list"),
     path("configuration/organisation-import/preview/", OrganisationImportPreviewView.as_view(), name="organisation-import-preview"),
     path("configuration/organisation-import/submit/", OrganisationImportSubmitView.as_view(), name="organisation-import-submit"),
@@ -164,6 +167,7 @@ urlpatterns = [
         WorkflowRouteDetailView.as_view(),
         name="workflowroute-detail",
     ),
+    path("workflow-routes/<int:pk>/correct-handoff/", RouteHandoffCorrectionView.as_view(), name="workflowroute-correct-handoff"),
     path(
         "workflow-route-stages/",
         WorkflowRouteStageListCreateView.as_view(),

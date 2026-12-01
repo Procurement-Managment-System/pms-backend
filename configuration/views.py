@@ -50,6 +50,7 @@ from .serializers import (
 )
 from .services import (
     organisation_today,
+    active_retention_policy,
     archive_requisition,
     attach_archive_evaluation,
     configuration_overview,
@@ -499,8 +500,9 @@ class ArchiveEligibleRequisitionListView(ArchiveRequisitionBase):
             == "true"
         )
         records = []
+        policy = active_retention_policy()
         for requisition in self.get_queryset().filter(archived_at__isnull=True):
-            evaluation = evaluate_requisition_archive(requisition)
+            evaluation = evaluate_requisition_archive(requisition, policy=policy)
             if evaluation["eligible"] or include_ineligible:
                 records.append(
                     attach_archive_evaluation(requisition, evaluation)
@@ -749,11 +751,16 @@ class WorkflowRouteDetailView(WorkflowRouteBase, GenericAPIView):
         responses=WorkflowRouteSerializer,
         tags=["WORKFLOW ROUTES"],
     )
+    @transaction.atomic
     def patch(self, request, pk):
-        instance = get_object_or_404(self.get_queryset(), pk=pk)
+        instance = get_object_or_404(self.get_queryset().select_for_update(), pk=pk)
         serializer = self.get_serializer(instance, data=request.data, partial=True)
         if not serializer.is_valid():
             return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+        if serializer.validated_data.get('is_active') is False and Requisition.objects.filter(workflow_route=instance, status=Requisition.Status.SUBMITTED).exists():
+            raise ValidationError({'is_active': 'This route has requests in progress. Create a new route for future requests.'})
+        if Requisition.objects.filter(workflow_route=instance, status=Requisition.Status.SUBMITTED).exists() and any(field in serializer.validated_data and serializer.validated_data[field] != getattr(instance, field) for field in ('is_emergency_path', 'is_exception_path')):
+            raise ValidationError({'detail': 'A route with requests in progress cannot change its emergency or exception type.'})
         audited_update(serializer, request, MODULE, notify=True)
         return Response(serializer.data, status=status.HTTP_200_OK)
 
@@ -762,8 +769,11 @@ class WorkflowRouteDetailView(WorkflowRouteBase, GenericAPIView):
         responses={204: None},
         tags=["WORKFLOW ROUTES"],
     )
+    @transaction.atomic
     def delete(self, request, pk):
-        instance = get_object_or_404(self.get_queryset(), pk=pk)
+        instance = get_object_or_404(self.get_queryset().select_for_update(), pk=pk)
+        if Requisition.objects.filter(workflow_route=instance, status=Requisition.Status.SUBMITTED).exists():
+            raise ValidationError({'detail': 'This route has requests in progress and cannot be deleted.'})
         audited_delete(instance, request, MODULE, notify=True)
         return Response(status=status.HTTP_204_NO_CONTENT)
 
@@ -808,10 +818,14 @@ class WorkflowRouteStageListCreateView(WorkflowRouteStageBase, GenericAPIView):
         responses={201: WorkflowRouteStageSerializer},
         tags=["WORKFLOW ROUTE STAGES"],
     )
+    @transaction.atomic
     def post(self, request):
         serializer = self.get_serializer(data=request.data)
         if not serializer.is_valid():
             return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+        route = WorkflowRoute.objects.select_for_update().get(pk=serializer.validated_data['route'].pk)
+        if Requisition.objects.filter(workflow_route=route, status=Requisition.Status.SUBMITTED).exists():
+            raise ValidationError({'route': 'This route has requests in progress. Create a new route for future requests.'})
         audited_create(serializer, request, MODULE, notify=True)
         return Response(serializer.data, status=status.HTTP_201_CREATED)
 
@@ -832,11 +846,16 @@ class WorkflowRouteStageDetailView(WorkflowRouteStageBase, GenericAPIView):
         responses=WorkflowRouteStageSerializer,
         tags=["WORKFLOW ROUTE STAGES"],
     )
+    @transaction.atomic
     def patch(self, request, pk):
         instance = get_object_or_404(self.get_queryset(), pk=pk)
         serializer = self.get_serializer(instance, data=request.data, partial=True)
         if not serializer.is_valid():
             return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+        target = serializer.validated_data.get('route', instance.route)
+        list(WorkflowRoute.objects.select_for_update().filter(pk__in=[instance.route_id, target.pk]).order_by('pk'))
+        if Requisition.objects.filter(workflow_route_id__in=[instance.route_id, target.pk], status=Requisition.Status.SUBMITTED).exists():
+            raise ValidationError({'route': 'This route has requests in progress. Create a new route for future requests.'})
         audited_update(serializer, request, MODULE, notify=True)
         return Response(serializer.data, status=status.HTTP_200_OK)
 
@@ -845,8 +864,12 @@ class WorkflowRouteStageDetailView(WorkflowRouteStageBase, GenericAPIView):
         responses={204: None},
         tags=["WORKFLOW ROUTE STAGES"],
     )
+    @transaction.atomic
     def delete(self, request, pk):
         instance = get_object_or_404(self.get_queryset(), pk=pk)
+        WorkflowRoute.objects.select_for_update().get(pk=instance.route_id)
+        if Requisition.objects.filter(workflow_route_id=instance.route_id, status=Requisition.Status.SUBMITTED).exists():
+            raise ValidationError({'route': 'This route has requests in progress. Create a new route for future requests.'})
         audited_delete(instance, request, MODULE, notify=True)
         return Response(status=status.HTTP_204_NO_CONTENT)
 
@@ -1260,7 +1283,7 @@ class ConfigurationRouteSimulationView(GenericAPIView):
     def post(self, request):
         serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        return Response(simulate_route(serializer.validated_data))
+        return Response(simulate_route({**serializer.validated_data, 'actor': request.user}))
 
 
 class ConfigurationNotificationPreviewView(ConfigurationActorMixin, GenericAPIView):

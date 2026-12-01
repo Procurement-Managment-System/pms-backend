@@ -48,9 +48,11 @@ class Requisition(models.Model):
         related_name="requisitions",
     )
     title = models.CharField(max_length=255)
+    justification = models.TextField(blank=True)
     # Optional while the requisition is a draft: the type is chosen before the
     # request is submitted (DH-003).
     request_type = models.CharField(max_length=20, choices=RequestType.choices, blank=True)
+    required_date = models.DateField(null=True, blank=True)
     is_emergency = models.BooleanField(default=False)
     emergency_justification = models.TextField(blank=True)
     status = models.CharField(
@@ -442,11 +444,20 @@ class RequisitionAttachment(models.Model):
 
 def payment_evidence_storage():
     """Receipts are served through the authenticated Finance endpoint only."""
-    return FileSystemStorage(location=settings.PRIVATE_MEDIA_ROOT)
+    from core.private_storage import private_document_storage
+
+    return private_document_storage()
 
 
 def payment_evidence_path(instance, filename):
     return f"payments/{instance.requisition_id}/{uuid4().hex}{Path(filename).suffix.lower()}"
+
+
+class StaffSignature(models.Model):
+    """The account owner's reusable signature, kept outside public media."""
+    user = models.OneToOneField(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="purchase_order_signature")
+    image = models.BinaryField()
+    updated_at = models.DateTimeField(auto_now=True)
 
 
 class PurchaseOrder(models.Model):
@@ -484,6 +495,12 @@ class PurchaseOrder(models.Model):
     generated_at = models.DateTimeField(auto_now_add=True)
     delivery_status = models.CharField(max_length=8, choices=DeliveryStatus.choices, default=DeliveryStatus.PENDING)
     delivery_attempts = models.PositiveIntegerField(default=0)
+    signing_state = models.CharField(max_length=16, default="UNSIGNED", choices=[("UNSIGNED", "Unsigned"), ("PENDING_CFO", "Awaiting CFO"), ("SIGNED", "Signed")])
+    signed_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.PROTECT, related_name="purchase_orders_signed")
+    signed_at = models.DateTimeField(null=True, blank=True)
+    signed_document = models.BinaryField(null=True, blank=True, editable=False)
+    uploaded_document = models.BinaryField(null=True, blank=True, editable=False)
+    distribution_recipient_ids = models.JSONField(default=list, blank=True)
     last_error = models.CharField(max_length=255, blank=True)
     dispatched_at = models.DateTimeField(null=True, blank=True)
     dispatched_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.PROTECT, related_name="purchase_orders_dispatched")
@@ -593,6 +610,34 @@ class PurchaseOrderDeliveryUpdate(models.Model):
         ordering = ["-created_at", "-pk"]
 
 
+class QuotationDocument(models.Model):
+    """Supplier-safe requirements prepared before selecting a sourcing route."""
+
+    title = models.CharField(max_length=150)
+    content = models.JSONField(default=dict, editable=False)
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="quotation_documents")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at", "-pk"]
+
+    @property
+    def reference(self):
+        year = self.content.get("issued_on", str(self.created_at.year))[:4]
+        kind = self.content.get("kind", "RFQ")
+        return f"GH/{kind}/{year}/{self.pk:04d}"
+
+    def __str__(self):
+        return self.reference if self.pk else "New RFQ"
+
+
+class QuotationDocumentItem(models.Model):
+    """Reserve each approved line once while its quotation file is in use."""
+
+    document = models.ForeignKey(QuotationDocument, on_delete=models.CASCADE, related_name="item_links")
+    item = models.OneToOneField(RequisitionItem, on_delete=models.PROTECT, related_name="quotation_file_line")
+
+
 class Solicitation(models.Model):
     """An RFQ or RFP issued against an approved requisition."""
 
@@ -601,12 +646,17 @@ class Solicitation(models.Model):
         RFP = "RFP", "Request for proposal"
         OPEN_TENDER = "OPEN_TENDER", "Open tender"
         RESTRICTED_TENDER = "RESTRICTED_TENDER", "Restricted tender"
+        DIRECT = "DIRECT", "Direct procurement"
 
     class Status(models.TextChoices):
         DRAFT = "DRAFT", "Draft"
         PUBLISHED = "PUBLISHED", "Published"
 
-    requisition = models.OneToOneField(Requisition, on_delete=models.PROTECT, related_name="solicitation")
+    requisition = models.ForeignKey(Requisition, on_delete=models.PROTECT, related_name="solicitations")
+    prepared_quotation = models.OneToOneField(
+        QuotationDocument, on_delete=models.PROTECT, null=True, blank=True,
+        related_name="sourcing_solicitation",
+    )
     kind = models.CharField(max_length=20, choices=Kind.choices)
     title = models.CharField(max_length=150, blank=True)
     procurement_rule = models.ForeignKey("configuration.ProcurementRule", null=True, blank=True, on_delete=models.PROTECT)
@@ -624,7 +674,7 @@ class Solicitation(models.Model):
     class Meta:
         ordering = ["-created_at", "-pk"]
         constraints = [
-            models.CheckConstraint(condition=Q(kind__in=["RFQ", "RFP", "OPEN_TENDER", "RESTRICTED_TENDER"]), name="solicitation_kind_valid"),
+            models.CheckConstraint(condition=Q(kind__in=["RFQ", "RFP", "OPEN_TENDER", "RESTRICTED_TENDER", "DIRECT"]), name="solicitation_kind_valid"),
             models.CheckConstraint(condition=~Q(instructions=""), name="solicitation_instructions_required"),
             models.CheckConstraint(condition=(
                 Q(status="DRAFT", published_at__isnull=True, published_by__isnull=True)
@@ -648,11 +698,12 @@ class Solicitation(models.Model):
 class SolicitationRequisition(models.Model):
     """Each approved request belongs to at most one competitive sourcing document."""
     solicitation = models.ForeignKey(Solicitation, on_delete=models.CASCADE, related_name="request_links")
-    requisition = models.OneToOneField(Requisition, on_delete=models.PROTECT, related_name="sourcing_document_link")
+    requisition = models.ForeignKey(Requisition, on_delete=models.PROTECT, related_name="sourcing_document_links")
     order = models.PositiveIntegerField(default=0)
 
     class Meta:
         ordering = ["order", "pk"]
+        constraints = [models.UniqueConstraint(fields=["solicitation", "requisition"], name="unique_sourcing_request")]
 
 
 class SolicitationInvitation(models.Model):

@@ -18,6 +18,12 @@ from .workbook_import import read_workbook
 
 
 class CataloguePreparationTests(TestCase):
+    def test_item_requires_unit_but_category_only_row_does_not(self):
+        with self.assertRaisesMessage(ValidationError, 'provide a unit of measure'):
+            normalize_rows([{'category': 'Office', 'name': 'Paper', 'unit': ''}])
+        rows = normalize_rows([{'category': 'Office', 'name': '', 'unit': ''}])
+        self.assertEqual(rows[0]['category'], 'Office')
+
     def read(self, workbook):
         stream = BytesIO()
         workbook.save(stream)
@@ -113,11 +119,11 @@ class CataloguePreparationTests(TestCase):
 
     def test_correction_proposes_payroll_retirement_without_publishing_it(self):
         category = CatalogueCategory.objects.create(name='Staff Allowances', code='CAT-1', type='goods')
-        salary = CatalogueItem.objects.create(name='Teacher allowance', code='KEEP-1', category=category.name, category_record=category)
+        salary = CatalogueItem.objects.create(name='Teacher allowance', code='KEEP-1', unit='Each', category=category.name, category_record=category)
         salary.categories.add(category)
         book = Workbook()
-        book.active.append(['Category', 'Item'])
-        book.active.append(['Office', 'Paper'])
+        book.active.append(['Category', 'Item', 'Unit'])
+        book.active.append(['Office', 'Paper', 'Ream'])
         stream = BytesIO()
         book.save(stream)
         upload = SimpleUploadedFile('source.xlsx', stream.getvalue())
@@ -139,11 +145,11 @@ class CataloguePreparationTests(TestCase):
         finance = get_user_model().objects.create_user(username='source-finance')
         finance.groups.add(Group.objects.create(name='Finance'))
         category = CatalogueCategory.objects.create(name='Payroll', code='CAT-OLD', type='goods')
-        salary = CatalogueItem.objects.create(name='Basic Salaries', code='OLD-1', category=category.name, category_record=category)
+        salary = CatalogueItem.objects.create(name='Basic Salaries', code='OLD-1', unit='Each', category=category.name, category_record=category)
         salary.categories.add(category)
         book = Workbook()
-        book.active.append(['Category', 'Item', 'School types'])
-        book.active.append(['Office', 'Paper', 'primary'])
+        book.active.append(['Category', 'Item', 'School types', 'Unit'])
+        book.active.append(['Office', 'Paper', 'primary', 'Ream'])
         stream = BytesIO()
         book.save(stream)
         upload = SimpleUploadedFile('source.xlsx', stream.getvalue())
@@ -166,7 +172,7 @@ class CataloguePreparationTests(TestCase):
         self.assertEqual(paper.category_record.school_types, ['primary'])
 
     def test_csv_template_retains_extra_categories_and_types(self):
-        upload = SimpleUploadedFile('source.csv', b'Category,Item,Categories,School types\nOffice,Paper,Office | Classroom,"primary,nursery"\n')
+        upload = SimpleUploadedFile('source.csv', b'Category,Item,Categories,School types,Unit\nOffice,Paper,Office | Classroom,"primary,nursery",Ream\n')
         row = extract_rows(upload)[0]
         self.assertEqual(row['categories'], ['Office', 'Classroom'])
         self.assertEqual(row['school_types'], ['nursery', 'primary'])

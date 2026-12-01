@@ -37,6 +37,7 @@ ARCHIVABLE_STATUSES = {
     "VERIFIED",
 }
 CLOSED_WITHOUT_PAYMENT_STATUSES = {"REJECTED"}
+_POLICY_UNSET = object()
 
 
 def active_retention_policy(record_type=RetentionPolicy.RecordType.REQUISITION):
@@ -45,11 +46,12 @@ def active_retention_policy(record_type=RetentionPolicy.RecordType.REQUISITION):
     ).first()
 
 
-def evaluate_requisition_archive(requisition, policy=None, today=None):
+def evaluate_requisition_archive(requisition, policy=_POLICY_UNSET, today=None):
     """Return the AD-010 eligibility decision for one requisition."""
 
     today = today or organisation_today()
-    policy = policy if policy is not None else active_retention_policy()
+    if policy is _POLICY_UNSET:
+        policy = active_retention_policy()
     reasons = []
 
     if requisition.archived_at is not None:
@@ -131,6 +133,9 @@ def archive_requisition(requisition_id, request, reason=""):
             }
         )
 
+    from .archive_documents import move_request_documents
+
+    move_request_documents(requisition)
     before = snapshot(requisition)
     requisition.archived_at = timezone.now()
     requisition.archived_by = request.user
@@ -169,6 +174,9 @@ def restore_requisition(requisition_id, request):
     if requisition.archived_at is None:
         raise ValidationError({"detail": "This requisition is not archived."})
 
+    from .archive_documents import move_request_documents
+
+    move_request_documents(requisition, restore=True)
     before = snapshot(requisition)
     requisition.archived_at = None
     requisition.archived_by = None
@@ -378,6 +386,23 @@ def _add_configuration_creators(records):
                 row.setdefault("details", {}).update(states[(tab, row["id"])])
 
 
+def _guard_pending_routing_change(tab, record, target, validated):
+    if not target:
+        return
+    if tab == 'Approval levels':
+        from approvals.views import level_has_pending_requests
+        if level_has_pending_requests(target) and any(field in validated and validated[field] != getattr(target, field) for field in ('role', 'order', 'approval_limit', 'is_active')):
+            raise ValidationError('This approval level is used by requests in progress. Create a new level for future routes.')
+    if tab == 'Approval matrix':
+        from requisitions.models import Requisition
+        old = list(target.stages.order_by('order').values_list('name', 'order', 'approval_level_id', 'is_parallel', 'is_required'))
+        new = [(s['name'], s['order'], s['approval_level'], s.get('is_parallel', False), s.get('is_required', True)) for s in record['details']['stages']]
+        in_use = Requisition.objects.filter(workflow_route=target, status=Requisition.Status.SUBMITTED).exists()
+        changed_type = any(field in validated and validated[field] != getattr(target, field) for field in ('is_emergency_path', 'is_exception_path'))
+        if in_use and (old != new or changed_type or not validated.get('is_active', target.is_active)):
+            raise ValidationError('This route has requests in progress. Create a new route for future requests instead.')
+
+
 @transaction.atomic
 def activate_due_configurations(today=None):
     """Activate approved rules before they are used by an API request."""
@@ -428,6 +453,7 @@ def activate_due_configurations(today=None):
                 target, data=_payload(change.tab, record, target)
             )
             serializer.is_valid(raise_exception=True)
+            _guard_pending_routing_change(change.tab, record, target, serializer.validated_data)
             instance = serializer.save()
         except ValidationError as error:
             change.record["_activation_error"] = str(error.detail)
@@ -460,6 +486,15 @@ def organisation_today():
 
 def organisation_date(value):
     return timezone.localtime(value, ORGANISATION_TIME_ZONE).date()
+
+
+def format_kampala_datetime(value):
+    if isinstance(value, str):
+        value = datetime.fromisoformat(value)
+    if isinstance(value, datetime):
+        local = timezone.localtime(value, ORGANISATION_TIME_ZONE)
+        return f"{local.day} {local:%B %Y, %H:%M} EAT"
+    return f"{value.day} {value:%B %Y}"
 
 
 def filter_organisation_dates(queryset, field, filters):
@@ -659,6 +694,9 @@ def workspace_data(financial_year_id=None, user=None):
                 "requisition_type": route.requisition_type,
                 "is_emergency_path": route.is_emergency_path,
                 "is_exception_path": route.is_exception_path,
+                "selection_priority": route.selection_priority,
+                "requester_role": route.requester_role,
+                "requester_department": route.requester_department_id,
                 "stages": [
                     {
                         "name": stage.name,
@@ -1027,6 +1065,9 @@ def _payload(tab, record, target):
             "requisition_type": details.get("requisition_type", "any"),
             "is_emergency_path": details.get("is_emergency_path", False),
             "is_exception_path": details.get("is_exception_path", False),
+            "selection_priority": details.get("selection_priority", 1000),
+            "requester_role": details.get("requester_role", ""),
+            "requester_department": details.get("requester_department"),
         }
     if prefix == "delegation":
         return {
@@ -1442,6 +1483,7 @@ def review_configuration_change(change_id, action, request, note=""):
                 target, data=_payload(change.tab, change.record, target)
             )
             serializer.is_valid(raise_exception=True)
+            _guard_pending_routing_change(change.tab, change.record, target, serializer.validated_data)
             if change.tab == "Schools & departments":
                 serializer.validated_data.update(is_active=True, activation_pending=False)
             instance = (
@@ -1474,17 +1516,12 @@ def review_configuration_change(change_id, action, request, note=""):
                 )
             if change.tab == "Approval matrix":
                 from .models import WorkflowRouteStage
-
-                instance.stages.all().delete()
-                for stage in change.record["details"]["stages"]:
-                    WorkflowRouteStage.objects.create(
-                        route=instance,
-                        name=stage["name"],
-                        order=stage["order"],
-                        approval_level_id=stage["approval_level"],
-                        is_parallel=stage.get("is_parallel", False),
-                        is_required=stage.get("is_required", True),
-                    )
+                existing = list(instance.stages.order_by('order').values_list('name', 'order', 'approval_level_id', 'is_parallel', 'is_required'))
+                proposed = [(s['name'], s['order'], s['approval_level'], s.get('is_parallel', False), s.get('is_required', True)) for s in change.record['details']['stages']]
+                if existing != proposed:
+                    instance.stages.all().delete()
+                    for stage in change.record["details"]["stages"]:
+                        WorkflowRouteStage.objects.create(route=instance, name=stage["name"], order=stage["order"], approval_level_id=stage["approval_level"], is_parallel=stage.get("is_parallel", False), is_required=stage.get("is_required", True))
             if (
                 change.tab == "Schools & departments"
                 and change.record.get("kind") == "School"
@@ -1590,14 +1627,22 @@ def simulate_route(data):
             "steps": [],
         }
     rule = rules[0]
-    routes = (
-        WorkflowRoute.objects.filter(
-            is_active=True, is_emergency_path=data["emergency"], is_exception_path=False
-        )
-        .filter(requisition_type__in=[data["requisition_type"], "any"])
-        .prefetch_related("stages__approval_level")
-    )
-    route = routes.order_by("requisition_type", "pk").first()
+    from django.contrib.auth import get_user_model
+    from departments.models import Department
+    from requisitions.models import Requisition
+    from requisitions.services import apply_emergency_deadline_policy, resolve_workflow_route
+    requester = get_user_model().objects.filter(pk=data.get('requester_id')).first() if data.get('requester_id') else data.get('actor')
+    department = Department.objects.filter(pk=data.get('department_id')).first() if data.get('department_id') else None
+    if requester is None:
+        return {'blocked': True, 'reason': 'Choose a valid requester to test the route.', 'steps': []}
+    if data.get('department_id') and department is None:
+        return {'blocked': True, 'reason': 'Choose a valid department to test the route.', 'steps': []}
+    scenario = Requisition(requester=requester, department=department, title='Simulation', request_type=data['requisition_type'], is_emergency=data['emergency'], required_date=data.get('required_date'))
+    try:
+        apply_emergency_deadline_policy(scenario)
+        route = resolve_workflow_route(scenario)
+    except ValidationError as error:
+        return {'blocked': True, 'reason': str(error.detail), 'steps': []}
     if route is None or not route.stages.exists():
         return {
             "blocked": True,

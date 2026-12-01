@@ -17,6 +17,13 @@ services:
       - payment_evidence:/app/private_media
     expose:
       - "8000"          # reachable by Caddy on the shared network, not by the internet
+    healthcheck:
+      # Liveness only; no database query. See docs/deployment-runbook.md.
+      test: ["CMD", "python", "docker/healthcheck.py"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
     networks:
       pms_net:
         aliases:
@@ -30,6 +37,21 @@ services:
     depends_on:
       - backend
     command: ["python", "manage.py", "process_finance_notifications", "--watch"]
+    networks:
+      - pms_net
+
+  # Optional: runs clearsessions, activate_organisations, record_pending_deliveries
+  # and sync_pending_grns on SCHEDULE_*_SECONDS intervals. It starts only when
+  # the "scheduler" profile is enabled (COMPOSE_PROFILES=scheduler).
+  scheduler:
+    build: .
+    env_file:
+      - .env
+    restart: unless-stopped
+    profiles: ["scheduler"]
+    depends_on:
+      - backend
+    command: ["python", "manage.py", "run_scheduled_jobs"]
     networks:
       - pms_net
 

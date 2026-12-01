@@ -1,4 +1,5 @@
 from django.urls import path
+from .quotation_files import QuotationCandidatesView, QuotationFilesView, QuotationFileDetailView, QuotationFileDownloadView
 from .budget_exceptions import RequestBudgetExceptionView, BudgetExceptionQueueView
 from .sourcing_downloads import SolicitationDownloadView, SupplierDocumentDownloadView, SupplierAttachmentDownloadView, SolicitationBatchView, SolicitationBatchPublishView, SolicitationOptionsView
 
@@ -50,7 +51,13 @@ from evaluations.committee_api import (
     CommitteeAssignmentActionView, CommitteeRecommendationView,
 )
 
+from .attachment_downloads import RequisitionAttachmentDownloadView, SolicitationQuoteAttachmentDownloadView
+
 urlpatterns = [
+    path("quotation-files/items/", QuotationCandidatesView.as_view(), name="quotation-file-items"),
+    path("quotation-files/", QuotationFilesView.as_view(), name="quotation-files"),
+    path("quotation-files/<int:pk>/", QuotationFileDetailView.as_view(), name="quotation-file-detail"),
+    path("quotation-files/<int:pk>/download/", QuotationFileDownloadView.as_view(), name="quotation-file-download"),
     path("solicitations/<int:pk>/committee/", CommitteeOverviewView.as_view(), name="solicitation-committee"),
     path("solicitations/<int:pk>/committee/criteria/", CommitteeCriteriaView.as_view(), name="solicitation-committee-criteria"),
     path("solicitations/<int:pk>/committee/assignments/", CommitteeAssignmentCreateView.as_view(), name="solicitation-committee-assignments"),
@@ -78,6 +85,7 @@ urlpatterns = [
     path("solicitations/<int:pk>/publish/", SolicitationPublishView.as_view(), name="solicitation-publish"),
     path("solicitations/<int:pk>/retry-invitations/", SolicitationRetryView.as_view(), name="solicitation-retry"),
     path("solicitations/<int:pk>/quotes/", SolicitationQuotesView.as_view(), name="solicitation-quotes"),
+    path("solicitations/<int:pk>/quotes/<int:quote_id>/attachments/<int:attachment_id>/download/", SolicitationQuoteAttachmentDownloadView.as_view(), name="solicitation-quote-attachment-download"),
     path("supplier-invitations/<uuid:token>/", SupplierSolicitationView.as_view(), name="supplier-solicitation"),
     path("single-source/", SingleSourcePurchaseListCreateView.as_view(), name="single-source-list"),
     path("single-source/<int:pk>/", SingleSourcePurchaseDetailView.as_view(), name="single-source-detail"),
@@ -110,6 +118,11 @@ urlpatterns = [
         "<int:pk>/attachments/<int:attachment_id>/file/",
         RequisitionAttachmentFileView.as_view(),
         name="requisition-attachment-file",
+    ),
+    path(
+        "<int:pk>/attachments/<int:attachment_id>/download/",
+        RequisitionAttachmentDownloadView.as_view(),
+        name="requisition-attachment-download",
     ),
     # Request review (DH-004): a Department Head reviews their department's
     # submitted requests.

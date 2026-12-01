@@ -13,11 +13,12 @@ from django.core.mail import send_mail
 from django.db import transaction
 from django.db.models import Avg, Count, Q
 from django.utils import timezone
-from rest_framework.exceptions import ValidationError
+from rest_framework.exceptions import APIException, ValidationError
 
 from audit.models import AuditLog
 from audit.services import record_audit
 from configuration.services import organisation_today
+from core.email import email_transport_configured
 from requisitions.models import PurchaseOrder
 from .models import (
     Supplier,
@@ -27,6 +28,13 @@ from .models import (
 )
 
 SUPPLIER_ONBOARDING_CODE_TTL = timedelta(minutes=10)
+
+
+class SupplierVerificationEmailUnavailable(APIException):
+    status_code = 503
+    default_detail = "Verification email delivery is unavailable. Try again later or contact support."
+    default_code = "verification_email_unavailable"
+
 
 User = get_user_model()
 
@@ -103,6 +111,12 @@ def create_supplier_user(data, request):
 def issue_supplier_onboarding_code(email):
     """Generate, store and email a one-time supplier onboarding code."""
 
+    if (
+        not settings.DEBUG
+        and not settings.TESTING
+        and not email_transport_configured()
+    ):
+        raise SupplierVerificationEmailUnavailable()
     email = email.strip().lower()
     code = f"{secrets.randbelow(1_000_000):06d}"
     with transaction.atomic():
@@ -120,7 +134,9 @@ def issue_supplier_onboarding_code(email):
             message=(
                 f"Your supplier registration verification code is {code}. "
                 f"It expires in "
-                f"{int(SUPPLIER_ONBOARDING_CODE_TTL.total_seconds() // 60)} minutes."
+                f"{int(SUPPLIER_ONBOARDING_CODE_TTL.total_seconds() // 60)} minutes.\n"
+                "Enter this code on the supplier registration page to continue.\n"
+                "If you did not request this code, you can ignore this email."
             ),
             from_email=settings.DEFAULT_FROM_EMAIL,
             recipient_list=[email],

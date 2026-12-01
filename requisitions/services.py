@@ -7,6 +7,7 @@ Emergency requests use the expedited route and its configured role holders.
 
 import hashlib
 import json
+import re
 from decimal import Decimal
 
 from django.contrib.auth import get_user_model
@@ -42,9 +43,11 @@ def record_single_source_purchase(*, requisition, supplier, justification, reque
         raise PermissionDenied("You cannot process your own procurement request.")
     if requisition.status != Requisition.Status.APPROVED:
         raise ValidationError({"requisition": "Only approved requests can be processed."})
+    if requisition.items.filter(quotation_file_line__isnull=False).exists():
+        raise ValidationError({"requisition": "This request has prepared RFQ items. Remove the RFQ file before starting another sourcing document."})
     if SingleSourcePurchase.objects.filter(requisition=requisition).exists():
         raise ValidationError({"requisition": "A single-source purchase is already recorded."})
-    if hasattr(requisition, "solicitation") or hasattr(requisition, "sourcing_document_link"):
+    if requisition.solicitations.exists() or requisition.sourcing_document_links.exists():
         raise ValidationError({"requisition": "Competitive sourcing is already recorded for this request."})
     if hasattr(requisition, "purchase_order"):
         raise ValidationError({"requisition": "A Purchase Order already exists for this request."})
@@ -240,8 +243,32 @@ def pending_approval_levels(requisition):
 BUDGET_HOLDER_ROLE_PATTERN = r"^budget[ _-]holder$"
 
 
+def is_budget_holder_role(role):
+    return bool(role and role.lower().replace("_", " ").replace("-", " ").strip() == "budget holder")
+
+
 def is_budget_holder_level(level):
-    return bool(level and level.role.lower().replace("_", " ").replace("-", " ").strip() == "budget holder")
+    return bool(level and is_budget_holder_role(level.role))
+
+
+def is_department_head_level(level):
+    return bool(level and level.role.strip().lower().replace('_', ' ').replace('-', ' ') in {'department head', 'head of department'})
+
+
+def department_head_budget_block(budget):
+    """Why a Department Head cannot pass a request on, or None.
+
+    Being over budget does not stop the Department Head: the request goes on
+    to the Budget Holder, who decides whether to ask for a budget exception.
+    """
+    if not budget or not budget['has_budget'] or not budget['financial_year']:
+        return 'department_budget', 'No department budget is available for this school and financial year.'
+    if budget['financial_year']['is_closed']:
+        return 'department_budget', 'The request financial year is closed.'
+    issue = budget['item_budget_issue']
+    if issue and 'out of budget' not in issue.lower():
+        return 'item_budget', issue
+    return None
 
 
 def is_finance_level(level):
@@ -283,12 +310,14 @@ def is_budget_holder(user):
 
 
 def budget_holder_departments(user):
-    """Requests carry department budgets; existing cost-centre owners hold them."""
+    """Departments of the holder's schools where they own an active cost centre."""
     if not is_budget_holder(user):
         return Department.objects.none()
-    return Department.objects.filter(
+    from .budget_holder_scope import departments_in_holder_schools
+
+    return departments_in_holder_schools(Department.objects.filter(
         is_active=True, cost_centers__is_active=True, cost_centers__owner=user,
-    ).distinct()
+    ), user).distinct()
 
 
 def excluded_approver_ids(level, requisition):
@@ -307,6 +336,66 @@ def excluded_approver_ids(level, requisition):
 def can_approve_requisition(user, requisition):
     """The same current-stage permission for API decisions and status displays."""
     return approval_level_for_user(user, requisition) is not None
+
+
+def has_budget_holder_duty_conflict(user, requisition, level):
+    """Keep Budget Holder approval independent across levels and submissions."""
+    prior_decisions = requisition.reviews.filter(reviewer=user).exclude(level=level)
+    if not (is_budget_holder_level(level) or is_budget_holder(user)):
+        return prior_decisions.filter(level__role__iregex=BUDGET_HOLDER_ROLE_PATTERN).exists()
+    if prior_decisions.exists():
+        return True
+    if not is_finance_level(level) and requisition.finance_budget_validations.filter(validated_by=user).exists():
+        return True
+    returns = AuditLog.objects.filter(
+        action=AuditLog.Action.RETURN, module="requisitions", actor=user,
+        object_type="requisitions.Requisition", object_id=str(requisition.pk),
+    ).values_list("changes", flat=True)
+    for changes in returns:
+        stage_id = changes.get("decision_level", {}).get("to", changes.get("current_level", {}).get("from"))
+        if stage_id is not None and stage_id != level.pk:
+            return True
+    return False
+
+
+APPROVAL_BLOCKED_REQUESTER = "You submitted this request, so you cannot approve it (segregation of duties)."
+APPROVAL_BLOCKED_OTHER_STAGE = (
+    "You already acted on this request at another approval stage, "
+    "so you cannot approve it (segregation of duties)."
+)
+APPROVAL_BLOCKED_NOT_AT_STAGE = "This request is not at your approval stage."
+
+
+def approval_access(user, requisition):
+    """Resolve the caller's approval branch, or a plain-English reason they have none.
+
+    Returns ``(level, reason)``. ``reason`` is None when the caller may decide
+    at ``level``, subject to the amount check in ``approval_limit_reason``.
+    The approve endpoint and the review screen both use this.
+    """
+    if user is not None and user.pk == requisition.requester_id:
+        return None, APPROVAL_BLOCKED_REQUESTER
+    level = approval_level_for_user(user, requisition)
+    if level is None:
+        if (
+            user is not None and requisition.status == Requisition.Status.SUBMITTED
+            and requisition.current_level_id is not None
+            and any(user.pk in excluded_approver_ids(pending, requisition)
+                    for pending in pending_approval_levels(requisition))
+        ):
+            return None, APPROVAL_BLOCKED_OTHER_STAGE
+        return None, APPROVAL_BLOCKED_NOT_AT_STAGE
+    if has_budget_holder_duty_conflict(user, requisition, level):
+        return level, APPROVAL_BLOCKED_OTHER_STAGE
+    return level, None
+
+
+def approval_limit_reason(level, total):
+    """Plain-English reason when ``total`` is above ``level``'s approval limit."""
+    limit = level.approval_limit if level is not None else None
+    if limit is None or total is None or total <= limit:
+        return None
+    return f"The request total of UGX {total:,.2f} is above your approval limit of UGX {limit:,.2f}."
 
 
 def approval_level_for_user(user, requisition):
@@ -328,7 +417,11 @@ def approval_level_for_user(user, requisition):
         if user.pk in excluded_approver_ids(level, requisition):
             continue
         approvers = get_approvers(level, requisition)
-        eligible = user in approvers if approvers else bool(not requisition.workflow_route_id and (user.is_staff or user.is_superuser))
+        if is_budget_holder_level(level) and is_budget_holder(user):
+            # School scope is checked on the principal, so active delegates qualify too.
+            eligible = user in approvers
+        else:
+            eligible = user in approvers if approvers else bool(not requisition.workflow_route_id and (user.is_staff or user.is_superuser))
         if eligible:
             return level
     return None
@@ -342,9 +435,25 @@ def get_approvers(level, requisition):
     rule, escalated = escalation_recipients(requisition, level)
     if rule and rule.transfer_approval and escalated:
         return escalated
-    return covered_reviewers(base_approvers(level, requisition),
-        school=request_school(requisition),
-        excluded=excluded_approver_ids(level, requisition))
+    principals = base_approvers(level, requisition)
+    if is_budget_holder_level(level):
+        # Only the heads of the request's school; their delegates then cover for them.
+        principals = budget_holders_for_request(principals, requisition)
+    return covered_reviewers(
+        principals, school=request_school(requisition),
+        excluded=excluded_approver_ids(level, requisition),
+    )
+
+
+def budget_holders_for_request(users, requisition):
+    """Keep non-holders; keep Budget Holders only when the request is in their school scope."""
+    from .budget_holder_scope import requests_in_holder_scope
+
+    requests = Requisition.objects.filter(pk=requisition.pk)
+    return [
+        user for user in users
+        if not is_budget_holder(user) or requests_in_holder_scope(requests, user).exists()
+    ]
 
 
 def base_approvers(level, requisition):
@@ -404,6 +513,10 @@ def alert_approvers(level, requisition, *, overdue=False):
     """
     if level is None:
         return
+
+    if re.search(r"board|committee", level.role or "", re.IGNORECASE):
+        from evaluations.board_services import notify_board_attention
+        notify_board_attention(requisition, level)
 
     label = "Emergency requisition" if requisition.is_emergency else "Requisition"
     if is_budget_holder_level(level):
@@ -680,6 +793,8 @@ def exception_request_fingerprint(requisition):
             'limit': str(stage.approval_level.approval_limit),
         } for stage in stages],
     }
+    if requisition.justification:
+        payload["request"]["justification"] = requisition.justification
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
 
 
@@ -787,7 +902,7 @@ def authorize_exception_route(requisition, *, route_id, reason, request):
     return requisition, True
 
 
-def approve_requisition(requisition, deciding_level=None):
+def approve_requisition(requisition, deciding_level=None, *, reviewer=None):
     """Record an approval decision.
 
     The requisition advances to the next approval level when one exists, and
@@ -799,6 +914,13 @@ def approve_requisition(requisition, deciding_level=None):
     if requisition.budget_exception_requested_at:
         raise ValidationError("This request is awaiting exception review.")
     previous_level = deciding_level or requisition.current_level
+    if is_department_head_level(previous_level):
+        from .budget import request_budget
+
+        block = department_head_budget_block(request_budget(requisition))
+        if block:
+            field, message = block
+            raise ValidationError({field: message})
     parallel = len(current_approval_levels(requisition)) > 1
     # Configured routes require every stage; matrix bands apply to legacy chains.
     if (
@@ -814,7 +936,8 @@ def approve_requisition(requisition, deciding_level=None):
         # still performs its separate validation before its approval decision.
         from .budget import reserve_budget
 
-        reserve_budget(requisition)
+        holder = reviewer if is_budget_holder(reviewer) else None
+        reserve_budget(requisition, holder=holder)
     if parallel and pending_approval_levels(requisition):
         # The caller records this branch before advancing, under the request lock.
         resolve_approval_notifications(requisition)
@@ -973,24 +1096,51 @@ def receive_requisition(requisition, *, notify_requester=True):
 # --------------------------------------------------------------------------
 def resolve_workflow_route(requisition):
     """Return the ``WorkflowRoute`` a requisition should follow."""
-
-    routes = WorkflowRoute.objects.filter(is_active=True)
-    if requisition.is_emergency:
-        return routes.filter(is_emergency_path=True, is_exception_path=False).order_by("id").first()
-
     request_type = (requisition.request_type or "").lower()
-    route = routes.filter(
-        is_emergency_path=False, is_exception_path=False, requisition_type=request_type
-    ).first()
-    if route is None:
-        route = routes.filter(
-            is_emergency_path=False, is_exception_path=False, requisition_type="any"
-        ).first()
-    return route
+    roles = {name.casefold() for name in requisition.requester.groups.values_list('name', flat=True)}
+    queryset = WorkflowRoute.objects.all()
+    if transaction.get_connection().in_atomic_block:
+        queryset = queryset.select_for_update()
+    candidates = [route for route in queryset.filter(
+        is_active=True, is_exception_path=False, is_emergency_path=requisition.is_emergency,
+        requisition_type__in=[request_type, 'any'],
+    ) if (not route.requester_role or route.requester_role.strip().casefold() in roles)
+        and (not route.requester_department_id or route.requester_department_id == requisition.department_id)]
+    candidates.sort(key=lambda route: (route.selection_priority, route.pk))
+    if len(candidates) > 1 and candidates[0].selection_priority == candidates[1].selection_priority:
+        raise ValidationError({'workflow_route': 'More than one approval route has the same priority. Ask an administrator to set distinct priorities.'})
+    return candidates[0] if candidates else None
 
 
-def approver_recipients(route):
-    """Return active users whose role matches a stage on ``route``."""
+def apply_emergency_deadline_policy(requisition):
+    """Apply the administrator's calendar-day policy before validating submission."""
+    from configuration.models import SystemSetting
+    from configuration.services import organisation_today
+    setting = SystemSetting.objects.filter(key='emergency_deadline_days').first()
+    if setting is None or not setting.value.strip():
+        return
+    try:
+        days = int(setting.value)
+        if days < 0 or days > 3650:
+            raise ValueError
+    except (TypeError, ValueError):
+        raise ValidationError({'workflow_route': 'The emergency deadline policy is invalid; contact an administrator.'})
+    if not requisition.required_date:
+        raise ValidationError({'required_date': 'Enter the date the goods or service are needed.'})
+    remaining = (requisition.required_date - organisation_today()).days
+    if remaining < 0:
+        raise ValidationError({'required_date': 'The required date cannot be in the past.'})
+    if requisition.is_emergency and remaining > days:
+        raise ValidationError({'required_date': f'This date is outside the configured {days}-day emergency period.'})
+    if remaining <= days:
+        requisition.is_emergency = True
+
+
+def approver_recipients(route, requisition=None):
+    """Return active users whose role matches a stage on ``route``.
+
+    Budget Holder stages are limited to the heads of ``requisition``'s school.
+    """
 
     if route is None:
         return User.objects.none()
@@ -1003,9 +1153,16 @@ def approver_recipients(route):
     if not roles:
         return User.objects.none()
 
-    return User.objects.filter(
-        is_active=True, groups__name__in=roles
-    ).distinct()
+    holder_roles = [role for role in roles if is_budget_holder_role(role)]
+    users = User.objects.filter(
+        is_active=True, groups__name__in=[role for role in roles if role not in holder_roles],
+    )
+    if not holder_roles:
+        return users.distinct()
+    holders = User.objects.filter(is_active=True, groups__name__in=holder_roles).distinct()
+    if requisition is not None:
+        holders = User.objects.filter(pk__in=[user.pk for user in budget_holders_for_request(holders, requisition)])
+    return User.objects.filter(Q(pk__in=users.values("pk")) | Q(pk__in=holders.values("pk"))).distinct()
 
 
 def notify_emergency_approvers(requisition, route):
@@ -1022,7 +1179,7 @@ def notify_emergency_approvers(requisition, route):
         f"{requisition.emergency_justification}"
     )
 
-    recipients = approver_recipients(route).exclude(pk=requisition.requester_id)
+    recipients = approver_recipients(route, requisition).exclude(pk=requisition.requester_id)
     # Current approvers already received their keyed workflow alert above.
     notified = Notification.objects.filter(
         related_type=requisition._meta.label, related_id=str(requisition.pk),
@@ -1065,11 +1222,13 @@ def submit_requisition(requisition, *, request=None):
     from .budget_ledger import apply_budget_prices
     apply_budget_prices(requisition, request=request)
     route = resolve_workflow_route(requisition)
+    if route is None and WorkflowRoute.objects.filter(is_active=True).exists():
+        raise ValidationError({'workflow_route': 'No active approval route matches this request. Contact the system administrator.'})
     requisition.workflow_route = route
     # Resolve the route before selecting and notifying its first approver.
     route_requisition(requisition)
     requisition.save(
-        update_fields=["workflow_route", "submitted_at", "updated_at"]
+        update_fields=["workflow_route", "submitted_at", "is_emergency", "updated_at"]
     )
 
     return route

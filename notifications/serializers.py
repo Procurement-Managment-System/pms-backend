@@ -3,7 +3,7 @@ from django.urls import reverse
 from django.utils import timezone
 from drf_spectacular.utils import extend_schema_field
 
-from .models import Notification, NotificationRule, NotificationTemplate
+from .models import Notification, NotificationEvent, NotificationRule, NotificationTemplate
 from .services import notification_action_required
 from requisitions.models import Requisition
 
@@ -100,6 +100,12 @@ class NotificationSerializer(serializers.ModelSerializer):
         requisition = self._requisition(obj)
         if requisition is None:
             return None
+        if obj.event == NotificationEvent.BOARD_ATTENTION_REQUIRED:
+            path = reverse("board-requisition-package", kwargs={"pk": requisition.pk})
+            return self.context["request"].build_absolute_uri(path)
+        if obj.event == NotificationEvent.BOARD_DECISION_RECORDED:
+            path = reverse("board-requisition-history", kwargs={"pk": requisition.pk})
+            return self.context["request"].build_absolute_uri(path)
         name = "requisition-detail"
         if obj.approval_level_id:
             name = "finance-review-detail" if is_finance_level(obj.approval_level) else "requisition-review-detail"

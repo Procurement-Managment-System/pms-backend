@@ -1,4 +1,4 @@
-from django.conf import settings
+﻿from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.db import transaction
 from django.db.models import Q
@@ -18,6 +18,7 @@ from rest_framework.views import APIView
 from audit.models import AuditLog
 from audit.services import audited_create, audited_update, diff, record_audit, snapshot
 from core.permissions import (
+    AuditorReadOnly,
     CanAccessProcurement,
     IsActiveSupplier,
     IsSupplier,
@@ -31,7 +32,6 @@ from .serializers import (
     FrontendSupplierSerializer,
     SupplierProfileSerializer,
     SupplierRejectSerializer,
-    SupplierRegistrationSerializer,
     SupplierOnboardingRequestSerializer,
     SupplierOnboardingVerifySerializer,
     SupplierAccountLinkRequestSerializer,
@@ -44,6 +44,8 @@ from .serializers import (
     SupplierDocumentSerializer,
     SupplierDocumentReviewSerializer,
 )
+from .registration_invitations import register_invited_supplier, require_invitation
+from .registration_rfq import deliver_registered_supplier_rfqs
 from .services import (
     create_supplier_user,
     issue_supplier_onboarding_code,
@@ -79,17 +81,18 @@ class SupplierRegistrationView(APIView):
 
     @extend_schema(
         tags=["SUPPLIERS"],
-        summary="Register a supplier account",
-        request=SupplierRegistrationSerializer,
-        responses={201: SupplierProfileSerializer, 400: OpenApiTypes.OBJECT},
+        summary="Retired direct supplier registration endpoint",
+        responses={410: OpenApiTypes.OBJECT},
     )
     def post(self, request):
-        serializer = SupplierRegistrationSerializer(data=request.data)
-        serializer.is_valid(raise_exception=True)
-        supplier, _ = create_supplier_user(serializer.validated_data, request)
         return Response(
-            SupplierProfileSerializer(supplier).data,
-            status=status.HTTP_201_CREATED,
+            {
+                "detail": (
+                    "Direct supplier registration is no longer available. "
+                    "Request an email verification code instead."
+                )
+            },
+            status=status.HTTP_410_GONE,
         )
 
 
@@ -104,11 +107,21 @@ class SupplierOnboardingRequestCodeView(APIView):
         tags=["SUPPLIERS"],
         summary="Request a supplier onboarding verification code",
         request=SupplierOnboardingRequestSerializer,
-        responses={200: OpenApiTypes.OBJECT, 400: OpenApiTypes.OBJECT},
+        responses={
+            200: OpenApiTypes.OBJECT,
+            400: OpenApiTypes.OBJECT,
+            503: OpenApiTypes.OBJECT,
+        },
     )
     def post(self, request):
         serializer = SupplierOnboardingRequestSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
+        from .public_tender import PREFIX, public_tender
+        token = serializer.validated_data.get("invitation_token", "")
+        if token.startswith(PREFIX):
+            public_tender(token)
+        elif settings.SUPPLIER_REGISTRATION_INVITATION_REQUIRED:
+            require_invitation(serializer.validated_data["invitation_token"], serializer.validated_data["email"])
         issue_supplier_onboarding_code(serializer.validated_data["email"])
         return Response(
             {"detail": "A verification code has been sent to your email."},
@@ -137,8 +150,28 @@ class SupplierOnboardingVerifyView(APIView):
         serializer.is_valid(raise_exception=True)
         data = dict(serializer.validated_data)
         code = data.pop("code")
-        verify_supplier_onboarding_code(data["email"], code)
-        supplier, _ = create_supplier_user(data, request)
+        token = data.pop("invitation_token", None)
+        from .public_tender import PREFIX, public_tender
+        if token and token.startswith(PREFIX):
+            from hashlib import sha256
+            from secrets import token_urlsafe
+            from .models import SupplierRegistrationInvitation
+            public_tender(token)
+            verify_supplier_onboarding_code(data["email"], code)
+            with transaction.atomic():
+                tender = public_tender(token)
+                supplier, _ = create_supplier_user(data, request)
+                SupplierRegistrationInvitation.objects.create(
+                    email=supplier.email, token_hash=sha256(token_urlsafe(32).encode()).hexdigest(),
+                    invited_by=tender.published_by, solicitation=tender,
+                    status=SupplierRegistrationInvitation.Status.REGISTERED,
+                    registered_supplier=supplier, expires_at=tender.closing_at,
+                )
+        elif settings.SUPPLIER_REGISTRATION_INVITATION_REQUIRED:
+            supplier, _ = register_invited_supplier(token, code, data, request)
+        else:
+            verify_supplier_onboarding_code(data["email"], code)
+            supplier, _ = create_supplier_user(data, request)
         return Response(
             SupplierProfileSerializer(supplier).data,
             status=status.HTTP_201_CREATED,
@@ -177,6 +210,24 @@ class SupplierProfileView(APIView):
             updated_by=request.user,
         )
         return Response(serializer.data, status=status.HTTP_200_OK)
+
+
+class SupplierPublicTenderClaimView(APIView):
+    permission_classes = [IsActiveSupplier]
+
+    @transaction.atomic
+    def post(self, request):
+        from .public_tender import public_tender
+        from requisitions.models import Solicitation, SolicitationInvitation
+        tender = public_tender(request.data.get("token", ""))
+        tender = Solicitation.objects.select_for_update().get(pk=tender.pk)
+        if tender.effective_status != "PUBLISHED":
+            raise NotFound("This public tender is closed or unavailable.")
+        invitation, _ = SolicitationInvitation.objects.get_or_create(
+            solicitation=tender, supplier=request.supplier,
+            defaults={"email": request.supplier.email},
+        )
+        return Response({"invitation_id": invitation.pk})
 
 
 class SupplierRFQListView(generics.GenericAPIView):
@@ -234,7 +285,7 @@ class SupplierQuotationListView(generics.GenericAPIView):
         from requisitions.models import SupplierQuote
         quotes = SupplierQuote.objects.filter(
             invitation__supplier=request.supplier,
-        ).select_related("invitation__solicitation").prefetch_related("status_changes").order_by("-submitted_at")
+        ).select_related("invitation__solicitation").prefetch_related("status_changes", "attachments").order_by("-submitted_at")
         return Response(SupplierQuotationSerializer(quotes, many=True).data)
 
 
@@ -246,7 +297,7 @@ class SupplierQuotationDetailView(generics.GenericAPIView):
     def get(self, request, pk):
         from requisitions.models import SupplierQuote
         try:
-            quote = SupplierQuote.objects.select_related("invitation__solicitation").prefetch_related("status_changes").get(
+            quote = SupplierQuote.objects.select_related("invitation__solicitation").prefetch_related("status_changes", "attachments").get(
                 pk=pk,
                 invitation__supplier=request.supplier,
             )
@@ -586,7 +637,7 @@ class SupplierDocumentDownloadView(generics.GenericAPIView):
 
 
 class StaffSupplierDocumentListView(generics.GenericAPIView):
-    permission_classes = [CanAccessProcurement]
+    permission_classes = [CanAccessProcurement, AuditorReadOnly]
     serializer_class = SupplierDocumentSerializer
 
     @extend_schema(tags=["SUPPLIER DOCUMENTS"], summary="List documents for a supplier", responses={200: SupplierDocumentSerializer(many=True)})
@@ -596,7 +647,7 @@ class StaffSupplierDocumentListView(generics.GenericAPIView):
 
 
 class StaffSupplierDocumentDownloadView(generics.GenericAPIView):
-    permission_classes = [CanAccessProcurement]
+    permission_classes = [CanAccessProcurement, AuditorReadOnly]
     serializer_class = SupplierDocumentSerializer
 
     @extend_schema(tags=["SUPPLIER DOCUMENTS"], summary="Download a supplier document")
@@ -606,7 +657,7 @@ class StaffSupplierDocumentDownloadView(generics.GenericAPIView):
 
 
 class StaffSupplierDocumentReviewView(generics.GenericAPIView):
-    permission_classes = [CanAccessProcurement]
+    permission_classes = [CanAccessProcurement, AuditorReadOnly]
     serializer_class = SupplierDocumentReviewSerializer
 
     @extend_schema(tags=["SUPPLIER DOCUMENTS"], summary="Verify or reject a supplier document", request=SupplierDocumentReviewSerializer, responses={200: SupplierDocumentSerializer, 400: OpenApiTypes.OBJECT})
@@ -910,7 +961,7 @@ class SupplierPurchaseOrderDeliveryUpdateListView(generics.GenericAPIView):
 
 
 class SupplierApproveView(APIView):
-    permission_classes = [CanAccessProcurement]
+    permission_classes = [CanAccessProcurement, AuditorReadOnly]
 
     @extend_schema(
         tags=["SUPPLIERS"],
@@ -950,11 +1001,12 @@ class SupplierApproveView(APIView):
             related=supplier,
             deduplication_key=f"supplier-approved:{supplier.pk}",
         )
+        transaction.on_commit(lambda: deliver_registered_supplier_rfqs(supplier.pk, request), robust=True)
         return Response(SupplierSerializer(supplier).data, status=status.HTTP_200_OK)
 
 
 class SupplierRejectView(APIView):
-    permission_classes = [CanAccessProcurement]
+    permission_classes = [CanAccessProcurement, AuditorReadOnly]
 
     @extend_schema(
         tags=["SUPPLIERS"],
@@ -1002,7 +1054,7 @@ class SupplierRejectView(APIView):
 
 
 class SupplierListCreateView(APIView):
-    permission_classes = [CanAccessProcurement]
+    permission_classes = [CanAccessProcurement, AuditorReadOnly]
 
     @extend_schema(
         tags=["SUPPLIERS"],
@@ -1053,27 +1105,25 @@ class SupplierListCreateView(APIView):
 
     @extend_schema(
         tags=["SUPPLIERS"],
-        summary="Create a supplier",
+        summary="Retired manual supplier registration",
         operation_id="supplier_create",
-        request=SupplierSerializer,
-        responses={201: SupplierSerializer, 400: OpenApiTypes.OBJECT},
+        request=None,
+        responses={410: SupplierErrorSerializer},
     )
     def post(self, request):
-        serializer = SupplierSerializer(data=request.data)
-        serializer.is_valid(raise_exception=True)
-        user = request.user if request.user.is_authenticated else None
-        audited_create(
-            serializer,
-            request,
-            "suppliers",
-            notify=False,
-            updated_by=user,
+        return Response(
+            {
+                "detail": (
+                    "Suppliers can no longer be registered manually. "
+                    "Send a supplier invitation or invite them from an RFQ."
+                )
+            },
+            status=status.HTTP_410_GONE,
         )
-        return Response(serializer.data, status=status.HTTP_201_CREATED)
 
 
 class SupplierDetailView(APIView):
-    permission_classes = [IsSystemAdmin]
+    permission_classes = [IsSystemAdmin, AuditorReadOnly]
 
     def get_object(self, pk):
         try:
@@ -1142,7 +1192,7 @@ class SupplierDetailView(APIView):
 
 
 class SupplierAccountLinkView(APIView):
-    permission_classes = [CanAccessProcurement]
+    permission_classes = [CanAccessProcurement, AuditorReadOnly]
 
     @extend_schema(
         tags=["SUPPLIERS"],
@@ -1236,13 +1286,13 @@ class SupplierAccountLinkView(APIView):
 
 
 class FrontendSupplierListView(generics.ListAPIView):
-    permission_classes = [IsAdminOrReadOnly]
+    permission_classes = [IsAdminOrReadOnly, AuditorReadOnly]
     serializer_class = FrontendSupplierSerializer
     queryset = Supplier.objects.order_by("name", "pk")
 
 
 class FrontendSupplierDetailView(generics.RetrieveUpdateAPIView):
-    permission_classes = [IsAdminOrReadOnly]
+    permission_classes = [IsAdminOrReadOnly, AuditorReadOnly]
     serializer_class = FrontendSupplierSerializer
     queryset = Supplier.objects.all()
     http_method_names = ["get", "patch", "head", "options"]
@@ -1255,7 +1305,7 @@ class FrontendSupplierDetailView(generics.RetrieveUpdateAPIView):
 
 
 class SupplierPerformanceView(APIView):
-    permission_classes = [CanAccessProcurement]
+    permission_classes = [CanAccessProcurement, AuditorReadOnly]
 
     def get_permissions(self):
         if settings.PMS_OPEN_ACCESS:
@@ -1274,7 +1324,7 @@ class SupplierPerformanceView(APIView):
 
 
 class SupplierFollowUpListView(generics.ListCreateAPIView):
-    permission_classes = [CanAccessProcurement]
+    permission_classes = [CanAccessProcurement, AuditorReadOnly]
     serializer_class = SupplierFollowUpSerializer
 
     def get_queryset(self):
@@ -1302,7 +1352,7 @@ class SupplierFollowUpListView(generics.ListCreateAPIView):
 
 
 class SupplierFollowUpDetailView(generics.RetrieveUpdateAPIView):
-    permission_classes = [CanAccessProcurement]
+    permission_classes = [CanAccessProcurement, AuditorReadOnly]
     serializer_class = SupplierFollowUpSerializer
     queryset = SupplierFollowUp.objects.select_related(
         "supplier", "created_by", "updated_by"
@@ -1317,3 +1367,4 @@ class SupplierFollowUpDetailView(generics.RetrieveUpdateAPIView):
             notify=False,
             updated_by=self.request.user,
         )
+

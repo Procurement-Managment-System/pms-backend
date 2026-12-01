@@ -12,7 +12,7 @@ class CategoryMembershipTests(APITestCase):
         self.finance = get_user_model().objects.create_user('membership-finance')
         self.finance.groups.add(Group.objects.get_or_create(name='Finance')[0])
         self.rows = [{'name': 'Shared pens', 'category': 'Office',
-                      'categories': ['Office', 'Classroom'], 'type': 'goods'}]
+                      'categories': ['Office', 'Classroom'], 'type': 'goods', 'unit': 'Each'}]
 
     def submit(self, rows=None):
         self.client.force_authenticate(self.admin)

@@ -1,16 +1,19 @@
-from django.conf import settings
+﻿from django.conf import settings
 from django.db import transaction
 from django.db.models import Count, Q
 from django.http import FileResponse
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from rest_framework import serializers
+from rest_framework.exceptions import PermissionDenied
 from rest_framework.permissions import BasePermission
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from audit.services import record_audit, snapshot
-from core.permissions import IsNotStoreManager, IsNotSupplier
+from core.permissions import AuditorReadOnly, IsNotStoreManager, IsNotSupplier, is_auditor
+from departments.models import Department
+from suppliers.models import Supplier
 from .models import (
     Contract,
     ContractChange,
@@ -33,6 +36,8 @@ class ContractAccess(BasePermission):
     message = "Contract management access is required."
 
     def has_permission(self, request, view):
+        if is_auditor(getattr(request, "user", None)):
+            return request.method in ("GET", "HEAD", "OPTIONS")
         if settings.PMS_OPEN_ACCESS:
             return bool(
                 IsNotSupplier().has_permission(request, view)
@@ -119,14 +124,22 @@ def no_self_review(request, author_id):
 
 
 class ContractExtractView(APIView):
-    permission_classes = [ContractAccess]
+    permission_classes = [ContractAccess, AuditorReadOnly]
 
     def post(self, request):
         return Response(extract_contract(request.FILES.get("file")))
 
 
+class ContractLookupView(APIView):
+    permission_classes = [ContractAccess, AuditorReadOnly]
+
+    def get(self, request, resource):
+        model = Supplier if resource == "suppliers" else Department
+        return Response(list(model.objects.order_by("name").values("id", "name")))
+
+
 class ContractView(APIView):
-    permission_classes = [ContractAccess]
+    permission_classes = [ContractAccess, AuditorReadOnly]
 
     def get(self, request, pk=None):
         rows = Contract.objects.select_related(
@@ -172,6 +185,12 @@ class ContractView(APIView):
 
     @transaction.atomic
     def post(self, request):
+        user = request.user
+        if (user.is_authenticated
+            and user.groups.filter(name__iregex=r"^(contract officer|contracts officer|contract manager)$").exists()
+            and not user.is_superuser
+            and not user.groups.filter(name__iregex=r"^(procurement|procurement officer|procurement manager)$").exists()):
+            raise PermissionDenied("Contracts must be registered by procurement.")
         serializer = ContractSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         upload = request.FILES.get("file")
@@ -210,7 +229,7 @@ class ContractView(APIView):
 
 
 class ContractActionView(APIView):
-    permission_classes = [ContractAccess]
+    permission_classes = [ContractAccess, AuditorReadOnly]
 
     @transaction.atomic
     def post(self, request, pk):
@@ -252,7 +271,7 @@ class ContractActionView(APIView):
 
 
 class ContractResourceView(APIView):
-    permission_classes = [ContractAccess]
+    permission_classes = [ContractAccess, AuditorReadOnly]
     resources = {
         "documents": (ContractDocument, DocumentSerializer),
         "milestones": (ContractMilestone, MilestoneSerializer),
@@ -309,7 +328,7 @@ class ContractResourceView(APIView):
 
 
 class ResourceActionView(APIView):
-    permission_classes = [ContractAccess]
+    permission_classes = [ContractAccess, AuditorReadOnly]
 
     @transaction.atomic
     def post(self, request, pk, resource, item_id):
@@ -402,7 +421,7 @@ class ResourceActionView(APIView):
 
 
 class ContractFileView(APIView):
-    permission_classes = [ContractAccess]
+    permission_classes = [ContractAccess, AuditorReadOnly]
 
     def get(self, request, pk, resource, item_id):
         model = ContractDocument if resource == "documents" else ServiceEvidence
@@ -416,3 +435,5 @@ class ContractFileView(APIView):
             as_attachment=True,
             filename=obj.file.name.rsplit("/", 1)[-1],
         )
+
+

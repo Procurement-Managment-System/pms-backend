@@ -8,6 +8,7 @@ from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from decimal import Decimal
+from io import StringIO
 from threading import Barrier
 from unittest.mock import patch
 
@@ -37,6 +38,7 @@ from configuration.models import BudgetAllocation, BudgetLine, FinancialYear
 from configuration.services import organisation_today
 from departments.models import CostCenter, Department
 from notifications.models import Notification, NotificationEvent
+from reports.models import ReportRun, ReportType
 
 from configuration.models import WorkflowRoute, WorkflowRouteStage
 
@@ -287,7 +289,7 @@ class SolicitationTests(SolicitationSetup, RequisitionTestBase):
         response = self.client.patch(f"{self.url}{pk}/", {"requisition": other.pk}, format="json")
         self.assertEqual(response.status_code, 400)
 
-    def test_requires_configured_minimum_distinct_active_suppliers(self):
+    def test_requires_three_distinct_active_suppliers_for_private_rfq(self):
         from configuration.models import SystemSetting
 
         pk = self.draft().data["id"]
@@ -297,8 +299,14 @@ class SolicitationTests(SolicitationSetup, RequisitionTestBase):
         self.suppliers[0].status = "SUSPENDED"
         self.suppliers[0].save(update_fields=["status"])
         self.assertEqual(self.publish(pk).status_code, 400)
+        # The minimum is now always 3 suppliers (commit 2c592ce), so the old
+        # administrator setting no longer lowers it.
         SystemSetting.objects.create(key="procurement.rfq_min_suppliers", label="Minimum suppliers", value="1", value_type="integer")
-        self.assertEqual(self.publish(pk, ids[1:2]).status_code, 200)
+        self.assertEqual(self.client.get(f"{self.url}options/").data["minimum_suppliers"], 3)
+        self.assertEqual(self.publish(pk, ids[1:2]).status_code, 400)
+        self.suppliers[0].status = "ACTIVE"
+        self.suppliers[0].save(update_fields=["status"])
+        self.assertEqual(self.publish(pk, ids).status_code, 200)
 
     def test_publish_rechecks_expired_draft(self):
         from .models import Solicitation
@@ -632,6 +640,12 @@ class CreateRequisitionTests(RequisitionTestBase):
         self.assertEqual(response.data["status"], "DRAFT")
         self.assertEqual(response.data["requester"], self.user.id)
         self.assertEqual(len(response.data["items"]), 1)
+
+    def test_required_date_is_saved_and_returned(self):
+        response = self.client.post(BASE, self.payload(required_date='2027-02-10'), format='json')
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertEqual(response.data['required_date'], '2027-02-10')
+        self.assertEqual(self.client.get(f"{BASE}{response.data['id']}/").data['required_date'], '2027-02-10')
 
     def test_create_services_requisition(self):
         data = self.payload(
@@ -1224,6 +1238,19 @@ class EmergencyRequisitionTests(APITestCase):
         return self.client.post(reverse("requisition-list"), payload, format="json")
 
     # ------------------------------------------------------------- AC 1
+    def test_deadline_automatically_selects_emergency_route_on_submission(self):
+        from datetime import timedelta
+        from configuration.models import SystemSetting
+        SystemSetting.objects.create(key='emergency_deadline_days', label='Emergency days', value='5', value_type='integer')
+        needed = organisation_today() + timedelta(days=5)
+        created = self._create(required_date=needed.isoformat(), emergency_justification='Urgent repair is needed.')
+        self.assertEqual(created.status_code, 201, created.data)
+        result = self.client.post(reverse('requisition-submit', args=[created.data['id']]), format='json')
+        self.assertEqual(result.status_code, 200, result.data)
+        self.assertTrue(result.data['is_emergency'])
+        self.assertEqual(result.data['required_date'], needed.isoformat())
+        self.assertTrue(Requisition.objects.get(pk=created.data['id']).workflow_route.is_emergency_path)
+
     def test_emergency_without_justification_is_rejected_on_create(self):
         response = self._create(is_emergency=True)
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
@@ -3338,6 +3365,7 @@ class RequisitionAttachmentFileTests(MyRequisitionTestBase):
         attachment = self.attach(requisition, "quote.docx", b"word document")
 
         response = self.client.get(self.file_url(requisition, attachment))
+        self.addCleanup(response.close)
 
         self.assertEqual(response.status_code, 200)
         self.assertTrue(response["Content-Disposition"].startswith("attachment;"))
@@ -3345,7 +3373,6 @@ class RequisitionAttachmentFileTests(MyRequisitionTestBase):
             response["Content-Type"],
             "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
         )
-        response.close()
 
     def test_another_user_cannot_open_a_draft_or_returned_request(self):
         for request_status in (
@@ -3369,7 +3396,8 @@ class RequisitionAttachmentFileTests(MyRequisitionTestBase):
 
         response = self.client.get(self.file_url(requisition, attachment))
 
-        self.assertEqual(response.status_code, 403)
+        # P3: Store Managers may open only their own requests; another user's is not found.
+        self.assertEqual(response.status_code, 404)
 
     def test_anonymous_user_is_rejected(self):
         requisition = self.make_request()
@@ -4558,6 +4586,39 @@ class FinanceParallelReviewTests(BudgetHolderApprovalSetup, APITestCase):
         self.client.force_authenticate(self.finance_user)
         return self.client.get(f"{FINANCE_REVIEW_BASE}{requisition.pk}/")
 
+    def test_finance_history_includes_decisions_but_pending_queue_remains_actionable(self):
+        waiting = self.pending()
+        approved = self.pending()
+        self.assertEqual(self.decide(approved, self.finance_user).status_code, 200)
+        self.client.force_authenticate(self.finance_user)
+        self.assertEqual(self.client.post(f'{FINANCE_REVIEW_BASE}{approved.pk}/return/', {'reason': 'This is no longer my stage.'}, format='json').status_code, 403)
+        self.assertEqual(self.client.post(f'{FINANCE_REVIEW_BASE}{approved.pk}/reject/', {'reason': 'This is no longer my stage.'}, format='json').status_code, 403)
+        returned = self.pending()
+        self.client.force_authenticate(self.finance_user)
+        response = self.client.post(f'{FINANCE_REVIEW_BASE}{returned.pk}/return/', {'reason': 'Please correct the budget details.'}, format='json')
+        self.assertEqual(response.status_code, 200, response.data)
+        rejected = self.pending()
+        self.client.force_authenticate(self.finance_user)
+        response = self.client.post(f'{FINANCE_REVIEW_BASE}{rejected.pk}/reject/', {'reason': 'The costs cannot be supported.'}, format='json')
+        self.assertEqual(response.status_code, 200, response.data)
+        returned_by_holder = self.pending()
+        self.assertEqual(self.decide(returned_by_holder, self.holder, action='return', reason='Please correct this request.').status_code, 200)
+        self.client.force_authenticate(self.finance_user)
+        pending = self.client.get(FINANCE_REVIEW_BASE)
+        self.assertEqual({row['id'] for row in pending.data['results']}, {waiting.pk})
+        history = self.client.get(FINANCE_REVIEW_BASE, {'history': '1'})
+        self.assertEqual(history.status_code, 200, history.data)
+        outcomes = {row['id']: row['finance_outcome'] for row in history.data['results']}
+        self.assertEqual(outcomes, {waiting.pk: 'In Review', approved.pk: 'Approved', returned.pk: 'Returned', rejected.pk: 'Rejected', returned_by_holder.pk: 'Returned'})
+        self.assertEqual(self.client.get(f'{FINANCE_REVIEW_BASE}{returned.pk}/').status_code, 200)
+        self.route.stages.update(is_parallel=False)
+        unrelated = self.pending()
+        self.assertEqual(self.decide(unrelated, self.holder, action='return', reason='Please correct this request.').status_code, 200)
+        self.client.force_authenticate(self.finance_user)
+        history = self.client.get(FINANCE_REVIEW_BASE, {'history': '1'})
+        self.assertNotIn(unrelated.pk, [row['id'] for row in history.data['results']])
+        self.assertEqual(self.client.get(f'{FINANCE_REVIEW_BASE}{unrelated.pk}/').status_code, 404)
+
     def test_configured_head_then_parallel_finance_and_holder_then_cfo(self):
         head_level = ApprovalLevel.objects.create(name='Head review', role='Department Head', order=0)
         cfo_level = ApprovalLevel.objects.create(name='CFO review', role='CFO', order=30)
@@ -4772,11 +4833,24 @@ class FinanceParallelReviewTests(BudgetHolderApprovalSetup, APITestCase):
         self.assertEqual(self.decide(requisition).status_code, 200)
         self.assertEqual(self.decide(requisition, self.finance_user).status_code, 200)
 
+    def test_return_history_records_the_holder_branch_when_finance_is_first(self):
+        self.route.stages.filter(approval_level=self.budget_level).update(order=3)
+        self.route.stages.filter(approval_level=self.finance_level).update(order=1)
+        requisition = self.pending()
+        self.assertEqual(requisition.current_level_id, self.finance_level.pk)
+        response = self.decide(requisition, action="return", reason="Correct the quantities.")
+        self.assertEqual(response.status_code, 200, response.data)
+        self.client.force_authenticate(self.user)
+        history = self.client.get(f"{BASE}{requisition.pk}/approval-history/").data["history"]
+        self.assertEqual(history[-1]["stage_id"], self.budget_level.pk)
+        self.assertEqual(history[-1]["approver_id"], self.holder.pk)
+
     def test_return_and_resubmission_reset_both_branches_and_notifications(self):
         requisition = self.pending()
         self.assertEqual(self.decide(requisition, self.finance_user).status_code, 200)
         self.assertEqual(self.decide(requisition, action="return", reason="Revise the justification.").status_code, 200)
-        self.assertEqual(self.finance_detail(requisition).status_code, 404)
+        # Finance already decided on this request, so it can still open it after the return.
+        self.assertEqual(self.finance_detail(requisition).status_code, 200)
         Notification.objects.all().delete()
         self.client.force_authenticate(self.user)
         response = self.client.post(f"{BASE}{requisition.pk}/submit/", format="json")
@@ -4894,6 +4968,52 @@ class ConcurrentFinanceParallelReviewTests(BudgetHolderApprovalSetup, APITransac
 
 
 class BudgetHolderApprovalTests(BudgetHolderApprovalSetup, APITestCase):
+    def test_route_correction_rolls_back_when_prior_approvals_are_missing(self):
+        procurement = ApprovalLevel.objects.create(name='Procurement', role='Procurement Officer', order=50)
+        cfo = ApprovalLevel.objects.create(name='CFO', role='Chief Financial Officer', order=51)
+        proc_stage = WorkflowRouteStage.objects.create(route=self.route, name='Procurement', order=3, approval_level=procurement)
+        cfo_stage = WorkflowRouteStage.objects.create(route=self.route, name='CFO', order=4, approval_level=cfo)
+        requisition = self.pending()
+        requisition.current_level = procurement
+        requisition.save(update_fields=['current_level'])
+        admin = make_user('route-check-admin')
+        admin.is_staff = True
+        admin.save()
+        self.client.force_authenticate(admin)
+        response = self.client.post(f'/api/workflow-routes/{self.route.pk}/correct-handoff/', {'remove_stage_ids': [proc_stage.pk, cfo_stage.pk]}, format='json')
+        self.assertEqual(response.status_code, 400)
+        requisition.refresh_from_db()
+        self.assertEqual(requisition.status, Requisition.Status.SUBMITTED)
+        self.assertEqual(requisition.current_level_id, procurement.pk)
+        self.assertEqual(self.route.stages.count(), 4)
+
+    def test_admin_route_correction_releases_only_fully_approved_requests(self):
+        procurement = ApprovalLevel.objects.create(name='Procurement', role='Procurement Officer', order=50)
+        cfo = ApprovalLevel.objects.create(name='CFO', role='Chief Financial Officer', order=51)
+        proc_stage = WorkflowRouteStage.objects.create(route=self.route, name='Procurement', order=3, approval_level=procurement)
+        cfo_stage = WorkflowRouteStage.objects.create(route=self.route, name='CFO', order=4, approval_level=cfo)
+        requisition = self.pending()
+        self.assertEqual(self.decide(requisition).status_code, 200)
+        self.assertEqual(self.decide(requisition, self.finance_user).status_code, 200)
+        waiting = self.pending()
+        admin = make_user('route-correction-admin')
+        admin.is_staff = True
+        admin.save()
+        self.client.force_authenticate(self.holder)
+        denied = self.client.post(f'/api/workflow-routes/{self.route.pk}/correct-handoff/', {'remove_stage_ids': [proc_stage.pk, cfo_stage.pk]}, format='json')
+        self.assertEqual(denied.status_code, 403)
+        self.client.force_authenticate(admin)
+        response = self.client.post(f'/api/workflow-routes/{self.route.pk}/correct-handoff/', {'remove_stage_ids': [proc_stage.pk, cfo_stage.pk]}, format='json')
+        self.assertEqual(response.status_code, 200, response.data)
+        requisition.refresh_from_db()
+        waiting.refresh_from_db()
+        self.assertEqual(requisition.status, Requisition.Status.APPROVED)
+        self.assertEqual(requisition.budget_reserved_amount, Decimal('20.00'))
+        self.assertEqual(requisition.reviews.count(), 2)
+        self.assertEqual(waiting.status, Requisition.Status.SUBMITTED)
+        self.assertEqual(waiting.current_level_id, self.budget_level.pk)
+        self.assertEqual(list(self.route.stages.values_list('approval_level_id', flat=True)), [self.budget_level.pk, self.finance_level.pk])
+
     def test_budget_holder_is_notified_and_approval_reserves_funds_before_finance(self):
         from .budget import department_budget
 
@@ -4977,15 +5097,16 @@ class BudgetHolderApprovalTests(BudgetHolderApprovalSetup, APITestCase):
         self.other_user.groups.add(self.holder.groups.get())
         other = Department.objects.create(name="Other budget", code="OTHER-B")
         CostCenter.objects.create(name="Other allocation", code="OTHER-CC", department=other, owner=self.other_user)
-        self.assertEqual(self.decide(requisition, self.other_user).status_code, 403)
+        self.assertEqual(self.decide(requisition, self.other_user).status_code, 404)
         self.center.is_active = False
         self.center.save()
-        self.assertEqual(self.decide(requisition).status_code, 403)
+        # An inactive centre or department takes the request out of the holder's scope.
+        self.assertEqual(self.decide(requisition).status_code, 404)
         self.center.is_active = True
         self.center.save()
         self.department.is_active = False
         self.department.save()
-        self.assertEqual(self.decide(requisition).status_code, 403)
+        self.assertEqual(self.decide(requisition).status_code, 404)
 
     def test_owner_without_budget_holder_role_and_inactive_user_cannot_approve(self):
         requisition = self.pending()
@@ -5004,6 +5125,28 @@ class BudgetHolderApprovalTests(BudgetHolderApprovalSetup, APITestCase):
         self.holder.is_staff = True
         self.holder.save()
         self.assertEqual(self.decide(requisition).status_code, 403)
+
+    def test_budget_holder_cannot_approve_after_acting_at_another_stage(self):
+        requisition = self.pending()
+        prior_level = ApprovalLevel.objects.create(name="Earlier decision", role="Department Head", order=20)
+        RequisitionReview.objects.create(
+            requisition=requisition, reviewer=self.holder, level=prior_level,
+            decision=RequisitionReview.Decision.APPROVED,
+        )
+        self.client.force_authenticate(self.holder)
+        detail = self.client.get(f"{REVIEW_BASE}{requisition.pk}/")
+        self.assertEqual(detail.status_code, 200, detail.data)
+        self.assertFalse(detail.data["can_approve"])
+        self.assertEqual(self.decide(requisition).status_code, 403)
+        self.assertEqual(requisition.reviews.count(), 1)
+
+    def test_budget_holder_cannot_approve_the_later_finance_stage(self):
+        requisition = self.pending()
+        self.assertEqual(self.decide(requisition).status_code, 200)
+        self.holder.groups.add(self.finance_user.groups.get())
+        self.assertEqual(self.decide(requisition, self.holder).status_code, 403)
+        self.assertEqual(requisition.reviews.count(), 1)
+        self.assertEqual(self.decide(requisition, self.finance_user).status_code, 200)
 
     def test_admin_cannot_bypass_configured_assigned_holder(self):
         admin = make_user("budget-admin")
@@ -5075,6 +5218,19 @@ class BudgetHolderApprovalTests(BudgetHolderApprovalSetup, APITestCase):
                 self.assertIsNone(requisition.current_level)
                 self.assertIsNone(requisition.budget_reserved_amount)
                 self.assertTrue(AuditLog.objects.filter(object_id=str(requisition.pk), action=AuditLog.Action.RETURN if action == "return" else AuditLog.Action.REJECT).exists())
+
+    def test_budget_holder_rejection_requires_a_reason_and_notifies_the_requester(self):
+        requisition = self.pending()
+        for payload in ({}, {"reason": "   "}):
+            response = self.decide(requisition, action="reject", **payload)
+            self.assertEqual(response.status_code, 400, response.data)
+        self.assertFalse(Notification.objects.filter(recipient=self.user, title="Requisition rejected").exists())
+
+        response = self.decide(requisition, action="reject", reason="Allocation no longer available.")
+        self.assertEqual(response.status_code, 200, response.data)
+        notice = Notification.objects.get(recipient=self.user, title="Requisition rejected")
+        self.assertIn("Allocation no longer available.", notice.message)
+        self.assertEqual(requisition.reviews.get().comment, "Allocation no longer available.")
 
     def test_return_and_resubmission_require_a_new_budget_check(self):
         requisition = self.pending()
@@ -5237,6 +5393,7 @@ class FinanceDecisionTests(BudgetHolderApprovalSetup, APITestCase):
 
     def test_finance_reject_marks_requisition_rejected_with_reason(self):
         requisition = self.pending()
+        self.assertEqual(self.decide(requisition).status_code, 200)
         response = self.finance_reject(requisition)
         self.assertEqual(response.status_code, 200, response.data)
         requisition.refresh_from_db()
@@ -5251,6 +5408,7 @@ class FinanceDecisionTests(BudgetHolderApprovalSetup, APITestCase):
 
     def test_finance_reject_requires_a_reason(self):
         requisition = self.pending()
+        self.assertEqual(self.decide(requisition).status_code, 200)
         response = self.finance_reject(requisition, reason="")
         self.assertEqual(response.status_code, 400)
         requisition.refresh_from_db()
@@ -5258,6 +5416,7 @@ class FinanceDecisionTests(BudgetHolderApprovalSetup, APITestCase):
 
     def test_finance_return_marks_requisition_returned_with_reason(self):
         requisition = self.pending()
+        self.assertEqual(self.decide(requisition).status_code, 200)
         response = self.finance_return(requisition)
         self.assertEqual(response.status_code, 200, response.data)
         requisition.refresh_from_db()
@@ -5269,6 +5428,7 @@ class FinanceDecisionTests(BudgetHolderApprovalSetup, APITestCase):
 
     def test_finance_return_requires_a_reason(self):
         requisition = self.pending()
+        self.assertEqual(self.decide(requisition).status_code, 200)
         response = self.finance_return(requisition, reason="")
         self.assertEqual(response.status_code, 400)
         requisition.refresh_from_db()
@@ -5280,6 +5440,13 @@ class FinanceDecisionTests(BudgetHolderApprovalSetup, APITestCase):
         requisition.save(update_fields=["requester"])
         response = self.finance_reject(requisition)
         self.assertEqual(response.status_code, 403)
+        requisition.refresh_from_db()
+        self.assertEqual(requisition.status, Requisition.Status.SUBMITTED)
+
+    def test_finance_cannot_decide_before_its_stage(self):
+        requisition = self.pending()
+        self.assertEqual(self.finance_reject(requisition).status_code, 403)
+        self.assertEqual(self.finance_return(requisition).status_code, 403)
         requisition.refresh_from_db()
         self.assertEqual(requisition.status, Requisition.Status.SUBMITTED)
 
@@ -5614,6 +5781,36 @@ class ConcurrentBudgetApprovalTests(BudgetHolderApprovalSetup, APITransactionTes
         self.assertEqual(department_budget(self.department, self.year)["available"], Decimal("80.00"))
 
 
+class BudgetHolderLegacyCommandTests(APITransactionTestCase):
+    def test_dry_run_lists_legacy_records_using_only_read_queries(self):
+        role, _ = Group.objects.get_or_create(name="Budget Holder")
+        department = Department.objects.create(name="Legacy department", code="LEGACY")
+        for code in ("LEGACY-A", "LEGACY-B"):
+            holder = make_user(code)
+            holder.groups.add(role)
+            CostCenter.objects.create(name=code, code=code, department=department, owner=holder)
+        requisition = Requisition.objects.create(
+            requester=holder, department=department, title="Legacy request",
+            status=Requisition.Status.SUBMITTED, submitted_at=timezone.now(),
+        )
+        report = ReportRun.objects.create(
+            report_type=ReportType.DEPARTMENT_SPENDING, title="Legacy spending", generated_by=holder,
+        )
+
+        def require_read_only(execute, sql, params, many, context):
+            self.assertIn(sql.split()[0].upper(), {"SELECT", "SET"}, sql)
+            return execute(sql, params, many, context)
+
+        output = StringIO()
+        with connection.execute_wrapper(require_read_only):
+            call_command("check_budget_holder_legacy", stdout=output)
+
+        summary = output.getvalue()
+        self.assertTrue(summary.startswith("DRY RUN"))
+        self.assertIn(f"#{requisition.pk} | Legacy department | LEGACY-A", summary)
+        self.assertIn(f"#{report.pk} | department_spending |", summary)
+
+
 class BudgetHolderReviewApiTests(BudgetHolderApprovalSetup, APITestCase):
     def test_review_queue_is_scoped_and_exposes_current_stage_permissions(self):
         mine = self.pending()
@@ -5661,6 +5858,17 @@ class BudgetHolderReviewApiTests(BudgetHolderApprovalSetup, APITestCase):
         self.assertEqual(response.data["department_budget"]["available"], "100.00")
         self.assertEqual(response.data["department_budget"]["available_after_request"], "80.00")
 
+    def test_review_uses_the_configured_holder_approval_limit(self):
+        requisition = self.pending()
+        self.budget_level.approval_limit = Decimal("19.99")
+        self.budget_level.save(update_fields=["approval_limit"])
+        self.client.force_authenticate(self.holder)
+        response = self.client.get(f"{REVIEW_BASE}{requisition.pk}/")
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertFalse(response.data["can_approve"])
+        self.assertTrue(response.data["can_return"])
+        self.assertEqual(self.decide(requisition).status_code, 403)
+
     def test_insufficient_or_closed_budget_disables_detail_approval(self):
         requisition = self.pending()
         self.client.force_authenticate(self.holder)
@@ -5677,7 +5885,7 @@ class BudgetHolderReviewApiTests(BudgetHolderApprovalSetup, APITestCase):
         requisition = self.pending()
         self.other_user.groups.add(self.holder.groups.get())
         self.client.force_authenticate(self.other_user)
-        self.assertEqual(self.client.get(f"{REVIEW_BASE}{requisition.pk}/").status_code, 403)
+        self.assertEqual(self.client.get(f"{REVIEW_BASE}{requisition.pk}/").status_code, 404)
         self.assertEqual(self.client.get(REVIEW_BASE).data["results"], [])
 
     def test_existing_budget_endpoint_defaults_to_the_holders_only_assigned_department(self):
@@ -5704,6 +5912,46 @@ class BudgetHolderReviewApiTests(BudgetHolderApprovalSetup, APITestCase):
         self.assertEqual(response.data["department"]["id"], other.pk)
         self.assertEqual(self.client.get(BUDGET_BASE, {"department": outside.pk}).status_code, 403)
         self.assertEqual(self.client.get(BUDGET_BASE, {"department": "bad"}).status_code, 400)
+
+    def test_budget_dashboard_excludes_unowned_and_inactive_centres(self):
+        other = CostCenter.objects.create(
+            name="Other allocation", code="OTHER-ALLOC", department=self.department, owner=self.other_user,
+        )
+        inactive = CostCenter.objects.create(
+            name="Inactive allocation", code="INACTIVE-ALLOC", department=self.department,
+            owner=self.holder, is_active=False,
+        )
+        for centre in (other, inactive):
+            BudgetAllocation.objects.create(cost_center=centre, financial_year=self.year, amount="500.00")
+        self.pending()
+        self.client.force_authenticate(self.holder)
+        response = self.client.get(BUDGET_BASE)
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data["allocated"], "100.00")
+        self.assertEqual(response.data["pending"], "0.00")
+        self.assertEqual([row["id"] for row in response.data["cost_centers"]], [self.center.pk])
+
+    def test_holder_can_list_assigned_departments_with_their_budget_totals(self):
+        second = Department.objects.create(name="Second budget", code="BH-SECOND")
+        centre = CostCenter.objects.create(
+            name="Second allocation", code="BH-SECOND-CC", department=second, owner=self.holder,
+        )
+        BudgetAllocation.objects.create(cost_center=centre, financial_year=self.year, amount="200.00")
+        outside = CostCenter.objects.create(
+            name="Other allocation", code="BH-OTHER-CC", department=second, owner=self.other_user,
+        )
+        BudgetAllocation.objects.create(cost_center=outside, financial_year=self.year, amount="1000.00")
+        self.client.force_authenticate(self.holder)
+        response = self.client.get("/api/budget-holder/budget-overview/", {"financial_year": self.year.pk})
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data["allocated"], "300.00")
+        self.assertEqual(response.data["available"], "300.00")
+        self.assertEqual(
+            {row["department"]["id"]: row["allocated"] for row in response.data["departments"]},
+            {self.department.pk: "100.00", second.pk: "200.00"},
+        )
+        self.client.force_authenticate(self.finance_user)
+        self.assertEqual(self.client.get("/api/budget-holder/budget-overview/").status_code, 403)
 
     def test_returned_requests_are_private_until_resubmitted(self):
         requisition = self.pending()
@@ -6191,7 +6439,7 @@ class BudgetHolderReturnTests(BudgetHolderApprovalSetup, APITestCase):
         requisition = self.pending()
         self.other_user.groups.add(self.holder.groups.get())
         response = self.decide(requisition, self.other_user, action='return', reason='Change costs.')
-        self.assertEqual(response.status_code, 403)
+        self.assertEqual(response.status_code, 404)
         self.assertFalse(self.return_audits(requisition).exists())
 
     def test_cost_centre_owner_without_budget_holder_role_cannot_return(self):
@@ -6205,7 +6453,9 @@ class BudgetHolderReturnTests(BudgetHolderApprovalSetup, APITestCase):
             with self.subTest(model=type(obj).__name__):
                 obj.is_active = False
                 obj.save()
-                self.assertEqual(self.return_request(requisition, reason='Change costs.').status_code, 403)
+                # Without the cost centre or department the request is outside the holder's scope.
+                expected = 404 if isinstance(obj, (CostCenter, Department)) else 403
+                self.assertEqual(self.return_request(requisition, reason='Change costs.').status_code, expected)
                 obj.is_active = True
                 obj.save()
         self.assertFalse(self.return_audits(requisition).exists())
@@ -6610,7 +6860,13 @@ class ExceptionApprovalTests(ExceptionApprovalSetup, APITestCase):
     def test_ordinary_and_emergency_submission_never_auto_select_exception_routes(self):
         self.route.is_active = False
         self.route.save()
-        ordinary = self.pending()
+        ordinary = self.make_requisition()
+        self.client.force_authenticate(self.user)
+        response = self.client.post(f'{BASE}{ordinary.pk}/submit/', format='json')
+        self.assertEqual(response.status_code, 400, response.data)
+        self.assertIn('workflow_route', response.data)
+        ordinary.refresh_from_db()
+        self.assertEqual(ordinary.status, Requisition.Status.DRAFT)
         self.assertIsNone(ordinary.workflow_route_id)
         emergency_route = WorkflowRoute.objects.create(name='Emergency', code='EMERGENCY', is_emergency_path=True)
         WorkflowRouteStage.objects.create(route=emergency_route, name='Emergency budget', order=1, approval_level=self.budget_level)
@@ -6668,6 +6924,7 @@ class ExceptionApprovalTests(ExceptionApprovalSetup, APITestCase):
         self.route.is_active = False
         self.route.save()
         result = simulate_route({'amount': Decimal('20'), 'available': Decimal('100'),
+                                 'requester_id': self.user.pk, 'department_id': self.department.pk,
                                  'eligible': True, 'emergency': False, 'requisition_type': 'goods'})
         self.assertTrue(result['blocked'])
         self.assertIn('No matching active approval route', result['reason'])
@@ -7089,6 +7346,9 @@ class CombinedSourcingTests(SolicitationSetup, RequisitionTestBase):
         text = "\n".join(p.extract_text() for p in PdfReader(BytesIO(b"".join(pdf.streaming_content))).pages)
         self.assertIn("DRAFT - NOT ISSUED", text)
         self.assertIn("Lot 2: Second approved request", text)
+        self.assertIn("Supplier unit price:", text)
+        self.assertIn("Line total:", text)
+        self.assertIn("Total quotation amount:", text)
         word = self.client.get(f"{self.url}{pk}/document/?file_format=docx")
         self.assertEqual(word.status_code, 200)
         with ZipFile(BytesIO(b"".join(word.streaming_content))) as archive:
@@ -7101,18 +7361,16 @@ class CombinedSourcingTests(SolicitationSetup, RequisitionTestBase):
         self.assertNotIn("DRAFT - NOT ISSUED", PdfReader(BytesIO(mail.outbox[0].attachments[0][1])).pages[0].extract_text())
         self.assertEqual(self.combined(requisitions=[self.second.pk]).status_code, 400)
 
-    def test_rechecks_every_request_and_combined_policy_before_publication(self):
+    def test_rechecks_requests_but_does_not_require_administrator_policy(self):
         created = self.combined()
         pk = created.data["id"]
         self.second.status = Requisition.Status.REJECTED; self.second.save()
         self.assertEqual(self.publish(pk).status_code, 400)
         self.second.status = Requisition.Status.APPROVED; self.second.save()
         self.rule.is_active = False; self.rule.save()
-        self.assertEqual(self.publish(pk).status_code, 400)
-        self.rule.is_active = True; self.rule.max_amount = 1; self.rule.save()
-        self.assertEqual(self.publish(pk).status_code, 400)
+        self.assertEqual(self.publish(pk).status_code, 200)
         from .models import SolicitationInvitation
-        self.assertFalse(SolicitationInvitation.objects.exists())
+        self.assertEqual(SolicitationInvitation.objects.count(), 3)
 
     def test_rejects_unapproved_duplicate_self_processed_and_already_sourced_lots(self):
         for ids in ([self.requisition.pk, self.requisition.pk], [self.requisition.pk, 999999]):

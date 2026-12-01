@@ -200,6 +200,12 @@ class BudgetItemTests(TestCase):
         self.assertEqual(read().data["count"], 0)
         self.center.owner = user
         self.center.save(update_fields=["owner"])
+        # A Budget Holder sees items of the schools they head.
+        self.assertEqual(read().data["count"], 0)
+        School.objects.filter(pk=self.school.pk).update(owner=user)
         response = read()
         self.assertEqual(response.data["count"], 1)
         self.assertEqual(response.data["results"][0]["item_code"], "ITM-1")
+        self.center.is_active = False
+        self.center.save(update_fields=["is_active"])
+        self.assertEqual(read().data["count"], 0)

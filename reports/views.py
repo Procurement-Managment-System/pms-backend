@@ -23,17 +23,16 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from core.permissions import IsInternalUser, IsNotStoreManager
+from core.permissions import CanAccessAudit, CanAccessFinance, IsInternalUser, IsNotStoreManager, is_auditor
 
 
 from audit.models import AuditLog
 from audit.services import record_audit
 from core.temp_auth import current_user
-from core.permissions import CanAccessFinance
 from departments.models import Department
 from requisitions.services import is_budget_holder, budget_holder_departments
 
-from .models import DEPARTMENT_REPORT_TYPES, ReportRun, ReportType
+from .models import AUDITOR_REPORT_TYPES, DEPARTMENT_REPORT_TYPES, ReportRun, ReportType
 
 from .models import (
     FINANCE_REPORT_TYPES,
@@ -65,6 +64,8 @@ def _administrators_only(request, report_type):
 
     if _is_admin(user):
         return False
+    if is_auditor(user):
+        return report_type not in AUDITOR_REPORT_TYPES
 
     if report_type in FINANCE_REPORT_TYPES:
         return not CanAccessFinance().has_permission(request, None)
@@ -86,17 +87,24 @@ def _visible_runs(request):
 
     if _is_admin(user):
         return runs
+    if is_auditor(user):
+        return runs.filter(report_type__in=AUDITOR_REPORT_TYPES)
 
+    department_runs = Q(report_type__in=DEPARTMENT_REPORT_TYPES, generated_by=user)
+    if is_budget_holder(user):
+        centres = list(user.owned_cost_centers.filter(
+            is_active=True, department__is_active=True,
+        ).values_list("pk", flat=True))
+        department_runs &= Q(
+            filters__budget_holder=user.pk, filters__budget_cost_centres__contained_by=centres,
+        )
     if CanAccessFinance().has_permission(request, None):
         return runs.filter(
             Q(report_type__in=FINANCE_REPORT_TYPES)
-            | Q(report_type__in=DEPARTMENT_REPORT_TYPES, generated_by=user)
+            | department_runs
         )
 
-    return runs.filter(
-        report_type__in=DEPARTMENT_REPORT_TYPES,
-        generated_by=user,
-    )
+    return runs.filter(department_runs)
 
 
 def _resolve_department(user, requested_id):
@@ -177,14 +185,16 @@ class ReportTypeListView(APIView):
             allowed_types = set()
         elif _is_admin(user):
             allowed_types = set(ReportType.values)
+        elif is_auditor(user):
+            allowed_types = set(AUDITOR_REPORT_TYPES)
         elif is_budget_holder(user):
             allowed_types = set(DEPARTMENT_REPORT_TYPES)
         else:
-    # Preserve the existing catalogue for authenticated users.
-    # Actual generation remains protected by _administrators_only().
+            # Preserve the existing catalogue for authenticated users.
+            # Actual generation remains protected by _administrators_only().
             allowed_types = set(ReportType.values) - {*FINANCE_REPORT_TYPES, ReportType.CONSUMPTION}
 
-        if CanAccessFinance().has_permission(request, self):
+        if CanAccessFinance().has_permission(request, self) and not is_auditor(user):
             allowed_types.update(FINANCE_REPORT_TYPES)
         types = [
             {**item, "export_formats": REPORT_EXPORT_FORMATS}
@@ -265,13 +275,16 @@ class ReportListCreateView(APIView):
 
 def save_report_run(request, report_type, filters, user, department=None):
     """Persist and audit a report through either API surface."""
+    holder = None
+    if department is not None and is_budget_holder(user) and not (_is_admin(user) or is_auditor(user)):
+        holder = user
     if report_type == ReportType.CONSUMPTION:
         filters = consumption_filters(filters)
         columns, rows, summary = consumption_snapshot(filters)
         is_truncated = len(rows) > MAX_REPORT_ROWS
         rows = rows[:MAX_REPORT_ROWS]
     else:
-        columns, rows, is_truncated = build_report(report_type, filters, department)
+        columns, rows, is_truncated = build_report(report_type, filters, department, holder=holder)
         summary = build_report_summary(report_type, filters)
 
     title = next(item["name"] for item in REPORT_CATALOG if item["report_type"] == report_type)
@@ -280,6 +293,11 @@ def save_report_run(request, report_type, filters, user, department=None):
         title = f"{title} - {department.name}"
         stored_filters["department"] = department.pk
         stored_filters["department_name"] = department.name
+    if holder is not None:
+        stored_filters["budget_holder"] = holder.pk
+        stored_filters["budget_cost_centres"] = list(holder.owned_cost_centers.filter(
+            department=department, is_active=True,
+        ).order_by("pk").values_list("pk", flat=True))
 
     with transaction.atomic():
         report = ReportRun.objects.create(

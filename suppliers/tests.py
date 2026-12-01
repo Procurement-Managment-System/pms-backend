@@ -146,6 +146,8 @@ class SupplierAPITests(APITestCase):
 
     def test_admin_creates_supplier_and_records_audit(self):
         self.client.force_authenticate(self.admin)
+        supplier_count = Supplier.objects.count()
+        create_audit_count = AuditLog.objects.filter(module="suppliers", action=AuditLog.Action.CREATE).count()
         response = self.client.post(
             self.list_url,
             {
@@ -155,18 +157,11 @@ class SupplierAPITests(APITestCase):
             },
             format="json",
         )
-        self.assertEqual(response.status_code, status.HTTP_201_CREATED, response.data)
-        self.assertEqual(response.data["name"], "Green Hill Goods")
-        self.assertEqual(response.data["email"], "orders@greenhill.example")
-        self.assertEqual(response.data["status"], Supplier.Status.ACTIVE)
-        self.assertEqual(response.data["updated_by"], self.admin.pk)
-        self.assertIn("updated_at", response.data)
-        self.assertTrue(
-            AuditLog.objects.filter(
-                module="suppliers",
-                action=AuditLog.Action.CREATE,
-                object_id=str(response.data["id"]),
-            ).exists()
+        self.assertEqual(response.status_code, status.HTTP_410_GONE, response.data)
+        self.assertEqual(Supplier.objects.count(), supplier_count)
+        self.assertEqual(
+            AuditLog.objects.filter(module="suppliers", action=AuditLog.Action.CREATE).count(),
+            create_audit_count,
         )
 
     def test_invalid_supplier_data_returns_400(self):
@@ -181,7 +176,7 @@ class SupplierAPITests(APITestCase):
         ]
         for data in invalid_data:
             response = self.client.post(self.list_url, data, format="json")
-            self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+            self.assertEqual(response.status_code, status.HTTP_410_GONE)
 
     def test_registration_number_must_be_unique_when_provided(self):
         self.client.force_authenticate(self.admin)
@@ -194,7 +189,7 @@ class SupplierAPITests(APITestCase):
             },
             format="json",
         )
-        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(response.status_code, status.HTTP_410_GONE)
 
     def test_patch_persists_updates_and_audits_field_diff(self):
         self.client.force_authenticate(self.admin)
@@ -250,7 +245,7 @@ class SupplierAPITests(APITestCase):
             self.assertEqual(self.supplier.status, supplier_status)
 
 
-class SupplierRegistrationTests(APITestCase):
+class SupplierLegacyRegistrationTests(APITestCase):
     def setUp(self):
         caches["default"].clear()
         self.url = reverse("supplier-register")
@@ -271,115 +266,24 @@ class SupplierRegistrationTests(APITestCase):
             "password_confirm": "N0rth-Ridge!Secure-Password",
         }
 
-    def test_public_registration_creates_a_pending_supplier_account(self):
-        procurement = User.objects.create_user(
-            username="registration-notification-procurement",
-            is_staff=True,
-        )
+    def test_legacy_registration_endpoint_is_disabled(self):
         response = self.client.post(self.url, self.payload, format="json")
 
-        self.assertEqual(response.status_code, status.HTTP_201_CREATED, response.data)
-        supplier = Supplier.objects.get(email=self.payload["email"])
-        user = User.objects.get(email=self.payload["email"])
-        account = SupplierAccount.objects.get(user=user)
-        self.assertEqual(supplier.status, Supplier.Status.PENDING)
-        self.assertEqual(supplier.business_type, self.payload["business_type"])
-        self.assertEqual(supplier.website, self.payload["website"])
-        self.assertEqual(supplier.country, self.payload["country"])
-        self.assertEqual(supplier.city, self.payload["city"])
-        self.assertEqual(supplier.postal_code, self.payload["postal_code"])
-        self.assertTrue(user.check_password(self.payload["password"]))
-        self.assertEqual(user.phone, supplier.phone)
-        self.assertEqual(list(user.groups.values_list("name", flat=True)), ["Supplier"])
-        self.assertEqual(account.supplier, supplier)
-        self.assertTrue(account.is_primary)
-        self.assertNotIn("password", response.data)
-        self.assertTrue(
-            AuditLog.objects.filter(
-                action=AuditLog.Action.CREATE,
-                module="suppliers",
-                object_id=str(supplier.pk),
-            ).exists()
-        )
-        self.assertTrue(
+        self.assertEqual(response.status_code, status.HTTP_410_GONE, response.data)
+        self.assertIn("verification", response.data["detail"].lower())
+        self.assertFalse(Supplier.objects.filter(email=self.payload["email"]).exists())
+        self.assertFalse(User.objects.filter(email=self.payload["email"]).exists())
+        self.assertFalse(SupplierAccount.objects.exists())
+        self.assertFalse(SupplierOnboardingCode.objects.exists())
+        self.assertFalse(AuditLog.objects.filter(module="suppliers").exists())
+        self.assertFalse(
             Notification.objects.filter(
-                recipient=procurement,
-                event=NotificationEvent.SUPPLIER_REGISTRATION,
-                related_id=str(supplier.pk),
+                event=NotificationEvent.SUPPLIER_REGISTRATION
             ).exists()
         )
 
-    def test_registration_validates_contact_password_and_duplicate_email(self):
-        invalid_payloads = (
-            {**self.payload, "phone": "not-a-phone"},
-            {**self.payload, "password_confirm": "different-password"},
-            {**self.payload, "website": "not a URL"},
-        )
-        for index, payload in enumerate(invalid_payloads):
-            payload = {**payload, "email": f"invalid-{index}@northridge.example"}
-            self.assertEqual(
-                self.client.post(self.url, payload, format="json").status_code,
-                status.HTTP_400_BAD_REQUEST,
-            )
-        self.assertEqual(
-            self.client.post(self.url, self.payload, format="json").status_code,
-            status.HTTP_201_CREATED,
-        )
-        duplicate = {
-            **self.payload,
-            "name": "Different Registered Supplier",
-            "registration_number": "NR-REG-duplicate",
-        }
-        response = self.client.post(self.url, duplicate, format="json")
-        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
-        self.assertIn("email", response.data)
 
-    def test_registration_is_rate_limited(self):
-        responses = []
-        for index in range(5):
-            payload = {
-                **self.payload,
-                "name": f"North Ridge Supplier {index}",
-                "registration_number": f"NR-REG-{index}",
-                "email": f"rita{index}@northridge.example",
-            }
-            responses.append(self.client.post(self.url, payload, format="json"))
-        throttled = self.client.post(
-            self.url,
-            {
-                **self.payload,
-                "name": "North Ridge Supplier Throttled",
-                "registration_number": "NR-REG-throttled",
-                "email": "throttled@northridge.example",
-            },
-            format="json",
-        )
-        self.assertTrue(
-            all(response.status_code == status.HTTP_201_CREATED for response in responses)
-        )
-        self.assertEqual(throttled.status_code, status.HTTP_429_TOO_MANY_REQUESTS)
-
-    def test_sup_001_duplicate_registration_number_is_rejected(self):
-        first = {
-            **self.payload,
-            "email": "first-registration@example.test",
-            "registration_number": "DUPLICATE-REG",
-        }
-        self.assertEqual(
-            self.client.post(self.url, first, format="json").status_code,
-            status.HTTP_201_CREATED,
-        )
-        second = {
-            **self.payload,
-            "name": "Second Duplicate Registration",
-            "email": "second-registration@example.test",
-            "registration_number": "DUPLICATE-REG",
-        }
-        response = self.client.post(self.url, second, format="json")
-        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
-        self.assertIn("registration_number", response.data)
-
-
+@override_settings(SUPPLIER_REGISTRATION_INVITATION_REQUIRED=False)
 class SupplierOnboardingOTPTests(APITestCase):
     """Supplier self-onboarding with an emailed one-time verification code."""
 
@@ -397,10 +301,11 @@ class SupplierOnboardingOTPTests(APITestCase):
             "password_confirm": "N0rth-Ridge!Secure-Password",
         }
 
-    def request_code(self):
+    def request_code(self, email=None):
+        email = email or self.payload["email"]
         with patch("suppliers.services.send_mail") as mail:
             response = self.client.post(
-                self.request_url, {"email": self.payload["email"]}, format="json"
+                self.request_url, {"email": email}, format="json"
             )
         self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
         self.assertTrue(mail.called)
@@ -457,6 +362,77 @@ class SupplierOnboardingOTPTests(APITestCase):
         )
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertIn("email", response.data)
+
+    @override_settings(
+        DEBUG=False,
+        TESTING=False,
+        EMAIL_BACKEND="django.core.mail.backends.console.EmailBackend",
+    )
+    def test_request_code_refuses_to_claim_email_was_sent_without_smtp(self):
+        with patch("suppliers.services.send_mail") as mail:
+            response = self.client.post(
+                self.request_url, {"email": self.payload["email"]}, format="json"
+            )
+        self.assertEqual(response.status_code, status.HTTP_503_SERVICE_UNAVAILABLE)
+        self.assertIn("detail", response.data)
+        self.assertFalse(mail.called)
+        self.assertFalse(SupplierOnboardingCode.objects.exists())
+
+    @override_settings(
+        DEBUG=False,
+        TESTING=False,
+        EMAIL_BACKEND="django.core.mail.backends.smtp.EmailBackend",
+    )
+    def test_request_code_uses_smtp_transport_in_production(self):
+        code = re.search(
+            r"\b(\d{6})\b", self.request_code("smtp-supplier@example.test")
+        ).group(1)
+        self.assertTrue(
+            check_password(
+                code,
+                SupplierOnboardingCode.objects.get(
+                    email="smtp-supplier@example.test"
+                ).code_hash,
+            )
+        )
+
+    def test_verify_validates_contact_password_and_website(self):
+        invalid_payloads = (
+            {**self.payload, "phone": "not-a-phone"},
+            {**self.payload, "password_confirm": "different-password"},
+            {**self.payload, "website": "not a URL"},
+        )
+        for index, payload in enumerate(invalid_payloads):
+            caches["default"].clear()
+            email = f"invalid-{index}@otp-supplier.example.test"
+            code = re.search(r"\b(\d{6})\b", self.request_code(email)).group(1)
+            response = self.client.post(
+                self.verify_url, {**payload, "email": email, "code": code}, format="json"
+            )
+            self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_sup_001_duplicate_registration_number_is_rejected(self):
+        first_code = re.search(r"\b(\d{6})\b", self.request_code()).group(1)
+        first = self.client.post(
+            self.verify_url, {**self.payload, "code": first_code}, format="json"
+        )
+        self.assertEqual(first.status_code, status.HTTP_201_CREATED, first.data)
+        second_email = "second-registration@example.test"
+        second_code = re.search(
+            r"\b(\d{6})\b", self.request_code(second_email)
+        ).group(1)
+        response = self.client.post(
+            self.verify_url,
+            {
+                **self.payload,
+                "email": second_email,
+                "registration_number": self.payload["registration_number"],
+                "code": second_code,
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("registration_number", response.data)
 
 
 class SupplierProfileTests(APITestCase):
@@ -1214,6 +1190,18 @@ class SupplierPurchaseOrderAcceptanceTests(APITestCase):
             ).exists()
         )
 
+    def ready_to_send(self, order):
+        """An order is sent only once signed, with Store Manager and Finance
+        copies and an active CFO with an email address."""
+        PurchaseOrder.objects.filter(pk=order.pk).update(signing_state="SIGNED", signed_document=b"Signed order")
+        self.store_manager.email = "sup009-store@example.test"
+        self.store_manager.save(update_fields=["email"])
+        finance = User.objects.create_user(username=f"sup-009-finance-{order.pk}", email="sup009-finance@example.test")
+        finance.groups.add(Group.objects.get_or_create(name="Finance")[0])
+        cfo = User.objects.create_user(username=f"sup-009-cfo-{order.pk}", email="sup009-cfo@example.test")
+        cfo.groups.add(Group.objects.get_or_create(name="CFO")[0])
+        return {"recipients": [self.store_manager.pk, finance.pk]}
+
     def test_sup_009_dispatch_purchase_order_keeps_existing_rules(self):
         requester = User.objects.create_user(username="sup-009-dispatch-requester")
         requisition = Requisition.objects.create(
@@ -1245,7 +1233,7 @@ class SupplierPurchaseOrderAcceptanceTests(APITestCase):
         self.client.force_authenticate(self.procurement)
         response = self.client.post(
             reverse("purchase-order-dispatch", args=[order.pk]),
-            {},
+            self.ready_to_send(order),
             format="json",
         )
         self.assertIn(response.status_code, (200, 400))
@@ -1257,6 +1245,67 @@ class SupplierPurchaseOrderAcceptanceTests(APITestCase):
                 details__icontains="dispatch",
             ).exists()
         )
+
+    @override_settings(PMS_OPEN_ACCESS=False)
+    def test_hardening_po_dispatch_fails_without_email_transport(self):
+        requisition = self.order.requisition
+        requisition.requester = User.objects.create_user(username="hardening-po-requester")
+        requisition.status = Requisition.Status.APPROVED
+        requisition.request_type = Requisition.RequestType.GOODS
+        requisition.save(update_fields=["requester", "status", "request_type"])
+
+        order = self.order
+        order.delivery_status = PurchaseOrder.DeliveryStatus.PENDING
+        order.dispatched_at = None
+        order.dispatched_by = None
+        order.lines[0]["details"] = "Standard laptop"
+        order.save(update_fields=["delivery_status", "dispatched_at", "dispatched_by", "lines"])
+        dispatch_url = reverse("purchase-order-dispatch", args=[order.pk])
+        recipients = self.ready_to_send(order)
+        self.client.force_authenticate(self.procurement)
+        with override_settings(EMAIL_BACKEND="django.core.mail.backends.console.EmailBackend"):
+            with self.captureOnCommitCallbacks(execute=True):
+                response = self.client.post(dispatch_url, recipients, format="json")
+        self.assertEqual(response.status_code, 200, response.data)
+        order.refresh_from_db()
+        self.assertEqual(order.delivery_status, PurchaseOrder.DeliveryStatus.FAILED)
+        self.assertEqual(order.status, "GENERATED")
+        self.assertEqual(order.last_error, "Email delivery is not configured.")
+        self.assertIsNone(order.dispatched_at)
+        self.assertTrue(AuditLog.objects.filter(
+            object_type=order._meta.label,
+            object_id=str(order.pk),
+            details="Purchase Order supplier dispatch: FAILED.",
+        ).exists())
+
+        self.client.force_authenticate(self.supplier_user)
+        response = self.client.get(reverse("supplier-purchase-order-list"))
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data["results"], [])
+
+        finance = User.objects.create_user(username="hardening-po-finance")
+        finance.groups.add(Group.objects.get_or_create(name="Finance")[0])
+        self.client.force_authenticate(finance)
+        response = self.client.post(reverse("finance-invoice-list"), {
+            "purchase_order": order.pk,
+            "invoice_number": "HARDENING-PO",
+            "invoice_date": organisation_today(),
+            "amount": "100.00",
+            "document": SimpleUploadedFile("invoice.pdf", b"%PDF-1.7", content_type="application/pdf"),
+        }, format="multipart")
+        self.assertEqual(response.status_code, 400, response.data)
+        self.assertIn("purchase_order", response.data)
+
+        self.client.force_authenticate(self.procurement)
+        with override_settings(EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend"):
+            with self.captureOnCommitCallbacks(execute=True):
+                response = self.client.post(dispatch_url, recipients, format="json")
+        self.assertEqual(response.status_code, 200, response.data)
+        order.refresh_from_db()
+        self.assertEqual(order.delivery_status, PurchaseOrder.DeliveryStatus.SENT)
+        self.assertEqual(order.status, "DISPATCHED")
+        self.assertEqual(order.delivery_attempts, 2)
+        self.assertEqual(order.last_error, "")
 
 
 class SupplierDocumentAcceptanceTests(APITestCase):
@@ -2349,7 +2398,7 @@ class SupplierPermissionAndRaceAcceptanceTests(APITransactionTestCase):
             },
             format="json",
         )
-        self.assertEqual(created.status_code, 201, created.data)
+        self.assertEqual(created.status_code, 410, created.data)
         patched = self.client.patch(
             reverse("supplier-detail", args=[supplier.pk]),
             {"business_type": "Industrial"},

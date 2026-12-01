@@ -1,8 +1,9 @@
+from drf_spectacular.utils import extend_schema_field, inline_serializer
 from rest_framework import serializers
 
 from requisitions.models import Requisition
 
-from .models import DEPARTMENT_REPORT_TYPES, ReportRun, ReportType
+from .models import AUDITOR_REPORT_TYPES, DEPARTMENT_REPORT_TYPES, ReportRun, ReportType
 from .services import REPORT_EXPORT_FORMATS, consumption_filters
 
 
@@ -65,6 +66,8 @@ class ReportGenerateSerializer(serializers.Serializer):
     committee_member = serializers.IntegerField(required=False, min_value=1, max_value=2**63 - 1)
     financial_year = serializers.IntegerField(required=False, min_value=1)
     status = serializers.ChoiceField(choices=Requisition.Status.choices, required=False)
+    exception_type = serializers.CharField(required=False, max_length=100)
+    finding_area = serializers.CharField(required=False, max_length=100)
 
     def validate(self, attrs):
         date_from = attrs.get("date_from")
@@ -74,7 +77,7 @@ class ReportGenerateSerializer(serializers.Serializer):
             raise serializers.ValidationError(
                 {"date_to": "The end date must be on or after the start date."}
             )
-        if report_type not in (ReportType.SYSTEM_ACTIVITY, ReportType.PROCUREMENT_ACTIVITY):
+        if report_type not in (ReportType.SYSTEM_ACTIVITY, ReportType.PROCUREMENT_ACTIVITY, ReportType.AUDITOR_TRAIL):
             for field in ("module", "action"):
                 if field in attrs:
                     raise serializers.ValidationError(
@@ -90,6 +93,10 @@ class ReportGenerateSerializer(serializers.Serializer):
             for field in ("stock_item", "catalogue_item"):
                 if field in attrs:
                     raise serializers.ValidationError({field: "This filter is only available for consumption reports."})
+        if report_type not in AUDITOR_REPORT_TYPES:
+            for field in ("exception_type", "finding_area"):
+                if field in attrs:
+                    raise serializers.ValidationError({field: "This filter is only available for audit reports."})
         if report_type not in DEPARTMENT_REPORT_TYPES:
             for field in ("department", "financial_year", "status"):
                 if field in attrs and (field != "department" or report_type != ReportType.CONSUMPTION):
@@ -133,6 +140,11 @@ class ReportRunSerializer(serializers.ModelSerializer):
         ]
         read_only_fields = fields
 
+    @extend_schema_field(inline_serializer(
+        name="ReportAuthor",
+        allow_null=True,
+        fields={"id": serializers.IntegerField(), "username": serializers.CharField()},
+    ))
     def get_generated_by(self, report):
         if report.generated_by is None:
             return None

@@ -13,6 +13,7 @@ from django.db import connection
 from django.test import override_settings
 from django.test.client import RequestFactory
 from django.urls import URLPattern, URLResolver, get_resolver, reverse
+from django.utils import timezone
 from rest_framework.test import APIRequestFactory, APITestCase, force_authenticate
 from rest_framework import serializers
 
@@ -373,9 +374,12 @@ class SupplierApiNoLeakTests(APITestCase):
             "supplier-solicitation",
             "supplier-solicitation-document",
             "supplier-solicitation-attachment",
-            "supplier-register",  # Public supplier self-registration.
+            "healthz",  # Public liveness check outside /api/; returns only a status word.
+            "healthz-ready",  # Public readiness check outside /api/; returns only a status word.
+            "supplier-register",  # Retired public supplier registration endpoint.
             "supplier-register-request-code",  # Public onboarding code request.
             "supplier-register-verify",  # Public onboarding code verification.
+            "supplier-invitation-lookup",  # Public lookup requires a valid invitation token.
             "supplier-profile",  # The linked supplier's own profile.
             "supplier-document-list",  # Active and pending linked suppliers may manage own documents.
             "supplier-document-detail",  # Linked suppliers may access their own documents.
@@ -387,6 +391,7 @@ class SupplierApiNoLeakTests(APITestCase):
             "supplier-rfq-quote-attachments",  # Active suppliers may attach files to their own quote.
             "supplier-quotation-list",  # Active suppliers may list their own quotations.
             "supplier-quotation-detail",  # Active suppliers may view their own quotation.
+            "supplier-quotation-attachment-download",  # Active suppliers may download attachments of their own quotation.
             "supplier-award-list",  # Active suppliers may see their finalized awards and outcomes.
             "supplier-award-detail",  # Active suppliers may see only their own award outcome.
             "supplier-purchase-order-delivery-update-list",  # Active suppliers may read/append own acknowledged PO updates.
@@ -394,6 +399,7 @@ class SupplierApiNoLeakTests(APITestCase):
             "supplier-purchase-order-detail",  # Active supplier may view own dispatched POs.
             "supplier-purchase-order-acknowledge",  # Active supplier may acknowledge own POs.
             "supplier-purchase-order-dispute",  # Active supplier may dispute own POs.
+            "supplier-public-tender-claim",  # Active supplier may join an open public tender.
         }
         request_factory = APIRequestFactory()
 
@@ -534,6 +540,13 @@ class StoreManagerRouteTests(APITestCase):
     def setUp(self):
         self.manager = User.objects.create_user(username="store-manager-route-user")
         self.manager.groups.add(Group.objects.get(name="Store Manager"))
+        # A department assignment lets requester routes reach validation (P3).
+        from departments.models import Department, DepartmentMembership
+        DepartmentMembership.objects.create(
+            user=self.manager,
+            department=Department.objects.create(name="Store Route Department", code="SRD"),
+            is_active=True,
+        )
         self.client.force_login(self.manager)
 
     @requires_auth
@@ -541,6 +554,17 @@ class StoreManagerRouteTests(APITestCase):
     def test_rbac_store_manager_is_denied_every_non_allowlisted_api_method(self):
         allowlisted = {
             "auth-session": ({"get"}, "Users may retrieve their own session."),
+            "healthz": ({"get"}, "Public liveness check outside /api/; returns only a status word."),
+            "healthz-ready": ({"get"}, "Public readiness check outside /api/; returns only a status word."),
+            "my-requisition-list": ({"get", "post", "options"}, "Staff may list and create their own purchase requests."),
+            "my-requisition-detail": ({"get", "patch", "options"}, "Requesters may read and edit only their own requests."),
+            "my-requisition-submit": ({"post", "options"}, "Requesters may submit only their own drafts."),
+            "my-requisition-attachments": ({"get", "post", "options"}, "Requesters may attach files to their own drafts."),
+            "my-requisition-attachment-detail": ({"delete", "options"}, "Requesters may remove files from their own drafts."),
+            "requisition-tracking": ({"get", "options"}, "Store Managers may track only their own requests; others 404."),
+            "requisition-approval-history": ({"get", "options"}, "Store Managers may read history of only their own requests; others 404."),
+            "requisition-attachment-file": ({"get", "options"}, "Store Managers may open files of only their own requests; others 404."),
+            "requisition-attachment-download": ({"get", "options"}, "Store Managers may download files of only their own requests; others 404."),
             "auth-login": ({"post"}, "Login is available to all users."),
             "auth-logout": ({"post"}, "Users may end their own session."),
             "notification-list": (
@@ -600,7 +624,7 @@ class StoreManagerRouteTests(APITestCase):
             ),
             "supplier-register": (
                 {"post", "options"},
-                "Supplier self-registration and its metadata are public.",
+                "Retired supplier registration endpoint is public but returns 410.",
             ),
             "stores-purchase-order-list": ({"get", "options"}, "Store Managers may list eligible purchase orders."),
             "stores-purchase-order-detail": ({"get", "options"}, "Store Managers may inspect dispatched purchase orders."),
@@ -624,6 +648,10 @@ class StoreManagerRouteTests(APITestCase):
             "stores-sage-sync-retry": ({"post", "options"}, "Store Managers may retry SAGE sync."),
             "stores-receipt-verify": ({"post", "options"}, "Store Managers may verify receipt drafts."),
             "stores-receipt-detail": ({"get", "patch", "options"}, "Store Managers may review and edit draft receipts."),
+            "supplier-invitation-lookup": (
+                {"get", "options"},
+                "Invitation lookup is public, with metadata available only to the token holder.",
+            ),
             "supplier-register-request-code": (
                 {"post", "options"},
                 "Supplier onboarding code requests are public.",
@@ -639,6 +667,14 @@ class StoreManagerRouteTests(APITestCase):
             "purchase-order-detail": (
                 {"get"},
                 "Store Managers may read purchase orders.",
+            ),
+            "purchase-order-document": (
+                {"get", "options"},
+                "Store Managers may download orders that were signed and sent to them.",
+            ),
+            "purchase-order-signature": (
+                {"get", "options"},
+                "Store Managers may check whether they have a signature saved; only procurement and CFO can set one.",
             ),
             "purchase-order-delivery-update-list": (
                 {"get"},
@@ -758,6 +794,12 @@ class StoreManagerRouteTests(APITestCase):
             delivery_address="Main Store",
             terms="Deliver as ordered",
             generated_by=self.manager,
+            # Store Managers see orders that were signed and sent to them.
+            signing_state="SIGNED",
+            delivery_status="SENT",
+            dispatched_at=timezone.now(),
+            dispatched_by=self.manager,
+            distribution_recipient_ids=[self.manager.pk],
         )
 
         list_response = self.client.get(reverse("purchase-order-list"))

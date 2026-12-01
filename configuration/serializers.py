@@ -1,10 +1,12 @@
 from decimal import Decimal
 
+from django.core.exceptions import ValidationError as DjangoValidationError
 from rest_framework import serializers
 from core.record_codes import AutomaticCodeMixin
 from approvals.models import ApprovalLevel
 from requisitions.models import Requisition
 
+from .budget_alert_settings import HIGH_USAGE_PERCENT, REPEAT_DAYS
 from .models import (
     EscalationRule,
     FinancialPeriod,
@@ -143,6 +145,19 @@ class SystemSettingSerializer(serializers.ModelSerializer):
         )
         if value is not None:
             self._validate_value(value, value_type)
+        key = attrs.get("key", getattr(instance, "key", None))
+        if key in {HIGH_USAGE_PERCENT, REPEAT_DAYS}:
+            setting = SystemSetting(
+                key=key, value=attrs.get("value", getattr(instance, "value", "")), value_type=value_type,
+            )
+            try:
+                setting.clean()
+            except DjangoValidationError as error:
+                raise serializers.ValidationError(error.message_dict) from error
+        if attrs.get('key', getattr(instance, 'key', None)) == 'emergency_deadline_days':
+            configured = value if value is not None else getattr(instance, 'value', '')
+            if value_type != SystemSetting.ValueType.INTEGER or not str(configured).isdigit() or int(configured) > 3650:
+                raise serializers.ValidationError({'value': 'Enter a whole number between 0 and 3650 calendar days.'})
         from invoices.services import TOLERANCE_SETTING
 
         if attrs.get("key", getattr(instance, "key", None)) == TOLERANCE_SETTING:
@@ -381,6 +396,7 @@ class WorkflowRouteSerializer(AutomaticCodeMixin, serializers.ModelSerializer):
             "description",
             "is_emergency_path",
             "is_exception_path",
+            "selection_priority", "requester_role", "requester_department",
             "is_active",
             "stages",
             "created_at",
@@ -712,6 +728,9 @@ class RouteSimulationSerializer(serializers.Serializer):
     scope = serializers.CharField(max_length=120, required=False, default="All schools")
     eligible = serializers.BooleanField(default=True)
     emergency = serializers.BooleanField(default=False)
+    requester_id = serializers.IntegerField(min_value=1, required=False)
+    department_id = serializers.IntegerField(min_value=1, required=False)
+    required_date = serializers.DateField(required=False, allow_null=True)
     requisition_type = serializers.ChoiceField(
         choices=["goods", "services", "any"], default="any"
     )

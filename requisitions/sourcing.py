@@ -12,7 +12,8 @@ from rest_framework.exceptions import PermissionDenied, ValidationError
 
 from audit.models import AuditLog
 from audit.services import diff, record_audit, snapshot
-from configuration.services import get_setting
+from configuration.services import format_kampala_datetime
+from core.email import email_transport_configured
 from core.permissions import CanAccessProcurement
 from notifications.services import notify_user
 from suppliers.models import Supplier
@@ -31,33 +32,26 @@ def invitation_url(invitation):
     return f"{settings.FRONTEND_URL.rstrip('/')}?supplierInvitation={invitation.token}"
 
 
+def ensure_responses_reviewable(solicitation):
+    """Supplier responses stay sealed until the closing and opening times pass."""
+    if solicitation.effective_status != "CLOSED" or (solicitation.opening_at and solicitation.opening_at > timezone.now()):
+        raise PermissionDenied("Responses can be reviewed after the closing and opening times.")
+
+
 def solicitation_requests(solicitation):
     linked = [link.requisition for link in solicitation.request_links.select_related("requisition__department").prefetch_related("requisition__items__catalogue_item", "requisition__attachments")]
     return linked or [solicitation.requisition]
 
 
-def validate_policy(solicitation, requests):
-    from .services import approval_request_total
-    if not solicitation.procurement_rule_id:
-        if len(requests) > 1 or solicitation.kind not in ["RFQ", "RFP"]:
-            raise ValidationError({"procurement_rule": "Select an active sourcing rule for this document."})
-        return
-    rule = solicitation.procurement_rule
-    expected = {"RFQ": "rfq", "RFP": "rfp", "OPEN_TENDER": "open_tender", "RESTRICTED_TENDER": "restricted_tender"}[solicitation.kind]
-    total = sum(approval_request_total(r) for r in requests)
-    if not rule.is_active or rule.procurement_method != expected or rule.currency != "UGX" or total < rule.min_amount or (rule.max_amount is not None and total > rule.max_amount):
-        raise ValidationError({"procurement_rule": "The selected route must match an active UGX policy for the combined value of all selected requests."})
-    if rule.requires_board_approval and any(not r.reviews.filter(decision="approved", level__role__iregex=r"board|committee").exists() for r in requests):
-        raise ValidationError({"procurement_rule": "Record the required board approval for every selected request before publishing."})
-
-
-def _check_procurement(request, requisition):
+def _check_procurement(request, requisition, prepared_quotation=None):
     if not CanAccessProcurement().has_permission(request, None):
         raise PermissionDenied("Procurement access is required.")
     if requisition.requester_id == request.user.pk:
         raise PermissionDenied("You cannot process your own procurement request.")
     if requisition.status != Requisition.Status.APPROVED or requisition.is_archived:
         raise ValidationError({"requisition": "An approved, unarchived request is required."})
+    if prepared_quotation is None and requisition.items.filter(quotation_file_line__isnull=False).exists():
+        raise ValidationError({"requisition": "This request has prepared RFQ items. Remove the RFQ file before starting another sourcing document."})
     if SingleSourcePurchase.objects.filter(requisition=requisition).exists():
         raise ValidationError({"requisition": "This request is already processed as Single-Source."})
     if hasattr(requisition, "purchase_order"):
@@ -74,9 +68,21 @@ def save_solicitation(serializer, request):
         raise ValidationError({"requisitions": "Select each request only once."})
     locked = {r.pk: r for r in Requisition.objects.select_for_update().filter(pk__in=ids).order_by("pk")}
     requests = [locked[pk] for pk in ids]
+    quotation = serializer.validated_data.get("prepared_quotation", getattr(serializer.instance, "prepared_quotation", None))
+    if quotation is not None:
+        from .models import QuotationDocument
+        quotation = QuotationDocument.objects.select_for_update().get(pk=quotation.pk)
+        quotation_request_ids = set(quotation.item_links.values_list("item__requisition_id", flat=True))
+        if not quotation_request_ids or quotation_request_ids != set(ids):
+            raise ValidationError({"prepared_quotation": "Select exactly the requests in the prepared quotation."})
     for requisition in requests:
-        _check_procurement(request, requisition)
-        if Solicitation.objects.filter(requisition=requisition).exclude(pk=serializer.instance.pk if serializer.instance else None).exists() or SolicitationRequisition.objects.filter(requisition=requisition).exclude(solicitation=serializer.instance).exists():
+        _check_procurement(request, requisition, quotation)
+        prior = Solicitation.objects.filter(requisition=requisition).exclude(pk=serializer.instance.pk if serializer.instance else None)
+        links = SolicitationRequisition.objects.filter(requisition=requisition).exclude(solicitation=serializer.instance)
+        if quotation is not None:
+            prior = prior.filter(prepared_quotation__isnull=True)
+            links = links.filter(solicitation__prepared_quotation__isnull=True)
+        if prior.exists() or links.exists():
             raise ValidationError({"requisitions": "A selected request already belongs to another sourcing document."})
     before = {}
     if serializer.instance:
@@ -97,7 +103,6 @@ def save_solicitation(serializer, request):
     if set(shared) - set(RequisitionAttachment.objects.filter(requisition_id__in=ids).values_list("pk", flat=True)):
         raise ValidationError({"shared_attachment_ids": "Only attachments from the selected requests can be shared."})
     saved = serializer.save(**({"created_by": request.user, "requisition": requests[0]} if not serializer.instance else {}))
-    validate_policy(saved, requests)
     for index, requisition in enumerate(requests):
         SolicitationRequisition.objects.get_or_create(solicitation=saved, requisition=requisition, defaults={"order": index})
     record_audit(action=AuditLog.Action.UPDATE if before else AuditLog.Action.CREATE,
@@ -112,20 +117,21 @@ def publish_solicitation(solicitation, suppliers, request):
     solicitation = Solicitation.objects.select_for_update().get(pk=solicitation.pk)
     for requisition in requests:
         requisition.refresh_from_db()
-        _check_procurement(request, requisition)
+        _check_procurement(request, requisition, solicitation.prepared_quotation)
     if solicitation.status == Solicitation.Status.PUBLISHED:
         return solicitation
     if solicitation.closing_at <= timezone.now():
         raise ValidationError({"closing_at": "The closing date must be in the future."})
-    validate_policy(solicitation, requests)
-    minimum = max(1, int(get_setting("procurement.rfq_min_suppliers", 3)), solicitation.procurement_rule.minimum_quotes if solicitation.procurement_rule_id else 0)
+    minimum = 1 if solicitation.kind == "DIRECT" else 3
     if solicitation.kind == "OPEN_TENDER":
         suppliers = list(Supplier.objects.filter(status=Supplier.Status.ACTIVE).exclude(email=""))
     ids = [supplier.pk for supplier in suppliers]
     if len(ids) != len(set(ids)):
         raise ValidationError({"suppliers": "Select each supplier only once."})
     suppliers = list(Supplier.objects.select_for_update().filter(pk__in=ids).order_by("pk"))
-    if len(suppliers) < minimum:
+    if solicitation.kind == "DIRECT" and len(suppliers) != 1:
+        raise ValidationError({"suppliers": "Direct procurement requires exactly one supplier."})
+    if solicitation.kind != "OPEN_TENDER" and len(suppliers) < minimum:
         raise ValidationError({"suppliers": f"Invite at least {minimum} suppliers."})
     inactive_suppliers = [
         f"{item.name} ({item.status})"
@@ -188,7 +194,7 @@ def deliver_invitation(invitation_id, url, request):
     solicitation = invitation.solicitation
     invitation.delivery_attempts += 1
     invitation.last_error = ""
-    delivery_configured = not settings.EMAIL_BACKEND.endswith(("console.EmailBackend", "dummy.EmailBackend", "filebased.EmailBackend"))
+    delivery_configured = email_transport_configured()
     try:
         if not delivery_configured:
             raise ValueError("Outgoing email is not configured.")
@@ -199,7 +205,7 @@ def deliver_invitation(invitation_id, url, request):
         content, mime = generate_document(solicitation)
         sent = send_mail(
             f"{solicitation.reference}: {solicitation.title or solicitation.requisition.title}",
-            f"{solicitation.instructions}\n\nClosing date: {solicitation.closing_at.isoformat()}\n"
+            f"{solicitation.instructions}\n\nClosing date: {format_kampala_datetime(solicitation.closing_at)}\n"
             f"View requirements and submit your response using your private link:\n{url}",
             settings.DEFAULT_FROM_EMAIL, [invitation.email], fail_silently=False,
             attachments=[(f"{solicitation.reference}.pdf", content, mime)],
@@ -224,7 +230,7 @@ def deliver_invitation(invitation_id, url, request):
 def retry_invitations(solicitation, request):
     requisition = Requisition.objects.select_for_update().get(pk=solicitation.requisition_id)
     solicitation = Solicitation.objects.select_for_update().get(pk=solicitation.pk)
-    _check_procurement(request, requisition)
+    _check_procurement(request, requisition, solicitation.prepared_quotation)
     if solicitation.effective_status != Solicitation.Status.PUBLISHED:
         raise ValidationError("Only open published solicitations can send invitations.")
     for invitation in solicitation.invitations.exclude(delivery_status=SolicitationInvitation.DeliveryStatus.SENT):

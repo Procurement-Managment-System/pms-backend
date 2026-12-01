@@ -109,7 +109,7 @@ class CataloguePublicationTests(APITestCase):
         from configuration.models import RecordCodeSequence
         from .models import CatalogueSubmission
 
-        contents = b'Category,Item,Type,Code\nOffice,Pen,goods,\nOffice,Paper,goods,\nOffice,Ruler,goods,ITM-0001\nOffice,,goods,\n'
+        contents = b'Category,Item,Type,Code,Unit\nOffice,Pen,goods,,Each\nOffice,Paper,goods,,Each\nOffice,Ruler,goods,ITM-0001,Each\nOffice,,goods,,\n'
         before = list(RecordCodeSequence.objects.values_list('prefix', 'value'))
         previews = []
         for _ in range(2):
@@ -139,7 +139,7 @@ class CataloguePublicationTests(APITestCase):
         self.client.force_authenticate(self.admin)
         self.url = reverse("catalogue-submissions")
         self.rows = [
-            {"category": "Office supplies", "name": "Blue pens", "type": "goods"}
+            {"category": "Office supplies", "name": "Blue pens", "type": "goods", "unit": "Each"}
         ]
 
     def test_django_admin_cannot_bypass_finance_publication(self):
@@ -216,7 +216,7 @@ class CataloguePublicationTests(APITestCase):
         from .models import CatalogueCategory
 
         self.rows.append(
-            {"category": "Other category", "name": "Second item", "type": "goods"}
+            {"category": "Other category", "name": "Second item", "type": "goods", "unit": "Each"}
         )
         submission = self.submit()
         CatalogueItem.objects.create(name="Second item")
@@ -276,7 +276,7 @@ class CataloguePublicationTests(APITestCase):
             {
                 "action": "preview",
                 "file": SimpleUploadedFile(
-                    "items.csv", b"Category,Item,Type\nOffice,Stapler,goods\n"
+                    "items.csv", b"Category,Item,Type,Unit\nOffice,Stapler,goods,Each\n"
                 ),
             },
         )
@@ -292,8 +292,8 @@ class CataloguePublicationTests(APITestCase):
         from .services import extract_rows
 
         workbook = Workbook()
-        workbook.active.append(["Category", "Item", "Type"])
-        workbook.active.append(["Office", "Stapler", "goods"])
+        workbook.active.append(["Category", "Item", "Type", "Unit"])
+        workbook.active.append(["Office", "Stapler", "goods", "Each"])
         content = io.BytesIO()
         workbook.save(content)
         self.assertEqual(
@@ -303,7 +303,7 @@ class CataloguePublicationTests(APITestCase):
             "Stapler",
         )
         xml = '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:tbl>'
-        for row in (["Category", "Item", "Type"], ["Office", "Stapler", "goods"]):
+        for row in (["Category", "Item", "Type", "Unit"], ["Office", "Stapler", "goods", "Each"]):
             xml += (
                 "<w:tr>"
                 + "".join(
@@ -356,6 +356,7 @@ class CataloguePublicationTests(APITestCase):
                 "code": "EXISTING",
                 "category": "Office supplies",
                 "type": "goods",
+                "unit": "Each",
                 "is_active": False,
             }
         ]
@@ -378,7 +379,7 @@ class CataloguePublicationTests(APITestCase):
             name="Original item", category="Office supplies"
         )
         self.rows = [
-            {"item_id": item.pk, "name": "Edited item", "category": "Office supplies"}
+            {"item_id": item.pk, "name": "Edited item", "category": "Office supplies", "unit": "Each"}
         ]
         submission = self.submit()
         item.description = "A newer saved change"
@@ -422,7 +423,7 @@ class CataloguePublicationTests(APITestCase):
         )
         stream = DecodedStreamObject()
         stream.set_data(
-            b"BT /F1 12 Tf 30 750 Td (Category | Item | Type) Tj 0 -20 Td (Office | Stapler | goods) Tj ET"
+            b"BT /F1 12 Tf 30 750 Td (Category | Item | Type | Unit) Tj 0 -20 Td (Office | Stapler | goods | Each) Tj ET"
         )
         page[NameObject("/Contents")] = writer._add_object(stream)
         content = io.BytesIO()
@@ -436,7 +437,7 @@ class CataloguePublicationTests(APITestCase):
 
     def test_import_assigns_distinct_codes_and_review_cannot_repeat(self):
         self.rows.append(
-            {"category": "Office supplies", "name": "Black pens", "type": "goods"}
+            {"category": "Office supplies", "name": "Black pens", "type": "goods", "unit": "Each"}
         )
         submission = self.submit()
         self.assertEqual(len({row["code"] for row in submission["rows"]}), 2)
@@ -457,7 +458,7 @@ class CataloguePublicationTests(APITestCase):
         from django.core.files.uploadedfile import SimpleUploadedFile
         from .models import CatalogueSubmission
 
-        content = b"Category,Item,Type\nOffice,Stapler,goods\n"
+        content = b"Category,Item,Type,Unit\nOffice,Stapler,goods,Each\n"
         with TemporaryDirectory() as directory, patch.object(
             CatalogueSubmission._meta.get_field("source_file"),
             "storage",
@@ -535,6 +536,7 @@ class CataloguePublicationTests(APITestCase):
                 "category": f"Group {index % 2}",
                 "name": f"Bulk item {index}",
                 "type": "goods",
+                "unit": "Each",
             }
             for index in range(2000)
         ]

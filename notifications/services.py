@@ -32,6 +32,18 @@ def notification_action_required(notification, requisition, user, decisions):
     from rest_framework.exceptions import ValidationError
     from requisitions.services import approval_level_for_user
 
+    if notification.event == NotificationEvent.BOARD_ATTENTION_REQUIRED:
+        if requisition is None or notification.resolved_at or not user or not user.is_active:
+            return False
+        try:
+            member = user.board_member
+        except Exception:
+            return False
+        if not member.is_active:
+            return False
+        from evaluations.board_services import pending_board_level
+        return pending_board_level(requisition) is not None
+
     if (notification.event == NotificationEvent.FINANCE_ESCALATION
             or notification.related_type != "requisitions.Requisition" or notification.resolved_at
             or not notification.approval_level_id or requisition is None

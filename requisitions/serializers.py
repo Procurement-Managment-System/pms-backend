@@ -8,7 +8,7 @@ from django.db.models import Q
 from django.urls import reverse
 from django.utils import timezone
 from rest_framework import serializers
-from drf_spectacular.utils import extend_schema_field, inline_serializer
+from drf_spectacular.utils import extend_schema_field, extend_schema_serializer, inline_serializer
 
 from audit.models import AuditLog
 from configuration.services import organisation_today
@@ -43,12 +43,14 @@ class PurchaseOrderSerializer(serializers.ModelSerializer):
             "supplier_address", "requisition_title", "department_name", "lines", "line_prices", "total", "currency",
             "delivery_address", "expected_delivery_date", "terms", "generated_by", "generated_at",
             "delivery_status", "delivery_attempts", "last_error", "dispatched_at", "dispatched_by",
+            "signing_state", "signed_by", "signed_at", "distribution_recipient_ids",
             "latest_delivery_update",
         ]
         read_only_fields = [
             "id", "receiving_status", "supplier_name", "supplier_email", "supplier_address", "requisition_title", "department_name",
             "lines", "total", "currency", "generated_by", "generated_at", "delivery_status", "delivery_attempts",
             "last_error", "dispatched_at", "dispatched_by",
+            "signing_state", "signed_by", "signed_at", "distribution_recipient_ids",
         ]
         extra_kwargs = {"requisition": {"validators": []}, "quote": {"validators": []}}
 
@@ -128,10 +130,11 @@ class SolicitationSerializer(serializers.ModelSerializer):
     reference = serializers.CharField(read_only=True)
     document = serializers.SerializerMethodField()
     shared_attachment_ids = serializers.ListField(child=serializers.IntegerField(min_value=1), required=False)
+    public_link = serializers.SerializerMethodField()
 
     class Meta:
         model = Solicitation
-        fields = ["id", "reference", "title", "requisition", "requisitions", "requisition_ids", "requisition_title", "kind", "procurement_rule", "instructions", "opening_at", "closing_at", "document", "shared_attachment_ids", "status", "effective_status", "created_by", "created_at", "published_by", "published_at", "invitations"]
+        fields = ["id", "reference", "title", "requisition", "requisitions", "requisition_ids", "requisition_title", "prepared_quotation", "kind", "procurement_rule", "instructions", "opening_at", "closing_at", "document", "shared_attachment_ids", "status", "effective_status", "created_by", "created_at", "published_by", "published_at", "invitations", "public_link"]
         read_only_fields = ["id", "status", "created_by", "created_at", "published_by", "published_at"]
         extra_kwargs = {"requisition": {"validators": [], "required": False}}
 
@@ -139,12 +142,22 @@ class SolicitationSerializer(serializers.ModelSerializer):
         from .sourcing import solicitation_requests
         return [r.pk for r in solicitation_requests(obj)]
 
+    def get_public_link(self, obj) -> str | None:
+        if obj.kind != "OPEN_TENDER" or obj.status != "PUBLISHED":
+            return None
+        from django.conf import settings
+        from urllib.parse import quote
+        from suppliers.public_tender import tender_token
+        return f"{settings.FRONTEND_URL.rstrip('/')}?supplierOnboarding={quote(tender_token(obj), safe='')}"
+
     @extend_schema_field(OpenApiTypes.OBJECT)
     def get_document(self, obj):
         from .sourcing_documents import document_data
         return document_data(obj)
 
     def validate(self, attrs):
+        if self.instance and "prepared_quotation" in attrs and attrs["prepared_quotation"] != self.instance.prepared_quotation:
+            raise serializers.ValidationError({"prepared_quotation": "The prepared quotation cannot be changed."})
         if self.instance and "requisition" in attrs and attrs["requisition"].pk != self.instance.requisition_id:
             raise serializers.ValidationError({"requisition": "The requisition cannot be changed."})
         if not self.instance and not attrs.get("requisitions") and not attrs.get("requisition"):
@@ -155,7 +168,7 @@ class SolicitationSerializer(serializers.ModelSerializer):
 
 
 class SolicitationPublishSerializer(serializers.Serializer):
-    suppliers = serializers.PrimaryKeyRelatedField(queryset=Supplier.objects.all(), many=True, allow_empty=False)
+    suppliers = serializers.PrimaryKeyRelatedField(queryset=Supplier.objects.all(), many=True, allow_empty=True)
 
 
 class SupplierQuoteLineSerializer(serializers.Serializer):
@@ -166,11 +179,27 @@ class SupplierQuoteLineSerializer(serializers.Serializer):
 
 
 class SupplierQuoteAttachmentSerializer(serializers.ModelSerializer):
+    """Quote attachment for Procurement, downloaded through the sealed-response route."""
+
+    download_url = serializers.SerializerMethodField()
+
     class Meta:
         from requisitions.models import SupplierQuoteAttachment
         model = SupplierQuoteAttachment
-        fields = ["id", "original_name", "uploaded_at"]
+        fields = ["id", "original_name", "uploaded_at", "download_url"]
         read_only_fields = fields
+
+    def get_download_url(self, obj) -> str:
+        return reverse("solicitation-quote-attachment-download", kwargs={
+            "pk": obj.quote.invitation.solicitation_id, "quote_id": obj.quote_id, "attachment_id": obj.pk,
+        })
+
+
+class SupplierPortalQuoteAttachmentSerializer(SupplierQuoteAttachmentSerializer):
+    """Quote attachment for its own supplier."""
+
+    def get_download_url(self, obj) -> str:
+        return reverse("supplier-quotation-attachment-download", kwargs={"quotation_id": obj.quote_id, "attachment_id": obj.pk})
 
 
 class SupplierQuoteAttachmentUploadSerializer(serializers.ModelSerializer):
@@ -212,6 +241,16 @@ class SupplierQuoteSerializer(serializers.ModelSerializer):
         return value
 
 
+class SolicitationQuoteSerializer(SupplierQuoteSerializer):
+    """A supplier response as Procurement reviews it, with its attachments."""
+
+    attachments = SupplierQuoteAttachmentSerializer(many=True, read_only=True)
+
+    class Meta(SupplierQuoteSerializer.Meta):
+        fields = SupplierQuoteSerializer.Meta.fields + ["attachments"]
+        read_only_fields = SupplierQuoteSerializer.Meta.fields + ["attachments"]
+
+
 class SupplierQuoteStatusChangeSerializer(serializers.ModelSerializer):
     class Meta:
         model = SupplierQuoteStatusChange
@@ -222,13 +261,14 @@ class SupplierQuoteStatusChangeSerializer(serializers.ModelSerializer):
 class SupplierQuotationSerializer(serializers.ModelSerializer):
     solicitation_title = serializers.CharField(source="invitation.solicitation.title", read_only=True)
     status_history = SupplierQuoteStatusChangeSerializer(source="status_changes", many=True, read_only=True)
+    attachments = SupplierPortalQuoteAttachmentSerializer(many=True, read_only=True)
 
     class Meta:
         model = SupplierQuote
         fields = [
             "id", "reference", "solicitation_title", "amount", "submitted_at",
             "status", "status_history", "valid_until", "delivery_days", "delivery_date",
-            "delivery_terms", "payment_terms", "notes",
+            "delivery_terms", "payment_terms", "notes", "attachments",
         ]
         read_only_fields = fields
 
@@ -494,6 +534,7 @@ class ProcurementPaymentTotalsSerializer(serializers.Serializer):
     outstanding_amount = serializers.DecimalField(max_digits=18, decimal_places=2, allow_null=True)
 
 
+@extend_schema_field(OpenApiTypes.STR)
 class RequestSchoolField(serializers.Field):
     def to_representation(self, value):
         return value.name
@@ -524,25 +565,63 @@ class RequisitionSerializer(serializers.ModelSerializer):
     procurement_method = serializers.SerializerMethodField()
     procurement_rule = serializers.SerializerMethodField()
     sourcing_status = serializers.SerializerMethodField()
+    purchase_order_award = serializers.SerializerMethodField()
+    estimated_total = serializers.SerializerMethodField()
 
+    @extend_schema_field(OpenApiTypes.DECIMAL)
+    def get_estimated_total(self, obj):
+        from .budget_ledger import matching_budget_items
+
+        items = list(obj.items.all())
+        if not items:
+            return None
+        plans = matching_budget_items(obj, items) if any(item.estimated_unit_cost is None for item in items) else {}
+        total = Decimal("0")
+        for item in items:
+            plan = plans.get(item.pk)
+            price = item.estimated_unit_cost if item.estimated_unit_cost is not None else (plan.unit_cost if plan else None)
+            if price is None:
+                return None
+            total += price * item.quantity
+        return total
+
+    @extend_schema_field({"type": "array", "items": {"$ref": "#/components/schemas/RequisitionAttachment"}})
     def get_attachments(self, obj):
         return RequisitionAttachmentSerializer(obj.attachments.all(), many=True, context=self.context).data
 
     def _sourcing_document(self, obj):
-        link = getattr(obj, "sourcing_document_link", None)
-        return link.solicitation if link else getattr(obj, "solicitation", None)
+        link = obj.sourcing_document_links.select_related("solicitation").first()
+        return link.solicitation if link else obj.solicitations.first()
 
-    def get_procurement_method(self, obj):
+    def get_procurement_method(self, obj) -> str | None:
         document = self._sourcing_document(obj)
         return document.kind.lower() if document else ("single_source" if getattr(obj, "single_source_purchase", None) else None)
 
-    def get_procurement_rule(self, obj):
+    def get_procurement_rule(self, obj) -> int | None:
         document = self._sourcing_document(obj)
         return document.procurement_rule_id if document else None
 
-    def get_sourcing_status(self, obj):
+    def get_sourcing_status(self, obj) -> str:
         document = self._sourcing_document(obj)
         return document.effective_status if document else ("COMPLETED" if getattr(obj, "single_source_purchase", None) else "NOT_ASSIGNED")
+
+    def get_purchase_order_award(self, obj):
+        """Identify a finalized award accepted by the existing order workflow."""
+        if obj.status != Requisition.Status.APPROVED or obj.request_type != Requisition.RequestType.GOODS or obj.is_archived:
+            return None
+        document = obj.solicitations.first()
+        if not document or document.effective_status != "CLOSED":
+            return None
+        if hasattr(obj, "purchase_order"):
+            return None
+        if not BidEvaluation.objects.filter(requisition=obj, recommendation=BidEvaluation.Recommendation.AWARD).exists():
+            return None
+        award = Award.objects.filter(
+            requisition=obj, solicitation=document, status=Award.Status.FINALIZED,
+            winning_quote__status=SupplierQuote.Status.AWARDED,
+            winning_quote__invitation__solicitation=document,
+        ).values("solicitation_id", "winning_quote_id").first()
+        return award
     workflow_route_is_exception = serializers.BooleanField(source="workflow_route.is_exception_path", read_only=True, default=False)
     exception_authorization_valid = serializers.SerializerMethodField()
     payment_status_display = serializers.CharField(source="get_payment_status_display", read_only=True)
@@ -622,11 +701,13 @@ class RequisitionSerializer(serializers.ModelSerializer):
             "budget_line_name",
             "category",
             "title",
+            "justification",
             "department",
             "department_name",
             "campus",
             "request_type",
             "request_type_display",
+            "required_date",
             "status",
             "status_display",
             "is_emergency",
@@ -636,11 +717,12 @@ class RequisitionSerializer(serializers.ModelSerializer):
             "pending_approvers",
             "can_review",
             "budget_reserved_amount",
+            "estimated_total",
             "payment_status",
             "payment_status_display",
             "payment_totals",
             "single_source_purchase",
-            "attachments", "procurement_method", "procurement_rule", "sourcing_status",
+            "attachments", "procurement_method", "procurement_rule", "sourcing_status", "purchase_order_award",
             "workflow_route",
             "workflow_route_name",
             "workflow_route_is_exception", "exception_authorized_by", "exception_authorized_at",
@@ -966,13 +1048,14 @@ class RequisitionReviewSerializer(serializers.ModelSerializer):
         ]
         read_only_fields = fields
 
-    def get_reviewer_name(self, obj):
+    def get_reviewer_name(self, obj) -> str | None:
         if obj.reviewer is None:
             return None
         return obj.reviewer.get_full_name().strip() or obj.reviewer.get_username()
 
 
 class RequisitionTrackingSerializer(serializers.ModelSerializer):
+    returned_level = serializers.SerializerMethodField()
     fulfilment = serializers.SerializerMethodField()
     status_display = serializers.CharField(
         source="get_status_display", read_only=True
@@ -1007,20 +1090,42 @@ class RequisitionTrackingSerializer(serializers.ModelSerializer):
             "submitted_at",
             "updated_at",
             "needs_changes",
+            "returned_level",
             "latest_review",
             "reviews",
         ]
         read_only_fields = fields
 
+    def get_returned_level(self, obj) -> int | None:
+        if obj.status != Requisition.Status.RETURNED_FOR_REVISION:
+            return None
+        audit = AuditLog.objects.filter(
+            module="requisitions", object_type="requisitions.Requisition",
+            object_id=str(obj.pk), action=AuditLog.Action.RETURN,
+        ).order_by('-created_at', '-pk').first()
+        if not audit:
+            return None
+        return audit.changes.get('decision_level', {}).get('to', audit.changes.get('current_level', {}).get('from'))
+
+    @extend_schema_field(RequisitionReviewSerializer(allow_null=True))
     def get_latest_review(self, obj):
         reviews = list(obj.reviews.all())
         return RequisitionReviewSerializer(reviews[-1]).data if reviews else None
 
+    @extend_schema_field(inline_serializer(
+        name="RequisitionFulfilment",
+        fields={
+            "sourcing_started": serializers.BooleanField(),
+            "order_issued_at": serializers.DateTimeField(allow_null=True),
+            "delivered_at": serializers.DateTimeField(allow_null=True),
+            "verified_at": serializers.DateTimeField(allow_null=True),
+        },
+    ))
     def get_fulfilment(self, obj):
         order = getattr(obj, "purchase_order", None)
         delivery = getattr(obj, "delivery", None)
-        solicitation = getattr(obj, "solicitation", None)
-        sourcing_link = getattr(obj, "sourcing_document_link", None)
+        solicitation = obj.solicitations.exists()
+        sourcing_link = obj.sourcing_document_links.exists()
         return {
             "sourcing_started": bool(solicitation or sourcing_link or getattr(obj, "single_source_purchase", None)),
             "order_issued_at": order.dispatched_at if order else None,
@@ -1028,6 +1133,7 @@ class RequisitionTrackingSerializer(serializers.ModelSerializer):
             "verified_at": delivery.verified_at if delivery and delivery.verification == "confirmed" else None,
         }
 
+    @extend_schema_field({"type": "array", "items": {"$ref": "#/components/schemas/ApprovalStage"}})
     def get_approval_stages(self, obj):
         return ApprovalStageSerializer(approval_stages(obj), many=True).data
 
@@ -1035,7 +1141,7 @@ class RequisitionTrackingSerializer(serializers.ModelSerializer):
     def get_pending_approvers(self, obj):
         return _pending_approvers(obj)
 
-    def get_needs_changes(self, obj):
+    def get_needs_changes(self, obj) -> bool:
         """True when the requisition was sent back and is waiting for edits."""
         reviews = list(obj.reviews.all())
         if obj.status == Requisition.Status.RETURNED_FOR_REVISION:
@@ -1122,13 +1228,13 @@ class RequisitionAttachmentSerializer(serializers.ModelSerializer):
         ]
         read_only_fields = fields
 
-    def get_download_url(self, obj):
+    def get_download_url(self, obj) -> str:
         return reverse(
             "requisition-attachment-file",
             kwargs={"pk": obj.requisition_id, "attachment_id": obj.pk},
         )
 
-    def get_file(self, obj):
+    def get_file(self, obj) -> str:
         download_url = self.get_download_url(obj)
         request = self.context.get("request")
         if request is None:
@@ -1155,6 +1261,7 @@ class FinanceDocumentVerificationSerializer(serializers.ModelSerializer):
         read_only=True,
     )
     reviewer_name = serializers.SerializerMethodField()
+    download_url = serializers.SerializerMethodField()
 
     class Meta:
         model = RequisitionAttachment
@@ -1163,6 +1270,7 @@ class FinanceDocumentVerificationSerializer(serializers.ModelSerializer):
             "requisition",
             "requisition_title",
             "file",
+            "download_url",
             "original_name",
             "uploaded_by",
             "uploaded_at",
@@ -1173,6 +1281,12 @@ class FinanceDocumentVerificationSerializer(serializers.ModelSerializer):
             "verification_comment",
         ]
         read_only_fields = fields
+
+    def get_download_url(self, obj) -> str:
+        return reverse(
+            "requisition-attachment-file",
+            kwargs={"pk": obj.requisition_id, "attachment_id": obj.pk},
+        )
 
     def get_reviewer_name(self, obj):
         if obj.reviewed_by:
@@ -1240,6 +1354,7 @@ class BudgetCostCenterSerializer(serializers.Serializer):
     lines = BudgetLineSerializer(many=True)
 
 
+@extend_schema_serializer(component_name="RequisitionDepartmentBudget")
 class DepartmentBudgetSerializer(serializers.Serializer):
     """The budget of a department for one financial year (DH-008 AC 1)."""
 
@@ -1312,6 +1427,9 @@ class FinanceBudgetValidationSerializer(serializers.ModelSerializer):
 
 # Request review (DH-004)
 
+REVIEW_AMOUNT_SCHEMA = {"oneOf": [{"type": "string", "format": "decimal"}, {"type": "number"}], "nullable": True}
+
+
 class RequisitionReviewItemSerializer(RequisitionItemSerializer):
     """An item with its estimated cost, as the Department Head reviews it (DH-004)."""
 
@@ -1323,14 +1441,20 @@ class RequisitionReviewItemSerializer(RequisitionItemSerializer):
         fields = RequisitionItemSerializer.Meta.fields + ["line_total", "budget_details"]
         read_only_fields = ["estimated_unit_cost", "line_total"]
 
-    @extend_schema_field(OpenApiTypes.DECIMAL)
+    @extend_schema_field(REVIEW_AMOUNT_SCHEMA)
     def get_line_total(self, obj):
-        price = self.get_estimated_unit_cost(obj)
+        price = self._estimated_unit_cost(obj)
         if price is None:
             return None
-        return price * obj.quantity
+        total = price * obj.quantity
+        return str(total) if self.context.get("budget_holder") else total
 
+    @extend_schema_field(REVIEW_AMOUNT_SCHEMA)
     def get_estimated_unit_cost(self, obj):
+        price = self._estimated_unit_cost(obj)
+        return str(price) if price is not None and self.context.get("budget_holder") else price
+
+    def _estimated_unit_cost(self, obj):
         budget = self._budgets().get(obj.pk)
         return obj.estimated_unit_cost if obj.estimated_unit_cost is not None else (budget.unit_cost if budget else None)
 
@@ -1343,9 +1467,30 @@ class RequisitionReviewItemSerializer(RequisitionItemSerializer):
         rows = list(request.items.all())
         root._review_budget_rows = rows
         matches = matching_budget_items(request, rows)
+        holder = self.context.get("budget_holder")
+        if holder is not None:
+            matches = {
+                row_id: plan for row_id, plan in matches.items()
+                if plan.line.allocation.cost_center.owner_id == holder.pk
+                and plan.line.allocation.cost_center.is_active
+            }
         root._review_item_budgets = matches
         return matches
 
+    @extend_schema_field({
+        "type": "object",
+        "nullable": True,
+        "properties": {
+            "cost_centre": {"type": "string"},
+            "start_date": {"type": "string", "format": "date"},
+            "end_date": {"type": "string", "format": "date"},
+            "issue": {"type": "string"},
+            **{
+                name: REVIEW_AMOUNT_SCHEMA
+                for name in ("allocated", "spent", "reserved", "available", "projected_remaining")
+            },
+        },
+    })
     def get_budget_details(self, obj):
         plan = self._budgets().get(obj.pk)
         if not plan:
@@ -1357,13 +1502,24 @@ class RequisitionReviewItemSerializer(RequisitionItemSerializer):
             root._review_budget_holds = {h.requisition_item_id: h for h in root.instance.item_budget_reservations.filter(released_at__isnull=True, submission_at=root.instance.submitted_at)}
         usage = root._review_budget_usage[plan.pk]
         # Available already includes this request's active reservations.
-        unreserved = sum((self.get_estimated_unit_cost(row) * row.quantity for row in root._review_budget_rows
+        unreserved = sum((self._estimated_unit_cost(row) * row.quantity for row in root._review_budget_rows
             if self._budgets().get(row.pk) and self._budgets()[row.pk].pk == plan.pk
-            and row.pk not in root._review_budget_holds and self.get_estimated_unit_cost(row) is not None), Decimal('0'))
-        return {'cost_centre': plan.line.allocation.cost_center.name, 'start_date': plan.start_date,
+            and row.pk not in root._review_budget_holds and self._estimated_unit_cost(row) is not None), Decimal('0'))
+        unreserved_quantity = sum((row.quantity for row in root._review_budget_rows
+            if self._budgets().get(row.pk) and self._budgets()[row.pk].pk == plan.pk
+            and row.pk not in root._review_budget_holds), Decimal('0'))
+        issue = ''
+        if obj.unit and obj.unit != plan.unit:
+            issue = 'The item unit does not match its approved budget.'
+        elif unreserved > usage['available'] or unreserved_quantity > usage['quantity_available']:
+            issue = 'This item exceeds its available budget or quantity.'
+        details = {'cost_centre': plan.line.allocation.cost_center.name, 'start_date': plan.start_date,
             'end_date': plan.end_date, 'allocated': plan.amount, 'spent': usage['spent'],
             'reserved': usage['reserved'], 'available': usage['available'],
-            'projected_remaining': usage['available'] - unreserved}
+            'projected_remaining': usage['available'] - unreserved, 'issue': issue}
+        if self.context.get("budget_holder"):
+            return {key: str(value) if isinstance(value, Decimal) else value for key, value in details.items()}
+        return details
 
 
 class RequisitionReviewDetailSerializer(RequisitionSerializer):
@@ -1375,12 +1531,12 @@ class RequisitionReviewDetailSerializer(RequisitionSerializer):
 
     items = RequisitionReviewItemSerializer(many=True, read_only=True)
     requester_name = serializers.SerializerMethodField()
-    estimated_total = serializers.SerializerMethodField()
     attachments = RequisitionAttachmentSerializer(many=True, read_only=True)
     can_approve = serializers.SerializerMethodField()
     can_reject = serializers.SerializerMethodField()
     can_return = serializers.SerializerMethodField()
     available_actions = serializers.SerializerMethodField()
+    approval_blocked_reason = serializers.SerializerMethodField()
     can_validate_budget = serializers.SerializerMethodField()
     approval_completes_workflow = serializers.SerializerMethodField()
     department_budget = serializers.SerializerMethodField()
@@ -1389,12 +1545,12 @@ class RequisitionReviewDetailSerializer(RequisitionSerializer):
 
     class Meta(RequisitionSerializer.Meta):
         fields = RequisitionSerializer.Meta.fields + [
-            "estimated_total",
             "attachments",
             "can_approve",
             "can_reject",
             "can_return",
             "available_actions",
+            "approval_blocked_reason",
             "can_validate_budget",
             "approval_completes_workflow",
             "department_budget",
@@ -1407,13 +1563,21 @@ class RequisitionReviewDetailSerializer(RequisitionSerializer):
         requester = obj.requester
         return requester.get_full_name().strip() or requester.get_username()
 
+    @extend_schema_field(REVIEW_AMOUNT_SCHEMA)
+    def get_estimated_total(self, obj):
+        total = super().get_estimated_total(obj)
+        return str(total) if total is not None and self.context.get("budget_holder") else total
+
     @extend_schema_field(RequestBudgetSerializer(allow_null=True))
     def get_department_budget(self, obj):
         """The department's budget and what this request does to it (DH-008)."""
-        data = request_budget(obj)
+        if "request_budget" in self.context:
+            data = self.context["request_budget"]
+        else:
+            data = request_budget(obj)
         if data is None:
             return None
-        total = self.get_estimated_total(obj)
+        total = super().get_estimated_total(obj)
         if total is None:
             data['request_total'] = None
             data['available_after_request'] = None
@@ -1422,7 +1586,7 @@ class RequisitionReviewDetailSerializer(RequisitionSerializer):
             if obj.status == Requisition.Status.SUBMITTED and obj.budget_reserved_amount is None:
                 data['available_after_request'] = data['available'] - total
                 data['exceeds_available'] = data['exceeds_available'] or data['available_after_request'] < 0
-                data['requires_exception'] = data['exceeds_available']
+                data['requires_exception'] = data['requires_exception'] or data['exceeds_available']
         return RequestBudgetSerializer(data).data
 
     @extend_schema_field(ApprovalStageSerializer(many=True))
@@ -1458,6 +1622,13 @@ class RequisitionReviewDetailSerializer(RequisitionSerializer):
             actions.append("return")
         return actions
 
+    @extend_schema_field(serializers.CharField(allow_null=True, help_text=(
+        "Plain-English reason the viewer cannot approve now; null when approve is available."
+    )))
+    def get_approval_blocked_reason(self, obj):
+        """Why the viewer cannot approve now, or null when they can (set by the view)."""
+        return self.context.get("approval_blocked_reason")
+
     @extend_schema_field(OpenApiTypes.BOOL)
     def get_can_validate_budget(self, obj):
         """Whether Finance may run the separate budget-validation action."""
@@ -1488,23 +1659,6 @@ class RequisitionReviewDetailSerializer(RequisitionSerializer):
             return next_level(obj.current_level, obj) is None
         # Keep the established early-approval flag for the legacy workflow.
         return within_approval_limit(obj.current_level, obj)
-
-    @extend_schema_field(OpenApiTypes.DECIMAL)
-    def get_estimated_total(self, obj):
-        items = list(obj.items.all())
-        if not items:
-            return None
-        serializer = self.fields['items'].child
-        prices = [serializer.get_estimated_unit_cost(item) for item in items]
-        if any(price is None for price in prices):
-            return None
-        return sum(
-            (
-                price * item.quantity for item, price in zip(items, prices)
-            ),
-            Decimal("0"),
-        )
-
 
 class PaymentConfirmationSerializer(serializers.Serializer):
     procurement_reference = serializers.CharField(max_length=40)

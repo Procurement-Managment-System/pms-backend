@@ -16,7 +16,6 @@ import sys
 import dj_database_url
 from corsheaders.defaults import default_headers
 from decouple import Csv, config
-
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
 
@@ -170,7 +169,8 @@ AUTH_PASSWORD_VALIDATORS = [
 ]
 
 # Use a faster hasher for automated tests only.
-if 'test' in sys.argv:
+TESTING = 'test' in sys.argv
+if TESTING:
     PASSWORD_HASHERS = [
         'django.contrib.auth.hashers.MD5PasswordHasher',
     ]
@@ -199,10 +199,11 @@ PRIVATE_MEDIA_ROOT = Path(
 # Supporting attachments use Django's default storage. Keep them with the
 # other private documents, never relative to the process working directory.
 MEDIA_ROOT = PRIVATE_MEDIA_ROOT
+ARCHIVE_STORAGE_ROOT = config('ARCHIVE_STORAGE_ROOT', default='')
 
 STORAGES = {
     'default': {
-        'BACKEND': 'django.core.files.storage.FileSystemStorage',
+        'BACKEND': 'core.private_storage.PrivateDocumentStorage',
     },
     'staticfiles': {
         'BACKEND': (
@@ -239,8 +240,11 @@ SPECTACULAR_SETTINGS = {
     'ENUM_NAME_OVERRIDES': {
         'SolicitationKindEnum': 'requisitions.models.Solicitation.Kind',
         'SupplierDocumentStatusEnum': 'suppliers.models.SupplierDocument.Status',
+        'SupplierRegistrationInvitationStatusEnum': 'suppliers.models.SupplierRegistrationInvitation.Status',
         'SupplierInvoiceStatusEnum': 'invoices.models.SupplierInvoice.Status',
+        'RequisitionStatusEnum': 'requisitions.models.Requisition.Status',
         'RequisitionPaymentStatusEnum': 'requisitions.models.RequisitionPayment.Status',
+        'ReportRunStatusEnum': 'reports.models.ReportRun.Status',
         'SupplierQuoteStatusEnum': 'requisitions.models.SupplierQuote.Status',
         'GoodsReceiptStatusEnum': 'stores.models.GoodsReceipt.Status',
         'SageSyncStatusEnum': 'stores.models.SageSyncRecord.Status',
@@ -252,16 +256,22 @@ SPECTACULAR_SETTINGS = {
 
 # Email
 
-EMAIL_BACKEND = config(
-    'EMAIL_BACKEND',
-    default='django.core.mail.backends.console.EmailBackend',
-)
 EMAIL_HOST = config('EMAIL_HOST', default='localhost')
 EMAIL_PORT = config('EMAIL_PORT', default=587, cast=int)
 EMAIL_HOST_USER = config('EMAIL_HOST_USER', default='')
 EMAIL_HOST_PASSWORD = config('EMAIL_HOST_PASSWORD', default='')
 EMAIL_USE_TLS = config('EMAIL_USE_TLS', default=True, cast=bool)
 EMAIL_TIMEOUT = config('EMAIL_TIMEOUT', default=10, cast=int)
+EMAIL_REPLY_TO = config('EMAIL_REPLY_TO', default='')
+EMAIL_FOOTER_TEXT = config('EMAIL_FOOTER_TEXT', default='')
+EMAIL_BACKEND = config(
+    'EMAIL_BACKEND',
+    default=(
+        'django.core.mail.backends.smtp.EmailBackend'
+        if EMAIL_HOST_USER and EMAIL_HOST_PASSWORD
+        else 'django.core.mail.backends.console.EmailBackend'
+    ),
+)
 DEFAULT_FROM_EMAIL = config(
     'DEFAULT_FROM_EMAIL',
     default='procurement@localhost',
@@ -274,14 +284,32 @@ SYSTEM_VERSION = config('SYSTEM_VERSION', default='1.0.0')
 
 
 # Deployment security
+#
+# Every value can be set from the environment. The defaults are the values
+# this project used before they became configurable (see the runbook).
 
-if not DEBUG:
-    SECURE_PROXY_SSL_HEADER = (
-        'HTTP_X_FORWARDED_PROTO',
-        'https',
-    )
-    SESSION_COOKIE_SECURE = True
-    CSRF_COOKIE_SECURE = True
+def _proxy_ssl_header(value):
+    """"HEADER,value" from the environment; an empty value disables it."""
+    parts = [part.strip() for part in value.split(',') if part.strip()]
+    if not parts:
+        return None
+    if len(parts) != 2:
+        raise ValueError('SECURE_PROXY_SSL_HEADER must be "HEADER,value".')
+    return tuple(parts)
+
+
+SECURE_PROXY_SSL_HEADER = config(
+    'SECURE_PROXY_SSL_HEADER',
+    default='' if DEBUG else 'HTTP_X_FORWARDED_PROTO,https',
+    cast=_proxy_ssl_header,
+)
+SESSION_COOKIE_SECURE = config('SESSION_COOKIE_SECURE', cast=bool, default=not DEBUG)
+CSRF_COOKIE_SECURE = config('CSRF_COOKIE_SECURE', cast=bool, default=not DEBUG)
+USE_X_FORWARDED_HOST = config('USE_X_FORWARDED_HOST', cast=bool, default=False)
+SECURE_HSTS_SECONDS = config('SECURE_HSTS_SECONDS', cast=int, default=0)
+SECURE_SSL_REDIRECT = config('SECURE_SSL_REDIRECT', cast=bool, default=False)
+# Container healthchecks call /healthz over plain HTTP inside the network.
+SECURE_REDIRECT_EXEMPT = [r'^healthz']
 
 
 # PMS native session configuration
@@ -294,8 +322,65 @@ FRONTEND_URL = config(
     default='http://127.0.0.1:5173',
 )
 
-SESSION_COOKIE_SAMESITE = 'Lax' if DEBUG else 'None'
-CSRF_COOKIE_SAMESITE = 'Lax' if DEBUG else 'None'
+SUPPLIER_INVITATION_VALID_DAYS = config("SUPPLIER_INVITATION_VALID_DAYS", default=14, cast=int)
+SUPPLIER_REGISTRATION_INVITATION_REQUIRED = config(
+    "SUPPLIER_REGISTRATION_INVITATION_REQUIRED", default=True, cast=bool,
+)
+
+SESSION_COOKIE_SAMESITE = config('SESSION_COOKIE_SAMESITE', default='Lax' if DEBUG else 'None')
+CSRF_COOKIE_SAMESITE = config('CSRF_COOKIE_SAMESITE', default='Lax' if DEBUG else 'None')
+
+
+# Cache. The default is Django's per-process memory cache, as before. Set a
+# shared backend (for example django.core.cache.backends.db.DatabaseCache with
+# CACHE_LOCATION=pms_cache after `createcachetable`) so DRF and login
+# throttles count across Gunicorn workers.
+
+CACHES = {
+    'default': {
+        'BACKEND': config('CACHE_BACKEND', default='django.core.cache.backends.locmem.LocMemCache'),
+        'LOCATION': config('CACHE_LOCATION', default=''),
+    },
+}
+
+# Sign-in attempts per client address and username, as "number/period"
+# with period s, m, h or d.
+LOGIN_THROTTLE_RATE = config('LOGIN_THROTTLE_RATE', default='10/m')
+
+
+# Logging: console only. Values that look like passwords, tokens, session
+# or CSRF cookies are redacted from every formatted record.
+
+LOG_LEVEL = config('LOG_LEVEL', default='WARNING').upper()
+# Django's own request warnings (4xx) stay quiet unless asked for.
+DJANGO_LOG_LEVEL = config('DJANGO_LOG_LEVEL', default='ERROR').upper()
+LOGGING = {
+    'version': 1,
+    'disable_existing_loggers': False,
+    'formatters': {
+        'redacted': {
+            '()': 'core.logging.RedactingFormatter',
+            'format': '%(asctime)s %(levelname)s %(name)s %(message)s',
+        },
+    },
+    'handlers': {
+        'console': {
+            'class': 'logging.StreamHandler',
+            'formatter': 'redacted',
+        },
+    },
+    'root': {
+        'handlers': ['console'],
+        'level': LOG_LEVEL,
+    },
+    'loggers': {
+        'django': {
+            'handlers': ['console'],
+            'level': DJANGO_LOG_LEVEL,
+            'propagate': False,
+        },
+    },
+}
 
 # Temporary compatibility setting.
 # Do not rely on this setting for administrative access control.

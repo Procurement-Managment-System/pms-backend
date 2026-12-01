@@ -37,6 +37,8 @@ SETTINGS = [
     ("approvals.default_sla_hours", "Default Approval SLA (hours)", "48", "integer", "approvals"),
     ("notifications.email_enabled", "Enable Email Notifications", "true", "boolean", "notifications"),
     ("notifications.sms_enabled", "Enable SMS Notifications", "false", "boolean", "notifications"),
+    ("budget.alert_high_usage_percent", "High budget usage threshold (%)", "50", "decimal", "notifications"),
+    ("budget.alert_repeat_days", "Budget alert repeat interval (days)", "1", "integer", "notifications"),
     ("security.session_timeout_minutes", "Session Timeout (minutes)", "30", "integer", "security"),
     ("security.mfa_enabled", "Enable MFA (optional)", "false", "boolean", "security"),
     ("security.password_min_length", "Password Minimum Length", "8", "integer", "security"),
@@ -162,8 +164,22 @@ NOTIFICATION_TEMPLATES = [
 class Command(BaseCommand):
     help = "Seed default procurement configuration (idempotent)."
 
+    def add_arguments(self, parser):
+        parser.add_argument(
+            "--only-missing",
+            action="store_true",
+            help="Create missing rows only. Existing rows are never changed.",
+        )
+
+    def _write(self, model, **kwargs):
+        """Create or refresh a seed row; with --only-missing, never change existing rows."""
+        if self.only_missing:
+            return model.objects.get_or_create(**kwargs)
+        return model.objects.update_or_create(**kwargs)
+
     @transaction.atomic
     def handle(self, *args, **options):
+        self.only_missing = options.get("only_missing", False)
         self._seed_settings()
         self._seed_financial_periods()
         levels = self._seed_approval_levels()
@@ -175,7 +191,7 @@ class Command(BaseCommand):
 
     def _seed_settings(self):
         for key, label, value, value_type, group in SETTINGS:
-            SystemSetting.objects.update_or_create(
+            self._write(SystemSetting,
                 key=key,
                 defaults={
                     "label": label,
@@ -222,7 +238,7 @@ class Command(BaseCommand):
             },
         ]
         for item in years:
-            FinancialPeriod.objects.update_or_create(
+            self._write(FinancialPeriod,
                 code=item["code"],
                 defaults={
                     "name": item["name"],
@@ -241,7 +257,7 @@ class Command(BaseCommand):
             {"code": "TERM-3-FY-2026", "name": "Term 3", "start_date": "2026-09-01", "end_date": "2026-12-31"},
         ]
         for term in terms:
-            FinancialPeriod.objects.update_or_create(
+            self._write(FinancialPeriod,
                 code=term["code"],
                 defaults={
                     "name": term["name"],
@@ -257,7 +273,7 @@ class Command(BaseCommand):
     def _seed_approval_levels(self):
         levels = {}
         for name, order, role in APPROVAL_LEVELS:
-            level, _ = ApprovalLevel.objects.update_or_create(
+            level, _ = self._write(ApprovalLevel,
                 order=order,
                 role=role,
                 defaults={"name": name, "is_active": True},
@@ -268,7 +284,7 @@ class Command(BaseCommand):
 
     def _seed_procurement_rules(self, levels):
         for rule in PROCUREMENT_RULES:
-            ProcurementRule.objects.update_or_create(
+            self._write(ProcurementRule,
                 code=rule["code"],
                 defaults={
                     "name": rule["name"],
@@ -286,7 +302,7 @@ class Command(BaseCommand):
             ("Procurement Manager Approval", "Procurement Manager", "10000000.00", None),
         ]
         for name, level_name, min_amount, max_amount in matrix:
-            ApprovalRule.objects.update_or_create(
+            self._write(ApprovalRule,
                 name=name,
                 defaults={
                     "level": levels.get(level_name),
@@ -299,7 +315,7 @@ class Command(BaseCommand):
 
     def _seed_workflow_routes(self, levels):
         for route_data in WORKFLOW_ROUTES:
-            route, _ = WorkflowRoute.objects.update_or_create(
+            route, _ = self._write(WorkflowRoute,
                 code=route_data["code"],
                 defaults={
                     "name": route_data["name"],
@@ -310,7 +326,7 @@ class Command(BaseCommand):
             for index, (stage_name, level_name, is_parallel) in enumerate(
                 route_data["stages"], start=1
             ):
-                WorkflowRouteStage.objects.update_or_create(
+                self._write(WorkflowRouteStage,
                     route=route,
                     order=index,
                     defaults={
@@ -323,7 +339,7 @@ class Command(BaseCommand):
 
     def _seed_escalations(self, levels):
         for name, level_name, hours, escalate_to in ESCALATIONS:
-            EscalationRule.objects.update_or_create(
+            self._write(EscalationRule,
                 name=name,
                 defaults={
                     "approval_level": levels.get(level_name),
@@ -335,7 +351,7 @@ class Command(BaseCommand):
 
     def _seed_notifications(self):
         for item in NOTIFICATION_TEMPLATES:
-            template, _ = NotificationTemplate.objects.update_or_create(
+            template, _ = self._write(NotificationTemplate,
                 name=item["name"],
                 defaults={
                     "event": item["event"],
@@ -343,7 +359,7 @@ class Command(BaseCommand):
                     "body_template": item["body"],
                 },
             )
-            NotificationRule.objects.update_or_create(
+            self._write(NotificationRule,
                 event=item["event"],
                 name=item["name"],
                 defaults={"template": template, "is_active": True},

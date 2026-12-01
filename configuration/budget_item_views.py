@@ -4,9 +4,11 @@ from django.db.models import Sum
 from configuration.services import organisation_today
 from calendar import monthrange
 from decimal import Decimal
+from drf_spectacular.utils import OpenApiParameter, extend_schema
+from rest_framework import serializers
 from rest_framework.exceptions import PermissionDenied, ValidationError
+from rest_framework.generics import GenericAPIView
 from rest_framework.response import Response
-from rest_framework.views import APIView
 
 from core.permissions import IsActiveUser, IsInternalUser, IsNotStoreManager
 from .models import BudgetItem, FinancialPeriod
@@ -24,15 +26,69 @@ def visible_items(user):
     if user.is_staff or user.is_superuser or has_role(user, FINANCE) or has_role(user, CFO):
         return items
     if is_budget_holder(user):
-        return items.filter(line__allocation__cost_center__owner=user)
+        return items.filter(
+            line__allocation__cost_center__owner=user, school__owner=user,
+            line__allocation__cost_center__is_active=True,
+            line__allocation__cost_center__department__is_active=True,
+        )
     if user.groups.filter(name__iregex=r"^department[ _-]head$").exists():
         return items.filter(line__allocation__cost_center__department__head=user)
     raise PermissionDenied("Budget access is required.")
 
 
-class BudgetItemListView(APIView):
-    permission_classes = [IsActiveUser, IsInternalUser, IsNotStoreManager]
+class BudgetItemRowSerializer(serializers.Serializer):
+    id = serializers.IntegerField()
+    school = serializers.CharField()
+    school_id = serializers.IntegerField()
+    department = serializers.CharField()
+    department_id = serializers.IntegerField()
+    cost_center = serializers.CharField()
+    cost_center_id = serializers.IntegerField()
+    category = serializers.CharField()
+    item = serializers.CharField()
+    item_code = serializers.CharField()
+    unit = serializers.CharField()
+    financial_year = serializers.CharField()
+    financial_year_id = serializers.IntegerField()
+    start_date = serializers.DateField()
+    end_date = serializers.DateField()
+    unit_cost = serializers.CharField()
+    maximum_quantity = serializers.CharField()
+    allocated = serializers.CharField()
+    spent = serializers.CharField()
+    reserved = serializers.CharField()
+    available = serializers.CharField()
+    quantity_used = serializers.CharField()
+    quantity_available = serializers.CharField()
+    usage_percent = serializers.CharField()
+    remaining = serializers.CharField()
+    over_budget = serializers.CharField()
+    status = serializers.CharField(help_text="normal, high_usage or out_of_budget")
+    spent_3_months = serializers.CharField()
+    spent_6_months = serializers.CharField()
+    spent_12_months = serializers.CharField()
 
+
+class BudgetItemPageSerializer(serializers.Serializer):
+    count = serializers.IntegerField()
+    next = serializers.URLField(allow_null=True)
+    previous = serializers.URLField(allow_null=True)
+    results = BudgetItemRowSerializer(many=True)
+
+
+class BudgetItemListView(GenericAPIView):
+    permission_classes = [IsActiveUser, IsInternalUser, IsNotStoreManager]
+    serializer_class = BudgetItemPageSerializer
+
+    @extend_schema(
+        tags=["BUDGETS"],
+        summary="List approved item budgets within the viewer's budget authority",
+        parameters=[
+            OpenApiParameter(name, int)
+            for name in ("financial_year", "school", "department", "cost_center", "budget_period", "page")
+        ] + [OpenApiParameter("search", str), OpenApiParameter("status", str)],
+        responses=BudgetItemPageSerializer,
+    )
     def get(self, request):
         items = visible_items(request.user)
         filters = {"financial_year": "line__allocation__financial_year_id", "school": "school_id",

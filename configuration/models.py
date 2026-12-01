@@ -1,4 +1,4 @@
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
@@ -70,6 +70,18 @@ class SystemSetting(models.Model):
 
             return json.loads(self.value or "null")
         return self.value
+
+    def clean(self):
+        from .budget_alert_settings import HIGH_USAGE_PERCENT, REPEAT_DAYS, parse_budget_alert_value
+
+        super().clean()
+        if self.key in {HIGH_USAGE_PERCENT, REPEAT_DAYS}:
+            try:
+                parse_budget_alert_value(self.key, self.value, self.value_type)
+            except InvalidOperation as error:
+                raise ValidationError({"value": "Enter a decimal percentage from 0 to 100."}) from error
+            except ValueError as error:
+                raise ValidationError({"value": str(error)}) from error
 
     def __str__(self):
         return self.key
@@ -205,6 +217,9 @@ class WorkflowRoute(models.Model):
     description = models.TextField(blank=True)
     is_emergency_path = models.BooleanField(default=False)
     is_exception_path = models.BooleanField(default=False)
+    selection_priority = models.PositiveIntegerField(default=1000)
+    requester_role = models.CharField(max_length=100, blank=True)
+    requester_department = models.ForeignKey('departments.Department', null=True, blank=True, on_delete=models.PROTECT, related_name='requester_workflow_routes')
     is_active = models.BooleanField(default=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)

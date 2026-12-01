@@ -510,3 +510,22 @@ class ConcurrentFinanceNotificationTests(BudgetHolderApprovalSetup, APITransacti
         self.assertEqual(AuditLog.objects.filter(
             module="notifications", action="update", object_id=str(notification.pk),
         ).count(), 1)
+
+
+class BudgetAlertEventMigrationTests(APITestCase):
+    def test_existing_budget_alerts_move_to_the_budget_exhaustion_event(self):
+        from django.apps import apps
+        migration = import_module("notifications.migrations.0015_budget_alert_event")
+        user = User.objects.create_user(username="holder-migration")
+        alert = Notification.objects.create(recipient=user, title="Out of budget", message="Rice",
+            related_type="configuration.BudgetItem", related_id="1")
+        already = Notification.objects.create(recipient=user, title="High budget usage", message="Rice",
+            related_type="configuration.BudgetItem", related_id="2", event=NotificationEvent.LOW_STOCK)
+        other = Notification.objects.create(recipient=user, title="Hello", message="General",
+            related_type="requisitions.Requisition", related_id="1")
+        migration.mark_budget_alerts(apps, connection.schema_editor())
+
+        alert.refresh_from_db(); already.refresh_from_db(); other.refresh_from_db()
+        self.assertEqual(alert.event, NotificationEvent.BUDGET_EXHAUSTION)
+        self.assertEqual(already.event, NotificationEvent.LOW_STOCK)
+        self.assertEqual(other.event, NotificationEvent.GENERAL)

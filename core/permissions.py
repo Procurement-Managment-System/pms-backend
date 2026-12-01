@@ -1,25 +1,41 @@
 from rest_framework.permissions import SAFE_METHODS, BasePermission
+from rest_framework.exceptions import NotFound
 
 
 FINANCE_ROLE_PATTERN = r"^(finance|finance officer|cfo|chief financial officer)$"
 PROCUREMENT_ROLE_PATTERN = r"^(procurement|procurement officer|procurement manager)$"
+AUDITOR_ROLE_PATTERN = r"^(auditor|internal auditor)$"
+
+
+def is_auditor(user):
+    return bool(
+        user
+        and user.is_authenticated
+        and user.is_active
+        and user.groups.filter(name__iregex=AUDITOR_ROLE_PATTERN).exists()
+    )
+
+
+def is_admin(user):
+    return bool(user and user.is_authenticated and user.is_active and (user.is_staff or user.is_superuser))
 
 
 class CanAccessProcurement(BasePermission):
-    """Require an active procurement or administrator account."""
+    """Require an active procurement/administrator account; auditors get read-only access."""
 
     message = "Procurement access is required."
 
     def has_permission(self, request, view):
         user = request.user
-        return bool(
-            user and user.is_authenticated and user.is_active
-            and IsInternalUser().has_permission(request, view)
-            and IsNotStoreManager().has_permission(request, view)
-            and (user.is_staff or user.is_superuser or user.groups.filter(
-                name__iregex=PROCUREMENT_ROLE_PATTERN
-            ).exists())
-        )
+        if not (user and user.is_authenticated and user.is_active):
+            return False
+        if not IsInternalUser().has_permission(request, view) or not IsNotStoreManager().has_permission(request, view):
+            return False
+        if is_auditor(user):
+            return request.method in SAFE_METHODS
+        return bool(user.is_staff or user.is_superuser or user.groups.filter(
+            name__iregex=PROCUREMENT_ROLE_PATTERN
+        ).exists())
 
 
 class IsActiveUser(BasePermission):
@@ -45,6 +61,15 @@ class IsInternalUser(BasePermission):
         from suppliers.models import SupplierAccount
 
         return not SupplierAccount.objects.filter(user_id=user.pk).exists()
+
+
+class IsNotAuditor(BasePermission):
+    """Auditors have read-only oversight and cannot perform business actions."""
+
+    message = "Auditors have read-only access."
+
+    def has_permission(self, request, view):
+        return not is_auditor(getattr(request, "user", None))
 
 
 class IsNotSupplier(BasePermission):
@@ -129,19 +154,17 @@ class IsStoreManager(BasePermission):
 
 
 class IsSystemAdmin(BasePermission):
-    """Allow only authenticated staff/superusers."""
+    """Allow staff/superusers; auditors get read-only oversight access."""
 
     message = "System administrator access is required."
 
     def has_permission(self, request, view):
         user = request.user
-        return bool(
-            user
-            and user.is_authenticated
-            and IsInternalUser().has_permission(request, view)
-            and IsNotStoreManager().has_permission(request, view)
-            and (user.is_staff or user.is_superuser)
-        )
+        if not (user and user.is_authenticated and IsInternalUser().has_permission(request, view) and IsNotStoreManager().has_permission(request, view)):
+            return False
+        if is_auditor(user):
+            return request.method in SAFE_METHODS
+        return bool(user.is_staff or user.is_superuser)
 
 
 class IsStrictSystemAdmin(BasePermission):
@@ -157,6 +180,7 @@ class IsStrictSystemAdmin(BasePermission):
             and user.is_active
             and IsInternalUser().has_permission(request, view)
             and IsNotStoreManager().has_permission(request, view)
+            and IsNotAuditor().has_permission(request, view)
             and (user.is_staff or user.is_superuser)
         )
 
@@ -208,9 +232,27 @@ class IsStoreManagerReadOnly(BasePermission):
 
 
 class CanAccessFinance(BasePermission):
-    """Financial records require an active Finance account or administrator."""
+    """Finance/admin access; auditors get read-only oversight access."""
 
     message = "Finance access is required."
+
+    def has_permission(self, request, view):
+        user = request.user
+        if not (user and user.is_authenticated and user.is_active):
+            return False
+        if not IsInternalUser().has_permission(request, view) or not IsNotStoreManager().has_permission(request, view):
+            return False
+        if is_auditor(user):
+            return request.method in SAFE_METHODS
+        return bool(user.is_staff or user.is_superuser or user.groups.filter(
+            name__iregex=FINANCE_ROLE_PATTERN
+        ).exists())
+
+
+class CanAccessAudit(BasePermission):
+    """Read-only Auditor or administrator oversight access."""
+
+    message = "Auditor access is required."
 
     def has_permission(self, request, view):
         user = request.user
@@ -218,7 +260,97 @@ class CanAccessFinance(BasePermission):
             user and user.is_authenticated and user.is_active
             and IsInternalUser().has_permission(request, view)
             and IsNotStoreManager().has_permission(request, view)
-            and (user.is_staff or user.is_superuser or user.groups.filter(
-                name__iregex=FINANCE_ROLE_PATTERN
-            ).exists())
+            and (is_admin(user) or is_auditor(user))
         )
+
+
+class IsRequester(BasePermission):
+    """Any active staff member may raise and track their own purchase requests.
+
+    Allows exactly the users ``IsInternalUser`` allows, which includes Store
+    Managers; suppliers and linked supplier accounts stay denied. Views keep
+    their own owner and visibility scoping.
+    """
+
+    message = "Internal staff access is required."
+
+    def has_permission(self, request, view):
+        user = request.user
+        return bool(
+            user
+            and user.is_authenticated
+            and user.is_active
+            and IsInternalUser().has_permission(request, view)
+        )
+
+
+def _is_store_manager(user):
+    return user.groups.filter(name__iexact="Store Manager").exists()
+
+
+class StoreManagerOwnRequisitionOnly(BasePermission):
+    """On shared requisition routes a Store Manager reaches only their own requests.
+
+    Other requests answer 404, like a request that is not visible.
+    """
+
+    def has_permission(self, request, view):
+        user = request.user
+        if not user or not user.is_authenticated or not _is_store_manager(user):
+            return True
+        pk = view.kwargs.get("pk")
+        if pk is None:
+            return False
+        from requisitions.models import Requisition
+
+        if Requisition.objects.filter(pk=pk, requester=user).exists():
+            return True
+        raise NotFound("Not found.")
+
+
+class StoreManagerRequesterLookupsOnly(BasePermission):
+    """Store Managers get only the lookups the purchase request form needs."""
+
+    message = "This lookup is not available to Store Manager users."
+    STORE_MANAGER_KINDS = frozenset({"requester", "schools", "departments", "cost-centers"})
+
+    def has_permission(self, request, view):
+        user = request.user
+        if not user or not user.is_authenticated or not _is_store_manager(user):
+            return True
+        return view.kwargs.get("kind") in self.STORE_MANAGER_KINDS
+
+
+class IsBudgetHolder(BasePermission):
+    """An active internal user in the Budget Holder group (not a Store Manager)."""
+
+    message = "Budget Holder access is required."
+
+    def has_permission(self, request, view):
+        from requisitions.services import is_budget_holder
+
+        return bool(
+            IsInternalUser().has_permission(request, view)
+            and IsNotStoreManager().has_permission(request, view)
+            and is_budget_holder(request.user)
+        )
+
+
+class AuditorReadOnly(BasePermission):
+    """Allow auditors to view, but never mutate business records."""
+
+    message = "Auditors have read-only access."
+
+    def has_permission(self, request, view):
+        if is_auditor(getattr(request, "user", None)) and request.method not in SAFE_METHODS:
+            return False
+        return True
+
+
+class ReadOnlyForAuditor(BasePermission):
+    """Grant Auditor safe-method access on views that otherwise restrict by role."""
+
+    message = "Auditor access is required."
+
+    def has_permission(self, request, view):
+        return request.method in SAFE_METHODS and CanAccessAudit().has_permission(request, view)

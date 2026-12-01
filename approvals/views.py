@@ -1,12 +1,14 @@
-from django.shortcuts import get_object_or_404
+﻿from django.shortcuts import get_object_or_404
 from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework import status
 from rest_framework.generics import GenericAPIView
 
 from rest_framework.response import Response
+from rest_framework.exceptions import ValidationError
+from django.db.models import Q
 
 from audit.services import audited_create, audited_delete, audited_update
-from core.permissions import IsAdminOrReadOnly
+from core.permissions import AuditorReadOnly, IsAdminOrReadOnly, AuditorReadOnly
 
 from .models import ApprovalLevel, ApprovalRule, Delegation
 from .serializers import (
@@ -17,6 +19,11 @@ from .serializers import (
 
 MODULE = "approvals"
 
+
+def level_has_pending_requests(level):
+    from requisitions.models import Requisition
+    return Requisition.objects.filter(status=Requisition.Status.SUBMITTED).filter(Q(current_level=level) | Q(workflow_route__stages__approval_level=level)).exists()
+
 IS_ACTIVE = OpenApiParameter(
     "is_active", bool, description="Filter by active status (true or false)."
 )
@@ -26,7 +33,7 @@ IS_ACTIVE = OpenApiParameter(
 class ApprovalLevelBase:
     queryset = ApprovalLevel.objects.all()
     serializer_class = ApprovalLevelSerializer
-    permission_classes = [IsAdminOrReadOnly]
+    permission_classes = [IsAdminOrReadOnly, AuditorReadOnly]
 
     def get_queryset(self):
         queryset = super().get_queryset()
@@ -85,6 +92,8 @@ class ApprovalLevelDetailView(ApprovalLevelBase, GenericAPIView):
         serializer = self.get_serializer(instance, data=request.data, partial=True)
         if not serializer.is_valid():
             return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+        if level_has_pending_requests(instance) and any(field in serializer.validated_data and serializer.validated_data[field] != getattr(instance, field) for field in ('role', 'order', 'approval_limit', 'is_active')):
+            raise ValidationError({'detail': 'This approval level is used by requests in progress. Create a new level for future routes.'})
         audited_update(serializer, request, MODULE, notify=True)
         return Response(serializer.data, status=status.HTTP_200_OK)
 
@@ -95,6 +104,8 @@ class ApprovalLevelDetailView(ApprovalLevelBase, GenericAPIView):
     )
     def delete(self, request, pk):
         instance = get_object_or_404(self.get_queryset(), pk=pk)
+        if level_has_pending_requests(instance):
+            raise ValidationError({'detail': 'This approval level is used by requests in progress and cannot be deleted.'})
         audited_delete(instance, request, MODULE, notify=True)
         return Response(status=status.HTTP_204_NO_CONTENT)
 
@@ -103,7 +114,7 @@ class ApprovalLevelDetailView(ApprovalLevelBase, GenericAPIView):
 class ApprovalRuleBase:
     queryset = ApprovalRule.objects.select_related("level")
     serializer_class = ApprovalRuleSerializer
-    permission_classes = [IsAdminOrReadOnly]
+    permission_classes = [IsAdminOrReadOnly, AuditorReadOnly]
 
     def get_queryset(self):
         queryset = super().get_queryset()
@@ -192,7 +203,7 @@ class ApprovalRuleDetailView(ApprovalRuleBase, GenericAPIView):
 class DelegationBase:
     queryset = Delegation.objects.select_related("delegator", "delegate")
     serializer_class = DelegationSerializer
-    permission_classes = [IsAdminOrReadOnly]
+    permission_classes = [IsAdminOrReadOnly, AuditorReadOnly]
 
     def get_queryset(self):
         queryset = super().get_queryset()
