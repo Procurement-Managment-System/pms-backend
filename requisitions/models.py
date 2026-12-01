@@ -453,6 +453,13 @@ def payment_evidence_path(instance, filename):
     return f"payments/{instance.requisition_id}/{uuid4().hex}{Path(filename).suffix.lower()}"
 
 
+class StaffSignature(models.Model):
+    """The account owner's reusable signature, kept outside public media."""
+    user = models.OneToOneField(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="purchase_order_signature")
+    image = models.BinaryField()
+    updated_at = models.DateTimeField(auto_now=True)
+
+
 class PurchaseOrder(models.Model):
     """Immutable commercial details, independent of later catalogue/contact edits."""
 
@@ -488,6 +495,12 @@ class PurchaseOrder(models.Model):
     generated_at = models.DateTimeField(auto_now_add=True)
     delivery_status = models.CharField(max_length=8, choices=DeliveryStatus.choices, default=DeliveryStatus.PENDING)
     delivery_attempts = models.PositiveIntegerField(default=0)
+    signing_state = models.CharField(max_length=16, default="UNSIGNED", choices=[("UNSIGNED", "Unsigned"), ("PENDING_CFO", "Awaiting CFO"), ("SIGNED", "Signed")])
+    signed_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.PROTECT, related_name="purchase_orders_signed")
+    signed_at = models.DateTimeField(null=True, blank=True)
+    signed_document = models.BinaryField(null=True, blank=True, editable=False)
+    uploaded_document = models.BinaryField(null=True, blank=True, editable=False)
+    distribution_recipient_ids = models.JSONField(default=list, blank=True)
     last_error = models.CharField(max_length=255, blank=True)
     dispatched_at = models.DateTimeField(null=True, blank=True)
     dispatched_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.PROTECT, related_name="purchase_orders_dispatched")

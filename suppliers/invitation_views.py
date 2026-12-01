@@ -156,4 +156,9 @@ class SupplierInvitationLookupView(generics.GenericAPIView):
 
     @extend_schema(tags=["SUPPLIERS"], responses={200: InvitationLookupSerializer})
     def get(self, request, token):
+        from .public_tender import PREFIX, public_tender
+        if token.startswith(PREFIX):
+            tender = public_tender(token)
+            return Response({"email": "", "company_name": "", "public_tender": True,
+                             "tender_title": tender.title or tender.reference})
         return Response(InvitationLookupSerializer(invitation_for_token(token)).data)

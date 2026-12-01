@@ -84,7 +84,7 @@ def generate_purchase_order(data, request):
         lines.append({
             **purchase_order_line_key(item),
             "name": item.catalogue_item.name if item.catalogue_item_id else item.custom_name,
-            "details": item.catalogue_item.description if item.catalogue_item_id else item.custom_details,
+            "details": "\n".join(filter(None, [item.notes, item.catalogue_item.description if item.catalogue_item_id else item.custom_details])),
             "quantity": item.quantity, "unit": item.unit, "unit_price": str(price), "total": str(line_total),
         })
     approved = requisition.budget_reserved_amount or requisition_total(requisition)
@@ -143,15 +143,28 @@ def purchase_order_document(order):
 
 
 @transaction.atomic
-def dispatch_purchase_order(order, request):
+def dispatch_purchase_order(order, request, recipient_ids):
     # Receipt verification may lock the same requisition to record delivery.
     order = PurchaseOrder.objects.select_for_update().get(pk=order.pk)
     requisition = Requisition.objects.select_for_update().get(pk=order.requisition_id)
     _check_order_access(request, requisition)
     if order.delivery_status == PurchaseOrder.DeliveryStatus.SENT:
         return order
+    if order.signing_state != "SIGNED" or not order.signed_document:
+        raise ValidationError({"signature": "The purchase order must be signed before it is sent."})
+    if not isinstance(recipient_ids, list) or not recipient_ids or any(not isinstance(value, int) or isinstance(value, bool) for value in recipient_ids):
+        raise ValidationError({"recipients": "Choose the store manager and finance recipients."})
+    from django.contrib.auth import get_user_model
+    if not get_user_model().objects.filter(is_active=True, groups__name__iregex=r"^(cfo|chief financial officer)$").exclude(email="").exists():
+        raise ValidationError({"recipients": "An active CFO with an email address is required to receive a copy."})
+    recipients = get_user_model().objects.filter(pk__in=recipient_ids, is_active=True, groups__name__iregex=r"^(store manager|finance|finance officer)$").exclude(email="").distinct()
+    valid_ids = set(recipients.values_list("pk", flat=True))
+    if valid_ids != set(recipient_ids) or not recipients.filter(groups__name__iexact="store manager").exists() or not recipients.filter(groups__name__iregex=r"^(finance|finance officer)$").exists():
+        raise ValidationError({"recipients": "Choose active store manager and finance users with email addresses."})
     if not Supplier.objects.filter(pk=order.supplier_id, status=Supplier.Status.ACTIVE).exists():
         raise ValidationError({"supplier": "The supplier is no longer active."})
+    order.distribution_recipient_ids = sorted(valid_ids)
+    order.save(update_fields=["distribution_recipient_ids"])
     record_audit(action=AuditLog.Action.OTHER, module="requisitions", request=request, instance=order, details="Purchase Order dispatch requested.")
     transaction.on_commit(lambda: deliver_purchase_order(order.pk, request), robust=True)
     return order
@@ -171,6 +184,11 @@ def deliver_purchase_order(order_id, request):
         _check_order_access(request, order.requisition)
         if order.supplier.status != Supplier.Status.ACTIVE:
             raise ValueError("The supplier is no longer active.")
+        from django.contrib.auth import get_user_model
+        from django.db.models import Q
+        copy_emails = list(get_user_model().objects.filter(is_active=True).filter(
+            Q(pk__in=order.distribution_recipient_ids) | Q(groups__name__iregex=r"^(cfo|chief financial officer)$")
+        ).exclude(email="").values_list("email", flat=True).distinct())
         email = EmailMessage(
             f"Purchase Order {order.reference}",
             f"Please fulfil the attached Purchase Order {order.reference} for {order.total} UGX according to its delivery terms.\n"
@@ -178,15 +196,11 @@ def deliver_purchase_order(order_id, request):
             f"Expected delivery: {format_kampala_datetime(order.expected_delivery_date) if order.expected_delivery_date else 'As agreed'}\n"
             "Questions about this order: reply to this email.\n"
             f"To acknowledge or dispute this order, sign in to the supplier portal: {settings.FRONTEND_URL.rstrip('/')}",
-            settings.DEFAULT_FROM_EMAIL, [order.supplier_email],
+            settings.DEFAULT_FROM_EMAIL, [order.supplier_email], bcc=copy_emails,
         )
-        from configuration.document_templates import approved_order_document
-        document = approved_order_document(order)
-        if document:
-            content, content_type, extension = document
-            email.attach(f"{order.reference}{extension}", content, content_type)
-        else:
-            email.attach(f"{order.reference}.html", str(purchase_order_document(order)), "text/html")
+        if order.signing_state != "SIGNED" or not order.signed_document:
+            raise ValueError("The purchase order must be signed before dispatch.")
+        email.attach(f"{order.reference}.xlsx", bytes(order.signed_document), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
         if email.send(fail_silently=False) != 1:
             raise ValueError("Email backend did not accept the order.")
     except Exception:
@@ -205,5 +219,9 @@ def deliver_purchase_order(order_id, request):
             message=f"{order.reference} was placed with {order.supplier_name}.",
             related=order.requisition, deduplication_key=f"purchase-order-dispatched:{order.pk}",
         )
+        from django.contrib.auth import get_user_model
+        from notifications.services import notify_users
+        recipients = get_user_model().objects.filter(is_active=True).filter(Q(pk__in=order.distribution_recipient_ids) | Q(groups__name__iregex=r"^(cfo|chief financial officer)$")).distinct()
+        notify_users(recipients, event="general", title="Signed purchase order sent", message=f"{order.reference} has been sent to {order.supplier_name}.", related=order)
     order.save(update_fields=["delivery_attempts", "delivery_status", "last_error", "dispatched_at", "dispatched_by"])
     record_audit(action=AuditLog.Action.OTHER, module="requisitions", request=request, instance=order, details=f"Purchase Order supplier dispatch: {order.delivery_status}.")

@@ -18,6 +18,7 @@ from dashboard.urls import department_urlpatterns, finance_urlpatterns, procurem
 from dashboard.views import AdminUserRoleAssignmentView, FrontendAdminDashboardView
 from notifications.urls import finance_urlpatterns as finance_notification_urlpatterns
 from requisitions.budget_holder_orders import BudgetHolderPurchaseOrderDetailView, BudgetHolderPurchaseOrderListView
+from requisitions.purchase_order_signing import StaffSignatureView, PurchaseOrderDocumentView, PurchaseOrderSigningView, PurchaseOrderRecipientsView
 from requisitions.budget_holder_overview import BudgetHolderOverviewView
 from requisitions.finance_budgets import BudgetFinancialYearListView, CostCentreBudgetListView
 from requisitions.views import (
@@ -25,6 +26,7 @@ from requisitions.views import (
     PurchaseOrderDetailView,
     PurchaseOrderDispatchView,
     PurchaseOrderListView,
+    PurchaseOrderTemplateView,
 )
 from suppliers.urls import frontend_urlpatterns as supplier_frontend_urls
 
@@ -98,7 +100,12 @@ urlpatterns = [
     path("api/", include("suppliers.urls")),
     path("api/", include("catalogue.urls")),
     path("api/purchase-orders/", PurchaseOrderListView.as_view(), name="purchase-order-list"),
+    path("api/purchase-orders/signature/", StaffSignatureView.as_view(), name="purchase-order-signature"),
+    path("api/purchase-orders/recipients/", PurchaseOrderRecipientsView.as_view(), name="purchase-order-recipients"),
     path("api/purchase-orders/<int:pk>/", PurchaseOrderDetailView.as_view(), name="purchase-order-detail"),
+    path("api/purchase-orders/<int:pk>/document/", PurchaseOrderDocumentView.as_view(), name="purchase-order-document"),
+    path("api/purchase-orders/<int:pk>/signing/", PurchaseOrderSigningView.as_view(), name="purchase-order-signing"),
+    path("api/purchase-orders/<int:pk>/template/", PurchaseOrderTemplateView.as_view(), name="purchase-order-template"),
     path(
         "api/purchase-orders/<int:pk>/dispatch/",
         PurchaseOrderDispatchView.as_view(),

@@ -21,8 +21,7 @@ class SolicitationOptionsView(APIView):
     permission_classes = [CanAccessProcurement]
 
     def get(self, request):
-        from configuration.services import get_setting
-        return Response({"minimum_suppliers": max(1, int(get_setting("procurement.rfq_min_suppliers", 3)))})
+        return Response({"minimum_suppliers": 3})
 
 
 class SolicitationBatchView(APIView):

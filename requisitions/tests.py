@@ -289,7 +289,7 @@ class SolicitationTests(SolicitationSetup, RequisitionTestBase):
         response = self.client.patch(f"{self.url}{pk}/", {"requisition": other.pk}, format="json")
         self.assertEqual(response.status_code, 400)
 
-    def test_requires_configured_minimum_distinct_active_suppliers(self):
+    def test_requires_three_distinct_active_suppliers_for_private_rfq(self):
         from configuration.models import SystemSetting
 
         pk = self.draft().data["id"]
@@ -300,7 +300,11 @@ class SolicitationTests(SolicitationSetup, RequisitionTestBase):
         self.suppliers[0].save(update_fields=["status"])
         self.assertEqual(self.publish(pk).status_code, 400)
         SystemSetting.objects.create(key="procurement.rfq_min_suppliers", label="Minimum suppliers", value="1", value_type="integer")
-        self.assertEqual(self.publish(pk, ids[1:2]).status_code, 200)
+        self.assertEqual(self.client.get(f"{self.url}options/").data["minimum_suppliers"], 3)
+        self.assertEqual(self.publish(pk, ids[1:2]).status_code, 400)
+        self.suppliers[0].status = "ACTIVE"
+        self.suppliers[0].save(update_fields=["status"])
+        self.assertEqual(self.publish(pk, ids).status_code, 200)
 
     def test_publish_rechecks_expired_draft(self):
         from .models import Solicitation

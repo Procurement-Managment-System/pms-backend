@@ -116,7 +116,11 @@ class SupplierOnboardingRequestCodeView(APIView):
     def post(self, request):
         serializer = SupplierOnboardingRequestSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        if settings.SUPPLIER_REGISTRATION_INVITATION_REQUIRED:
+        from .public_tender import PREFIX, public_tender
+        token = serializer.validated_data.get("invitation_token", "")
+        if token.startswith(PREFIX):
+            public_tender(token)
+        elif settings.SUPPLIER_REGISTRATION_INVITATION_REQUIRED:
             require_invitation(serializer.validated_data["invitation_token"], serializer.validated_data["email"])
         issue_supplier_onboarding_code(serializer.validated_data["email"])
         return Response(
@@ -147,7 +151,23 @@ class SupplierOnboardingVerifyView(APIView):
         data = dict(serializer.validated_data)
         code = data.pop("code")
         token = data.pop("invitation_token", None)
-        if settings.SUPPLIER_REGISTRATION_INVITATION_REQUIRED:
+        from .public_tender import PREFIX, public_tender
+        if token and token.startswith(PREFIX):
+            from hashlib import sha256
+            from secrets import token_urlsafe
+            from .models import SupplierRegistrationInvitation
+            public_tender(token)
+            verify_supplier_onboarding_code(data["email"], code)
+            with transaction.atomic():
+                tender = public_tender(token)
+                supplier, _ = create_supplier_user(data, request)
+                SupplierRegistrationInvitation.objects.create(
+                    email=supplier.email, token_hash=sha256(token_urlsafe(32).encode()).hexdigest(),
+                    invited_by=tender.published_by, solicitation=tender,
+                    status=SupplierRegistrationInvitation.Status.REGISTERED,
+                    registered_supplier=supplier, expires_at=tender.closing_at,
+                )
+        elif settings.SUPPLIER_REGISTRATION_INVITATION_REQUIRED:
             supplier, _ = register_invited_supplier(token, code, data, request)
         else:
             verify_supplier_onboarding_code(data["email"], code)
@@ -190,6 +210,24 @@ class SupplierProfileView(APIView):
             updated_by=request.user,
         )
         return Response(serializer.data, status=status.HTTP_200_OK)
+
+
+class SupplierPublicTenderClaimView(APIView):
+    permission_classes = [IsActiveSupplier]
+
+    @transaction.atomic
+    def post(self, request):
+        from .public_tender import public_tender
+        from requisitions.models import Solicitation, SolicitationInvitation
+        tender = public_tender(request.data.get("token", ""))
+        tender = Solicitation.objects.select_for_update().get(pk=tender.pk)
+        if tender.effective_status != "PUBLISHED":
+            raise NotFound("This public tender is closed or unavailable.")
+        invitation, _ = SolicitationInvitation.objects.get_or_create(
+            solicitation=tender, supplier=request.supplier,
+            defaults={"email": request.supplier.email},
+        )
+        return Response({"invitation_id": invitation.pk})
 
 
 class SupplierRFQListView(generics.GenericAPIView):
