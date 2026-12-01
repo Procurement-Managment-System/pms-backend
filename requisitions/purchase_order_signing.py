@@ -12,7 +12,7 @@ from openpyxl import load_workbook
 from openpyxl.drawing.image import Image as WorkbookImage
 from PIL import Image
 from rest_framework.exceptions import PermissionDenied, ValidationError
-from rest_framework.permissions import IsAuthenticated
+from rest_framework.permissions import BasePermission, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -163,8 +163,19 @@ class PurchaseOrderDocumentView(APIView):
         return Response(PurchaseOrderSerializer(order).data)
 
 
+class CanTakePartInSigning(BasePermission):
+    """Only procurement and the CFO take part in signing. Checked for every
+    request method before the order is looked up, so no one else learns
+    which orders exist."""
+
+    message = "Only procurement and CFO accounts can sign purchase orders."
+
+    def has_permission(self, request, view):
+        return CanAccessProcurement().has_permission(request, view) or cfo(request.user)
+
+
 class PurchaseOrderSigningView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, CanTakePartInSigning]
 
     @transaction.atomic
     def post(self, request, pk):
