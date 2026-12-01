@@ -398,6 +398,7 @@ class SupplierApiNoLeakTests(APITestCase):
             "supplier-purchase-order-detail",  # Active supplier may view own dispatched POs.
             "supplier-purchase-order-acknowledge",  # Active supplier may acknowledge own POs.
             "supplier-purchase-order-dispute",  # Active supplier may dispute own POs.
+            "supplier-public-tender-claim",  # Active supplier may join an open public tender.
         }
         request_factory = APIRequestFactory()
 
@@ -666,6 +667,10 @@ class StoreManagerRouteTests(APITestCase):
                 {"get"},
                 "Store Managers may read purchase orders.",
             ),
+            "purchase-order-signature": (
+                {"get", "options"},
+                "Store Managers may check whether they have a signature saved; only procurement and CFO can set one.",
+            ),
             "purchase-order-delivery-update-list": (
                 {"get"},
                 "Store Managers may read purchase-order delivery updates.",
@@ -784,6 +789,10 @@ class StoreManagerRouteTests(APITestCase):
             delivery_address="Main Store",
             terms="Deliver as ordered",
             generated_by=self.manager,
+            # Store Managers see orders that were signed and sent to them.
+            signing_state="SIGNED",
+            delivery_status="SENT",
+            distribution_recipient_ids=[self.manager.pk],
         )
 
         list_response = self.client.get(reverse("purchase-order-list"))

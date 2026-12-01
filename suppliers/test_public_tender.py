@@ -4,6 +4,7 @@ from datetime import timedelta
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group
 from django.core import mail
+from django.core.cache import cache
 from django.test import override_settings
 from django.urls import reverse
 from django.utils import timezone
@@ -18,6 +19,9 @@ from .public_tender import tender_token
                    SUPPLIER_REGISTRATION_INVITATION_REQUIRED=True)
 class PublicTenderTests(APITestCase):
     def setUp(self):
+        # Registration code requests are rate-limited per hour; earlier tests
+        # share the same counter, so start each test with a clean count.
+        cache.clear()
         self.officer = get_user_model().objects.create_user(username="officer")
         group, _ = Group.objects.get_or_create(name="Procurement")
         self.officer.groups.add(group)

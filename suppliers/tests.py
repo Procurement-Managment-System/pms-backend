@@ -1190,6 +1190,18 @@ class SupplierPurchaseOrderAcceptanceTests(APITestCase):
             ).exists()
         )
 
+    def ready_to_send(self, order):
+        """An order is sent only once signed, with Store Manager and Finance
+        copies and an active CFO with an email address."""
+        PurchaseOrder.objects.filter(pk=order.pk).update(signing_state="SIGNED", signed_document=b"Signed order")
+        self.store_manager.email = "sup009-store@example.test"
+        self.store_manager.save(update_fields=["email"])
+        finance = User.objects.create_user(username=f"sup-009-finance-{order.pk}", email="sup009-finance@example.test")
+        finance.groups.add(Group.objects.get_or_create(name="Finance")[0])
+        cfo = User.objects.create_user(username=f"sup-009-cfo-{order.pk}", email="sup009-cfo@example.test")
+        cfo.groups.add(Group.objects.get_or_create(name="CFO")[0])
+        return {"recipients": [self.store_manager.pk, finance.pk]}
+
     def test_sup_009_dispatch_purchase_order_keeps_existing_rules(self):
         requester = User.objects.create_user(username="sup-009-dispatch-requester")
         requisition = Requisition.objects.create(
@@ -1221,7 +1233,7 @@ class SupplierPurchaseOrderAcceptanceTests(APITestCase):
         self.client.force_authenticate(self.procurement)
         response = self.client.post(
             reverse("purchase-order-dispatch", args=[order.pk]),
-            {},
+            self.ready_to_send(order),
             format="json",
         )
         self.assertIn(response.status_code, (200, 400))
@@ -1249,10 +1261,11 @@ class SupplierPurchaseOrderAcceptanceTests(APITestCase):
         order.lines[0]["details"] = "Standard laptop"
         order.save(update_fields=["delivery_status", "dispatched_at", "dispatched_by", "lines"])
         dispatch_url = reverse("purchase-order-dispatch", args=[order.pk])
+        recipients = self.ready_to_send(order)
         self.client.force_authenticate(self.procurement)
         with override_settings(EMAIL_BACKEND="django.core.mail.backends.console.EmailBackend"):
             with self.captureOnCommitCallbacks(execute=True):
-                response = self.client.post(dispatch_url)
+                response = self.client.post(dispatch_url, recipients, format="json")
         self.assertEqual(response.status_code, 200, response.data)
         order.refresh_from_db()
         self.assertEqual(order.delivery_status, PurchaseOrder.DeliveryStatus.FAILED)
