@@ -2,6 +2,7 @@ import uuid
 
 from django.conf import settings
 from django.db import models
+from django.utils import timezone
 from django.db.models.functions import Lower
 from django.db.models import Q
 
@@ -420,3 +421,69 @@ class CommercialSubmissionScore(models.Model):
     def __str__(self):
         return f"Commercial score {self.get_score_choice_display()} for {self.supplier.name} by {self.committee_member.email}"
 
+
+
+class BoardInvitation(models.Model):
+    requisition = models.ForeignKey(
+        "requisitions.Requisition", on_delete=models.PROTECT, related_name="board_invitations",
+    )
+    invited_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="sent_board_invitations",
+    )
+    accepted_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="accepted_board_invitations",
+        null=True, blank=True,
+    )
+    full_name = models.CharField(max_length=150)
+    email = models.EmailField()
+    nonce = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
+    invited_at = models.DateTimeField(auto_now_add=True)
+    expires_at = models.DateTimeField()
+    decision_due = models.DateField(null=True, blank=True)
+    message = models.TextField(blank=True)
+    last_sent_at = models.DateTimeField(null=True, blank=True)
+    delivery_status = models.CharField(max_length=6, default="FAILED")
+    last_error = models.CharField(max_length=255, blank=True)
+    accepted_at = models.DateTimeField(null=True, blank=True)
+    revoked_at = models.DateTimeField(null=True, blank=True)
+
+    @property
+    def status(self):
+        if self.revoked_at:
+            return "REVOKED"
+        if self.accepted_at:
+            return "ACCEPTED"
+        if self.expires_at <= timezone.now():
+            return "EXPIRED"
+        return "PENDING"
+
+class BoardBallot(models.Model):
+    requisition = models.ForeignKey("requisitions.Requisition", on_delete=models.PROTECT)
+    level = models.ForeignKey("approvals.ApprovalLevel", on_delete=models.PROTECT)
+    submitted_at = models.DateTimeField()
+    electorate = models.JSONField()
+    closed_at = models.DateTimeField(null=True, blank=True)
+    outcome = models.CharField(max_length=10, blank=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["requisition", "level", "submitted_at"], name="unique_board_ballot_per_submission",
+            ),
+        ]
+
+
+class BoardVote(models.Model):
+    ballot = models.ForeignKey(BoardBallot, on_delete=models.PROTECT, related_name="votes")
+    member = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    email = models.EmailField()
+    choice = models.CharField(max_length=10)
+    comment = models.TextField(blank=True)
+    receipt = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["ballot", "member"], name="unique_board_vote_per_member"),
+            models.UniqueConstraint(fields=["ballot", "email"], name="unique_board_vote_per_email"),
+        ]

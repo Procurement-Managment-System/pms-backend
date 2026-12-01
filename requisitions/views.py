@@ -969,12 +969,13 @@ class RequisitionApproveView(RequisitionAccessMixin, APIView):
     )
     @transaction.atomic
     def post(self, request, pk):
+        return self.record_decision(request, self.get_locked_object(pk), request.data)
+
+    def record_decision(self, request, requisition, data, *, board_level=None):
         # Validate the optional approval comment.
-        form = RequisitionApproveSerializer(data=request.data)
+        form = RequisitionApproveSerializer(data=data)
         form.is_valid(raise_exception=True)
         comment = form.validated_data.get("comment", "")
-
-        requisition = self.get_locked_object(pk)
 
         if requisition.status != Requisition.Status.SUBMITTED:
             return Response(
@@ -1001,7 +1002,10 @@ class RequisitionApproveView(RequisitionAccessMixin, APIView):
         user = current_user(request)
 
         # Resolve the specific approval branch assigned to this reviewer.
-        level_before = approval_level_for_user(user, requisition)
+        level_before = board_level or approval_level_for_user(user, requisition)
+        from evaluations.board_access import is_board_level
+        if board_level is None and is_board_level(level_before) and requisition.board_invitations.exists():
+            raise PermissionDenied("Record the decision through the Board voting endpoint.")
 
         if level_before is None:
             return Response(
@@ -1215,7 +1219,9 @@ class RequisitionRejectView(RequisitionAccessMixin, APIView):
     )
     @transaction.atomic
     def post(self, request, pk):
-        requisition = self.get_locked_object(pk)
+        return self.record_decision(request, self.get_locked_object(pk), request.data)
+
+    def record_decision(self, request, requisition, data, *, board_level=None):
 
         if requisition.status != Requisition.Status.SUBMITTED:
             return Response(
@@ -1223,18 +1229,21 @@ class RequisitionRejectView(RequisitionAccessMixin, APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        if not _can_decide(current_user(request), requisition):
+        if board_level is None and not _can_decide(current_user(request), requisition):
             return Response(
                 {"detail": "You are not an approver for this requisition."},
                 status=status.HTTP_403_FORBIDDEN,
             )
 
-        form = RequisitionRejectSerializer(data=request.data)
+        form = RequisitionRejectSerializer(data=data)
         form.is_valid(raise_exception=True)
         reason = form.validated_data["reason"].strip()
 
         before = snapshot(requisition)
-        level_before = approval_level_for_user(current_user(request), requisition) or requisition.current_level
+        level_before = board_level or approval_level_for_user(current_user(request), requisition) or requisition.current_level
+        from evaluations.board_access import is_board_level
+        if board_level is None and is_board_level(level_before) and requisition.board_invitations.exists():
+            raise PermissionDenied("Record the decision through the Board voting endpoint.")
         with transaction.atomic():
             reject_requisition(requisition, reason)
             RequisitionReview.objects.create(

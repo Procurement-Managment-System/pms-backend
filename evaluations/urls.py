@@ -18,7 +18,19 @@ from .committee_api import (
     CommitteeMemberScoresView, CommitteeMemberSubmitView,
 )
 
+from .board_api import (
+    BoardDecisionView, BoardInvitationActionView, BoardInvitationOverviewView,
+    BoardReviewQueueView, MyBoardInvitationsView, PublicBoardInvitationView,
+)
+
 urlpatterns = [
+    path("board/my-invitations/", MyBoardInvitationsView.as_view(), name="board-my-invitations"),
+    path("board/requisitions-for-review/", BoardReviewQueueView.as_view(), name="board-review-queue"),
+    path("board/requisitions/<int:pk>/decision/", BoardDecisionView.as_view(), name="board-decision"),
+    path("board/requisitions/<int:pk>/invitations/", BoardInvitationOverviewView.as_view(),
+         name="board-invitation-overview"),
+    path("board-invitations/<str:token>/", PublicBoardInvitationView.as_view(),
+         name="board-invitation-public"),
     path("committee/<str:token>/", CommitteeMemberView.as_view(), name="committee-member-detail"),
     path("committee/<str:token>/declaration/", CommitteeMemberView.as_view(), name="committee-member-declaration"),
     path("committee/<str:token>/scores/", CommitteeMemberScoresView.as_view(), name="committee-member-scores"),
@@ -74,3 +86,9 @@ urlpatterns = [
         name="commercial-submission-score-detail",
     ),
 ]
+
+for action in ("resend", "revoke", "link"):
+    urlpatterns.append(path(
+        f"board/requisitions/<int:pk>/invitations/<int:invitation_id>/{action}/",
+        BoardInvitationActionView.as_view(), {"action": action}, name=f"board-invitation-{action}",
+    ))
