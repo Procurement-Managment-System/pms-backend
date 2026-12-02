@@ -3,17 +3,49 @@ from rest_framework.exceptions import NotFound
 
 
 FINANCE_ROLE_PATTERN = r"^(finance|finance officer|cfo|chief financial officer)$"
+CFO_ROLE_PATTERN = r"^(cfo|chief financial officer)$"
+BOARD_ROLE_PATTERN = r"^board([ _-]members?)?$"
 PROCUREMENT_ROLE_PATTERN = r"^(procurement|procurement officer|procurement manager)$"
+CONTRACT_OFFICER_ROLE_PATTERN = r"^(contract officer|contracts officer|contract manager)$"
 AUDITOR_ROLE_PATTERN = r"^(auditor|internal auditor)$"
+
+
+def _is_active_internal(user):
+    return bool(user and user.is_authenticated and user.is_active)
 
 
 def is_auditor(user):
     return bool(
-        user
-        and user.is_authenticated
-        and user.is_active
+        _is_active_internal(user)
         and user.groups.filter(name__iregex=AUDITOR_ROLE_PATTERN).exists()
     )
+
+
+def is_cfo(user):
+    return bool(
+        _is_active_internal(user)
+        and user.groups.filter(name__iregex=CFO_ROLE_PATTERN).exists()
+    )
+
+
+def is_board_member(user):
+    return bool(
+        _is_active_internal(user)
+        and user.groups.filter(name__iregex=BOARD_ROLE_PATTERN).exists()
+    )
+
+
+def is_contract_officer(user):
+    return bool(
+        _is_active_internal(user)
+        and user.groups.filter(name__iregex=CONTRACT_OFFICER_ROLE_PATTERN).exists()
+    )
+
+
+def is_department_head(user):
+    from departments.models import Department
+
+    return _is_active_internal(user) and Department.objects.filter(head=user).exists()
 
 
 def is_admin(user):

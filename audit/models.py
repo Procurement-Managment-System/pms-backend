@@ -58,6 +58,8 @@ class AuditLog(models.Model):
         related_name="audit_logs",
     )
     actor_name_snapshot = models.CharField(max_length=150, blank=True)
+    actor_role = models.CharField(max_length=32, blank=True, db_index=True)
+    actor_roles = models.JSONField(default=list, blank=True)
     action = models.CharField(
         max_length=32, choices=Action.choices, default=Action.OTHER
     )
@@ -94,6 +96,8 @@ class AuditLog(models.Model):
 
 
 class AuditFinding(models.Model):
+    """An auditor finding, raised and followed up as an issue."""
+
     class Severity(models.TextChoices):
         LOW = "low", "Low"
         MEDIUM = "medium", "Medium"
@@ -101,17 +105,42 @@ class AuditFinding(models.Model):
         CRITICAL = "critical", "Critical"
 
     class Status(models.TextChoices):
-        OPEN = "open", "Open"
-        IN_PROGRESS = "in_progress", "In progress"
-        RESOLVED = "resolved", "Resolved"
+        AWAITING_REPLY = "awaiting_reply", "Awaiting reply"
+        TO_REVIEW = "to_review", "To review"
         CLOSED = "closed", "Closed"
 
+    class RecordType(models.TextChoices):
+        REQUISITION = "requisition", "Request"
+        RFQ = "rfq", "RFQ"
+        QUOTE = "quote", "Quote"
+        PURCHASE_ORDER = "purchase_order", "Purchase order"
+        GOODS_RECEIPT = "goods_receipt", "Goods receipt"
+        INVOICE = "invoice", "Invoice"
+        PAYMENT = "payment", "Payment"
+        AUDIT_EVENT = "audit_event", "Audit event"
+
     title = models.CharField(max_length=200)
-    area = models.CharField(max_length=100)
+    area = models.CharField(max_length=100, blank=True, default="other")
     description = models.TextField()
+    recommendation = models.TextField(blank=True)
     severity = models.CharField(max_length=16, choices=Severity.choices, default=Severity.MEDIUM)
-    status = models.CharField(max_length=20, choices=Status.choices, default=Status.OPEN)
+    status = models.CharField(max_length=20, choices=Status.choices, default=Status.AWAITING_REPLY)
     responsible = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="audit_findings")
+    due_date = models.DateField(null=True, blank=True)
+    record_type = models.CharField(max_length=32, choices=RecordType.choices, blank=True)
+    record_id = models.CharField(max_length=64, blank=True)
+    record_reference = models.CharField(max_length=40, blank=True)
+    audit_log = models.ForeignKey(
+        AuditLog, null=True, blank=True, on_delete=models.PROTECT, related_name="issues",
+    )
+    escalated_at = models.DateTimeField(null=True, blank=True)
+    follow_up_count = models.PositiveIntegerField(default=0)
+    replied_at = models.DateTimeField(null=True, blank=True)
+    closed_at = models.DateTimeField(null=True, blank=True)
+    closed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.PROTECT,
+        related_name="audit_issues_closed",
+    )
     linked_records = models.JSONField(default=list, blank=True)
     created_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="audit_findings_created")
     created_at = models.DateTimeField(auto_now_add=True)
@@ -121,8 +150,36 @@ class AuditFinding(models.Model):
     class Meta:
         ordering = ["-created_at", "-pk"]
 
+    @property
+    def reference(self):
+        return f"ISS-{self.pk:04d}"
+
     def __str__(self):
         return self.title
+
+
+class AuditIssueReply(models.Model):
+    class Kind(models.TextChoices):
+        OWNER_REPLY = "owner_reply", "Owner reply"
+        FOLLOW_UP_REQUEST = "follow_up_request", "Follow-up request"
+        CLOSING_NOTE = "closing_note", "Closing note"
+
+    issue = models.ForeignKey(
+        AuditFinding, on_delete=models.CASCADE, related_name="replies",
+    )
+    author = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="audit_issue_replies",
+    )
+    kind = models.CharField(max_length=24, choices=Kind.choices)
+    message = models.TextField()
+    created_at = models.DateTimeField(auto_now_add=True)
+    evidence = GenericRelation("AuditEvidence", related_query_name="reply")
+
+    class Meta:
+        ordering = ["created_at", "pk"]
+
+    def __str__(self):
+        return f"{self.issue_id}: {self.kind}"
 
 
 class AuditException(models.Model):

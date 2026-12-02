@@ -1,4 +1,5 @@
 ﻿import mimetypes
+import re
 
 from django.db import transaction
 from django.db.models import Exists, F, OuterRef, Prefetch, Q
@@ -436,6 +437,10 @@ class RequisitionAccessMixin:
             return queryset.none()
         if user.is_staff or user.is_superuser:
             return queryset
+        if is_auditor(user):
+            # Auditors see every request that has left the requester's draft,
+            # including one returned for revision.
+            return queryset.exclude(status=Requisition.Status.DRAFT)
         # A CFO should not receive every submitted request through the shared
         # endpoint before their configured approval stage is reached.
         if (user.groups.filter(name__iregex=r'^(cfo|chief financial officer)$').exists()
@@ -555,6 +560,59 @@ def _record_emergency_flag(request, requisition):
     )
 
 
+def _reference_number(value, prefix):
+    """Return the numeric part of ``PREFIX-00012`` when it is readable."""
+    match = re.fullmatch(rf"{prefix}-(\d+)", value, re.IGNORECASE)
+    if not match or len(match.group(1)) > 18:
+        return None
+    return int(match.group(1))
+
+
+def _requisition_search_q(search):
+    """Match a request by title or by any reference printed on its records."""
+
+    query = Q(title__icontains=search)
+    text = search.strip()
+    if not text:
+        return query
+
+    number = _reference_number(text, "REQ")
+    if number is not None:
+        query |= Q(pk=number)
+
+    number = _reference_number(text, "PO")
+    if number is not None:
+        query |= Q(purchase_order__pk=number)
+
+    for prefix in ("RFQ", "RFP"):
+        number = _reference_number(text, prefix)
+        if number is not None:
+            query |= Q(solicitations__pk=number, solicitations__kind=prefix) | Q(
+                sourcing_document_links__solicitation__pk=number,
+                sourcing_document_links__solicitation__kind=prefix,
+            )
+
+    match = re.fullmatch(r"GH/(RFQ|RFP)/\d{4}/(\d+)", text, re.IGNORECASE)
+    if match and len(match.group(2)) <= 18:
+        from .models import QuotationDocument
+
+        document = QuotationDocument.objects.filter(pk=int(match.group(2))).first()
+        if document and document.reference.casefold() == text.casefold():
+            query |= Q(solicitations__prepared_quotation=document) | Q(
+                sourcing_document_links__solicitation__prepared_quotation=document
+            )
+
+    query |= (
+        Q(solicitations__invitations__quote__reference__iexact=text)
+        | Q(sourcing_document_links__solicitation__invitations__quote__reference__iexact=text)
+        | Q(awards__reference__iexact=text)
+        | Q(purchase_order__goods_receipts__number__iexact=text)
+        | Q(invoices__invoice_number__iexact=text)
+        | Q(payments__transaction_reference__iexact=text)
+    )
+    return query
+
+
 def _list_requisitions(view, request):
     """Apply the list filters and return a paginated response."""
 
@@ -562,7 +620,7 @@ def _list_requisitions(view, request):
 
     search = request.query_params.get("search", "").strip()
     if search:
-        requisitions = requisitions.filter(title__icontains=search)
+        requisitions = requisitions.filter(_requisition_search_q(search)).distinct()
 
     requisition_status = request.query_params.get("status", "").strip()
     if requisition_status:

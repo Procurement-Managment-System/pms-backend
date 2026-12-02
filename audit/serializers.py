@@ -15,6 +15,8 @@ class AuditLogSerializer(serializers.ModelSerializer):
             "actor",
             "actor_name",
             "actor_name_snapshot",
+            "actor_role",
+            "actor_roles",
             "action",
             "module",
             "object_type",
