@@ -509,6 +509,105 @@ class ConcurrentSolicitationTests(SolicitationSetup, APITransactionTestCase):
         self.assertEqual(Notification.objects.filter(recipient=self.officer, title="RFQ response received").count(), 1)
 
 
+@override_settings(EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend")
+class SolicitationAwardTests(SolicitationSetup, APITransactionTestCase):
+    def test_procurement_officer_can_save_draft_award_in_autocommit(self):
+        from configuration.models import RecordCodeSequence
+        from .models import Award, BidEvaluation, Solicitation, SupplierQuote
+
+        draft = self.draft()
+        self.assertEqual(draft.status_code, 201, draft.data)
+        solicitation_id = draft.data["id"]
+        published = self.client.post(
+            reverse("solicitation-publish", args=[solicitation_id]),
+            {"suppliers": [supplier.pk for supplier in self.suppliers]},
+            format="json",
+        )
+        self.assertEqual(published.status_code, 200, published.data)
+        solicitation = Solicitation.objects.get(pk=solicitation_id)
+        quote = SupplierQuote.objects.create(
+            invitation=solicitation.invitations.first(),
+            amount="95.00",
+            response="Delivery within seven days.",
+            reference="QUO-0001",
+        )
+        closed_at = timezone.now() - timedelta(minutes=1)
+        Solicitation.objects.filter(pk=solicitation_id).update(
+            published_at=closed_at - timedelta(days=1),
+            closing_at=closed_at,
+        )
+        evaluation = BidEvaluation.objects.create(
+            requisition=self.requisition,
+            evaluated_by=self.officer,
+            criteria="Price and delivery",
+            score=95,
+            recommendation=BidEvaluation.Recommendation.AWARD,
+        )
+        RecordCodeSequence.objects.update_or_create(prefix="AWD", defaults={"value": 7})
+
+        self.assertTrue(connection.get_autocommit())
+        response = self.client.post(
+            reverse("solicitation-award-list", args=[solicitation_id]),
+            {
+                "winning_quote": quote.pk,
+                "bid_evaluation": evaluation.pk,
+                "justification": "Best price and delivery terms.",
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 201, response.data)
+        award = Award.objects.get(pk=response.data["id"])
+        self.assertEqual(award.status, Award.Status.DRAFT)
+        self.assertEqual(award.reference, "AWD-0008")
+        self.assertEqual(award.winning_quote_id, quote.pk)
+        self.assertTrue(AuditLog.objects.filter(
+            action=AuditLog.Action.CREATE,
+            object_type="requisitions.Award",
+            details="Award draft AWD-0008 created.",
+        ).exists())
+
+
+class SolicitationClarificationTests(SolicitationSetup, APITransactionTestCase):
+    def test_procurement_officer_can_reply_in_autocommit(self):
+        from .models import Solicitation, SolicitationClarification
+
+        draft = self.draft()
+        self.assertEqual(draft.status_code, 201, draft.data)
+        solicitation = Solicitation.objects.get(pk=draft.data["id"])
+        solicitation.status = Solicitation.Status.PUBLISHED
+        solicitation.published_at = timezone.now()
+        solicitation.published_by = self.officer
+        solicitation.save(update_fields=["status", "published_at", "published_by"])
+        supplier = self.suppliers[0]
+        invitation = solicitation.invitations.create(supplier=supplier, email=supplier.email)
+        supplier_user = make_user("clarification-supplier")
+        clarification = SolicitationClarification.objects.create(
+            solicitation=solicitation,
+            supplier=supplier,
+            invitation=invitation,
+            question="Is delivery included?",
+            asked_by=supplier_user,
+        )
+
+        self.assertTrue(connection.get_autocommit())
+        response = self.client.patch(
+            reverse("solicitation-clarification-respond", args=[solicitation.pk, clarification.pk]),
+            {"answer": "Yes, include delivery in your quote."},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200, response.data)
+        clarification.refresh_from_db()
+        self.assertEqual(clarification.answer, "Yes, include delivery in your quote.")
+        self.assertEqual(clarification.answered_by_id, self.officer.pk)
+        self.assertIsNotNone(clarification.published_at)
+        self.assertTrue(Notification.objects.filter(
+            recipient=supplier_user,
+            title="RFQ clarification answered",
+        ).exists())
+
+
 class SingleSourcePurchaseTests(RequisitionTestBase):
     url = BASE + "single-source/"
 

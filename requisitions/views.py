@@ -3037,26 +3037,27 @@ class SolicitationAwardListCreateView(generics.GenericAPIView):
         if evaluation and evaluation.requisition_id != solicitation.requisition_id:
             raise ValidationError({"bid_evaluation": "The bid evaluation must belong to this requisition."})
         from configuration.models import RecordCodeSequence
-        RecordCodeSequence.objects.get_or_create(prefix="AWD")
-        counter = RecordCodeSequence.objects.select_for_update().get(prefix="AWD")
-        counter.value += 1
-        counter.save(update_fields=["value"])
-        award = Award.objects.create(
-            solicitation=solicitation,
-            requisition=solicitation.requisition,
-            winning_quote=quote,
-            bid_evaluation=evaluation,
-            justification=serializer.validated_data["justification"],
-            awarded_by=request.user,
-            reference=f"AWD-{counter.value:04d}",
-        )
-        record_audit(
-            action=AuditLog.Action.CREATE,
-            module="requisitions",
-            request=request,
-            instance=award,
-            details=f"Award draft {award.reference} created.",
-        )
+        with transaction.atomic():
+            RecordCodeSequence.objects.get_or_create(prefix="AWD")
+            counter = RecordCodeSequence.objects.select_for_update().get(prefix="AWD")
+            counter.value += 1
+            counter.save(update_fields=["value"])
+            award = Award.objects.create(
+                solicitation=solicitation,
+                requisition=solicitation.requisition,
+                winning_quote=quote,
+                bid_evaluation=evaluation,
+                justification=serializer.validated_data["justification"],
+                awarded_by=request.user,
+                reference=f"AWD-{counter.value:04d}",
+            )
+            record_audit(
+                action=AuditLog.Action.CREATE,
+                module="requisitions",
+                request=request,
+                instance=award,
+                details=f"Award draft {award.reference} created.",
+            )
         return Response(AwardSerializer(award).data, status=status.HTTP_201_CREATED)
 
 
@@ -3166,14 +3167,14 @@ class SolicitationClarificationRespondView(generics.GenericAPIView):
         from notifications.services import notify_users, notify_user
 
         solicitation = get_object_or_404(Solicitation, pk=pk)
-        clarification = get_object_or_404(
-            SolicitationClarification.objects.select_for_update(),
-            pk=cid,
-            solicitation=solicitation,
-        )
-        serializer = SolicitationClarificationResponseSerializer(data=request.data)
-        serializer.is_valid(raise_exception=True)
         with transaction.atomic():
+            clarification = get_object_or_404(
+                SolicitationClarification.objects.select_for_update(),
+                pk=cid,
+                solicitation=solicitation,
+            )
+            serializer = SolicitationClarificationResponseSerializer(data=request.data)
+            serializer.is_valid(raise_exception=True)
             clarification.answer = serializer.validated_data["answer"]
             clarification.answered_by = request.user
             clarification.answered_at = timezone.now()
