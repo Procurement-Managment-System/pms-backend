@@ -2419,7 +2419,13 @@ class BudgetSubmissionTests(APITestCase):
         self.rows[0]["amount"] = "10"
         self.center.is_active = False; self.center.save()
         self.assertEqual(self.submit().status_code, 400)
-        self.assertEqual(self.client.post("/api/budget-submissions/extract/", {"file": SimpleUploadedFile("bad.pdf", b"invalid")}, format="multipart").status_code, 400)
+        with self.assertLogs("pypdf._reader", level="WARNING"):
+            response = self.client.post(
+                "/api/budget-submissions/extract/",
+                {"file": SimpleUploadedFile("bad.pdf", b"invalid")},
+                format="multipart",
+            )
+        self.assertEqual(response.status_code, 400)
         self.assertEqual(self.client.post("/api/budget-submissions/extract/", {}, format="multipart").status_code, 400)
         self.client.force_authenticate(None)
         self.assertEqual(self.client.get("/api/budget-submissions/").status_code, 403)

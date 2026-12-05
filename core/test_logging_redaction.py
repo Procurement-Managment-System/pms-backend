@@ -54,13 +54,18 @@ class P4RedactionTests(SimpleTestCase):
 class P4EmailFailureLoggingTests(TestCase):
     def test_p4_email_transport_failure_logs_no_credentials(self):
         stream = io.StringIO()
-        root = logging.getLogger()
+        logger = logging.getLogger("p4.email")
         handler = configured_handler(stream)
-        root.addHandler(handler)
-        self.addCleanup(root.removeHandler, handler)
+        logger.addHandler(handler)
+        self.addCleanup(logger.removeHandler, handler)
+        self.addCleanup(setattr, logger, "propagate", logger.propagate)
+        logger.propagate = False
         with patch("django.core.mail.backends.smtp.EmailBackend.open", side_effect=OSError("auth failed password=Smtp-Secret-55")):
             try:
                 mail.send_mail("Subject", "Body", "from@example.test", ["to@example.test"])
             except OSError:
-                logging.getLogger("p4.email").exception("Email transport failed")
-        self.assertNotIn("Smtp-Secret-55", stream.getvalue())
+                logger.exception("Email transport failed")
+        output = stream.getvalue()
+        self.assertIn("Email transport failed", output)
+        self.assertIn("[redacted]", output)
+        self.assertNotIn("Smtp-Secret-55", output)

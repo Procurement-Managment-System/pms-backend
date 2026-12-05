@@ -458,7 +458,7 @@ class SolicitationTests(SolicitationSetup, RequisitionTestBase):
         pk = self.draft().data["id"]
         with self.captureOnCommitCallbacks(execute=True):
             with patch("requisitions.sourcing.record_audit", side_effect=RuntimeError("audit offline")):
-                with self.assertRaises(RuntimeError):
+                with self.assertLogs("django.request", level="ERROR"), self.assertRaises(RuntimeError):
                     self.publish(pk)
         self.assertEqual(Solicitation.objects.get(pk=pk).status, "DRAFT")
         self.assertFalse(SolicitationInvitation.objects.exists())
@@ -712,7 +712,7 @@ class SingleSourcePurchaseTests(RequisitionTestBase):
         from .models import SingleSourcePurchase
 
         with patch("requisitions.services.record_audit", side_effect=RuntimeError("audit offline")):
-            with self.assertRaises(RuntimeError):
+            with self.assertLogs("django.request", level="ERROR"), self.assertRaises(RuntimeError):
                 self.create_purchase()
         self.assertFalse(SingleSourcePurchase.objects.exists())
         self.assertFalse(Notification.objects.exists())
@@ -721,7 +721,7 @@ class SingleSourcePurchaseTests(RequisitionTestBase):
         from .models import SingleSourcePurchase
 
         with patch("requisitions.services.notify_user", side_effect=RuntimeError("notification offline")):
-            with self.assertRaises(RuntimeError):
+            with self.assertLogs("django.request", level="ERROR"), self.assertRaises(RuntimeError):
                 self.create_purchase()
         self.assertFalse(SingleSourcePurchase.objects.exists())
         self.assertFalse(AuditLog.objects.filter(object_type="requisitions.SingleSourcePurchase").exists())
@@ -3949,7 +3949,7 @@ class ConfiguredApprovalTests(RequisitionTestBase):
         notification_count = Notification.objects.count()
         self.client.force_authenticate(self.head)
         with patch("requisitions.views.record_audit", side_effect=RuntimeError("Audit unavailable")):
-            with self.assertRaises(RuntimeError):
+            with self.assertLogs("django.request", level="ERROR"), self.assertRaises(RuntimeError):
                 self.client.post(f"{BASE}{requisition.pk}/approve/", format="json")
         requisition.refresh_from_db()
         self.assertEqual(requisition.status, "SUBMITTED")
@@ -4902,7 +4902,7 @@ class FinanceParallelReviewTests(BudgetHolderApprovalSetup, APITestCase):
     def test_failed_audit_rolls_back_branch_review_and_reservation(self):
         requisition = self.pending()
         with patch("requisitions.views.record_audit", side_effect=RuntimeError("Audit unavailable")):
-            with self.assertRaises(RuntimeError):
+            with self.assertLogs("django.request", level="ERROR"), self.assertRaises(RuntimeError):
                 self.decide(requisition)
         requisition.refresh_from_db()
         self.assertIsNone(requisition.budget_reserved_amount)
@@ -5348,7 +5348,7 @@ class BudgetHolderApprovalTests(BudgetHolderApprovalSetup, APITestCase):
         requisition = self.pending()
         count = Notification.objects.count()
         with patch("requisitions.views.record_audit", side_effect=RuntimeError("Audit failed")):
-            with self.assertRaises(RuntimeError):
+            with self.assertLogs("django.request", level="ERROR"), self.assertRaises(RuntimeError):
                 self.decide(requisition)
         requisition.refresh_from_db()
         self.assertIsNone(requisition.budget_reserved_amount)
@@ -5364,7 +5364,7 @@ class BudgetHolderApprovalTests(BudgetHolderApprovalSetup, APITestCase):
                 count = Notification.objects.count()
                 actor = self.finance_user
                 with patch("requisitions.views.record_audit", side_effect=RuntimeError("Audit failed")):
-                    with self.assertRaises(RuntimeError):
+                    with self.assertLogs("django.request", level="ERROR"), self.assertRaises(RuntimeError):
                         self.decide(requisition, actor, action=action, reason="Changed.")
                 requisition.refresh_from_db()
                 self.assertEqual(requisition.budget_reserved_amount, Decimal("20.00"))
@@ -6367,7 +6367,7 @@ class PaymentConfirmationTests(RequisitionTestBase):
     def test_audit_failure_rolls_back_payment_status_and_receipt(self):
         from pathlib import Path
         with patch('requisitions.services.record_audit', side_effect=RuntimeError('audit unavailable')):
-            with self.assertRaises(RuntimeError):
+            with self.assertLogs("django.request", level="ERROR"), self.assertRaises(RuntimeError):
                 self.confirm()
         self.req.refresh_from_db()
         self.assertEqual(self.req.payment_status, 'UNPAID')
@@ -6377,7 +6377,7 @@ class PaymentConfirmationTests(RequisitionTestBase):
 
     def test_notification_failure_rolls_back_audits_and_payment(self):
         with patch('requisitions.services.notify_user', side_effect=RuntimeError('notification unavailable')):
-            with self.assertRaises(RuntimeError):
+            with self.assertLogs("django.request", level="ERROR"), self.assertRaises(RuntimeError):
                 self.confirm()
         self.assertFalse(RequisitionPayment.objects.exists())
         self.assertFalse(AuditLog.objects.exists())
@@ -6586,7 +6586,7 @@ class BudgetHolderReturnTests(BudgetHolderApprovalSetup, APITestCase):
                 notifications = Notification.objects.count()
                 audits = AuditLog.objects.count()
                 with patch(target, side_effect=RuntimeError('Persistence unavailable')):
-                    with self.assertRaises(RuntimeError):
+                    with self.assertLogs("django.request", level="ERROR"), self.assertRaises(RuntimeError):
                         self.return_request(requisition, reason='Correct the cost.')
                 requisition.refresh_from_db()
                 self.assertEqual(requisition.status, 'SUBMITTED')
@@ -6920,7 +6920,7 @@ class ExceptionApprovalTests(ExceptionApprovalSetup, APITestCase):
                 notifications = Notification.objects.count()
                 audits = AuditLog.objects.count()
                 with patch(target, side_effect=RuntimeError('Persistence failure')):
-                    with self.assertRaises(RuntimeError):
+                    with self.assertLogs("django.request", level="ERROR"), self.assertRaises(RuntimeError):
                         self.authorize(requisition)
                 requisition.refresh_from_db()
                 self.assertEqual(requisition.workflow_route_id, self.route.pk)

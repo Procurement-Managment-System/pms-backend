@@ -189,6 +189,9 @@ USE_TZ = True
 
 STATIC_URL = 'static/'
 STATIC_ROOT = BASE_DIR / 'staticfiles'
+if TESTING:
+    # Tests serve requests without a collectstatic build.
+    WHITENOISE_AUTOREFRESH = True
 
 PRIVATE_MEDIA_ROOT = Path(
     config(

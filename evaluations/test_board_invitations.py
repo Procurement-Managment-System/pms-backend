@@ -88,7 +88,10 @@ class BoardInvitationTests(TestCase):
         return guest
 
     def test_link_replacement_and_delivery_retry(self):
-        with patch("evaluations.board_api.send_mail", side_effect=RuntimeError):
+        with (
+            patch("evaluations.board_api.send_mail", side_effect=RuntimeError),
+            self.assertLogs("evaluations.board_api", level="WARNING"),
+        ):
             invitation = self.invite()
         self.assertEqual(invitation.delivery_status, "FAILED")
         old = self.link(invitation)

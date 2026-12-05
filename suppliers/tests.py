@@ -369,7 +369,7 @@ class SupplierOnboardingOTPTests(APITestCase):
         EMAIL_BACKEND="django.core.mail.backends.console.EmailBackend",
     )
     def test_request_code_refuses_to_claim_email_was_sent_without_smtp(self):
-        with patch("suppliers.services.send_mail") as mail:
+        with patch("suppliers.services.send_mail") as mail, self.assertLogs("django.request", level="ERROR"):
             response = self.client.post(
                 self.request_url, {"email": self.payload["email"]}, format="json"
             )

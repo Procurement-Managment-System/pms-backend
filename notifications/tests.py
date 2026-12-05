@@ -358,7 +358,7 @@ class FinanceNotificationTests(BudgetHolderApprovalSetup, APITestCase):
         alert = self.alert(requisition)
         self.client.force_authenticate(self.finance_user)
         with patch("audit.services.record_audit", side_effect=RuntimeError("Audit unavailable")):
-            with self.assertRaises(RuntimeError):
+            with self.assertLogs("django.request", level="ERROR"), self.assertRaises(RuntimeError):
                 self.client.post(f"{self.url}{alert.pk}/read/")
         alert.refresh_from_db()
         self.assertFalse(alert.is_read)
