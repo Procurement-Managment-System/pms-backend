@@ -607,6 +607,8 @@ class RequisitionSerializer(serializers.ModelSerializer):
 
     def get_purchase_order_award(self, obj):
         """Identify a finalized award accepted by the existing order workflow."""
+        from .orders import awarded_line_prices, finalized_purchase_order_award
+
         if obj.status != Requisition.Status.APPROVED or obj.request_type != Requisition.RequestType.GOODS or obj.is_archived:
             return None
         document = obj.solicitations.first()
@@ -614,14 +616,18 @@ class RequisitionSerializer(serializers.ModelSerializer):
             return None
         if hasattr(obj, "purchase_order"):
             return None
-        if not BidEvaluation.objects.filter(requisition=obj, recommendation=BidEvaluation.Recommendation.AWARD).exists():
+        award = finalized_purchase_order_award(obj, document)
+        if award is None:
             return None
-        award = Award.objects.filter(
-            requisition=obj, solicitation=document, status=Award.Status.FINALIZED,
-            winning_quote__status=SupplierQuote.Status.AWARDED,
-            winning_quote__invitation__solicitation=document,
-        ).values("solicitation_id", "winning_quote_id").first()
-        return award
+        prices = awarded_line_prices(
+            obj, document, award.winning_quote, list(obj.items.select_related("catalogue_item")),
+        )
+        return {
+            "solicitation_id": document.pk,
+            "winning_quote_id": award.winning_quote_id,
+            "supplier_id": award.winning_quote.invitation.supplier_id,
+            "line_prices": {item_id: str(price) for item_id, price in prices.items()},
+        }
     workflow_route_is_exception = serializers.BooleanField(source="workflow_route.is_exception_path", read_only=True, default=False)
     exception_authorization_valid = serializers.SerializerMethodField()
     payment_status_display = serializers.CharField(source="get_payment_status_display", read_only=True)

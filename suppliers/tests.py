@@ -1298,13 +1298,34 @@ class SupplierPurchaseOrderAcceptanceTests(APITestCase):
 
         self.client.force_authenticate(self.procurement)
         with override_settings(EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend"):
+            with self.captureOnCommitCallbacks(execute=False) as callbacks:
+                response = self.client.post(dispatch_url, recipients, format="json")
+            self.assertEqual(response.status_code, 200, response.data)
+            store_role = self.store_manager.groups.get(name__iexact="store manager")
+            self.store_manager.groups.remove(store_role)
+            for callback in callbacks:
+                callback()
+            order.refresh_from_db()
+            self.assertEqual(order.delivery_status, PurchaseOrder.DeliveryStatus.FAILED)
+            self.assertIn("Choose active store manager and finance users", order.last_error)
+            self.store_manager.groups.add(store_role)
+
+        with override_settings(EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend"):
             with self.captureOnCommitCallbacks(execute=True):
                 response = self.client.post(dispatch_url, recipients, format="json")
         self.assertEqual(response.status_code, 200, response.data)
         order.refresh_from_db()
         self.assertEqual(order.delivery_status, PurchaseOrder.DeliveryStatus.SENT)
         self.assertEqual(order.status, "DISPATCHED")
-        self.assertEqual(order.delivery_attempts, 2)
+        self.assertEqual(order.delivery_attempts, 3)
+        from django.core import mail
+        messages = [message for message in mail.outbox if message.subject == f"Purchase Order {order.reference}"]
+        self.assertEqual(len(messages), 1)
+        self.assertEqual(messages[0].to, [self.supplier.email])
+        self.assertEqual(set(messages[0].bcc), {
+            "sup009-store@example.test", "sup009-finance@example.test", "sup009-cfo@example.test",
+        })
+        self.assertEqual(messages[0].attachments[0][0], f"{order.reference}.xlsx")
         self.assertEqual(order.last_error, "")
 
 

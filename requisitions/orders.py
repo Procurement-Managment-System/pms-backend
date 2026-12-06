@@ -3,6 +3,7 @@
 from decimal import Decimal
 
 from django.conf import settings
+from django.contrib.auth import get_user_model
 from django.core.mail import EmailMessage
 from django.db import transaction
 from django.utils import timezone
@@ -14,10 +15,10 @@ from audit.services import record_audit
 from configuration.services import format_kampala_datetime, organisation_today
 from core.email import email_transport_configured
 from core.permissions import CanAccessProcurement
-from notifications.services import notify_user
+from notifications.services import notify_user, notify_users
 from suppliers.models import Supplier
 
-from .models import BidEvaluation, ConflictOfInterestDeclaration, PurchaseOrder, Requisition, SingleSourcePurchase, Solicitation, SupplierQuote
+from .models import Award, BidEvaluation, ConflictOfInterestDeclaration, PurchaseOrder, Requisition, SingleSourcePurchase, Solicitation, SupplierQuote
 from .services import requisition_total
 
 
@@ -42,6 +43,44 @@ def purchase_order_line_key(requisition_item):
     return {"requisition_item": int(item_id)}
 
 
+def finalized_purchase_order_award(requisition, solicitation):
+    if not BidEvaluation.objects.filter(requisition=requisition, recommendation=BidEvaluation.Recommendation.AWARD).exists():
+        return None
+    return Award.objects.filter(
+        requisition=requisition, solicitation=solicitation, status=Award.Status.FINALIZED,
+        winning_quote__status=SupplierQuote.Status.AWARDED,
+        winning_quote__invitation__solicitation=solicitation,
+    ).select_related("winning_quote__invitation").first()
+
+
+def awarded_line_prices(requisition, solicitation, quote, items):
+    """Match positional quote keys against the saved RFQ, then uniquely to PO items."""
+    lots = (solicitation.requirements or {}).get("lots", [])
+    if len(lots) != 1 or lots[0].get("requisition_id") != requisition.pk:
+        return {}
+    quoted_lines = {line.line_key: line for line in quote.lines.all()}
+    requested_items = lots[0].get("items", [])
+    if len(requested_items) != len(items) or len(quoted_lines) != len(items):
+        return {}
+
+    prices = {}
+    for index, requested in enumerate(requested_items, 1):
+        line = quoted_lines.get(f"item-{index}")
+        if line is None or line.quantity != requested.get("quantity"):
+            return {}
+        matches = [
+            item for item in items
+            if item.quantity == line.quantity
+            and (item.unit or "") == (requested.get("unit") or "")
+            and (item.catalogue_item.name if item.catalogue_item_id else item.custom_name)
+            == requested.get("name")
+        ]
+        if len(matches) != 1 or matches[0].pk in prices:
+            return {}
+        prices[matches[0].pk] = line.unit_price
+    return prices
+
+
 @transaction.atomic
 def generate_purchase_order(data, request):
     data = dict(data)
@@ -57,15 +96,16 @@ def generate_purchase_order(data, request):
         raise ValidationError({"supplier": "The supplier must match the Single-Source decision."})
     quote = data.pop("quote", None)
     solicitation = Solicitation.objects.filter(requisition=requisition).first()
+    award_id = None
     if solicitation:
         if solicitation.effective_status != "CLOSED":
             raise ValidationError({"requisition": "Competitive sourcing must close before an order is generated."})
-        if (quote is None or not SupplierQuote.objects.filter(
-                pk=quote.pk, invitation__solicitation=solicitation, invitation__supplier=supplier,
-        ).exists()):
-            raise ValidationError({"quote": "Select this supplier's response to the closed solicitation."})
-        if not BidEvaluation.objects.filter(requisition=requisition, recommendation=BidEvaluation.Recommendation.AWARD).exists():
-            raise ValidationError({"quote": "An award recommendation must be recorded before placing the order."})
+        award = finalized_purchase_order_award(requisition, solicitation)
+        if award is None:
+            raise ValidationError({"quote": "Finalize the winning award before placing the order."})
+        if quote is None or quote.pk != award.winning_quote_id or quote.invitation.supplier_id != supplier.pk:
+            raise ValidationError({"quote": "The quotation and supplier must match the finalized award."})
+        award_id = award.pk
     elif quote is not None:
         raise ValidationError({"quote": "The quote must belong to this requisition's solicitation."})
     items = list(requisition.items.select_related("catalogue_item").order_by("pk"))
@@ -75,6 +115,11 @@ def generate_purchase_order(data, request):
     prices = {item["requisition_item"]: item["unit_price"] for item in overrides}
     if len(prices) != len(overrides) or set(prices) - {item.pk for item in items}:
         raise ValidationError({"line_prices": "Each price must identify a distinct item on this requisition."})
+    if solicitation and quote is not None:
+        quoted_prices = awarded_line_prices(requisition, solicitation, quote, items)
+        if any(price != quoted_prices[item_id] for item_id, price in prices.items() if item_id in quoted_prices):
+            raise ValidationError({"line_prices": "Unit prices must match the finalized winning quotation."})
+        prices.update(quoted_prices)
     lines = []
     total = Decimal("0.00")
     for item in items:
@@ -95,17 +140,9 @@ def generate_purchase_order(data, request):
     expected = data.get("expected_delivery_date")
     if expected and expected < organisation_today():
         raise ValidationError({"expected_delivery_date": "Delivery date cannot be in the past."})
-    award = None
-    if quote is not None:
-        try:
-            award = quote.award
-            if award.status != award.Status.FINALIZED:
-                award = None
-        except Exception:
-            award = None
     order = PurchaseOrder.objects.create(
         requisition=requisition, supplier=supplier, quote=quote, generated_by=request.user,
-        award=award,
+        award_id=award_id,
         supplier_name=supplier.name, supplier_email=supplier.email, supplier_address=supplier.address,
         requisition_title=requisition.title, department_name=requisition.department.name if requisition.department_id else "",
         lines=lines, total=total, **data,
@@ -142,6 +179,22 @@ def purchase_order_document(order):
     )
 
 
+def purchase_order_copy_recipients(recipient_ids):
+    users = get_user_model().objects.filter(is_active=True).exclude(email="")
+    cfos = users.filter(groups__name__iregex=r"^(cfo|chief financial officer)$").distinct()
+    if not cfos.exists():
+        raise ValidationError({"recipients": "An active CFO with an email address is required to receive a copy."})
+    selected = users.filter(
+        pk__in=recipient_ids, groups__name__iregex=r"^(store manager|finance|finance officer)$",
+    ).distinct()
+    valid_ids = set(selected.values_list("pk", flat=True))
+    if (valid_ids != set(recipient_ids)
+            or not selected.filter(groups__name__iexact="store manager").exists()
+            or not selected.filter(groups__name__iregex=r"^(finance|finance officer)$").exists()):
+        raise ValidationError({"recipients": "Choose active store manager and finance users with email addresses."})
+    return list(selected), list(cfos)
+
+
 @transaction.atomic
 def dispatch_purchase_order(order, request, recipient_ids):
     # Receipt verification may lock the same requisition to record delivery.
@@ -154,16 +207,10 @@ def dispatch_purchase_order(order, request, recipient_ids):
         raise ValidationError({"signature": "The purchase order must be signed before it is sent."})
     if not isinstance(recipient_ids, list) or not recipient_ids or any(not isinstance(value, int) or isinstance(value, bool) for value in recipient_ids):
         raise ValidationError({"recipients": "Choose the store manager and finance recipients."})
-    from django.contrib.auth import get_user_model
-    if not get_user_model().objects.filter(is_active=True, groups__name__iregex=r"^(cfo|chief financial officer)$").exclude(email="").exists():
-        raise ValidationError({"recipients": "An active CFO with an email address is required to receive a copy."})
-    recipients = get_user_model().objects.filter(pk__in=recipient_ids, is_active=True, groups__name__iregex=r"^(store manager|finance|finance officer)$").exclude(email="").distinct()
-    valid_ids = set(recipients.values_list("pk", flat=True))
-    if valid_ids != set(recipient_ids) or not recipients.filter(groups__name__iexact="store manager").exists() or not recipients.filter(groups__name__iregex=r"^(finance|finance officer)$").exists():
-        raise ValidationError({"recipients": "Choose active store manager and finance users with email addresses."})
+    recipients, _ = purchase_order_copy_recipients(recipient_ids)
     if not Supplier.objects.filter(pk=order.supplier_id, status=Supplier.Status.ACTIVE).exists():
         raise ValidationError({"supplier": "The supplier is no longer active."})
-    order.distribution_recipient_ids = sorted(valid_ids)
+    order.distribution_recipient_ids = sorted({user.pk for user in recipients})
     order.save(update_fields=["distribution_recipient_ids"])
     record_audit(action=AuditLog.Action.OTHER, module="requisitions", request=request, instance=order, details="Purchase Order dispatch requested.")
     transaction.on_commit(lambda: deliver_purchase_order(order.pk, request), robust=True)
@@ -184,11 +231,9 @@ def deliver_purchase_order(order_id, request):
         _check_order_access(request, order.requisition)
         if order.supplier.status != Supplier.Status.ACTIVE:
             raise ValueError("The supplier is no longer active.")
-        from django.contrib.auth import get_user_model
-        from django.db.models import Q
-        copy_emails = list(get_user_model().objects.filter(is_active=True).filter(
-            Q(pk__in=order.distribution_recipient_ids) | Q(groups__name__iregex=r"^(cfo|chief financial officer)$")
-        ).exclude(email="").values_list("email", flat=True).distinct())
+        selected, cfos = purchase_order_copy_recipients(order.distribution_recipient_ids)
+        recipients = {user.pk: user for user in (*selected, *cfos)}
+        copy_emails = list(dict.fromkeys(user.email for user in recipients.values()))
         email = EmailMessage(
             f"Purchase Order {order.reference}",
             f"Please fulfil the attached Purchase Order {order.reference} for {order.total} UGX according to its delivery terms.\n"
@@ -203,6 +248,9 @@ def deliver_purchase_order(order_id, request):
         email.attach(f"{order.reference}.xlsx", bytes(order.signed_document), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
         if email.send(fail_silently=False) != 1:
             raise ValueError("Email backend did not accept the order.")
+    except ValidationError as error:
+        order.delivery_status = PurchaseOrder.DeliveryStatus.FAILED
+        order.last_error = str(error.detail["recipients"]) if isinstance(error.detail, dict) and "recipients" in error.detail else "Dispatch failed; check order eligibility before retrying."
     except Exception:
         order.delivery_status = PurchaseOrder.DeliveryStatus.FAILED
         order.last_error = (
@@ -219,9 +267,6 @@ def deliver_purchase_order(order_id, request):
             message=f"{order.reference} was placed with {order.supplier_name}.",
             related=order.requisition, deduplication_key=f"purchase-order-dispatched:{order.pk}",
         )
-        from django.contrib.auth import get_user_model
-        from notifications.services import notify_users
-        recipients = get_user_model().objects.filter(is_active=True).filter(Q(pk__in=order.distribution_recipient_ids) | Q(groups__name__iregex=r"^(cfo|chief financial officer)$")).distinct()
-        notify_users(recipients, event="general", title="Signed purchase order sent", message=f"{order.reference} has been sent to {order.supplier_name}.", related=order)
+        notify_users(recipients.values(), event="general", title="Signed purchase order sent", message=f"{order.reference} has been sent to {order.supplier_name}.", related=order)
     order.save(update_fields=["delivery_attempts", "delivery_status", "last_error", "dispatched_at", "dispatched_by"])
     record_audit(action=AuditLog.Action.OTHER, module="requisitions", request=request, instance=order, details=f"Purchase Order supplier dispatch: {order.delivery_status}.")

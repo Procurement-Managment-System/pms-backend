@@ -61,7 +61,8 @@ class SupplierRegistrationInvitationTests(APITestCase):
             self.assertIn(text, mail.outbox[0].body)
         self.assertTrue(AuditLog.objects.filter(action=AuditLog.Action.CREATE,
             object_type=row._meta.label, object_id=str(row.pk)).exists())
-        listed = self.client.get(self.list_url, {"status": "PENDING", "q": "example"}).data["results"][0]
+        with patch("suppliers.registration_invitations.timezone.now", return_value=now):
+            listed = self.client.get(self.list_url, {"status": "PENDING", "q": "example"}).data["results"][0]
         self.assertFalse({"token_hash", "link", "email_sent"} & set(listed))
         self.assertNotIn(self.token(response), str(listed))
 

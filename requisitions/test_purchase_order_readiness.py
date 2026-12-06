@@ -10,7 +10,7 @@ from django.test import override_settings
 from unittest.mock import patch
 from PIL import Image
 
-from .models import Award, BidEvaluation, SupplierQuote
+from .models import Award, BidEvaluation, PurchaseOrder, SupplierQuote, SupplierQuoteLine
 from .serializers import RequisitionSerializer
 from .tests import RequisitionTestBase, SolicitationSetup
 
@@ -20,7 +20,11 @@ class PurchaseOrderReadinessTests(SolicitationSetup, RequisitionTestBase):
     def test_only_finalized_award_on_closed_sourcing_is_ready(self):
         solicitation = self.published()
         invitation = solicitation.invitations.first()
-        quote = SupplierQuote.objects.create(invitation=invitation, amount="20.00", response="Offer")
+        quote = SupplierQuote.objects.create(invitation=invitation, amount="18.00", response="Offer")
+        item = self.requisition.items.get()
+        SupplierQuoteLine.objects.create(
+            quote=quote, line_key="item-1", quantity=item.quantity, unit_price="9.00", line_total="18.00",
+        )
         evaluation = BidEvaluation.objects.create(requisition=self.requisition, evaluated_by=self.officer,
                                                   criteria="Price", score="90", recommendation="award")
         award = Award.objects.create(solicitation=solicitation, requisition=self.requisition,
@@ -35,24 +39,52 @@ class PurchaseOrderReadinessTests(SolicitationSetup, RequisitionTestBase):
         solicitation.closing_at = timezone.now() - timedelta(days=1)
         solicitation.save(update_fields=["published_at", "closing_at"])
         self.assertIsNone(readiness())
+        generate_url = reverse("requisition-purchase-order-generate", args=[self.requisition.pk])
+        payload = {
+            "supplier": invitation.supplier_id, "quote": quote.pk,
+            "delivery_address": "School", "terms": "As agreed",
+        }
+        rejected_draft = self.client.post(generate_url, payload, format="json")
+        self.assertEqual(rejected_draft.status_code, 400, rejected_draft.data)
+        self.assertIn("quote", rejected_draft.data)
         award.status = Award.Status.FINALIZED
         award.finalized_at = timezone.now()
         award.save(update_fields=["status", "finalized_at"])
         self.assertIsNone(readiness())
         quote.status = SupplierQuote.Status.AWARDED
         quote.save(update_fields=["status"])
-        self.assertEqual(readiness(), {"solicitation_id": solicitation.pk, "winning_quote_id": quote.pk})
-        response = self.client.post(reverse("requisition-purchase-order-generate", args=[self.requisition.pk]), {
-            "supplier": invitation.supplier_id, "quote": quote.pk,
-            "delivery_address": "School", "terms": "As agreed",
+        self.assertEqual(readiness(), {
+            "solicitation_id": solicitation.pk,
+            "winning_quote_id": quote.pk,
+            "supplier_id": invitation.supplier_id,
+            "line_prices": {item.pk: "9.00"},
+        })
+        rejected_price = self.client.post(generate_url, {
+            **payload, "line_prices": [{"requisition_item": item.pk, "unit_price": "10.00"}],
         }, format="json")
+        self.assertEqual(rejected_price.status_code, 400, rejected_price.data)
+        self.assertIn("line_prices", rejected_price.data)
+        other_invitation = solicitation.invitations.exclude(pk=invitation.pk).first()
+        other_quote = SupplierQuote.objects.create(
+            invitation=other_invitation, amount="20.00", response="Other offer", reference="QUO-OTHER-TEST",
+        )
+        rejected_quote = self.client.post(generate_url, {
+            **payload, "supplier": other_invitation.supplier_id, "quote": other_quote.pk,
+        }, format="json")
+        self.assertEqual(rejected_quote.status_code, 400, rejected_quote.data)
+        self.assertIn("quote", rejected_quote.data)
+        self.assertFalse(PurchaseOrder.objects.filter(requisition=self.requisition).exists())
+
+        response = self.client.post(generate_url, payload, format="json")
         self.assertEqual(response.status_code, 201, response.data)
+        self.assertEqual(PurchaseOrder.objects.get(pk=response.data["id"]).award_id, award.pk)
         template = self.client.get(reverse("purchase-order-template", args=[response.data["id"]]))
         self.assertEqual(template.status_code, 200)
         sheet = load_workbook(BytesIO(template.content)).active
         self.assertEqual(sheet["C12"].value, "SPECIFICATION")
         self.assertEqual(sheet["B13"].value, self.requisition.items.first().display_name)
-        self.assertEqual(sheet["G14"].value, 20)
+        self.assertEqual(sheet["F13"].value, 9)
+        self.assertEqual(sheet["G14"].value, 18)
         self.requisition.refresh_from_db()
         self.assertIsNone(readiness())
 

@@ -31,6 +31,14 @@ from .services import reject_requisition
 
 class ItemBudgetAccountingTests(TestCase):
     def setUp(self):
+        SystemSetting.objects.update_or_create(
+            key="budget.alert_high_usage_percent",
+            defaults={"label": "High budget usage threshold (%)", "value": "50", "value_type": "decimal"},
+        )
+        SystemSetting.objects.update_or_create(
+            key="budget.alert_repeat_days",
+            defaults={"label": "Budget alert repeat interval (days)", "value": "1", "value_type": "integer"},
+        )
         self.user = get_user_model().objects.create_user(username="requester")
         self.holder = get_user_model().objects.create_user(username="holder")
         self.holder.groups.add(Group.objects.create(name="Budget Holder"))
