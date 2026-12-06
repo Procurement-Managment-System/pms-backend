@@ -590,8 +590,9 @@ class RequisitionSerializer(serializers.ModelSerializer):
         return RequisitionAttachmentSerializer(obj.attachments.all(), many=True, context=self.context).data
 
     def _sourcing_document(self, obj):
-        link = obj.sourcing_document_links.select_related("solicitation").first()
-        return link.solicitation if link else obj.solicitations.first()
+        from .orders import purchase_order_solicitation
+
+        return purchase_order_solicitation(obj)
 
     def get_procurement_method(self, obj) -> str | None:
         document = self._sourcing_document(obj)
@@ -607,27 +608,30 @@ class RequisitionSerializer(serializers.ModelSerializer):
 
     def get_purchase_order_award(self, obj):
         """Identify a finalized award accepted by the existing order workflow."""
-        from .orders import awarded_line_prices, finalized_purchase_order_award
+        from .orders import awarded_line_prices, finalized_purchase_order_award, is_grouped_purchase_order
 
         if obj.status != Requisition.Status.APPROVED or obj.request_type != Requisition.RequestType.GOODS or obj.is_archived:
             return None
-        document = obj.solicitations.first()
-        if not document or document.effective_status != "CLOSED":
-            return None
+        document = self._sourcing_document(obj)
         if hasattr(obj, "purchase_order"):
             return None
-        award = finalized_purchase_order_award(obj, document)
+        award = finalized_purchase_order_award(document)
         if award is None:
             return None
-        prices = awarded_line_prices(
-            obj, document, award.winning_quote, list(obj.items.select_related("catalogue_item")),
-        )
-        return {
+        items = list(obj.items.select_related("catalogue_item"))
+        prices = awarded_line_prices(obj, document, award.winning_quote, items)
+        details = {
             "solicitation_id": document.pk,
             "winning_quote_id": award.winning_quote_id,
             "supplier_id": award.winning_quote.invitation.supplier_id,
             "line_prices": {item_id: str(price) for item_id, price in prices.items()},
         }
+        if is_grouped_purchase_order(document):
+            if not prices:
+                return None
+            details["requisition_quote_amount"] = str(sum(prices[item.pk] * item.quantity for item in items))
+        return details
+
     workflow_route_is_exception = serializers.BooleanField(source="workflow_route.is_exception_path", read_only=True, default=False)
     exception_authorization_valid = serializers.SerializerMethodField()
     payment_status_display = serializers.CharField(source="get_payment_status_display", read_only=True)

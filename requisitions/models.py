@@ -479,7 +479,7 @@ class PurchaseOrder(models.Model):
     )
     requisition = models.OneToOneField(Requisition, on_delete=models.PROTECT, related_name="purchase_order")
     supplier = models.ForeignKey("suppliers.Supplier", on_delete=models.PROTECT, related_name="purchase_orders")
-    quote = models.OneToOneField("SupplierQuote", null=True, blank=True, on_delete=models.PROTECT, related_name="purchase_order")
+    quote = models.ForeignKey("SupplierQuote", null=True, blank=True, on_delete=models.PROTECT, related_name="purchase_orders")
     supplier_name = models.CharField(max_length=255)
     supplier_email = models.EmailField()
     supplier_address = models.TextField(blank=True)

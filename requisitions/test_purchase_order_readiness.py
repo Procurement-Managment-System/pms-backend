@@ -16,6 +16,60 @@ from .tests import RequisitionTestBase, SolicitationSetup
 
 
 class PurchaseOrderReadinessTests(SolicitationSetup, RequisitionTestBase):
+    @override_settings(EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend")
+    def test_grouped_rfq_generates_an_order_at_each_requisition_quote_total(self):
+        second = self.make_requisition()
+        second.status = self.requisition.status
+        second.save(update_fields=["status"])
+        draft = self.draft(requisitions=[self.requisition.pk, second.pk])
+        self.assertEqual(draft.status_code, 201, draft.data)
+        published = self.publish(draft.data["id"])
+        self.assertEqual(published.status_code, 200, published.data)
+        solicitation = self.requisition.solicitations.get()
+        solicitation.closing_at = timezone.now() - timedelta(days=1)
+        solicitation.published_at = timezone.now() - timedelta(days=2)
+        solicitation.save(update_fields=["closing_at", "published_at"])
+        invitation = solicitation.invitations.first()
+        quote = SupplierQuote.objects.create(
+            invitation=invitation, amount="34.00", response="Both lots", status=SupplierQuote.Status.AWARDED,
+        )
+        SupplierQuoteLine.objects.create(
+            quote=quote, line_key="item-1", quantity=2, unit_price="9.00", line_total="18.00",
+        )
+        evaluation = BidEvaluation.objects.create(
+            requisition=self.requisition, evaluated_by=self.officer,
+            criteria="Price", score="90", recommendation="award",
+        )
+        award = Award.objects.create(
+            solicitation=solicitation, requisition=self.requisition, winning_quote=quote,
+            bid_evaluation=evaluation, awarded_by=self.officer, justification="Best offer",
+            reference="AWARD-GROUPED", status=Award.Status.FINALIZED, finalized_at=timezone.now(),
+        )
+        payload = {
+            "supplier": invitation.supplier_id, "quote": quote.pk,
+            "delivery_address": "School", "terms": "As agreed",
+        }
+        second_url = reverse("requisition-purchase-order-generate", args=[second.pk])
+        self.assertIsNone(RequisitionSerializer(second).data["purchase_order_award"])
+        rejected = self.client.post(second_url, payload, format="json")
+        self.assertEqual(rejected.status_code, 400, rejected.data)
+        self.assertIn("line_prices", rejected.data)
+        SupplierQuoteLine.objects.create(
+            quote=quote, line_key="item-2", quantity=2, unit_price="8.00", line_total="16.00",
+        )
+        for requisition, price, total in [(self.requisition, "9.00", "18.00"), (second, "8.00", "16.00")]:
+            item = requisition.items.get()
+            readiness = RequisitionSerializer(requisition).data["purchase_order_award"]
+            self.assertEqual(readiness["line_prices"], {item.pk: price})
+            self.assertEqual(readiness["requisition_quote_amount"], total)
+            url = reverse("requisition-purchase-order-generate", args=[requisition.pk])
+            response = self.client.post(url, payload, format="json")
+            self.assertEqual(response.status_code, 201, response.data)
+            order = PurchaseOrder.objects.get(pk=response.data["id"])
+            self.assertEqual(order.award_id, award.pk)
+            self.assertEqual(str(order.total), total)
+            self.assertEqual([line["requisition_item"] for line in order.lines], [item.pk])
+
     @override_settings(EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend')
     def test_only_finalized_award_on_closed_sourcing_is_ready(self):
         solicitation = self.published()

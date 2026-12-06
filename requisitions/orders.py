@@ -18,7 +18,7 @@ from core.permissions import CanAccessProcurement
 from notifications.services import notify_user, notify_users
 from suppliers.models import Supplier
 
-from .models import Award, BidEvaluation, ConflictOfInterestDeclaration, PurchaseOrder, Requisition, SingleSourcePurchase, Solicitation, SupplierQuote
+from .models import Award, BidEvaluation, ConflictOfInterestDeclaration, PurchaseOrder, Requisition, SingleSourcePurchase, SupplierQuote
 from .services import requisition_total
 
 
@@ -43,30 +43,50 @@ def purchase_order_line_key(requisition_item):
     return {"requisition_item": int(item_id)}
 
 
-def finalized_purchase_order_award(requisition, solicitation):
-    if not BidEvaluation.objects.filter(requisition=requisition, recommendation=BidEvaluation.Recommendation.AWARD).exists():
+def purchase_order_solicitation(requisition):
+    link = requisition.sourcing_document_links.select_related("solicitation").first()
+    return link.solicitation if link else requisition.solicitations.first()
+
+
+def finalized_purchase_order_award(solicitation):
+    if solicitation is None or solicitation.effective_status != "CLOSED":
+        return None
+    if not BidEvaluation.objects.filter(
+        requisition_id=solicitation.requisition_id, recommendation=BidEvaluation.Recommendation.AWARD,
+    ).exists():
         return None
     return Award.objects.filter(
-        requisition=requisition, solicitation=solicitation, status=Award.Status.FINALIZED,
+        requisition_id=solicitation.requisition_id, solicitation=solicitation, status=Award.Status.FINALIZED,
         winning_quote__status=SupplierQuote.Status.AWARDED,
         winning_quote__invitation__solicitation=solicitation,
     ).select_related("winning_quote__invitation").first()
 
 
+def is_grouped_purchase_order(solicitation):
+    return (
+        len((solicitation.requirements or {}).get("lots", [])) > 1
+        or solicitation.request_links.count() > 1
+    )
+
+
 def awarded_line_prices(requisition, solicitation, quote, items):
     """Match positional quote keys against the saved RFQ, then uniquely to PO items."""
     lots = (solicitation.requirements or {}).get("lots", [])
-    if len(lots) != 1 or lots[0].get("requisition_id") != requisition.pk:
-        return {}
+    offset = 0
+    requested_items = []
+    for lot in lots:
+        if lot.get("requisition_id") == requisition.pk:
+            requested_items = lot.get("items", [])
+            break
+        offset += len(lot.get("items", []))
     quoted_lines = {line.line_key: line for line in quote.lines.all()}
-    requested_items = lots[0].get("items", [])
-    if len(requested_items) != len(items) or len(quoted_lines) != len(items):
+    if len(requested_items) != len(items):
         return {}
 
     prices = {}
-    for index, requested in enumerate(requested_items, 1):
+    for index, requested in enumerate(requested_items, offset + 1):
         line = quoted_lines.get(f"item-{index}")
-        if line is None or line.quantity != requested.get("quantity"):
+        if line is None or line.unit_price <= 0 or line.quantity != requested.get("quantity"):
             return {}
         matches = [
             item for item in items
@@ -95,12 +115,12 @@ def generate_purchase_order(data, request):
     if single_source and single_source.supplier_id != supplier.pk:
         raise ValidationError({"supplier": "The supplier must match the Single-Source decision."})
     quote = data.pop("quote", None)
-    solicitation = Solicitation.objects.filter(requisition=requisition).first()
+    solicitation = purchase_order_solicitation(requisition)
     award_id = None
     if solicitation:
         if solicitation.effective_status != "CLOSED":
             raise ValidationError({"requisition": "Competitive sourcing must close before an order is generated."})
-        award = finalized_purchase_order_award(requisition, solicitation)
+        award = finalized_purchase_order_award(solicitation)
         if award is None:
             raise ValidationError({"quote": "Finalize the winning award before placing the order."})
         if quote is None or quote.pk != award.winning_quote_id or quote.invitation.supplier_id != supplier.pk:
@@ -115,8 +135,11 @@ def generate_purchase_order(data, request):
     prices = {item["requisition_item"]: item["unit_price"] for item in overrides}
     if len(prices) != len(overrides) or set(prices) - {item.pk for item in items}:
         raise ValidationError({"line_prices": "Each price must identify a distinct item on this requisition."})
+    grouped = solicitation and is_grouped_purchase_order(solicitation)
     if solicitation and quote is not None:
         quoted_prices = awarded_line_prices(requisition, solicitation, quote, items)
+        if grouped and not quoted_prices:
+            raise ValidationError({"line_prices": "The winning quote must cover every item on this request."})
         if any(price != quoted_prices[item_id] for item_id, price in prices.items() if item_id in quoted_prices):
             raise ValidationError({"line_prices": "Unit prices must match the finalized winning quotation."})
         prices.update(quoted_prices)
@@ -135,7 +158,7 @@ def generate_purchase_order(data, request):
     approved = requisition.budget_reserved_amount or requisition_total(requisition)
     if total > approved:
         raise ValidationError({"line_prices": "The order total exceeds the approved amount."})
-    if quote is not None and total != quote.amount:
+    if quote is not None and not grouped and total != quote.amount:
         raise ValidationError({"line_prices": "The order total must match the selected supplier quote."})
     expected = data.get("expected_delivery_date")
     if expected and expected < organisation_today():
