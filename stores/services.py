@@ -49,7 +49,11 @@ def po_line_progress(purchase_order, received_quantities=None):
     """Count physical arrivals, including rejected quantities, from verified receipts."""
     if received_quantities is None:
         received_quantities = verified_receipt_totals([purchase_order.pk])[purchase_order.pk]
+    if purchase_order.requisition.request_type == Requisition.RequestType.SERVICES:
+        return
     for line in purchase_order.lines:
+        if line.get("item_type") == Requisition.RequestType.SERVICES:
+            continue
         item_id = line["requisition_item"]
         received = received_quantities.get(item_id, 0)
         ordered = line["quantity"]
@@ -183,7 +187,9 @@ def receivable_purchase_orders(query=""):
             Q(acknowledged_at__isnull=False) | Q(delivery_status=PurchaseOrder.DeliveryStatus.SENT)
         )
     )
-    orders = PurchaseOrder.objects.filter(receivable, dispatched_at__isnull=False).annotate(
+    orders = PurchaseOrder.objects.filter(receivable, dispatched_at__isnull=False).exclude(
+        requisition__request_type=Requisition.RequestType.SERVICES,
+    ).annotate(
         outstanding_qty=RawSQL(_outstanding_lines_sql(), (GoodsReceipt.Status.VERIFIED,)),
     ).filter(outstanding_qty__gt=0)
     query = query.strip()
@@ -227,6 +233,11 @@ def record_delivery_for_received_po(purchase_order, actor, *, delivered_at=None)
                 return False, False, "The purchase order still has outstanding quantities."
 
             requisition = Requisition.objects.select_for_update().get(pk=order.requisition_id)
+            if requisition.request_type == Requisition.RequestType.MIXED:
+                from contracts.models import Contract
+
+                if not Contract.objects.filter(requisition=requisition, status=Contract.Status.CLOSED).exists():
+                    return False, False, "Goods are received. The service contract must close before recording delivery."
             if Delivery.objects.filter(requisition=requisition).exists():
                 return False, False, "A delivery has already been recorded for this requisition."
             if requisition.status in (

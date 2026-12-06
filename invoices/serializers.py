@@ -3,6 +3,7 @@ from decimal import Decimal
 from django.core.exceptions import ValidationError as ModelValidationError
 from rest_framework import serializers
 
+from contracts.models import Contract
 from core.payment_evidence import validate_evidence_file
 from requisitions.models import PurchaseOrder
 
@@ -10,7 +11,8 @@ from .models import SupplierInvoice
 
 
 class SupplierInvoiceCreateSerializer(serializers.Serializer):
-    purchase_order = serializers.PrimaryKeyRelatedField(queryset=PurchaseOrder.objects.all())
+    purchase_order = serializers.PrimaryKeyRelatedField(queryset=PurchaseOrder.objects.all(), required=False)
+    contract = serializers.PrimaryKeyRelatedField(queryset=Contract.objects.all(), required=False)
     invoice_number = serializers.CharField(max_length=150)
     invoice_date = serializers.DateField()
     due_date = serializers.DateField(required=False, allow_null=True)
@@ -25,8 +27,10 @@ class SupplierInvoiceCreateSerializer(serializers.Serializer):
         return validate_evidence_file(value, label="Invoice document")
 
     def validate(self, attrs):
+        if bool(attrs.get("purchase_order")) == bool(attrs.get("contract")):
+            raise serializers.ValidationError("Select exactly one purchase order or contract.")
         invoice = SupplierInvoice(
-            purchase_order=attrs["purchase_order"], invoice_date=attrs["invoice_date"],
+            purchase_order=attrs.get("purchase_order"), contract=attrs.get("contract"), invoice_date=attrs["invoice_date"],
             due_date=attrs.get("due_date"), currency=attrs.get("currency", ""),
         )
         try:
@@ -42,7 +46,7 @@ class SupplierInvoiceSerializer(serializers.ModelSerializer):
     class Meta:
         model = SupplierInvoice
         fields = (
-            "id", "number", "invoice_number", "purchase_order", "po_number",
+            "id", "number", "invoice_number", "purchase_order", "po_number", "contract",
             "requisition", "supplier", "invoice_date", "due_date", "currency",
             "amount", "tax_amount", "status", "match_status", "match_details",
             "decided_by", "decided_at", "decision_reason", "recorded_by", "created_at", "updated_at",

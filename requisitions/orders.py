@@ -28,8 +28,8 @@ def _check_order_access(request, requisition):
     if requisition.requester_id == request.user.pk:
         raise PermissionDenied("You cannot place an order for your own request.")
     if (requisition.status != Requisition.Status.APPROVED or requisition.is_archived
-            or requisition.request_type != Requisition.RequestType.GOODS):
-        raise ValidationError({"requisition": "An approved, unarchived goods request is required."})
+            or not requisition.request_type):
+        raise ValidationError({"requisition": "An approved, unarchived requisition is required."})
     if ConflictOfInterestDeclaration.objects.filter(
         requisition=requisition, declared_by=request.user,
         status__in=[ConflictOfInterestDeclaration.Declaration.DECLARED, ConflictOfInterestDeclaration.Declaration.RECUSED],
@@ -60,6 +60,16 @@ def finalized_purchase_order_award(solicitation):
         winning_quote__status=SupplierQuote.Status.AWARDED,
         winning_quote__invitation__solicitation=solicitation,
     ).select_related("winning_quote__invitation").first()
+
+
+def purchase_order_items(requisition, items):
+    if requisition.request_type == Requisition.RequestType.MIXED:
+        return [item for item in items if item.item_type == Requisition.RequestType.GOODS]
+    return items
+
+
+def uses_requisition_quote_subtotal(requisition, solicitation):
+    return requisition.request_type == Requisition.RequestType.MIXED or is_grouped_purchase_order(solicitation)
 
 
 def is_grouped_purchase_order(solicitation):
@@ -128,17 +138,19 @@ def generate_purchase_order(data, request):
         award_id = award.pk
     elif quote is not None:
         raise ValidationError({"quote": "The quote must belong to this requisition's solicitation."})
-    items = list(requisition.items.select_related("catalogue_item").order_by("pk"))
+    all_items = list(requisition.items.select_related("catalogue_item").order_by("pk"))
+    items = purchase_order_items(requisition, all_items)
     if not items or any(item.estimated_unit_cost is None or item.estimated_unit_cost <= 0 or item.quantity <= 0 for item in items):
         raise ValidationError({"requisition": "Complete positive goods quantities and costs are required."})
     overrides = data.pop("line_prices", [])
     prices = {item["requisition_item"]: item["unit_price"] for item in overrides}
     if len(prices) != len(overrides) or set(prices) - {item.pk for item in items}:
         raise ValidationError({"line_prices": "Each price must identify a distinct item on this requisition."})
-    grouped = solicitation and is_grouped_purchase_order(solicitation)
+    scoped_quote = solicitation and uses_requisition_quote_subtotal(requisition, solicitation)
     if solicitation and quote is not None:
-        quoted_prices = awarded_line_prices(requisition, solicitation, quote, items)
-        if grouped and not quoted_prices:
+        award_prices = awarded_line_prices(requisition, solicitation, quote, all_items)
+        quoted_prices = {item.pk: award_prices[item.pk] for item in items if item.pk in award_prices}
+        if scoped_quote and not quoted_prices:
             raise ValidationError({"line_prices": "The winning quote must cover every item on this request."})
         if any(price != quoted_prices[item_id] for item_id, price in prices.items() if item_id in quoted_prices):
             raise ValidationError({"line_prices": "Unit prices must match the finalized winning quotation."})
@@ -153,12 +165,18 @@ def generate_purchase_order(data, request):
             **purchase_order_line_key(item),
             "name": item.catalogue_item.name if item.catalogue_item_id else item.custom_name,
             "details": "\n".join(filter(None, [item.notes, item.catalogue_item.description if item.catalogue_item_id else item.custom_details])),
-            "quantity": item.quantity, "unit": item.unit, "unit_price": str(price), "total": str(line_total),
+            "quantity": item.quantity, "unit": item.unit,
+            "item_type": item.item_type or requisition.request_type, "unit_price": str(price), "total": str(line_total),
         })
     approved = requisition.budget_reserved_amount or requisition_total(requisition)
-    if total > approved:
+    service_commitment = 0
+    if requisition.request_type == Requisition.RequestType.MIXED:
+        contract = getattr(requisition, "service_contract", None)
+        if contract and contract.status in (contract.Status.APPROVED, contract.Status.CLOSED):
+            service_commitment = contract.value
+    if total + service_commitment > approved:
         raise ValidationError({"line_prices": "The order total exceeds the approved amount."})
-    if quote is not None and not grouped and total != quote.amount:
+    if quote is not None and not scoped_quote and total != quote.amount:
         raise ValidationError({"line_prices": "The order total must match the selected supplier quote."})
     expected = data.get("expected_delivery_date")
     if expected and expected < organisation_today():

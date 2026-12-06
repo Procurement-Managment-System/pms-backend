@@ -13,6 +13,7 @@ class Requisition(models.Model):
     class RequestType(models.TextChoices):
         GOODS = "goods", "Goods"
         SERVICES = "services", "Services"
+        MIXED = "mixed", "Goods & services"
 
     class Status(models.TextChoices):
         DRAFT = "DRAFT", "Draft"
@@ -189,6 +190,10 @@ class RequisitionItem(models.Model):
         blank=True,
         on_delete=models.PROTECT,
         related_name="requisition_items",
+    )
+    item_type = models.CharField(
+        max_length=20, choices=Requisition.RequestType.choices[:2],
+        blank=True,
     )
     # Used instead of a catalogue item for a non-catalogue request.
     custom_name = models.CharField(max_length=255, blank=True)

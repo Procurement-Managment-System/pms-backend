@@ -4465,6 +4465,7 @@ class NonCatalogueItemTests(RequisitionTestBase):
             f"{BASE}{created.data['id']}/", {"request_type": "services"}, format="json"
         )
         self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data["items"][0]["item_type"], "services")
 
     def test_changing_the_type_still_checks_the_catalogue_items(self):
         created = self.create([self.catalogue_line(), self.custom_item()])

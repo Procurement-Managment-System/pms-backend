@@ -462,6 +462,7 @@ class RequisitionItemSerializer(serializers.ModelSerializer):
             "id",
             "catalogue_item",
             "catalogue_item_name",
+            "item_type",
             "item_name",
             "custom_name",
             "custom_details",
@@ -566,6 +567,7 @@ class RequisitionSerializer(serializers.ModelSerializer):
     procurement_rule = serializers.SerializerMethodField()
     sourcing_status = serializers.SerializerMethodField()
     purchase_order_award = serializers.SerializerMethodField()
+    contract_award = serializers.SerializerMethodField()
     estimated_total = serializers.SerializerMethodField()
 
     @extend_schema_field(OpenApiTypes.DECIMAL)
@@ -606,11 +608,41 @@ class RequisitionSerializer(serializers.ModelSerializer):
         document = self._sourcing_document(obj)
         return document.effective_status if document else ("COMPLETED" if getattr(obj, "single_source_purchase", None) else "NOT_ASSIGNED")
 
+    def get_contract_award(self, obj):
+        from .orders import finalized_purchase_order_award
+
+        if (
+            obj.status != Requisition.Status.APPROVED or obj.is_archived
+            or obj.request_type not in (Requisition.RequestType.SERVICES, Requisition.RequestType.MIXED)
+            or hasattr(obj, "service_contract")
+        ):
+            return None
+        document = self._sourcing_document(obj)
+        if document:
+            award = finalized_purchase_order_award(document)
+            if award:
+                return {
+                    "award_id": award.pk,
+                    "winning_quote_id": award.winning_quote_id,
+                    "supplier_id": award.winning_quote.invitation.supplier_id,
+                }
+        else:
+            decision = getattr(obj, "single_source_purchase", None)
+            if decision:
+                return {"supplier_id": decision.supplier_id}
+        return None
+
     def get_purchase_order_award(self, obj):
         """Identify a finalized award accepted by the existing order workflow."""
-        from .orders import awarded_line_prices, finalized_purchase_order_award, is_grouped_purchase_order
+        from .orders import (
+            awarded_line_prices, finalized_purchase_order_award, purchase_order_items,
+            uses_requisition_quote_subtotal,
+        )
 
-        if obj.status != Requisition.Status.APPROVED or obj.request_type != Requisition.RequestType.GOODS or obj.is_archived:
+        if (
+            obj.status != Requisition.Status.APPROVED or obj.is_archived
+            or not obj.request_type
+        ):
             return None
         document = self._sourcing_document(obj)
         if hasattr(obj, "purchase_order"):
@@ -618,15 +650,17 @@ class RequisitionSerializer(serializers.ModelSerializer):
         award = finalized_purchase_order_award(document)
         if award is None:
             return None
-        items = list(obj.items.select_related("catalogue_item"))
-        prices = awarded_line_prices(obj, document, award.winning_quote, items)
+        all_items = list(obj.items.select_related("catalogue_item"))
+        items = purchase_order_items(obj, all_items)
+        award_prices = awarded_line_prices(obj, document, award.winning_quote, all_items)
+        prices = {item.pk: award_prices[item.pk] for item in items if item.pk in award_prices}
         details = {
             "solicitation_id": document.pk,
             "winning_quote_id": award.winning_quote_id,
             "supplier_id": award.winning_quote.invitation.supplier_id,
             "line_prices": {item_id: str(price) for item_id, price in prices.items()},
         }
-        if is_grouped_purchase_order(document):
+        if uses_requisition_quote_subtotal(obj, document):
             if not prices:
                 return None
             details["requisition_quote_amount"] = str(sum(prices[item.pk] * item.quantity for item in items))
@@ -732,7 +766,7 @@ class RequisitionSerializer(serializers.ModelSerializer):
             "payment_status_display",
             "payment_totals",
             "single_source_purchase",
-            "attachments", "procurement_method", "procurement_rule", "sourcing_status", "purchase_order_award",
+            "attachments", "procurement_method", "procurement_rule", "sourcing_status", "purchase_order_award", "contract_award",
             "workflow_route",
             "workflow_route_name",
             "workflow_route_is_exception", "exception_authorized_by", "exception_authorized_at",
@@ -848,8 +882,15 @@ class RequisitionSerializer(serializers.ModelSerializer):
         elif self.instance is not None and any(field in attrs for field in ('request_type', 'department', 'school')):
             # The type is changing while the basket stays: the items already
             # on the requisition still have to match it.
+            retype_custom_items = (
+                request_type != self.instance.request_type
+                and request_type != Requisition.RequestType.MIXED
+            )
             items = [
-                {"catalogue_item": item.catalogue_item}
+                {
+                    "catalogue_item": item.catalogue_item,
+                    "item_type": request_type if retype_custom_items and not item.catalogue_item_id else item.item_type,
+                }
                 for item in self.instance.items.all()
             ]
         else:
@@ -860,21 +901,19 @@ class RequisitionSerializer(serializers.ModelSerializer):
         allowed_ids = set(items_for(published_items().filter(pk__in=item_ids), request_pairs(department, school)).values_list('pk', flat=True)) if item_ids else set()
         if any(pk not in allowed_ids for pk in item_ids):
             raise serializers.ValidationError({'items': 'An item is not available for your school and department.'})
-        for item in items:
-            catalogue_item = item.get("catalogue_item")
-            # A non-catalogue item has no catalogue type to check.
-            if (
-                catalogue_item is not None
-                and request_type
-                and catalogue_item.type != request_type
-            ):
-                raise serializers.ValidationError(
-                    {
-                        "items": (
-                            f"'{catalogue_item.name}' is not a "
-                            f"{request_type} item."
-                        )
-                    }
+        if items or "items" in attrs or "request_type" in attrs:
+            from .services import requisition_item_type_error
+
+            message = requisition_item_type_error(
+                request_type, [(item.get("item_type"), item.get("catalogue_item")) for item in items],
+            )
+            if message:
+                raise serializers.ValidationError({"items": message})
+        for item in attrs.get("items", []):
+            if not item.get("item_type"):
+                catalogue_item = item.get("catalogue_item")
+                item["item_type"] = (
+                    catalogue_item.type if catalogue_item else request_type or ""
                 )
         return attrs
 
@@ -891,6 +930,7 @@ class RequisitionSerializer(serializers.ModelSerializer):
     @transaction.atomic
     def update(self, instance, validated_data):
         items = validated_data.pop("items", None)
+        previous_request_type = instance.request_type
         instance = super().update(instance, validated_data)
         if items is not None:
             instance.items.all().delete()
@@ -900,6 +940,8 @@ class RequisitionSerializer(serializers.ModelSerializer):
                     for item in items
                 ]
             )
+        elif instance.request_type != previous_request_type and instance.request_type != Requisition.RequestType.MIXED:
+            instance.items.filter(catalogue_item__isnull=True).update(item_type=instance.request_type)
         return instance
 
 

@@ -17,6 +17,95 @@ from .tests import RequisitionTestBase, SolicitationSetup
 
 class PurchaseOrderReadinessTests(SolicitationSetup, RequisitionTestBase):
     @override_settings(EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend")
+    def test_service_purchase_order_does_not_enter_goods_receiving(self):
+        from stores.services import po_line_progress
+
+        requisition = self.requisition
+        requisition.request_type = "services"
+        requisition.save(update_fields=["request_type"])
+        response = self.client.post(reverse("requisition-purchase-order-generate", args=[requisition.pk]), {
+            "supplier": self.suppliers[0].pk, "delivery_address": "School", "terms": "As agreed",
+        }, format="json")
+        self.assertEqual(response.status_code, 201, response.data)
+        order = PurchaseOrder.objects.get(pk=response.data["id"])
+        self.assertEqual(order.lines[0]["item_type"], "services")
+        self.assertEqual(list(po_line_progress(order)), [])
+
+    @override_settings(EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend")
+    def test_mixed_award_creates_a_goods_only_purchase_order(self):
+        from .models import Requisition, RequisitionItem
+        from .services import requisition_item_type_error
+
+        requisition = self.requisition
+        requisition.request_type = Requisition.RequestType.MIXED
+        requisition.save(update_fields=["request_type"])
+        goods = requisition.items.get()
+        goods.item_type = Requisition.RequestType.GOODS
+        goods.save(update_fields=["item_type"])
+        self.assertIsNotNone(requisition_item_type_error(requisition.request_type, [(goods.item_type, goods.catalogue_item)]))
+        service = RequisitionItem.objects.create(
+            requisition=requisition, custom_name="Installation", quantity=1,
+            estimated_unit_cost="10.00", item_type=Requisition.RequestType.SERVICES,
+        )
+        self.assertIsNone(requisition_item_type_error(
+            requisition.request_type, [(goods.item_type, goods.catalogue_item), (service.item_type, None)],
+        ))
+        solicitation = self.published()
+        solicitation.closing_at = timezone.now() - timedelta(days=1)
+        solicitation.published_at = timezone.now() - timedelta(days=2)
+        solicitation.save(update_fields=["closing_at", "published_at"])
+        invitation = solicitation.invitations.first()
+        quote = SupplierQuote.objects.create(
+            invitation=invitation, amount="25.00", response="Supply and install", status=SupplierQuote.Status.AWARDED,
+        )
+        for index, item in enumerate(solicitation.requirements["lots"][0]["items"], 1):
+            price = 7 if item["name"] == service.display_name else 9
+            SupplierQuoteLine.objects.create(
+                quote=quote, line_key=f"item-{index}", quantity=item["quantity"],
+                unit_price=price, line_total=price * item["quantity"],
+            )
+        evaluation = BidEvaluation.objects.create(
+            requisition=requisition, evaluated_by=self.officer,
+            criteria="Price", score="90", recommendation="award",
+        )
+        Award.objects.create(
+            solicitation=solicitation, requisition=requisition, winning_quote=quote,
+            bid_evaluation=evaluation, awarded_by=self.officer, justification="Best offer",
+            reference="AWARD-MIXED", status=Award.Status.FINALIZED, finalized_at=timezone.now(),
+        )
+        readiness = RequisitionSerializer(requisition).data["purchase_order_award"]
+        self.assertEqual(readiness["line_prices"], {goods.pk: "9.00"})
+        self.assertEqual(readiness["requisition_quote_amount"], "18.00")
+        response = self.client.post(reverse("requisition-purchase-order-generate", args=[requisition.pk]), {
+            "supplier": invitation.supplier_id, "quote": quote.pk,
+            "delivery_address": "School", "terms": "As agreed",
+        }, format="json")
+        self.assertEqual(response.status_code, 201, response.data)
+        order = PurchaseOrder.objects.get(pk=response.data["id"])
+        self.assertEqual(str(order.total), "18.00")
+        self.assertEqual([line["requisition_item"] for line in order.lines], [goods.pk])
+        contract_ready = RequisitionSerializer(requisition).data["contract_award"]
+        self.assertEqual(contract_ready["winning_quote_id"], quote.pk)
+        today = timezone.localdate().isoformat()
+        contract_data = {
+            "requisition": requisition.pk, "title": "Installation", "kind": "SERVICES",
+            "supplier": invitation.supplier_id, "department": requisition.department_id,
+            "start_date": today, "end_date": today, "description": "Install the ordered goods",
+        }
+        from contracts.serializers import ContractSerializer
+
+        rejected = ContractSerializer(data={**contract_data, "value": "25.00"})
+        self.assertFalse(rejected.is_valid())
+        self.assertIn("value", rejected.errors)
+        contract = self.client.post(reverse("contract-generate", args=[requisition.pk]), {
+            "start_date": today, "end_date": today,
+        }, format="json")
+        self.assertEqual(contract.status_code, 201, contract.data)
+        self.assertEqual(contract.data["winning_quote"], quote.pk)
+        self.assertEqual(contract.data["service_lines"][0]["requisition_item"], service.pk)
+
+
+    @override_settings(EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend")
     def test_grouped_rfq_generates_an_order_at_each_requisition_quote_total(self):
         second = self.make_requisition()
         second.status = self.requisition.status

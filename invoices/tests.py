@@ -54,6 +54,39 @@ class InvoiceModelAndMatchTests(TestCase):
         )
         receipt.lines.update(accepted_qty=accepted, rejected_qty=rejected)
 
+    def test_service_invoice_counts_each_confirmed_milestone_once(self):
+        from contracts.models import Contract, ContractMilestone, ServiceEvidence
+        from departments.models import Department
+        from django.utils import timezone
+
+        requisition = self.order.requisition
+        requisition.department = Department.objects.create(name="Service Finance", code="SVFIN")
+        requisition.save(update_fields=["department"])
+        today = organisation_today()
+        contract = Contract.objects.create(
+            title="Installation", supplier=self.supplier, department=requisition.department,
+            requisition=requisition, kind="SERVICES", value="100.00", start_date=today,
+            end_date=today, status=Contract.Status.APPROVED,
+        )
+        milestone = ContractMilestone.objects.create(
+            contract=contract, title="Installed", due_date=today, amount="60.00",
+            completed_at=timezone.now(),
+        )
+        for title in ("Report", "Sign-off"):
+            ServiceEvidence.objects.create(
+                contract=contract, milestone=milestone, title=title, delivered_on=today,
+                file="contracts/evidence/sample.pdf", status="APPROVED",
+            )
+        ContractMilestone.objects.create(
+            contract=contract, title="Training", due_date=today, amount="40.00",
+        )
+        source = {"purchase_order": None, "contract": contract}
+        self.assertEqual(compute_match(self.invoice("60.00", **source))["match_status"], "MATCHED")
+        self.save_invoice("25.00", **source)
+        result = compute_match(self.invoice("36.00", **source))
+        self.assertEqual(result["confirmed_milestone_total"], "60.00")
+        self.assertEqual(result["failing_codes"], ["WITHIN_CONFIRMED_MILESTONES"])
+
     def test_fin_004_match_counts_only_accepted_verified_goods_without_writing(self):
         self.receive(4, rejected=4)
         self.receive(4, verified=False, number="GRN-INV-DRAFT")

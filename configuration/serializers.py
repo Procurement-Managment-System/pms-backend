@@ -732,7 +732,7 @@ class RouteSimulationSerializer(serializers.Serializer):
     department_id = serializers.IntegerField(min_value=1, required=False)
     required_date = serializers.DateField(required=False, allow_null=True)
     requisition_type = serializers.ChoiceField(
-        choices=["goods", "services", "any"], default="any"
+        choices=["goods", "services", "mixed", "any"], default="any"
     )
 
 

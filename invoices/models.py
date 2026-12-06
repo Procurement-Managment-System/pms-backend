@@ -15,7 +15,8 @@ DUPLICATE_INVOICE_MESSAGE = "This supplier already has an invoice with this numb
 
 
 def invoice_document_path(instance, filename):
-    return f"invoices/{instance.purchase_order_id}/{uuid4().hex}{Path(filename).suffix.lower()}"
+    parent = instance.purchase_order_id or f"contract-{instance.contract_id}"
+    return f"invoices/{parent}/{uuid4().hex}{Path(filename).suffix.lower()}"
 
 
 class SupplierInvoice(models.Model):
@@ -33,7 +34,10 @@ class SupplierInvoice(models.Model):
     number = models.CharField(max_length=32, unique=True, editable=False)
     invoice_number = models.CharField(max_length=150)
     purchase_order = models.ForeignKey(
-        "requisitions.PurchaseOrder", on_delete=models.PROTECT, related_name="invoices",
+        "requisitions.PurchaseOrder", on_delete=models.PROTECT, related_name="invoices", null=True, blank=True,
+    )
+    contract = models.ForeignKey(
+        "contracts.Contract", on_delete=models.PROTECT, related_name="invoices", null=True, blank=True,
     )
     requisition = models.ForeignKey(
         "requisitions.Requisition", on_delete=models.PROTECT, related_name="invoices", editable=False,
@@ -67,6 +71,11 @@ class SupplierInvoice(models.Model):
     class Meta:
         ordering = ["-created_at", "-pk"]
         constraints = [
+            models.CheckConstraint(
+                condition=Q(purchase_order__isnull=False, contract__isnull=True)
+                | Q(purchase_order__isnull=True, contract__isnull=False),
+                name="invoice_exactly_one_source",
+            ),
             models.UniqueConstraint(
                 fields=["supplier", "invoice_number"], condition=~Q(status="REJECTED"),
                 name="invoice_unique_active_supplier_number",
@@ -95,6 +104,14 @@ class SupplierInvoice(models.Model):
                 errors["supplier"] = "Use the purchase order supplier."
             if self.requisition_id and self.requisition_id != order.requisition_id:
                 errors["requisition"] = "Use the purchase order requisition."
+        if self.contract_id:
+            contract = self.contract
+            if self.currency and self.currency != contract.currency:
+                errors["currency"] = "Use the contract currency."
+            if self.supplier_id and self.supplier_id != contract.supplier_id:
+                errors["supplier"] = "Use the contract supplier."
+            if self.requisition_id and self.requisition_id != contract.requisition_id:
+                errors["requisition"] = "Use the contract requisition."
         if errors:
             raise ValidationError(errors)
 
