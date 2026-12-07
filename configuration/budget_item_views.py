@@ -21,18 +21,27 @@ def visible_items(user):
 
     items = BudgetItem.objects.select_related(
         "line__allocation__financial_year", "line__allocation__cost_center__department",
-        "school", "catalogue_item", "category",
+        "school", "section", "catalogue_item", "category",
     )
     if user.is_staff or user.is_superuser or has_role(user, FINANCE) or has_role(user, CFO):
         return items
     if is_budget_holder(user):
         return items.filter(
-            line__allocation__cost_center__owner=user, school__owner=user,
+            Q(school__owner=user)
+            | Q(shared_department=True, line__allocation__cost_center__department__campuses__owner=user),
+            Q(line__allocation__cost_center__owner=user) | Q(line__allocation__cost_center__owner__isnull=True),
             line__allocation__cost_center__is_active=True,
             line__allocation__cost_center__department__is_active=True,
-        )
-    if user.groups.filter(name__iregex=r"^department[ _-]head$").exists():
-        return items.filter(line__allocation__cost_center__department__head=user)
+        ).distinct()
+    from .reviewer_budget_scope import reviewer_budget_scope
+
+    assignments = list(user.reviewer_assignments.all())
+    headed = user.groups.filter(name__iregex=r"^department[ _-]head$").exists()
+    if assignments or headed:
+        scope = reviewer_budget_scope(assignments)
+        if headed:
+            scope |= Q(line__allocation__cost_center__department__head=user)
+        return items.filter(scope)
     raise PermissionDenied("Budget access is required.")
 
 
@@ -40,6 +49,8 @@ class BudgetItemRowSerializer(serializers.Serializer):
     id = serializers.IntegerField()
     school = serializers.CharField()
     school_id = serializers.IntegerField()
+    section_name = serializers.CharField(allow_blank=True)
+    shared_department = serializers.BooleanField()
     department = serializers.CharField()
     department_id = serializers.IntegerField()
     cost_center = serializers.CharField()
@@ -91,7 +102,7 @@ class BudgetItemListView(GenericAPIView):
     )
     def get(self, request):
         items = visible_items(request.user)
-        filters = {"financial_year": "line__allocation__financial_year_id", "school": "school_id",
+        filters = {"financial_year": "line__allocation__financial_year_id",
                    "department": "line__allocation__cost_center__department_id", "cost_center": "line__allocation__cost_center_id"}
         for key, field in filters.items():
             if request.query_params.get(key):
@@ -100,6 +111,15 @@ class BudgetItemListView(GenericAPIView):
                 except ValueError:
                     raise ValidationError({key: "Choose a valid filter."})
                 items = items.filter(**{field: value})
+        if request.query_params.get("school"):
+            try:
+                school_id = int(request.query_params["school"])
+            except ValueError:
+                raise ValidationError({"school": "Choose a valid filter."})
+            items = items.filter(
+                Q(school_id=school_id)
+                | Q(shared_department=True, line__allocation__cost_center__department__campuses=school_id)
+            ).distinct()
         if request.query_params.get("budget_period"):
             try:
                 period = FinancialPeriod.objects.get(pk=int(request.query_params["budget_period"]), kind=FinancialPeriod.Kind.BUDGET_PERIOD)
@@ -141,6 +161,8 @@ class BudgetItemListView(GenericAPIView):
             allocation = item.line.allocation
             center = allocation.cost_center
             rows.append({"id": item.pk, "school": item.school.name, "school_id": item.school_id,
+                "section_name": item.section.name if item.section_id else "",
+                "shared_department": item.shared_department,
                 "department": center.department.name, "department_id": center.department_id,
                 "cost_center": center.name, "cost_center_id": center.pk,
                 "category": item.category.name, "item": item.catalogue_item.name,

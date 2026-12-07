@@ -69,6 +69,7 @@ def requests_in_holder_scope(requests, user):
     other_centres = CostCenter.objects.filter(
         same_school, department_id=OuterRef("department_id"), is_active=True,
     ).exclude(owner=user)
+    other_owned_centres = other_centres.filter(owner__isnull=False)
     allocations = BudgetAllocation.objects.filter(
         Q(cost_center__campus="") | Q(cost_center__campus__iexact=OuterRef("scope_school_name")),
         cost_center__department_id=OuterRef("department_id"), cost_center__is_active=True,
@@ -95,6 +96,7 @@ def requests_in_holder_scope(requests, user):
     return requests.alias(
         has_owned_centre=Exists(owned),
         has_other_centre=Exists(other_centres),
+        has_other_owner=Exists(other_owned_centres),
         has_allocations=Exists(allocations),
         has_foreign_allocation=Exists(allocations.exclude(cost_center__in=owned_centres)),
         has_holds=Exists(holds),
@@ -102,16 +104,17 @@ def requests_in_holder_scope(requests, user):
         has_foreign_plan=Exists(items.filter(Exists(foreign_plans))),
         has_unmapped_item=Exists(items.filter(~Exists(plans))),
         has_items=Exists(items),
-    ).filter(has_owned_centre=True).filter(
-        Q(has_holds=True, has_foreign_hold=False)
-        | (
-            Q(has_holds=False, has_foreign_plan=False)
-            & (
+    ).filter(
+        Q(school__owner=user, school__is_active=True, school__activation_pending=False,
+          has_other_owner=False)
+        | (Q(has_owned_centre=True) & (
+            Q(has_holds=True, has_foreign_hold=False)
+            | (Q(has_holds=False, has_foreign_plan=False) & (
                 Q(has_allocations=True, has_foreign_allocation=False)
                 | Q(has_allocations=False, has_other_centre=False)
                 | Q(has_items=True, has_unmapped_item=False)
-            )
-        )
+            ))
+        ))
     )
 
 

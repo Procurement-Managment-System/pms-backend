@@ -15,6 +15,31 @@ ZERO = Decimal("0.00")
 CENT = Decimal("0.01")
 
 
+def scoped_plans(requisition, plans):
+    """Prefer the nearest section, then the school, then a shared department limit."""
+    from departments.reviewers import section_ancestors
+
+    ancestors = {pk: index for index, pk in enumerate(section_ancestors(requisition.section, requisition.school_id))}
+    ranked = {}
+    for plan in plans:
+        if plan.shared_department:
+            rank = len(ancestors) + 1
+        elif plan.school_id != requisition.school_id:
+            continue
+        elif plan.section_id is None:
+            rank = len(ancestors)
+        elif plan.section_id in ancestors:
+            rank = ancestors[plan.section_id]
+        else:
+            continue
+        key = plan.catalogue_item_id
+        if key not in ranked or rank < ranked[key][0]:
+            ranked[key] = (rank, [plan])
+        elif rank == ranked[key][0]:
+            ranked[key][1].append(plan)
+    return {key: value[1] for key, value in ranked.items()}
+
+
 def matching_budget_items(requisition, rows=None, *, cache=True):
     """Resolve an unambiguous item budget in the request's own scope and period."""
     if cache and hasattr(requisition, '_matched_item_budgets'):
@@ -23,14 +48,12 @@ def matching_budget_items(requisition, rows=None, *, cache=True):
     matches = {}
     if requisition.school_id and requisition.department_id and requisition.submitted_at:
         day = organisation_date(requisition.submitted_at)
-        plans = BudgetItem.objects.filter(school_id=requisition.school_id,
+        plans = BudgetItem.objects.filter(
             line__allocation__cost_center__department_id=requisition.department_id,
             line__allocation__financial_year__is_closed=False,
             catalogue_item_id__in={row.catalogue_item_id for row in rows if row.catalogue_item_id},
             start_date__lte=day, end_date__gte=day).select_related('line__allocation__cost_center')
-        by_item = {}
-        for plan in plans:
-            by_item.setdefault(plan.catalogue_item_id, []).append(plan)
+        by_item = scoped_plans(requisition, plans)
         for row in rows:
             candidates = by_item.get(row.catalogue_item_id, [])
             if len(candidates) == 1 and (not row.unit or row.unit == candidates[0].unit):
@@ -113,10 +136,10 @@ def reserve_items(requisition, year, *, persist=True):
     day = organisation_date(requisition.submitted_at)
     existing = {hold.requisition_item_id: hold for hold in requisition.item_budget_reservations.filter(
         submission_at=requisition.submitted_at, released_at__isnull=True)}
+    by_item = scoped_plans(requisition, [budget for budget in budgets if budget.start_date <= day <= budget.end_date])
     pending = []
     for row in requisition.items.order_by("pk"):
-        matches = [budget for budget in budgets if budget.school_id == requisition.school_id
-                   and budget.catalogue_item_id == row.catalogue_item_id and budget.start_date <= day <= budget.end_date]
+        matches = by_item.get(row.catalogue_item_id, [])
         if not matches:
             raise ValidationError({"item_budget": f"{row.display_name}: out of budget because no approved item budget matches this school and date. Check the item budget or request exception review."})
         if len(matches) != 1:

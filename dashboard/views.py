@@ -28,7 +28,7 @@ from .serializers import (
     FrontendDashboardSerializer,
     FrontendDashboardFilterSerializer,
 )
-from .services import build_dashboard, build_department_dashboard, system_activity
+from .services import build_dashboard, build_department_dashboard, build_reviewer_dashboard, system_activity
 from users.serializers import validate_role_assignment
 
 User = get_user_model()
@@ -317,6 +317,13 @@ class DepartmentDashboardView(APIView):
         if not admin:
             departments = departments.filter(head=request.user)
             if not departments.exists():
+                assignments = list(request.user.reviewer_assignments.all())
+                if assignments:
+                    payload = build_reviewer_dashboard(
+                        request=request, assignments=assignments, department_id=department_id,
+                        limit=query.validated_data["limit"],
+                    )
+                    return Response(DepartmentDashboardSerializer(payload).data)
                 raise PermissionDenied("No department is assigned to you as head. Ask your administrator to assign one.")
             if department_id is not None and not departments.filter(pk=department_id).exists():
                 raise PermissionDenied("You may only view your own department.")

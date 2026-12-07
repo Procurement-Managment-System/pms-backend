@@ -37,8 +37,10 @@ class School(models.Model):
     """A school and the head responsible for it."""
 
     name = models.CharField(max_length=120, unique=True)
-    school_type = models.CharField(max_length=12, blank=True, default='', choices=[
+    physical_campus = models.ForeignKey("PhysicalCampus", null=True, blank=True, on_delete=models.PROTECT, related_name="schools")
+    school_type = models.CharField(max_length=16, blank=True, default='', choices=[
         ('nursery', 'Nursery'), ('primary', 'Primary'), ('secondary', 'Secondary'),
+        ('international', 'International'),
     ])
     code = models.CharField(max_length=20, unique=True)
     region = models.CharField(max_length=40, blank=True)
@@ -100,6 +102,7 @@ Campus = School
 
 
 class DepartmentMembership(models.Model):
+    section = models.ForeignKey("Section", null=True, blank=True, on_delete=models.PROTECT)
     school = models.ForeignKey(
         "School", on_delete=models.PROTECT, null=True, blank=True,
         related_name="user_memberships",
@@ -136,3 +139,39 @@ class DepartmentMembership(models.Model):
 
     def __str__(self):
         return f"{self.user} — {self.department}"
+class PhysicalCampus(models.Model):
+    name = models.CharField(max_length=120, unique=True)
+
+    class Meta:
+        ordering = ["name"]
+
+    def __str__(self):
+        return self.name
+
+
+class Section(models.Model):
+    school = models.ForeignKey("School", on_delete=models.PROTECT, related_name="sections")
+    parent = models.ForeignKey("self", null=True, blank=True, on_delete=models.PROTECT)
+    name = models.CharField(max_length=120)
+
+    class Meta:
+        ordering = ["school__name", "name"]
+
+    def __str__(self):
+        return f"{self.school.name} / {self.name}"
+
+
+class ReviewerAssignment(models.Model):
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="reviewer_assignments")
+    title = models.CharField(max_length=120)
+    school = models.ForeignKey("School", null=True, blank=True, on_delete=models.PROTECT)
+    section = models.ForeignKey(Section, null=True, blank=True, on_delete=models.PROTECT)
+    department = models.ForeignKey(Department, null=True, blank=True, on_delete=models.PROTECT)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(school__isnull=False) | models.Q(department__isnull=False),
+                name="reviewer_has_organisation_scope",
+            ),
+        ]

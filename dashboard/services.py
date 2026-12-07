@@ -511,6 +511,47 @@ def department_budget_summary(department):
     }
 
 
+def build_reviewer_dashboard(*, request, assignments, department_id, limit):
+    from configuration.models import BudgetItem
+    from configuration.reviewer_budget_scope import reviewer_budget_scope
+    from requisitions.budget import default_financial_year, item_scope_budget
+    from requisitions.services import assigned_reviewer_queue
+
+    candidates = Requisition.objects.all()
+    year = default_financial_year()
+    plans = BudgetItem.objects.filter(
+        reviewer_budget_scope(assignments), line__allocation__financial_year=year,
+    )
+    if department_id:
+        candidates = candidates.filter(department_id=department_id)
+        plans = plans.filter(line__allocation__cost_center__department_id=department_id)
+    pending = assigned_reviewer_queue(candidates, request.user)
+    requests = candidates.filter(Q(pk__in=pending.values("pk")) | Q(requester=request.user))
+    counts = dict.fromkeys(Requisition.Status.values, 0)
+    counts.update({row["status"]: row["count"] for row in requests.values("status").annotate(count=Count("pk"))})
+    budget = item_scope_budget(None, year, list(plans.select_related(
+        "section", "line__allocation__cost_center",
+    )))
+    record_audit(action=AuditLog.Action.VIEW, module="dashboard", request=request,
+                 details="Viewed reviewer dashboard.")
+    return {
+        "department": {"id": 0, "name": "Reviewer scope", "code": "", "campus": ""},
+        "total_requests": sum(counts.values()),
+        "requests_by_status": counts,
+        "requests": requests.order_by("-created_at", "-pk")[:limit],
+        "pending_approvals_count": pending.count(),
+        "pending_approvals": pending.order_by("-created_at", "-pk")[:limit],
+        "budget": {
+            "department_id": 0, "managed_by": "budget_holder",
+            "status": "available" if budget["has_budget"] else "awaiting_budget_holder",
+            "available": budget["has_budget"],
+            "allocated": budget["allocated"], "spent": budget["spent"], "remaining": budget["available"],
+            "reason": "",
+        },
+        "recent_activity": [],
+    }
+
+
 def build_department_dashboard(*, department, limit, request):
     """Build request, approval, budget and audit data for an authorized department."""
     route_stage_name = WorkflowRouteStage.objects.filter(
