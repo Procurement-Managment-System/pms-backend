@@ -13,7 +13,6 @@ from .sage_sync import MATCH_TOKEN_SALT, SageSupplierPreviewView, SageVendorErro
     SAGE_300_COMPANY="GHADAT",
     SAGE_300_USERNAME="test",
     SAGE_300_PASSWORD="test-password",
-    SAGE_SYNC_OPERATOR_ID=42,
 )
 class SageSupplierSyncTests(SimpleTestCase):
     @patch("suppliers.sage_sync.requests.Session")
@@ -50,8 +49,10 @@ class SageSupplierSyncTests(SimpleTestCase):
         session.get.assert_called_once()
 
     @patch("suppliers.sage_sync.fetch_vendors")
-    def test_other_procurement_user_cannot_start_preview(self, fetch):
+    @patch("suppliers.sage_sync.is_auditor", return_value=False)
+    def test_non_procurement_user_cannot_start_preview(self, auditor, fetch):
         request = Mock(user=Mock(pk=43))
+        request.user.groups.filter.return_value.exists.return_value = False
         view = SageSupplierPreviewView()
         view.authenticators = []
 
@@ -63,10 +64,11 @@ class SageSupplierSyncTests(SimpleTestCase):
     @patch("suppliers.sage_sync.Supplier.objects.values_list", return_value=[(8, "Example Supplies")])
     @patch("suppliers.sage_sync.fetch_vendors")
     @patch("suppliers.sage_sync.SageSupplierLink.objects.filter")
-    def test_designated_officer_can_preview_a_possible_match(self, links, fetch, suppliers):
+    @patch("suppliers.sage_sync.is_auditor", return_value=False)
+    def test_procurement_officer_can_preview_a_possible_match(self, auditor, links, fetch, suppliers):
         links.return_value.select_related.return_value = []
         fetch.return_value = [{"VendorNumber": "001", "VendorName": "EXAMPLE SUPPLIES"}]
-        request = Mock(user=Mock(pk=42))
+        request = Mock(user=Mock(pk=43))
         request.user.groups.filter.return_value.exists.return_value = True
         request.data = {}
 
@@ -80,9 +82,10 @@ class SageSupplierSyncTests(SimpleTestCase):
         suppliers.assert_called_once_with("id", "name")
 
 
-@override_settings(SAGE_300_COMPANY="GHADAT", SAGE_SYNC_OPERATOR_ID=42)
+@override_settings(SAGE_300_COMPANY="GHADAT")
 class SageSupplierLinkTests(TestCase):
-    def test_confirmation_is_repeatable_and_cannot_replace_an_existing_link(self):
+    @patch("suppliers.sage_sync.is_auditor", return_value=False)
+    def test_confirmation_is_repeatable_and_cannot_replace_an_existing_link(self, auditor):
         supplier = Supplier.objects.create(name="Example Supplies", email="supplier@example.test")
         request = Mock(user=Mock(pk=42))
         request.user.groups.filter.return_value.exists.return_value = True

@@ -7,7 +7,7 @@ from django.db import IntegrityError, transaction
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from core.permissions import CanAccessProcurement, PROCUREMENT_ROLE_PATTERN
+from core.permissions import CanAccessProcurement, PROCUREMENT_ROLE_PATTERN, is_auditor
 
 from .models import SageSupplierLink, Supplier
 
@@ -70,7 +70,7 @@ class SageSupplierPreviewView(APIView):
     permission_classes = [CanAccessProcurement]
 
     def is_operator(self, user):
-        return user.pk == settings.SAGE_SYNC_OPERATOR_ID and user.groups.filter(
+        return not is_auditor(user) and user.groups.filter(
             name__iregex=PROCUREMENT_ROLE_PATTERN
         ).exists()
 
@@ -79,7 +79,7 @@ class SageSupplierPreviewView(APIView):
 
     def post(self, request):
         if not self.is_operator(request.user):
-            self.permission_denied(request, message="Only the designated Procurement Officer can sync with Sage.")
+            self.permission_denied(request, message="Only Procurement Officers can sync with Sage.")
         if "match_token" in request.data:
             return self.confirm_match(request)
         try:
