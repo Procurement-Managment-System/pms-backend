@@ -149,6 +149,19 @@ class PhysicalCampus(models.Model):
         return self.name
 
 
+class Shop(models.Model):
+    name = models.CharField(max_length=120, unique=True)
+    physical_campus = models.ForeignKey(
+        PhysicalCampus, null=True, blank=True, on_delete=models.PROTECT, related_name="shops",
+    )
+
+    class Meta:
+        ordering = ["name"]
+
+    def __str__(self):
+        return self.name
+
+
 class Section(models.Model):
     school = models.ForeignKey("School", on_delete=models.PROTECT, related_name="sections")
     parent = models.ForeignKey("self", null=True, blank=True, on_delete=models.PROTECT)

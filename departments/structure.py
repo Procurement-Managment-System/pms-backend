@@ -14,13 +14,19 @@ from configuration.models import ConfigurationChange
 from core.permissions import IsStrictSystemAdmin, is_auditor
 from suppliers.models import SupplierAccount
 
-from .models import CostCenter, Department, PhysicalCampus, ReviewerAssignment, School, Section
+from .models import CostCenter, Department, PhysicalCampus, ReviewerAssignment, School, Section, Shop
 
 
 class PhysicalCampusSerializer(serializers.ModelSerializer):
     class Meta:
         model = PhysicalCampus
         fields = ("id", "name")
+
+
+class ShopSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = Shop
+        fields = ("id", "name", "physical_campus")
 
 
 class SchoolCampusSerializer(serializers.ModelSerializer):
@@ -86,6 +92,7 @@ class OrganisationStructureView(APIView):
     serializers = {
         "physical-campuses": PhysicalCampusSerializer,
         "schools": SchoolCampusSerializer,
+        "shops": ShopSerializer,
         "sections": SectionSerializer,
         "reviewers": ReviewerSerializer,
     }

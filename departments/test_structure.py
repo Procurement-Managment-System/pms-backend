@@ -154,3 +154,34 @@ class OrganisationScopeTests(TestCase):
         record["details"].pop("physical_campus")
         school = save_school(school)
         self.assertEqual(school.physical_campus_id, second.pk)
+
+    def test_only_admin_can_register_and_update_shops(self):
+        from rest_framework.test import APIRequestFactory, force_authenticate
+
+        from departments.models import PhysicalCampus, Shop
+        from departments.structure import OrganisationStructureView
+
+        campus = PhysicalCampus.objects.create(name="Shop campus")
+        admin = get_user_model().objects.create_superuser("shop-admin")
+        factory = APIRequestFactory()
+        view = OrganisationStructureView.as_view()
+        data = {"name": "Shop A", "physical_campus": campus.pk}
+
+        request = factory.post("/api/organisation-structure/shops/", data, format="json")
+        force_authenticate(request, user=self.head)
+        self.assertEqual(view(request, kind="shops").status_code, 403)
+        self.assertFalse(Shop.objects.exists())
+
+        request = factory.post("/api/organisation-structure/shops/", data, format="json")
+        force_authenticate(request, user=admin)
+        response = view(request, kind="shops")
+        self.assertEqual(response.status_code, 201, response.data)
+        shop = Shop.objects.get(pk=response.data["id"])
+        self.assertEqual(shop.physical_campus, campus)
+
+        request = factory.patch(f"/api/organisation-structure/shops/{shop.pk}/", {"name": "Shop B"}, format="json")
+        force_authenticate(request, user=admin)
+        self.assertEqual(view(request, kind="shops", pk=shop.pk).status_code, 200)
+        shop.refresh_from_db()
+        self.assertEqual(shop.name, "Shop B")
+        self.assertEqual(shop.physical_campus, campus)
