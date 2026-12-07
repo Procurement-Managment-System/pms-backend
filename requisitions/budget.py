@@ -154,7 +154,7 @@ def department_budget(department, year, *, school=None, holder=None):
         if holder is not None:
             ownership = Q(cost_center__owner=holder)
             if school is not None and school.owner_id == holder.pk:
-                ownership |= Q(cost_center__owner__isnull=True)
+                ownership |= Q(cost_center__owner__isnull=True, cost_center__campus__iexact=school.name)
             queryset = queryset.filter(ownership, cost_center__is_active=True)
         allocations = list(
             queryset
@@ -228,7 +228,7 @@ def holder_item_budget(department, year, holder, schools):
     if year is None or not school_names:
         return None
     allocations = BudgetAllocation.objects.filter(
-        Q(cost_center__owner=holder) | Q(cost_center__owner__isnull=True),
+        Q(cost_center__owner=holder) | Q(cost_center__owner__isnull=True, cost_center__campus__in=school_names),
         Q(cost_center__campus__in=school_names) | Q(cost_center__campus=""),
         cost_center__department=department, cost_center__is_active=True, financial_year=year,
     )
@@ -434,7 +434,8 @@ def requisition_budget_summary(requisition, year, *, holder=None):
                 pk: plan for pk, plan in plans.items()
                 if plan.line.allocation.cost_center.owner_id == holder.pk
                 or (plan.line.allocation.cost_center.owner_id is None
-                    and requisition.school_id and requisition.school.owner_id == holder.pk)
+                    and requisition.school_id and requisition.school.owner_id == holder.pk
+                    and plan.line.allocation.cost_center.campus.casefold() == requisition.school.name.casefold())
             }
         if plans:
             summary = item_scope_budget(department, year, list(plans.values()))

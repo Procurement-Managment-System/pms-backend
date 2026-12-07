@@ -2573,8 +2573,11 @@ class DepartmentBudgetView(APIView):
             )
 
         reviewer_scope = None
-        if user.is_staff or user.is_superuser:
-            department_id = request.query_params.get("department", "").strip()
+        department_id = request.query_params.get("department", "").strip()
+        is_admin = user.is_staff or user.is_superuser
+        headed_department = None if is_admin else Department.objects.filter(head=user).first()
+        holder = None
+        if is_admin:
             if not department_id:
                 return Response(
                     {"detail": "The department parameter is required."},
@@ -2586,9 +2589,11 @@ class DepartmentBudgetView(APIView):
                     status=status.HTTP_400_BAD_REQUEST,
                 )
             department = get_object_or_404(Department, pk=int(department_id))
+        elif headed_department is not None and not department_id:
+            department = headed_department
         elif is_budget_holder(user):
+            holder = user
             departments = budget_holder_departments(user)
-            department_id = request.query_params.get("department", "").strip()
             if department_id:
                 if not department_id.isdigit():
                     raise ValidationError({"department": "The department parameter must be a number."})
@@ -2604,7 +2609,7 @@ class DepartmentBudgetView(APIView):
                 department = choices[0]
         else:
             # A Department Head only ever sees their own department.
-            department = Department.objects.filter(head=user).first()
+            department = headed_department
             if department is None:
                 from configuration.reviewer_budget_scope import reviewer_budget_scope
 
@@ -2640,13 +2645,12 @@ class DepartmentBudgetView(APIView):
             return Response(DepartmentBudgetSerializer(summary).data)
 
         school = None
-        if not (user.is_staff or user.is_superuser or is_budget_holder(user)):
+        if not is_admin and holder is None:
             membership = DepartmentMembership.objects.filter(
                 user=user, department=department, is_active=True, is_primary=True,
             ).select_related('school').first()
             if membership:
                 school = membership.school
-        holder = user if not (user.is_staff or user.is_superuser) and is_budget_holder(user) else None
         if holder is not None:
             summary = holder_department_budget(department, year, holder)
         else:

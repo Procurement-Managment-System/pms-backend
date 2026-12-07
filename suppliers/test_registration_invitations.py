@@ -49,6 +49,7 @@ class SupplierRegistrationInvitationTests(APITestCase):
         now = datetime(2026, 11, 21, 21, 30, tzinfo=UTC)
         with patch("suppliers.registration_invitations.timezone.now", return_value=now):
             response = self.invite(email=" Invited@Example.Test ", company_name="Example Supplies")
+            listing = self.client.get(self.list_url, {"status": "PENDING", "q": "example"})
         self.assertEqual(response.status_code, 201, response.data)
         self.assertTrue(response.data["email_sent"])
         row = SupplierRegistrationInvitation.objects.get()
@@ -61,7 +62,8 @@ class SupplierRegistrationInvitationTests(APITestCase):
             self.assertIn(text, mail.outbox[0].body)
         self.assertTrue(AuditLog.objects.filter(action=AuditLog.Action.CREATE,
             object_type=row._meta.label, object_id=str(row.pk)).exists())
-        listed = self.client.get(self.list_url, {"status": "PENDING", "q": "example"}).data["results"][0]
+        self.assertEqual(listing.status_code, 200, listing.data)
+        listed, = listing.data["results"]
         self.assertFalse({"token_hash", "link", "email_sent"} & set(listed))
         self.assertNotIn(self.token(response), str(listed))
 
