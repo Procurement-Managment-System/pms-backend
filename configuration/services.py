@@ -577,6 +577,7 @@ def workspace_data(financial_year_id=None, user=None):
                 "phone": c.phone,
                 "region": c.region,
                 "school_type": c.school_type,
+                "physical_campus": c.physical_campus_id,
                 "added_by": _name(c.created_by) if c.created_by else "",
                 "effective_from": str(c.effective_from) if c.effective_from else "",
                 "created_at": c.created_at.isoformat(),
@@ -1002,6 +1003,7 @@ def _payload(tab, record, target):
             "owner_id": details.get("owner_id"),
             "region": details.get("region", ""),
             "school_type": details.get("school_type", ""),
+            **({"physical_campus": details["physical_campus"]} if "physical_campus" in details else {}),
             "phone": details.get("phone", ""),
         }
     if prefix == "department":

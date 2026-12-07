@@ -123,3 +123,34 @@ class OrganisationScopeTests(TestCase):
         self.assertTrue(AuditLog.objects.filter(
             action=AuditLog.Action.DELETE, object_type="departments.School", object_id=str(unused.pk),
         ).exists())
+
+    def test_school_configuration_creates_and_moves_school_between_campuses(self):
+        from configuration.services import _payload
+        from departments.models import PhysicalCampus
+        from departments.serializers import CampusSerializer
+
+        first = PhysicalCampus.objects.create(name="First campus")
+        second = PhysicalCampus.objects.create(name="Second campus")
+        record = {
+            "id": "new-school", "kind": "School", "name": "New school", "code": "SNEW",
+            "value": "", "scope": "All schools", "status": "Active",
+            "details": {"physical_campus": first.pk},
+        }
+
+        def save_school(target=None):
+            serializer = CampusSerializer(
+                target, data=_payload("Schools & departments", record, target), partial=target is not None,
+            )
+            serializer.is_valid(raise_exception=True)
+            return serializer.save()
+
+        school = save_school()
+        self.assertEqual(school.physical_campus_id, first.pk)
+        record["id"] = f"campus:{school.pk}"
+        record["details"]["physical_campus"] = second.pk
+        school = save_school(school)
+        self.assertEqual(school.physical_campus_id, second.pk)
+
+        record["details"].pop("physical_campus")
+        school = save_school(school)
+        self.assertEqual(school.physical_campus_id, second.pk)
