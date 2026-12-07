@@ -155,7 +155,13 @@ def reserve_items(requisition, year, *, persist=True, holder=None):
     for row in requisition.items.order_by("pk"):
         matches = by_item.get(row.catalogue_item_id, [])
         if not matches:
-            raise ValidationError({"item_budget": f"{row.display_name}: out of budget because no approved item budget matches the request's section, school or shared department for this date. Check the item budget or request exception review."})
+            scope = "this school and date"
+            if requisition.section_id:
+                scope = "the request's section, school or shared department for this date"
+            raise ValidationError({"item_budget": (
+                f"{row.display_name}: out of budget because no approved item budget matches "
+                f"{scope}. Check the item budget or request exception review."
+            )})
         if len(matches) != 1:
             raise ValidationError({"item_budget": f"{row.display_name}: multiple budget lines match. Ask the Budget Holder to correct them."})
         budget = matches[0]
