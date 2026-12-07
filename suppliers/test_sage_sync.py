@@ -1,11 +1,14 @@
+from io import StringIO
 from unittest.mock import Mock, patch
 
 from django.core import signing
+from django.core.management import call_command
 from django.test import SimpleTestCase, TestCase, override_settings
 from rest_framework.exceptions import PermissionDenied
+from core.sage_300 import Sage300Error
 
 from .models import SageSupplierLink, Supplier
-from .sage_sync import MATCH_TOKEN_SALT, SageSupplierPreviewView, SageVendorError, fetch_vendors
+from .sage_sync import MATCH_TOKEN_SALT, SageSupplierPreviewView, fetch_vendors
 
 
 @override_settings(
@@ -15,7 +18,7 @@ from .sage_sync import MATCH_TOKEN_SALT, SageSupplierPreviewView, SageVendorErro
     SAGE_300_PASSWORD="test-password",
 )
 class SageSupplierSyncTests(SimpleTestCase):
-    @patch("suppliers.sage_sync.requests.Session")
+    @patch("core.sage_300.requests.Session")
     def test_reads_vendor_fields_across_pages(self, session_factory):
         session = session_factory.return_value.__enter__.return_value
         session.get.side_effect = [
@@ -35,7 +38,7 @@ class SageSupplierSyncTests(SimpleTestCase):
         self.assertEqual(session.auth, ("test", "test-password"))
         self.assertFalse(session.get.call_args.kwargs["allow_redirects"])
 
-    @patch("suppliers.sage_sync.requests.Session")
+    @patch("core.sage_300.requests.Session")
     def test_does_not_follow_a_pagination_link_to_another_host(self, session_factory):
         session = session_factory.return_value.__enter__.return_value
         session.get.return_value = Mock(status_code=200, **{"json.return_value": {
@@ -43,9 +46,26 @@ class SageSupplierSyncTests(SimpleTestCase):
             "@odata.nextLink": "https://other.example/vendors",
         }})
 
-        with self.assertRaisesMessage(SageVendorError, "invalid vendor pagination link"):
+        with self.assertRaisesMessage(Sage300Error, "invalid pagination link"):
             fetch_vendors()
 
+        session.get.assert_called_once()
+
+    @patch("core.sage_300.requests.Session")
+    def test_connection_check_reports_fields_without_printing_values(self, session_factory):
+        session = session_factory.return_value.__enter__.return_value
+        session.get.return_value = Mock(status_code=200, **{"json.return_value": {
+            "value": [{"AmountDue": "1234.56", "DocumentNumber": "PRIVATE"}],
+            "@odata.nextLink": "?$skip=1",
+        }})
+        output = StringIO()
+
+        call_command("check_sage_300", "invoices", stdout=output)
+
+        self.assertIn("Fields: AmountDue, DocumentNumber", output.getvalue())
+        self.assertNotIn("PRIVATE", output.getvalue())
+        self.assertNotIn("1234.56", output.getvalue())
+        self.assertEqual(session.get.call_args.kwargs["params"], {"$top": 1})
         session.get.assert_called_once()
 
     @patch("suppliers.sage_sync.fetch_vendors")
@@ -79,25 +99,25 @@ class SageSupplierSyncTests(SimpleTestCase):
         self.assertEqual(preview["possible_matches"], [{"id": 8, "name": "Example Supplies"}])
         self.assertIsNone(preview["linked_supplier"])
         self.assertTrue(preview["match_token"])
+        self.assertEqual(result.data["available_suppliers"], [{"id": 8, "name": "Example Supplies"}])
         suppliers.assert_called_once_with("id", "name")
 
 
 @override_settings(SAGE_300_COMPANY="GHADAT")
 class SageSupplierLinkTests(TestCase):
+    @patch("suppliers.sage_sync.record_audit")
     @patch("suppliers.sage_sync.is_auditor", return_value=False)
-    def test_confirmation_is_repeatable_and_cannot_replace_an_existing_link(self, auditor):
+    def test_confirmation_is_repeatable_and_cannot_replace_an_existing_link(self, auditor, audit):
         supplier = Supplier.objects.create(name="Example Supplies", email="supplier@example.test")
         request = Mock(user=Mock(pk=42))
         request.user.groups.filter.return_value.exists.return_value = True
         view = SageSupplierPreviewView()
 
         def confirm(vendor):
-            request.data = {"match_token": signing.dumps({
+            request.data = {"supplier_id": supplier.pk, "match_token": signing.dumps({
                 "operator": 42,
                 "company": "GHADAT",
                 "vendor": vendor,
-                "supplier": supplier.pk,
-                "name": supplier.name,
             }, salt=MATCH_TOKEN_SALT)}
             return view.post(request)
 
@@ -105,3 +125,4 @@ class SageSupplierLinkTests(TestCase):
         self.assertEqual(confirm("001").status_code, 200)
         self.assertEqual(confirm("002").status_code, 409)
         self.assertEqual(SageSupplierLink.objects.get().vendor_number, "001")
+        audit.assert_called_once()

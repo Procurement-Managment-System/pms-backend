@@ -1,13 +1,13 @@
-from urllib.parse import quote, urljoin, urlsplit
-
-import requests
 from django.conf import settings
 from django.core import signing
 from django.db import IntegrityError, transaction
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from audit.models import AuditLog
+from audit.services import record_audit
 from core.permissions import CanAccessProcurement, PROCUREMENT_ROLE_PATTERN, is_auditor
+from core.sage_300 import Sage300Error, read_collection
 
 from .models import SageSupplierLink, Supplier
 
@@ -16,53 +16,20 @@ VENDOR_FIELDS = ("VendorNumber", "VendorName", "ShortName", "Status", "CurrencyC
 MATCH_TOKEN_SALT = "sage-supplier-preview"
 
 
-class SageVendorError(Exception):
-    pass
-
-
 def fetch_vendors():
-    base_url = settings.SAGE_300_API_URL.rstrip("/")
-    base = urlsplit(base_url)
-    if base.scheme != "https" or not base.hostname or base.username or base.query or base.fragment:
-        raise SageVendorError("Configure the Sage 300 HTTPS API URL.")
-    company = quote(settings.SAGE_300_COMPANY, safe="")
-    if not all((company, settings.SAGE_300_USERNAME, settings.SAGE_300_PASSWORD)):
-        raise SageVendorError("Configure the Sage 300 company and test credentials.")
-
-    endpoint = f"{base_url}/v1.0/-/{company}/AP/APVendors"
-    expected_url = urlsplit(endpoint)
-    next_url = endpoint
-    params = {"$select": ",".join(VENDOR_FIELDS)}
     vendors = []
-    visited = set()
-    try:
-        with requests.Session() as session:
-            session.auth = (settings.SAGE_300_USERNAME, settings.SAGE_300_PASSWORD)
-            while next_url:
-                url = urlsplit(next_url)
-                if url._replace(query="") != expected_url or next_url in visited:
-                    raise SageVendorError("Sage returned an invalid vendor pagination link.")
-                visited.add(next_url)
-                response = session.get(next_url, params=params, timeout=(4, 15), allow_redirects=False)
-                if response.status_code != 200:
-                    raise SageVendorError(f"Sage vendor read returned HTTP {response.status_code}.")
-                page = response.json()
-                if not isinstance(page, dict) or not isinstance(page.get("value"), list):
-                    raise SageVendorError("Sage returned an unexpected vendor response.")
-                for vendor in page["value"]:
-                    if not isinstance(vendor, dict) or not all(
-                        isinstance(vendor.get(field), str) and vendor[field].strip()
-                        for field in ("VendorNumber", "VendorName")
-                    ) or len(vendor["VendorNumber"]) > 128:
-                        raise SageVendorError("A Sage vendor is missing its code or name.")
-                    vendors.append({field: vendor.get(field) for field in VENDOR_FIELDS})
-                next_link = page.get("@odata.nextLink")
-                if next_link and not isinstance(next_link, str):
-                    raise SageVendorError("Sage returned an invalid vendor pagination link.")
-                next_url = urljoin(next_url, next_link) if next_link else None
-                params = None
-    except (requests.RequestException, ValueError) as exc:
-        raise SageVendorError("Could not read suppliers from Sage. Check the server connection.") from exc
+    vendor_numbers = set()
+    for vendor in read_collection("AP/APVendors", fields=VENDOR_FIELDS):
+        if not all(
+            isinstance(vendor.get(field), str) and vendor[field].strip()
+            for field in ("VendorNumber", "VendorName")
+        ) or len(vendor["VendorNumber"]) > 128:
+            raise Sage300Error("A Sage vendor has an invalid code or name.")
+        vendor_number = vendor["VendorNumber"]
+        if vendor_number in vendor_numbers:
+            raise Sage300Error("Sage returned a duplicate vendor code. Run the preview again.")
+        vendor_numbers.add(vendor_number)
+        vendors.append({field: vendor.get(field) for field in VENDOR_FIELDS})
     return vendors
 
 
@@ -84,31 +51,32 @@ class SageSupplierPreviewView(APIView):
             return self.confirm_match(request)
         try:
             vendors = fetch_vendors()
-        except SageVendorError as exc:
+        except Sage300Error as exc:
             return Response({"detail": str(exc)}, status=502)
 
         suppliers_by_name = {}
-        for supplier_id, name in Supplier.objects.values_list("id", "name"):
-            suppliers_by_name.setdefault(name.strip().casefold(), []).append(
-                {"id": supplier_id, "name": name}
-            )
         links = {
             link.vendor_number: link.supplier
             for link in SageSupplierLink.objects.filter(company=settings.SAGE_300_COMPANY).select_related("supplier")
         }
+        linked_ids = {supplier.pk for supplier in links.values()}
+        available_suppliers = []
+        for supplier_id, name in Supplier.objects.values_list("id", "name"):
+            if supplier_id not in linked_ids:
+                supplier = {"id": supplier_id, "name": name}
+                available_suppliers.append(supplier)
+                suppliers_by_name.setdefault(name.strip().casefold(), []).append(supplier)
         preview = []
         for vendor in vendors:
             vendor_number = vendor["VendorNumber"]
             linked_supplier = links.get(vendor_number)
             matches = suppliers_by_name.get(vendor["VendorName"].strip().casefold(), [])
             match_token = None
-            if not linked_supplier and len(matches) == 1:
+            if not linked_supplier:
                 match_token = signing.dumps({
                     "operator": request.user.pk,
                     "company": settings.SAGE_300_COMPANY,
                     "vendor": vendor_number,
-                    "supplier": matches[0]["id"],
-                    "name": matches[0]["name"],
                 }, salt=MATCH_TOKEN_SALT)
             preview.append({
                 "vendor": vendor,
@@ -116,10 +84,13 @@ class SageSupplierPreviewView(APIView):
                 "linked_supplier": linked_supplier.name if linked_supplier else None,
                 "match_token": match_token,
             })
-        return Response({"vendors": preview})
+        return Response({"vendors": preview, "available_suppliers": available_suppliers})
 
     def confirm_match(self, request):
         token = request.data["match_token"]
+        supplier_id = request.data.get("supplier_id")
+        if type(supplier_id) is not int or not 0 < supplier_id <= 2**63 - 1:
+            return Response({"detail": "Select an existing GreenHill supplier."}, status=400)
         try:
             if not isinstance(token, str):
                 raise signing.BadSignature()
@@ -132,15 +103,24 @@ class SageSupplierPreviewView(APIView):
         try:
             with transaction.atomic():
                 supplier = Supplier.objects.select_for_update().filter(
-                    pk=match["supplier"], name=match["name"],
+                    pk=supplier_id,
                 ).first()
                 if supplier is None:
                     return Response({"detail": "The supplier changed. Run the preview again."}, status=409)
-                link, _ = SageSupplierLink.objects.get_or_create(
+                link, created = SageSupplierLink.objects.get_or_create(
                     company=match["company"], vendor_number=match["vendor"],
                     defaults={"supplier": supplier},
                 )
                 if link.supplier_id == supplier.pk:
+                    if created:
+                        record_audit(
+                            action=AuditLog.Action.UPDATE,
+                            module="suppliers",
+                            request=request,
+                            instance=supplier,
+                            details="Linked supplier to a Sage vendor.",
+                            changes={"sage_company": link.company, "sage_vendor_number": link.vendor_number},
+                        )
                     return Response({"linked_supplier": supplier.name})
         except IntegrityError:
             pass
