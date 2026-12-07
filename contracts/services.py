@@ -320,3 +320,51 @@ def extract_contract(upload):
         "warnings": warnings,
         "text_preview": text[:8000],
     }
+
+
+
+def service_contract_draft_data(requisition, data):
+    """Fill commercial fields from the sourcing decision, leaving dates for procurement."""
+    from requisitions.models import Requisition
+    from requisitions.orders import awarded_line_prices, finalized_purchase_order_award, purchase_order_solicitation
+
+    items = list(requisition.items.select_related("catalogue_item"))
+    service_items = (
+        [item for item in items if item.item_type == Requisition.RequestType.SERVICES]
+        if requisition.request_type == Requisition.RequestType.MIXED else items
+    )
+    if not service_items or not requisition.department_id:
+        raise ValidationError({"requisition": "Service lines and a department are required."})
+    solicitation = purchase_order_solicitation(requisition)
+    if solicitation:
+        award = finalized_purchase_order_award(solicitation)
+        if not award:
+            raise ValidationError({"requisition": "Finalize the service award before generating the contract."})
+        quote = award.winning_quote
+        supplier_id = quote.invitation.supplier_id
+        prices = awarded_line_prices(requisition, solicitation, quote, items)
+        if prices:
+            value = sum(prices[item.pk] * item.quantity for item in service_items)
+        elif requisition.request_type == Requisition.RequestType.SERVICES and not solicitation.request_links.exclude(requisition=requisition).exists():
+            value = quote.amount
+        else:
+            raise ValidationError({"requisition": "The winning quote must cover every service line."})
+    else:
+        decision = getattr(requisition, "single_source_purchase", None)
+        if not decision or any(not item.estimated_unit_cost or item.estimated_unit_cost <= 0 for item in service_items):
+            raise ValidationError({"requisition": "An approved single-source supplier and priced service lines are required."})
+        supplier_id = decision.supplier_id
+        value = sum(item.estimated_unit_cost * item.quantity for item in service_items)
+
+    return {
+        "title": data.get("title", requisition.title),
+        "description": data.get("description", requisition.title),
+        "start_date": data.get("start_date"),
+        "end_date": data.get("end_date"),
+        "obligations": data.get("obligations", ""),
+        "requisition": requisition.pk,
+        "supplier": supplier_id,
+        "department": requisition.department_id,
+        "kind": "SERVICES",
+        "value": value,
+    }

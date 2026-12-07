@@ -325,7 +325,16 @@ class DocumentTemplateTests(APITestCase):
         self.saved(self.upload())
         self.order.signing_state = "SIGNED"
         self.order.signed_document = b"Signed order"
-        self.order.save(update_fields=["signing_state", "signed_document"])
+        from django.contrib.auth.models import Group
+        recipients = []
+        for role in ("Store Manager", "Finance", "CFO"):
+            username = role.lower().replace(" ", "-")
+            user = type(self.admin).objects.create_user(username=username, email=f"{username}@example.test")
+            user.groups.add(Group.objects.get_or_create(name=role)[0])
+            if role != "CFO":
+                recipients.append(user.pk)
+        self.order.distribution_recipient_ids = recipients
+        self.order.save(update_fields=["signing_state", "signed_document", "distribution_recipient_ids"])
         request = APIRequestFactory().post("/orders/dispatch/")
         request.user = self.admin
         deliver_purchase_order(self.order.pk, request)

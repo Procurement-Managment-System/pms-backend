@@ -1,6 +1,7 @@
 from django.urls import path
 from .views import (
     ContractView,
+    ContractGenerateView,
     ContractActionView,
     ContractResourceView,
     ResourceActionView,
@@ -11,6 +12,7 @@ from .views import (
 
 urlpatterns = [
     path("", ContractView.as_view(), name="contract-list"),
+    path("generate/<int:requisition_id>/", ContractGenerateView.as_view(), name="contract-generate"),
     path("extract/", ContractExtractView.as_view(), name="contract-extract"),
     path("lookups/suppliers/", ContractLookupView.as_view(), {"resource": "suppliers"}, name="contract-supplier-lookup"),
     path("lookups/departments/", ContractLookupView.as_view(), {"resource": "departments"}, name="contract-department-lookup"),

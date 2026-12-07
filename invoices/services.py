@@ -78,8 +78,37 @@ def purchase_order_values(order):
     return ordered_total, received_value, has_receipt, ordered_errors, received_errors
 
 
+def compute_service_match(invoice):
+    contract = invoice.contract
+    confirmed = contract.milestones.filter(
+        completed_at__isnull=False, evidence__status="APPROVED",
+    ).distinct().aggregate(total=Sum("amount", default=ZERO))["total"]
+    other = contract.invoices.exclude(status=SupplierInvoice.Status.REJECTED)
+    if invoice.pk:
+        other = other.exclude(pk=invoice.pk)
+    invoiced = other.aggregate(total=Sum("amount", default=ZERO))["total"]
+    amount = Decimal(invoice.amount)
+    value = Decimal(contract.value)
+    attempted = invoiced + amount
+    checks = [
+        {"code": "SUPPLIER_AND_CURRENCY",
+         "passed": invoice.supplier_id == contract.supplier_id and invoice.currency == contract.currency},
+        {"code": "WITHIN_CONFIRMED_MILESTONES", "passed": attempted <= min(confirmed, value)},
+    ]
+    failures = [check["code"] for check in checks if not check["passed"]]
+    return {
+        "match_status": SupplierInvoice.MatchStatus.MISMATCH if failures else SupplierInvoice.MatchStatus.MATCHED,
+        "checks": checks, "failing_codes": failures, "confirmed_milestone_total": _money(confirmed),
+        "ordered_total": _money(value), "received_value": _money(confirmed),
+        "invoiced_total": _money(invoiced), "this_invoice": _money(amount),
+        "remaining_receivable": _money(max(confirmed - attempted, ZERO)), "tolerance_percent": "0",
+    }
+
+
 def compute_match(invoice):
     """Return a JSON-safe match snapshot without changing invoices or receipts."""
+    if invoice.contract_id:
+        return compute_service_match(invoice)
     order = invoice.purchase_order
     ordered, received, has_receipt, ordered_errors, received_errors = purchase_order_values(order)
     other_invoices = order.invoices.exclude(status=SupplierInvoice.Status.REJECTED)
@@ -149,19 +178,31 @@ def record_invoice(data, *, request):
     saved_name = None
     try:
         with transaction.atomic():
-            order = PurchaseOrder.objects.select_for_update().get(pk=data["purchase_order"].pk)
-            if order.delivery_status != PurchaseOrder.DeliveryStatus.SENT:
-                raise ValidationError({"purchase_order": "Dispatch the purchase order before recording an invoice."})
-            if data.get("currency", order.currency) != order.currency:
-                raise ValidationError({"currency": "Use the purchase order currency."})
+            contract = None
+            order = None
+            if data.get("contract"):
+                from contracts.models import Contract
+
+                contract = Contract.objects.select_for_update().get(pk=data["contract"].pk)
+                if not contract.requisition_id or contract.kind != "SERVICES" or contract.status not in (Contract.Status.APPROVED, Contract.Status.CLOSED):
+                    raise ValidationError({"contract": "Use an approved services contract linked to a requisition."})
+            else:
+                order = PurchaseOrder.objects.select_for_update().get(pk=data["purchase_order"].pk)
+                if order.requisition.request_type == "services":
+                    raise ValidationError({"contract": "Record the invoice against the service contract and its milestones."})
+                if order.delivery_status != PurchaseOrder.DeliveryStatus.SENT:
+                    raise ValidationError({"purchase_order": "Dispatch the purchase order before recording an invoice."})
+            source = contract or order
+            if data.get("currency", source.currency) != source.currency:
+                raise ValidationError({"currency": "Use the invoice source currency."})
             number = data["invoice_number"]
-            if SupplierInvoice.objects.filter(supplier_id=order.supplier_id, invoice_number=number).exclude(
+            if SupplierInvoice.objects.filter(supplier_id=source.supplier_id, invoice_number=number).exclude(
                 status=SupplierInvoice.Status.REJECTED,
             ).exists():
                 raise ValidationError({"invoice_number": DUPLICATE_INVOICE_MESSAGE})
             invoice = SupplierInvoice(
-                number=reserve_record_code("invoice"), invoice_number=number, purchase_order=order,
-                requisition_id=order.requisition_id, supplier_id=order.supplier_id, currency=order.currency,
+                number=reserve_record_code("invoice"), invoice_number=number, purchase_order=order, contract=contract,
+                requisition_id=source.requisition_id, supplier_id=source.supplier_id, currency=source.currency,
                 invoice_date=data["invoice_date"], due_date=data.get("due_date"),
                 amount=data["amount"], tax_amount=data.get("tax_amount"), recorded_by=request.user,
             )
@@ -179,7 +220,7 @@ def record_invoice(data, *, request):
             record_audit(
                 module="finance", action="create", request=request, instance=invoice,
                 details="Supplier invoice recorded.",
-                changes={"match_status": invoice.match_status, "purchase_order": order.pk},
+                changes={"match_status": invoice.match_status, "purchase_order": invoice.purchase_order_id, "contract": invoice.contract_id},
             )
             return invoice
     except Exception as error:
@@ -198,10 +239,14 @@ class InvoiceConflict(APIException):
 
 
 def _lock_open_invoice(pk):
-    reference = get_object_or_404(SupplierInvoice.objects.only("purchase_order_id"), pk=pk)
-    order = get_object_or_404(PurchaseOrder.objects.select_for_update(), pk=reference.purchase_order_id)
+    reference = get_object_or_404(SupplierInvoice.objects.only("purchase_order_id", "contract_id"), pk=pk)
+    if reference.contract_id:
+        from contracts.models import Contract
+
+        Contract.objects.select_for_update().get(pk=reference.contract_id)
+    else:
+        PurchaseOrder.objects.select_for_update().get(pk=reference.purchase_order_id)
     invoice = get_object_or_404(SupplierInvoice.objects.select_for_update(), pk=pk)
-    invoice.purchase_order = order
     if invoice.status not in (SupplierInvoice.Status.RECORDED, SupplierInvoice.Status.ON_HOLD):
         raise InvoiceConflict()
     return invoice
@@ -269,10 +314,11 @@ def decide_invoice(pk, status, *, reason, request):
 def payment_invoice_check(requisition_id, paid_total_after):
     order = PurchaseOrder.objects.filter(requisition_id=requisition_id).first()
     verified_total = ZERO
-    if order is None:
+    verified = SupplierInvoice.objects.filter(requisition_id=requisition_id, status=SupplierInvoice.Status.VERIFIED)
+    if order is None and not verified.filter(contract__isnull=False).exists():
         status = "NO_PURCHASE_ORDER"
     else:
-        verified_total = order.invoices.filter(status=SupplierInvoice.Status.VERIFIED).aggregate(
+        verified_total = verified.aggregate(
             total=Sum("amount", default=ZERO),
         )["total"]
         if verified_total == ZERO:

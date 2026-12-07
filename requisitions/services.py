@@ -130,20 +130,35 @@ def submittable_errors(requisition):
             "submitted until the delegate returns it."
         )
 
-    request_type = (requisition.request_type or "").strip()
-    if request_type and "items" not in errors:
-        mismatched = [
-            item.catalogue_item.name
-            for item in requisition.items.select_related("catalogue_item")
-            if item.catalogue_item_id and item.catalogue_item.type != request_type
-        ]
-        if mismatched:
-            errors["items"] = [
-                f"These items are not {request_type} items: "
-                f"{', '.join(mismatched)}."
-            ]
+    if requisition.request_type and "items" not in errors:
+        message = requisition_item_type_error(
+            requisition.request_type,
+            [(item.item_type, item.catalogue_item) for item in requisition.items.select_related("catalogue_item")],
+        )
+        if message:
+            errors["items"] = [message]
 
     return errors
+
+
+def requisition_item_type_error(request_type, items):
+    """Validate line classification consistently on draft writes and submission."""
+    if not request_type:
+        return None
+    mixed = request_type == Requisition.RequestType.MIXED
+    types = set()
+    for explicit_type, catalogue_item in items:
+        line_type = explicit_type or (catalogue_item.type if mixed and catalogue_item else request_type)
+        if line_type not in (Requisition.RequestType.GOODS, Requisition.RequestType.SERVICES):
+            return "Choose Goods or Services for every line."
+        if not mixed and line_type != request_type:
+            return f"All lines must match the {request_type} request type."
+        if catalogue_item and catalogue_item.type != line_type:
+            return f"'{catalogue_item.name}' is not a {line_type} item."
+        types.add(line_type)
+    if mixed and types != {Requisition.RequestType.GOODS, Requisition.RequestType.SERVICES}:
+        return "A mixed request needs at least one goods line and one services line."
+    return None
 
 
 def notify_draft_saved(requisition):

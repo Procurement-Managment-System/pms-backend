@@ -13,6 +13,7 @@ class Requisition(models.Model):
     class RequestType(models.TextChoices):
         GOODS = "goods", "Goods"
         SERVICES = "services", "Services"
+        MIXED = "mixed", "Goods & services"
 
     class Status(models.TextChoices):
         DRAFT = "DRAFT", "Draft"
@@ -190,6 +191,10 @@ class RequisitionItem(models.Model):
         blank=True,
         on_delete=models.PROTECT,
         related_name="requisition_items",
+    )
+    item_type = models.CharField(
+        max_length=20, choices=Requisition.RequestType.choices[:2],
+        blank=True,
     )
     # Used instead of a catalogue item for a non-catalogue request.
     custom_name = models.CharField(max_length=255, blank=True)
@@ -480,7 +485,7 @@ class PurchaseOrder(models.Model):
     )
     requisition = models.OneToOneField(Requisition, on_delete=models.PROTECT, related_name="purchase_order")
     supplier = models.ForeignKey("suppliers.Supplier", on_delete=models.PROTECT, related_name="purchase_orders")
-    quote = models.OneToOneField("SupplierQuote", null=True, blank=True, on_delete=models.PROTECT, related_name="purchase_order")
+    quote = models.ForeignKey("SupplierQuote", null=True, blank=True, on_delete=models.PROTECT, related_name="purchase_orders")
     supplier_name = models.CharField(max_length=255)
     supplier_email = models.EmailField()
     supplier_address = models.TextField(blank=True)

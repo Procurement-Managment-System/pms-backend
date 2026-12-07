@@ -11,7 +11,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from audit.services import record_audit, snapshot
-from core.permissions import AuditorReadOnly, IsNotStoreManager, IsNotSupplier, is_auditor
+from core.permissions import AuditorReadOnly, CanAccessProcurement, IsNotStoreManager, IsNotSupplier, is_auditor
 from departments.models import Department
 from suppliers.models import Supplier
 from .models import (
@@ -185,13 +185,16 @@ class ContractView(APIView):
 
     @transaction.atomic
     def post(self, request):
+        return self.create_contract(request, request.data)
+
+    def create_contract(self, request, data):
         user = request.user
         if (user.is_authenticated
             and user.groups.filter(name__iregex=r"^(contract officer|contracts officer|contract manager)$").exists()
             and not user.is_superuser
             and not user.groups.filter(name__iregex=r"^(procurement|procurement officer|procurement manager)$").exists()):
             raise PermissionDenied("Contracts must be registered by procurement.")
-        serializer = ContractSerializer(data=request.data)
+        serializer = ContractSerializer(data=data, context={"request": request})
         serializer.is_valid(raise_exception=True)
         upload = request.FILES.get("file")
         document = None
@@ -200,6 +203,11 @@ class ContractView(APIView):
                 data={"title": "Original agreement", "file": upload}
             )
             document.is_valid(raise_exception=True)
+        if requisition := serializer.validated_data.get("requisition"):
+            requisition = type(requisition).objects.select_for_update().get(pk=requisition.pk)
+            if Contract.objects.filter(requisition=requisition).exists():
+                raise serializers.ValidationError({"requisition": "A service contract already exists for this request."})
+            serializer.validate_service_requisition(serializer.validated_data, requisition)
         contract = serializer.save(created_by=actor(request))
         if document:
             document.save(contract=contract, uploaded_by=actor(request))
@@ -228,6 +236,23 @@ class ContractView(APIView):
         return Response(serializer.data)
 
 
+class ContractGenerateView(ContractView):
+    permission_classes = [CanAccessProcurement, AuditorReadOnly]
+    http_method_names = ["post", "options"]
+
+    @transaction.atomic
+    def post(self, request, requisition_id):
+        from requisitions.models import Requisition
+        from requisitions.orders import _check_order_access
+        from .services import service_contract_draft_data
+
+        requisition = get_object_or_404(Requisition.objects.select_for_update(), pk=requisition_id)
+        _check_order_access(request, requisition)
+        if requisition.request_type not in (Requisition.RequestType.SERVICES, Requisition.RequestType.MIXED):
+            raise serializers.ValidationError({"requisition": "Select a services or mixed requisition."})
+        return self.create_contract(request, service_contract_draft_data(requisition, request.data))
+
+
 class ContractActionView(APIView):
     permission_classes = [ContractAccess, AuditorReadOnly]
 
@@ -249,10 +274,19 @@ class ContractActionView(APIView):
         reason = reason_from(request)
         if action in {"APPROVE", "RETURN", "REJECT"}:
             no_self_review(request, obj.created_by_id)
+        if action == "APPROVE" and obj.requisition_id:
+            requisition = type(obj.requisition).objects.select_for_update().get(pk=obj.requisition_id)
+            ContractSerializer(obj).validate_service_requisition({}, requisition)
         if action == "SUBMIT" and not obj.documents.exists():
             raise serializers.ValidationError(
                 "Upload the contract document before sending for approval."
             )
+        if action == "CLOSE" and obj.requisition_id:
+            milestones = list(obj.milestones.all())
+            if not milestones or any(m.amount is None or m.amount <= 0 for m in milestones) or sum(m.amount for m in milestones) != obj.value:
+                raise serializers.ValidationError("Milestone amounts must add up to the contract value.")
+            if any(not m.evidence.filter(status="APPROVED").exists() for m in milestones):
+                raise serializers.ValidationError("Every milestone requires approved evidence before closing.")
         if action == "CLOSE" and (
             obj.milestones.filter(completed_at__isnull=True).exists()
             or obj.evidence.filter(status="PENDING").exists()
@@ -267,6 +301,25 @@ class ContractActionView(APIView):
             obj, request, action, reason, {"status": {"from": before, "to": obj.status}}
         )
         notify(obj, "Contract update", f"{action.title()}: {reason}")
+        if action == "CLOSE" and obj.requisition_id:
+            from requisitions.models import PurchaseOrder, Requisition
+            from requisitions.services import receive_requisition
+
+            if obj.requisition.request_type == Requisition.RequestType.MIXED:
+                from stores.services import record_delivery_for_received_po
+
+                order = PurchaseOrder.objects.select_for_update().filter(
+                    requisition_id=obj.requisition_id,
+                ).first()
+                if order and order.receiving_status == PurchaseOrder.ReceivingStatus.RECEIVED:
+                    record_delivery_for_received_po(order, actor(request))
+            else:
+                requisition = Requisition.objects.select_for_update().get(pk=obj.requisition_id)
+                if requisition.status == Requisition.Status.APPROVED:
+                    from deliveries.services import record_delivery
+
+                    receive_requisition(requisition, notify_requester=False)
+                    record_delivery(requisition, recorded_by=actor(request), notes=f"Service contract {obj.reference} completed.")
         return Response(ContractSerializer(obj).data)
 
 

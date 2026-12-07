@@ -19,6 +19,17 @@ class Contract(models.Model):
         TERMINATED = "TERMINATED", "Terminated"
         CLOSED = "CLOSED", "Closed"
 
+    requisition = models.OneToOneField(
+        "requisitions.Requisition", on_delete=models.PROTECT, related_name="service_contract",
+        null=True, blank=True,
+    )
+    award = models.ForeignKey(
+        "requisitions.Award", on_delete=models.PROTECT, null=True, blank=True,
+    )
+    winning_quote = models.ForeignKey(
+        "requisitions.SupplierQuote", on_delete=models.PROTECT, null=True, blank=True,
+    )
+    service_lines = models.JSONField(default=list, blank=True)
     title = models.CharField(max_length=200)
     supplier = models.ForeignKey("suppliers.Supplier", on_delete=models.PROTECT)
     department = models.ForeignKey("departments.Department", on_delete=models.PROTECT)
@@ -103,6 +114,7 @@ class ContractMilestone(models.Model):
     title = models.CharField(max_length=200)
     due_date = models.DateField()
     obligation = models.TextField(blank=True)
+    amount = models.DecimalField(max_digits=18, decimal_places=2, null=True, blank=True)
     completed_at = models.DateTimeField(null=True, blank=True)
     completion_notes = models.TextField(blank=True)
 
@@ -125,6 +137,9 @@ class ContractDocument(models.Model):
 class ServiceEvidence(models.Model):
     contract = models.ForeignKey(
         Contract, on_delete=models.PROTECT, related_name="evidence"
+    )
+    milestone = models.ForeignKey(
+        ContractMilestone, on_delete=models.PROTECT, null=True, blank=True, related_name="evidence",
     )
     title = models.CharField(max_length=200)
     description = models.TextField()
