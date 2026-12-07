@@ -4,7 +4,7 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import IntegrityError, transaction
-from django.db.models import Q, Sum
+from django.db.models import Case, IntegerField, Q, Sum, Value, When
 from django.db.models.expressions import RawSQL
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
@@ -170,13 +170,16 @@ def _outstanding_lines_sql():
         f"AND (rl.po_line_key ->> 'requisition_item') = (line ->> 'requisition_item')), 0)"
     )
     outstanding = f"GREATEST((line ->> 'quantity')::numeric - {received}, 0)"
-    return f"(SELECT COALESCE(SUM({outstanding}), 0) FROM jsonb_array_elements({po}.lines) AS line)"
+    return (
+        f"(SELECT COALESCE(SUM({outstanding}), 0) FROM jsonb_array_elements({po}.lines) AS line "
+        "WHERE (line ->> 'item_type') IS DISTINCT FROM %s)"
+    )
 
 
-def receivable_purchase_orders(query=""):
-    """Dispatched orders a Store Manager can still receive, filtered in the database.
+def store_purchase_orders(manager, query=""):
+    """List orders awaiting goods and acknowledged service orders shared with this manager.
 
-    Mirrors ``is_receiving_eligible``: a receivable status (DISPATCHED,
+    Goods orders follow ``is_receiving_eligible``: a receivable status (DISPATCHED,
     ACKNOWLEDGED or PARTIALLY_RECEIVED, never DISPUTED) and at least one line
     with an outstanding quantity after verified receipts.
     """
@@ -187,11 +190,22 @@ def receivable_purchase_orders(query=""):
             Q(acknowledged_at__isnull=False) | Q(delivery_status=PurchaseOrder.DeliveryStatus.SENT)
         )
     )
-    orders = PurchaseOrder.objects.filter(receivable, dispatched_at__isnull=False).exclude(
-        requisition__request_type=Requisition.RequestType.SERVICES,
-    ).annotate(
-        outstanding_qty=RawSQL(_outstanding_lines_sql(), (GoodsReceipt.Status.VERIFIED,)),
-    ).filter(outstanding_qty__gt=0)
+    service_order = Q(requisition__request_type=Requisition.RequestType.SERVICES)
+    shared_services = service_order & Q(
+        acknowledged_at__isnull=False,
+        receiving_status=statuses.NOT_RECEIVED,
+        delivery_status=PurchaseOrder.DeliveryStatus.SENT,
+        distribution_recipient_ids__contains=[manager.pk],
+    )
+    orders = PurchaseOrder.objects.filter(receivable, dispatched_at__isnull=False).annotate(
+        outstanding_qty=Case(
+            When(service_order, then=Value(0)),
+            default=RawSQL(_outstanding_lines_sql(), (
+                GoodsReceipt.Status.VERIFIED, Requisition.RequestType.SERVICES,
+            )),
+            output_field=IntegerField(),
+        ),
+    ).filter((~service_order & Q(outstanding_qty__gt=0)) | shared_services)
     query = query.strip()
     if query:
         orders = orders.annotate(
