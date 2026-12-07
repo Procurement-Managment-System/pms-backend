@@ -1,16 +1,12 @@
 from django.core.management.base import BaseCommand, CommandError
 
 from core.sage_300 import Sage300Error, read_collection
+from suppliers.sage_datasets import DATASETS
 
 
 RESOURCES = {
     "suppliers": "AP/APVendors",
-    "items": "IC/ICItems",
-    "accounts": "GL/GLAccounts",
-    "account-structures": "GL/GLAccountStructures",
-    "purchase-orders": "PO/POPurchaseOrders",
-    "receipts": "PO/POReceipts",
-    "invoices": "AP/APPostedDocuments",
+    **{key: value[1] for key, value in DATASETS.items()},
 }
 
 

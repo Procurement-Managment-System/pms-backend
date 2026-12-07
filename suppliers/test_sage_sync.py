@@ -5,6 +5,8 @@ from django.core import signing
 from django.core.management import call_command
 from django.test import SimpleTestCase, TestCase, override_settings
 from rest_framework.exceptions import PermissionDenied
+
+from catalogue.models import CatalogueItem
 from core.sage_300 import Sage300Error
 
 from .models import SageSupplierLink, Supplier
@@ -102,9 +104,63 @@ class SageSupplierSyncTests(SimpleTestCase):
         self.assertEqual(result.data["available_suppliers"], [{"id": 8, "name": "Example Supplies"}])
         suppliers.assert_called_once_with("id", "name")
 
+    @patch("suppliers.sage_datasets.read_collection")
+    @patch("suppliers.sage_sync.is_auditor", return_value=False)
+    def test_preview_reports_accounts_with_only_recognised_fields(self, auditor, read):
+        read.return_value = [{"AccountNumber": "6000", "Segment1": "S01", "Balance": 123}]
+        request = Mock(user=Mock(pk=43), data={"dataset": "accounts"})
+        request.user.groups.filter.return_value.exists.return_value = True
+
+        result = SageSupplierPreviewView().post(request)
+
+        self.assertEqual(result.data["fields"], ["AccountNumber", "Segment1"])
+        self.assertEqual(result.data["rows"][0]["values"], {"AccountNumber": "6000", "Segment1": "S01"})
+        read.assert_called_once_with("GL/GLAccounts", limit=5)
+
+    @patch("suppliers.sage_datasets.CanAccessFinance.has_permission", return_value=False)
+    @patch("suppliers.sage_datasets.read_collection")
+    @patch("suppliers.sage_sync.is_auditor", return_value=False)
+    def test_procurement_invoice_preview_preserves_finance_access(self, auditor, read, finance):
+        read.return_value = [{"DocumentNumber": "INV-1", "AmountDue": "123.00"}]
+        request = Mock(user=Mock(pk=43), data={"dataset": "invoices"})
+        request.user.groups.filter.return_value.exists.return_value = True
+
+        result = SageSupplierPreviewView().post(request)
+
+        self.assertTrue(result.data["finance_values_restricted"])
+        self.assertEqual(result.data["sample_count"], 1)
+        self.assertEqual(result.data["rows"], [])
+
+    @patch("suppliers.sage_datasets.read_collection", side_effect=Sage300Error("Sage returned HTTP 403."))
+    @patch("suppliers.sage_sync.is_auditor", return_value=False)
+    def test_dataset_error_is_reported_for_that_request(self, auditor, read):
+        request = Mock(user=Mock(pk=43), data={"dataset": "receipts"})
+        request.user.groups.filter.return_value.exists.return_value = True
+
+        result = SageSupplierPreviewView().post(request)
+
+        self.assertEqual(result.status_code, 502)
+        self.assertEqual(result.data["detail"], "Sage returned HTTP 403.")
+
 
 @override_settings(SAGE_300_COMPANY="GHADAT")
 class SageSupplierLinkTests(TestCase):
+    @patch("suppliers.sage_datasets.read_collection")
+    @patch("suppliers.sage_sync.is_auditor", return_value=False)
+    def test_item_preview_compares_codes_without_creating_or_updating_items(self, auditor, read):
+        CatalogueItem.objects.create(name="Local item", code="001")
+        read.return_value = [
+            {"ItemNumber": "001", "Description": "Sage item"},
+            {"ItemNumber": "002", "Description": "Unmatched item"},
+        ]
+        request = Mock(user=Mock(pk=43), data={"dataset": "items"})
+        request.user.groups.filter.return_value.exists.return_value = True
+
+        result = SageSupplierPreviewView().post(request)
+
+        self.assertEqual([row["matching_reference"] for row in result.data["rows"]], [True, False])
+        self.assertEqual(list(CatalogueItem.objects.values_list("code", "name")), [("001", "Local item")])
+
     @patch("suppliers.sage_sync.record_audit")
     @patch("suppliers.sage_sync.is_auditor", return_value=False)
     def test_confirmation_is_repeatable_and_cannot_replace_an_existing_link(self, auditor, audit):

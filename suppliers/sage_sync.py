@@ -10,6 +10,7 @@ from core.permissions import CanAccessProcurement, PROCUREMENT_ROLE_PATTERN, is_
 from core.sage_300 import Sage300Error, read_collection
 
 from .models import SageSupplierLink, Supplier
+from .sage_datasets import DATASETS, preview_dataset
 
 
 VENDOR_FIELDS = ("VendorNumber", "VendorName", "ShortName", "Status", "CurrencyCode", "TaxGroup")
@@ -42,7 +43,11 @@ class SageSupplierPreviewView(APIView):
         ).exists()
 
     def get(self, request):
-        return Response({"can_sync": self.is_operator(request.user)})
+        can_sync = self.is_operator(request.user)
+        return Response({
+            "can_sync": can_sync,
+            "datasets": [{"id": key, "label": value[0]} for key, value in DATASETS.items()] if can_sync else [],
+        })
 
     def post(self, request):
         if not self.is_operator(request.user):
@@ -50,6 +55,11 @@ class SageSupplierPreviewView(APIView):
         if "match_token" in request.data:
             return self.confirm_match(request)
         try:
+            if "dataset" in request.data:
+                dataset = request.data["dataset"]
+                if not isinstance(dataset, str) or dataset not in DATASETS:
+                    return Response({"detail": "Choose a supported Sage dataset."}, status=400)
+                return Response(preview_dataset(dataset, request, self))
             vendors = fetch_vendors()
         except Sage300Error as exc:
             return Response({"detail": str(exc)}, status=502)
