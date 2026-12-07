@@ -79,3 +79,47 @@ class OrganisationScopeTests(TestCase):
         }, format="json")
         self.assertEqual(assignment.status_code, 200, assignment.data)
         self.assertEqual(assignment.data["section_name"], "Additional section")
+
+    def test_school_deletion_requires_admin_and_preserves_linked_records(self):
+        from rest_framework.test import APIRequestFactory, force_authenticate
+
+        from datetime import date
+
+        from audit.models import AuditLog
+        from configuration.models import ConfigurationChange
+        from departments.structure import OrganisationStructureView
+
+        admin = get_user_model().objects.create_superuser("school-deletion-admin")
+        view = OrganisationStructureView.as_view()
+        factory = APIRequestFactory()
+
+        def delete(school, user):
+            request = factory.delete(f"/api/organisation-structure/schools/{school.pk}/")
+            force_authenticate(request, user=user)
+            return view(request, kind="schools", pk=school.pk)
+
+        unused = School.objects.create(name="Unused school", code="S3")
+        self.assertEqual(delete(unused, self.head).status_code, 403)
+        self.assertTrue(School.objects.filter(pk=unused.pk).exists())
+        self.assertEqual(delete(self.other_school, admin).status_code, 409)
+        self.assertTrue(self.department.campuses.filter(pk=self.other_school.pk).exists())
+
+        protected = School.objects.create(name="School with a section", code="S4")
+        Section.objects.create(school=protected, name="Reception")
+        self.assertEqual(delete(protected, admin).status_code, 409)
+        self.assertTrue(protected.sections.exists())
+        self.assertFalse(AuditLog.objects.filter(action=AuditLog.Action.DELETE, object_id=str(protected.pk)).exists())
+
+        pending = ConfigurationChange.objects.create(
+            tab="Schools & departments", effective=date(2026, 12, 7),
+            record={"kind": "Department", "details": {"campus_ids": [unused.pk]}},
+        )
+        self.assertEqual(delete(unused, admin).status_code, 409)
+        pending.status = ConfigurationChange.Status.REJECTED
+        pending.save(update_fields=["status"])
+
+        self.assertEqual(delete(unused, admin).status_code, 204)
+        self.assertFalse(School.objects.filter(pk=unused.pk).exists())
+        self.assertTrue(AuditLog.objects.filter(
+            action=AuditLog.Action.DELETE, object_type="departments.School", object_id=str(unused.pk),
+        ).exists())

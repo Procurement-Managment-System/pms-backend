@@ -1,5 +1,7 @@
 from django.contrib.auth import get_user_model
 from django.db import transaction
+from django.db.models import Q
+from django.db.models.deletion import ProtectedError, RestrictedError
 from django.shortcuts import get_object_or_404
 from rest_framework import serializers, status
 from rest_framework.exceptions import MethodNotAllowed, NotFound
@@ -8,10 +10,11 @@ from rest_framework.views import APIView
 
 from audit.models import AuditLog
 from audit.services import diff, record_audit, snapshot
+from configuration.models import ConfigurationChange
 from core.permissions import IsStrictSystemAdmin, is_auditor
 from suppliers.models import SupplierAccount
 
-from .models import Department, PhysicalCampus, ReviewerAssignment, School, Section
+from .models import CostCenter, Department, PhysicalCampus, ReviewerAssignment, School, Section
 
 
 class PhysicalCampusSerializer(serializers.ModelSerializer):
@@ -110,11 +113,48 @@ class OrganisationStructureView(APIView):
 
     @transaction.atomic
     def delete(self, request, kind, pk=None):
-        if kind != "reviewers" or pk is None:
+        if pk is None or kind not in {"schools", "reviewers"}:
             raise MethodNotAllowed("DELETE")
+        if kind == "schools":
+            return self.delete_school(request, pk)
         instance = get_object_or_404(ReviewerAssignment.objects.select_for_update(), pk=pk)
         record_audit(action=AuditLog.Action.DELETE, module="departments", request=request, instance=instance)
         instance.delete()
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+    @staticmethod
+    def delete_school(request, pk):
+        school = get_object_or_404(School.objects.select_for_update(), pk=pk)
+        in_use = Response(
+            {"detail": "This school is in use. Remove its assignments or deactivate it to preserve its history."},
+            status=status.HTTP_409_CONFLICT,
+        )
+        changes = ConfigurationChange.objects.filter(
+            Q(status__in=[ConfigurationChange.Status.DRAFT, ConfigurationChange.Status.PENDING])
+            | Q(status=ConfigurationChange.Status.APPROVED, record___activation_pending=True)
+        )
+        pending_assignment = any(
+            str(school.pk) in {str(pk) for pk in ((record.get("details") or {}).get("campus_ids") or [])}
+            for record in changes.filter(tab="Schools & departments").values_list("record", flat=True)
+        )
+        if (
+            school.departments.exists()
+            or Department.objects.filter(campus__iexact=school.name).exists()
+            or CostCenter.objects.filter(campus__iexact=school.name).exists()
+            or changes.filter(Q(record__id=f"campus:{school.pk}") | Q(record__scope__iexact=school.name)).exists()
+            or pending_assignment
+        ):
+            return in_use
+        try:
+            with transaction.atomic():
+                record_audit(
+                    action=AuditLog.Action.DELETE, module="departments", request=request,
+                    details=f"Deleted school {school.name}.", changes=diff(snapshot(school), {}),
+                    instance=school,
+                )
+                school.delete()
+        except (ProtectedError, RestrictedError):
+            return in_use
         return Response(status=status.HTTP_204_NO_CONTENT)
 
     @staticmethod
