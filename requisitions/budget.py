@@ -313,14 +313,14 @@ def reserve_budget(requisition, *, holder=None):
         if summary["available"] < ZERO:
             raise ValidationError({"department_budget": "The department budget is no longer sufficient for this reservation."})
         from .budget_ledger import reserve_items
-        reserve_items(requisition, year)
+        reserve_items(requisition, year, holder=holder)
         return {"financial_year": year, "available_amount": summary["available"] + total}
     if not summary["has_budget"]:
         raise ValidationError({"department_budget": "No budget is allocated to this department and school for the request's financial year."})
     if total > summary["available"]:
         raise ValidationError({"department_budget": "Out of budget. Request exception review."})
     from .budget_ledger import reserve_items
-    reserve_items(requisition, year)
+    reserve_items(requisition, year, holder=holder)
     requisition.budget_reserved_amount = total
     requisition.save(update_fields=["budget_reserved_amount", "updated_at"])
     return {"financial_year": year, "available_amount": summary["available"]}
@@ -420,26 +420,24 @@ def item_scope_budget(department, year, plans):
 
 def requisition_budget_summary(requisition, year, *, holder=None):
     department = requisition.department
-    summary = department_budget(department, year, school=requisition.school, holder=holder)
-    if year and (requisition.section_id or BudgetItem.objects.filter(
-        line__allocation__financial_year=year,
-        line__allocation__cost_center__department=department,
-        shared_department=True,
-    ).exists()):
-        from .budget_ledger import matching_budget_items
+    if year and requisition.school_id:
+        from .budget_ledger import holder_can_use_plan, matching_budget_items
 
-        plans = {plan.pk: plan for plan in matching_budget_items(requisition).values()}
-        if holder:
-            plans = {
-                pk: plan for pk, plan in plans.items()
-                if plan.line.allocation.cost_center.owner_id == holder.pk
-                or (plan.line.allocation.cost_center.owner_id is None
-                    and requisition.school_id and requisition.school.owner_id == holder.pk
-                    and plan.line.allocation.cost_center.campus.casefold() == requisition.school.name.casefold())
-            }
-        if plans:
-            summary = item_scope_budget(department, year, list(plans.values()))
-    return summary
+        school_plans = Q(school_id=requisition.school_id)
+        if not requisition.section_id:
+            school_plans &= Q(section__isnull=False)
+        uses_scoped_funds = BudgetItem.objects.filter(
+            Q(shared_department=True) | school_plans,
+            line__allocation__financial_year=year,
+            line__allocation__cost_center__department=department,
+        ).exists()
+        if uses_scoped_funds:
+            plans = {plan.pk: plan for plan in matching_budget_items(requisition, year=year).values()}
+            return item_scope_budget(department, year, [
+                plan for plan in plans.values()
+                if holder is None or holder_can_use_plan(holder, requisition, plan)
+            ])
+    return department_budget(department, year, school=requisition.school, holder=holder)
 
 
 def request_budget(requisition, *, holder=None, approval_level=None):
@@ -471,7 +469,7 @@ def request_budget(requisition, *, holder=None, approval_level=None):
     if year and requisition.submitted_at:
         from .budget_ledger import reserve_items
         try:
-            reserve_items(requisition, year, persist=False)
+            reserve_items(requisition, year, persist=False, holder=holder)
         except ValidationError as error:
             item_issue = " ".join(str(message) for messages in error.detail.values() for message in (messages if isinstance(messages, list) else [messages]))
     exceeds = after < 0 or "out of budget" in item_issue.lower()

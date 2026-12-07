@@ -40,8 +40,9 @@ def scoped_plans(requisition, plans):
     return {key: value[1] for key, value in ranked.items()}
 
 
-def matching_budget_items(requisition, rows=None, *, cache=True):
+def matching_budget_items(requisition, rows=None, *, cache=True, year=None):
     """Resolve an unambiguous item budget in the request's own scope and period."""
+    cache = cache and year is None
     if cache and hasattr(requisition, '_matched_item_budgets'):
         return requisition._matched_item_budgets
     rows = list(rows if rows is not None else requisition.items.all())
@@ -50,9 +51,12 @@ def matching_budget_items(requisition, rows=None, *, cache=True):
         day = organisation_date(requisition.submitted_at)
         plans = BudgetItem.objects.filter(
             line__allocation__cost_center__department_id=requisition.department_id,
-            line__allocation__financial_year__is_closed=False,
             catalogue_item_id__in={row.catalogue_item_id for row in rows if row.catalogue_item_id},
             start_date__lte=day, end_date__gte=day).select_related('line__allocation__cost_center')
+        if year is None:
+            plans = plans.filter(line__allocation__financial_year__is_closed=False)
+        else:
+            plans = plans.filter(line__allocation__financial_year=year)
         by_item = scoped_plans(requisition, plans)
         for row in rows:
             candidates = by_item.get(row.catalogue_item_id, [])
@@ -122,7 +126,17 @@ def usage_totals(budgets):
     return totals
 
 
-def reserve_items(requisition, year, *, persist=True):
+def holder_can_use_plan(holder, requisition, plan):
+    centre = plan.line.allocation.cost_center
+    return centre.is_active and (
+        centre.owner_id == holder.pk
+        or (centre.owner_id is None and requisition.school_id
+            and requisition.school.owner_id == holder.pk
+            and centre.campus.casefold() == requisition.school.name.casefold())
+    )
+
+
+def reserve_items(requisition, year, *, persist=True, holder=None):
     """Validate every match before writing, so a failed check never leaves holds."""
     budgets = BudgetItem.objects.filter(
         line__allocation__cost_center__department_id=requisition.department_id,
@@ -141,10 +155,13 @@ def reserve_items(requisition, year, *, persist=True):
     for row in requisition.items.order_by("pk"):
         matches = by_item.get(row.catalogue_item_id, [])
         if not matches:
-            raise ValidationError({"item_budget": f"{row.display_name}: out of budget because no approved item budget matches this school and date. Check the item budget or request exception review."})
+            raise ValidationError({"item_budget": f"{row.display_name}: out of budget because no approved item budget matches the request's section, school or shared department for this date. Check the item budget or request exception review."})
         if len(matches) != 1:
             raise ValidationError({"item_budget": f"{row.display_name}: multiple budget lines match. Ask the Budget Holder to correct them."})
         budget = matches[0]
+        if holder and (requisition.section_id or budget.section_id or budget.shared_department):
+            if not holder_can_use_plan(holder, requisition, budget):
+                raise ValidationError({"item_budget": f"{row.display_name}: the applicable budget is outside your assigned scope."})
         if row.unit and row.unit != budget.unit:
             raise ValidationError({"item_budget": "The item unit changed. Ask the Budget Holder to review it."})
         if row.estimated_unit_cost is None or row.estimated_unit_cost <= ZERO:

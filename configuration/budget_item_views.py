@@ -129,7 +129,7 @@ class BudgetItemListView(GenericAPIView):
         query = request.query_params.get("search", "").strip()[:150]
         if query:
             items = items.filter(Q(catalogue_item__name__icontains=query) | Q(catalogue_item__code__icontains=query)
-                | Q(category__name__icontains=query) | Q(school__name__icontains=query)
+                | Q(category__name__icontains=query) | Q(school__name__icontains=query) | Q(section__name__icontains=query)
                 | Q(line__allocation__cost_center__name__icontains=query)
                 | Q(line__allocation__cost_center__department__name__icontains=query))
         status = request.query_params.get("status", "")
