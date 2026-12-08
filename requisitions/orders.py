@@ -4,7 +4,6 @@ from decimal import Decimal
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
-from django.core.mail import EmailMessage
 from django.db import transaction
 from django.utils import timezone
 from django.utils.html import format_html, format_html_join
@@ -13,7 +12,7 @@ from rest_framework.exceptions import PermissionDenied, ValidationError
 from audit.models import AuditLog
 from audit.services import record_audit
 from configuration.services import format_kampala_datetime, organisation_today
-from core.email import email_transport_configured
+from core.email import email_transport_configured, procurement_email
 from core.permissions import CanAccessProcurement
 from notifications.services import notify_user, notify_users
 from suppliers.models import Supplier
@@ -275,18 +274,27 @@ def deliver_purchase_order(order_id, request):
         selected, cfos = purchase_order_copy_recipients(order.distribution_recipient_ids)
         recipients = {user.pk: user for user in (*selected, *cfos)}
         copy_emails = list(dict.fromkeys(user.email for user in recipients.values()))
-        email = EmailMessage(
+        portal_url = settings.FRONTEND_URL.rstrip("/")
+        filename = f"{order.reference}.xlsx"
+        email = procurement_email(
             f"Purchase Order {order.reference}",
             f"Please fulfil the attached Purchase Order {order.reference} for {order.total} UGX according to its delivery terms.\n"
             f"Total: UGX {order.total:,.2f}\n"
             f"Expected delivery: {format_kampala_datetime(order.expected_delivery_date) if order.expected_delivery_date else 'As agreed'}\n"
             "Questions about this order: reply to this email.\n"
-            f"To acknowledge or dispute this order, sign in to the supplier portal: {settings.FRONTEND_URL.rstrip('/')}",
+            f"To acknowledge or dispute this order, sign in to the supplier portal: {portal_url}",
             settings.DEFAULT_FROM_EMAIL, [order.supplier_email], bcc=copy_emails,
+            branding={
+                "title": "Purchase order",
+                "reference": order.reference,
+                "action_url": portal_url,
+                "action_label": "Open supplier portal",
+                "attachment_name": filename,
+            },
         )
         if order.signing_state != "SIGNED" or not order.signed_document:
             raise ValueError("The purchase order must be signed before dispatch.")
-        email.attach(f"{order.reference}.xlsx", bytes(order.signed_document), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+        email.attach(filename, bytes(order.signed_document), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
         if email.send(fail_silently=False) != 1:
             raise ValueError("Email backend did not accept the order.")
     except ValidationError as error:

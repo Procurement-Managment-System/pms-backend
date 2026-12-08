@@ -3,7 +3,6 @@
 from decimal import Decimal
 
 from django.conf import settings
-from django.core.mail import EmailMessage
 from django.db import transaction
 from django.shortcuts import get_object_or_404
 from django.urls import reverse
@@ -13,19 +12,12 @@ from rest_framework.exceptions import PermissionDenied, ValidationError
 from audit.models import AuditLog
 from audit.services import diff, record_audit, snapshot
 from configuration.services import format_kampala_datetime
-from core.email import email_transport_configured
+from core.email import email_transport_configured, send_procurement_mail as send_mail
 from core.permissions import CanAccessProcurement
 from notifications.services import notify_user
 from suppliers.models import Supplier
 
 from .models import Requisition, SingleSourcePurchase, Solicitation, SolicitationInvitation, SupplierQuote, SupplierQuoteLine, SupplierQuoteStatusChange, SolicitationRequisition, RequisitionAttachment
-
-
-def send_mail(subject, message, from_email, recipient_list, fail_silently=False, attachments=()):
-    email = EmailMessage(subject, message, from_email, recipient_list)
-    for filename, content, mime in attachments:
-        email.attach(filename, content, mime)
-    return email.send(fail_silently=fail_silently)
 
 
 def invitation_url(invitation):
@@ -203,12 +195,29 @@ def deliver_invitation(invitation_id, url, request):
             raise ValueError("Invitation is no longer available.")
         from .sourcing_documents import generate_document
         content, mime = generate_document(solicitation)
+        filename = f"{solicitation.reference}.pdf"
+        title = solicitation.title or solicitation.requisition.title
+        closing = format_kampala_datetime(solicitation.closing_at)
+        is_rfq = solicitation.kind == Solicitation.Kind.RFQ
         sent = send_mail(
-            f"{solicitation.reference}: {solicitation.title or solicitation.requisition.title}",
-            f"{solicitation.instructions}\n\nClosing date: {format_kampala_datetime(solicitation.closing_at)}\n"
+            f"{solicitation.reference}: {title}",
+            f"{solicitation.instructions}\n\nClosing date: {closing}\n"
             f"View requirements and submit your response using your private link:\n{url}",
             settings.DEFAULT_FROM_EMAIL, [invitation.email], fail_silently=False,
-            attachments=[(f"{solicitation.reference}.pdf", content, mime)],
+            attachments=[(filename, content, mime)],
+            branding={
+                "title": solicitation.get_kind_display(),
+                "reference": solicitation.reference,
+                "greeting": f"Hello {invitation.supplier.name},",
+                "summary": f"Greenhill invites you to respond to {title}. Review the attached document for details.",
+                "body": solicitation.instructions,
+                "deadline": closing,
+                "deadline_label": "Submission deadline",
+                "action_url": url,
+                "action_label": "View RFQ and submit quote" if is_rfq else "View invitation and respond",
+                "attachment_name": filename,
+                "footer_note": "This invitation link is private. Please share it only with the person responsible for your response.",
+            },
         )
         if sent != 1:
             raise ValueError("Email backend did not accept the invitation.")

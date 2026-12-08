@@ -9,7 +9,6 @@ from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.contrib.auth.hashers import check_password, make_password
 from django.contrib.auth.models import Group
-from django.core.mail import send_mail
 from django.db import transaction
 from django.db.models import Avg, Count, Q
 from django.utils import timezone
@@ -18,7 +17,7 @@ from rest_framework.exceptions import APIException, ValidationError
 from audit.models import AuditLog
 from audit.services import record_audit
 from configuration.services import organisation_today
-from core.email import email_transport_configured
+from core.email import email_transport_configured, send_procurement_mail as send_mail
 from requisitions.models import PurchaseOrder
 from .models import (
     Supplier,
@@ -128,19 +127,26 @@ def issue_supplier_onboarding_code(email):
             code_hash=make_password(code),
             expires_at=timezone.now() + SUPPLIER_ONBOARDING_CODE_TTL,
         )
+    expires_in_minutes = int(SUPPLIER_ONBOARDING_CODE_TTL.total_seconds() // 60)
     try:
         send_mail(
             subject="Your supplier registration verification code",
             message=(
                 f"Your supplier registration verification code is {code}. "
-                f"It expires in "
-                f"{int(SUPPLIER_ONBOARDING_CODE_TTL.total_seconds() // 60)} minutes.\n"
+                f"It expires in {expires_in_minutes} minutes.\n"
                 "Enter this code on the supplier registration page to continue.\n"
                 "If you did not request this code, you can ignore this email."
             ),
             from_email=settings.DEFAULT_FROM_EMAIL,
             recipient_list=[email],
             fail_silently=False,
+            branding={
+                "title": "Supplier verification code",
+                "summary": "Enter this code on the supplier registration page to continue.",
+                "code": code,
+                "body": f"It expires in {expires_in_minutes} minutes.",
+                "footer_note": "If you did not request this code, you can ignore this email.",
+            },
         )
     except Exception as exc:
         record.delete()
