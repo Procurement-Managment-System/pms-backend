@@ -678,6 +678,7 @@ class RequisitionSerializer(serializers.ModelSerializer):
             "solicitation_id": document.pk,
             "winning_quote_id": award.winning_quote_id,
             "supplier_id": award.winning_quote.invitation.supplier_id,
+            "supplier_name": award.winning_quote.invitation.supplier.name,
             "line_prices": {item_id: str(price) for item_id, price in prices.items()},
         }
         if uses_requisition_quote_subtotal(obj, document):
