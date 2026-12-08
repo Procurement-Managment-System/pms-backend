@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ title }}</title>
+  <style>
+    @media (max-width: 520px) {
+      .procurement-heading { font-size: 34px !important; }
+      .brand-logo { width: 105px !important; }
+      .brand-spacing { padding-right: 12px !important; }
+    }
+  </style>
+</head>
+<body style="margin:0;background:#f3f1f9;color:#241c39;font:16px/1.55 Arial,Helvetica,sans-serif">
+<table role="presentation" width="100%" cellspacing="0" cellpadding="0">
+  <tr><td align="center" style="padding:28px 12px">
+    <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:600px;background:#fff;border:1px solid #e4dff2;border-top:5px solid #704cf3;border-radius:12px;text-align:left">
+      <tr><td style="padding:20px 28px;border-bottom:1px solid #e4dff2">
+        <table role="presentation" cellspacing="0" cellpadding="0">
+          <tr>
+            <td class="brand-spacing" style="padding-right:22px;vertical-align:middle">
+              <img class="brand-logo" src="cid:{{ logo_content_id }}" width="150" alt="Greenhill Holdings" style="display:block;width:150px;max-width:100%;height:auto">
+            </td>
+            <td style="vertical-align:middle">
+              <strong class="procurement-heading" style="display:block;color:#182565;font-size:46px;font-weight:700;line-height:1.02;letter-spacing:-1.4px">Greenhill<br>Procurement</strong>
+            </td>
+          </tr>
+        </table>
+      </td></tr>
+      <tr><td style="padding:28px">
+        {% if reference %}<p style="margin:0;color:#4b2ac7;font-size:13px;font-weight:bold">{{ reference }}</p>{% endif %}
+        <h1 style="margin:6px 0 20px;font-size:28px;line-height:1.2">{{ title }}</h1>
+        {% if greeting %}<p>{{ greeting }}</p>{% endif %}
+        {% if summary %}<p>{{ summary }}</p>{% endif %}
+        {% if code %}<p style="background:#efeaff;padding:14px 16px;font:700 32px/1.2 monospace;letter-spacing:4px">{{ code }}</p>{% endif %}
+        {% if body %}<p>{{ body|linebreaksbr }}</p>{% endif %}
+        {% if deadline %}<p style="background:#efeaff;padding:14px 16px"><strong>{{ deadline_label }}</strong><br>{{ deadline }}</p>{% endif %}
+        {% if action_url %}
+          <table role="presentation" cellspacing="0" cellpadding="0">
+            <tr><td bgcolor="#4b2ac7" style="border-radius:6px">
+              <a href="{{ action_url }}" style="display:inline-block;padding:12px 20px;color:#fff;font-weight:bold;text-decoration:none">{{ action_label }}</a>
+            </td></tr>
+          </table>
+        {% endif %}
+        {% if attachment_name %}<p style="font-size:14px;color:#514765">Attachment: {{ attachment_name }}</p>{% endif %}
+      </td></tr>
+      <tr><td style="padding:18px 28px;background:#f8f6fd;color:#514765;font-size:13px">
+        Greenhill Procurement{% if footer_note %}<br>{{ footer_note }}{% endif %}
+      </td></tr>
+    </table>
+  </td></tr>
+</table>
+</body>
+</html>

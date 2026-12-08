@@ -1,10 +1,11 @@
 from unittest.mock import patch
 
+from django.core import mail
 from django.core.mail import EmailMessage
 from django.core.mail.backends.smtp import EmailBackend
 from django.test import SimpleTestCase, override_settings
 
-from core.email import email_transport_configured
+from core.email import LOGO_CONTENT_ID, LOGO_PATH, email_transport_configured, send_procurement_mail
 from core.email_backend import BrandedSMTPEmailBackend
 
 
@@ -47,3 +48,36 @@ class BrandedEmailBackendTests(SimpleTestCase):
         ):
             with self.subTest(backend=backend), self.settings(EMAIL_BACKEND=backend):
                 self.assertIs(email_transport_configured(), available)
+
+
+    @override_settings(EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend")
+    def test_procurement_email_contains_plain_text_html_inline_logo_and_document(self):
+        body = "Instructions: <check terms>"
+        document = ("rfq.pdf", b"%PDF sample", "application/pdf")
+        sent = send_procurement_mail(
+            "Request for quotation", body, "procurement@example.test", ["supplier@example.test"],
+            attachments=[document],
+            branding={
+                "action_url": "https://portal.example.test/?token=example&view=rfq",
+                "action_label": "View RFQ",
+            },
+        )
+
+        self.assertEqual(sent, 1)
+        email = mail.outbox[0]
+        self.assertEqual(email.body, body)
+        self.assertEqual(email.attachments, [document])
+        message = email.message()
+        html = message.get_body(preferencelist=("html",)).get_content()
+        self.assertIn("Greenhill<br>Procurement", html)
+        self.assertIn("&lt;check terms&gt;", html)
+        self.assertIn("?token=example&amp;view=rfq", html)
+        self.assertIn(f'src="cid:{LOGO_CONTENT_ID}"', html)
+        related = message.get_body(preferencelist=("related",))
+        logo = list(related.iter_parts())[1]
+        self.assertEqual(logo["Content-ID"], f"<{LOGO_CONTENT_ID}>")
+        self.assertEqual(logo.get_content_disposition(), "inline")
+        self.assertEqual(logo.get_content(), LOGO_PATH.read_bytes())
+        attachment, = message.iter_attachments()
+        self.assertEqual(attachment.get_filename(), document[0])
+        self.assertEqual(attachment.get_content(), document[1])
