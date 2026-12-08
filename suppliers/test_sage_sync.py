@@ -104,6 +104,31 @@ class SageSupplierSyncTests(SimpleTestCase):
         self.assertIn("items: collection GET not listed", report)
         session_factory.assert_not_called()
 
+    @patch("core.sage_300.requests.Session")
+    @patch("pathlib.Path.read_text")
+    def test_outbound_check_distinguishes_batch_creation_from_posting(self, read_text, session_factory):
+        read_text.return_value = json.dumps({
+            "swagger": "2.0",
+            "paths": {
+                "/v1.0/-/{company}/AP/APInvoiceBatches": {"post": {"parameters": [
+                    {"in": "body", "schema": {"$ref": "#/definitions/InvoiceBatch"}},
+                ]}},
+                "/v1.0/-/{company}/AP/APPostInvoices('$process')": {"post": {}},
+                "/v1.0/-/{company}/PO/POInvoices": {"get": {}},
+            },
+            "definitions": {"InvoiceBatch": {"properties": {"Invoices": {"type": "array"}}}},
+        })
+        output = StringIO()
+
+        call_command("check_sage_300", "--spec", "sage300-swagger.json", "--outbound", stdout=output)
+
+        report = output.getvalue()
+        self.assertIn("Accounts Payable invoice batch creation: POST listed", report)
+        self.assertIn("Nested collections: Invoices", report)
+        self.assertIn("Accounts Payable invoice posting: POST listed", report)
+        self.assertIn("Purchase Orders invoice creation: POST not listed", report)
+        session_factory.assert_not_called()
+
     @patch("suppliers.sage_sync.fetch_vendors")
     @patch("suppliers.sage_sync.is_auditor", return_value=False)
     def test_non_procurement_user_cannot_start_preview(self, auditor, fetch):

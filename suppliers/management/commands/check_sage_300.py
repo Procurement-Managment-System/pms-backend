@@ -12,6 +12,13 @@ RESOURCES = {
     "suppliers": ("AP/APVendors", VENDOR_FIELDS),
     **{key: (resource, fields) for key, (_, resource, fields) in DATASETS.items()},
 }
+OUTBOUND_OPERATIONS = {
+    "Purchase order creation": "PO/POPurchaseOrders",
+    "Goods receipt creation": "PO/POReceipts",
+    "Purchase Orders invoice creation": "PO/POInvoices",
+    "Accounts Payable invoice batch creation": "AP/APInvoiceBatches",
+    "Accounts Payable invoice posting": "AP/APPostInvoices('$process')",
+}
 
 
 class Command(BaseCommand):
@@ -20,11 +27,14 @@ class Command(BaseCommand):
     def add_arguments(self, parser):
         parser.add_argument("dataset", choices=RESOURCES, nargs="?")
         parser.add_argument("--spec", type=Path, help="Compare against this local Swagger JSON file.")
+        parser.add_argument("--outbound", action="store_true", help="Report documented write operations from --spec.")
 
     def handle(self, *args, **options):
         dataset = options["dataset"]
+        if options["outbound"] and (dataset or options["spec"] is None):
+            raise CommandError("Use --outbound with --spec and omit the dataset.")
         if options["spec"] is not None:
-            self.check_spec(options["spec"], (dataset,) if dataset else RESOURCES)
+            self.check_spec(options["spec"], (dataset,) if dataset else RESOURCES, outbound=options["outbound"])
             return
         if not dataset:
             raise CommandError("Choose a dataset for a live check, or pass --spec for an offline check.")
@@ -38,7 +48,7 @@ class Command(BaseCommand):
             return
         self.stdout.write(f"{dataset}: read succeeded. Fields: {', '.join(sorted(rows[0]))}")
 
-    def check_spec(self, path, datasets):
+    def check_spec(self, path, datasets, *, outbound=False):
         try:
             spec = json.loads(path.read_text(encoding="utf-8-sig"))
         except (OSError, ValueError) as exc:
@@ -50,6 +60,10 @@ class Command(BaseCommand):
         self.stdout.write(f"Swagger base path: {spec.get('basePath', 'not listed')}")
         if "https" in spec.get("schemes", []) and str(spec.get("host", "")).endswith(":80"):
             self.stdout.write("Swagger advertises HTTPS on port 80. Verify the HTTPS URL separately before using credentials.")
+
+        if outbound:
+            self.check_outbound(spec)
+            return
 
         for dataset in datasets:
             resource, expected_fields = RESOURCES[dataset]
@@ -74,6 +88,29 @@ class Command(BaseCommand):
             self.stdout.write(f"{dataset}: collection GET listed. Expected fields listed: {', '.join(listed) or 'none'}.")
             if unlisted:
                 self.stdout.write(f"  Verify against a sample: {', '.join(unlisted)}.")
+
+    def check_outbound(self, spec):
+        self.stdout.write("Documentation check only. No Sage requests were made.")
+        for label, resource in OUTBOUND_OPERATIONS.items():
+            post = next((
+                methods["post"] for url, methods in spec["paths"].items()
+                if url.rstrip("/").endswith(f"/{resource}")
+                and isinstance(methods, dict)
+                and isinstance(methods.get("post"), dict)
+            ), None)
+            self.stdout.write(f"{label}: POST {'listed' if post is not None else 'not listed'} ({resource}).")
+            if post is None:
+                continue
+            body = next((parameter.get("schema", {}) for parameter in post.get("parameters", [])
+                         if parameter.get("in") == "body"), {})
+            if reference := body.get("$ref"):
+                body = spec.get("definitions", {}).get(reference.removeprefix("#/definitions/"), {})
+            required = body.get("required", [])
+            collections = [field for field, schema in body.get("properties", {}).items()
+                           if schema.get("type") == "array"]
+            self.stdout.write(f"  Required body fields documented: {', '.join(required) or 'none specified'}.")
+            if collections:
+                self.stdout.write(f"  Nested collections: {', '.join(collections)}.")
 
     @staticmethod
     def select_fields(operation):
