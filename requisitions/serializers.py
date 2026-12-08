@@ -560,6 +560,7 @@ class RequisitionSerializer(serializers.ModelSerializer):
     items can be completed before it is submitted. Submitting enforces them.
     """
 
+    shop_name = serializers.CharField(source="shop.name", read_only=True, default=None)
     section_name = serializers.CharField(source="section.name", read_only=True, default=None)
     physical_campus_name = serializers.CharField(source="school.physical_campus.name", read_only=True, default=None)
     campus = RequestSchoolField(source='school', required=False, allow_null=True)
@@ -752,6 +753,8 @@ class RequisitionSerializer(serializers.ModelSerializer):
             "department_name",
             "section",
             "section_name",
+            "shop",
+            "shop_name",
             "physical_campus_name",
             "campus",
             "request_type",

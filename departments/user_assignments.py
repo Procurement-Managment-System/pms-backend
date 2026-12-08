@@ -10,7 +10,7 @@ from rest_framework.views import APIView
 from audit.models import AuditLog
 from audit.services import diff, record_audit, snapshot
 from core.permissions import IsStrictSystemAdmin
-from .models import Department, DepartmentMembership, PhysicalCampus, School, Section
+from .models import Department, DepartmentMembership, PhysicalCampus, School, Section, Shop
 
 User = get_user_model()
 
@@ -50,6 +50,7 @@ class MembershipInput(AssignmentInput):
     physical_campus = serializers.PrimaryKeyRelatedField(
         queryset=PhysicalCampus.objects.all(), required=False, allow_null=True,
     )
+    shop = serializers.PrimaryKeyRelatedField(queryset=Shop.objects.all(), required=False, allow_null=True)
     is_primary = serializers.BooleanField(default=False)
 
     def validate(self, attrs):
@@ -57,6 +58,11 @@ class MembershipInput(AssignmentInput):
         section = attrs.get("section")
         department = attrs.get("department")
         campus = attrs.get("physical_campus")
+        shop = attrs.get("shop")
+        if shop and not (school and department):
+            raise serializers.ValidationError({"shop": "A shop assignment needs a school and department for its budget."})
+        if shop and shop.physical_campus_id and shop.physical_campus_id != school.physical_campus_id:
+            raise serializers.ValidationError({"shop": "Choose a shop at the selected school's campus."})
         if not any((campus, school, department, section)):
             raise serializers.ValidationError("Choose an organisation assignment.")
         if section and (not school or section.school_id != school.pk):
@@ -89,7 +95,7 @@ class MembershipBatchInput(serializers.Serializer):
         return assignments
 
 
-MEMBERSHIP_FIELDS = ("physical_campus", "school", "department", "section")
+MEMBERSHIP_FIELDS = ("physical_campus", "school", "department", "section", "shop")
 
 
 def membership_key(values):
@@ -109,6 +115,8 @@ def membership_data(membership):
         "section": membership.section_id,
         "section_name": membership.section.name if membership.section_id else "",
         "is_primary": membership.is_primary,
+        "shop": membership.shop_id,
+        "shop_name": membership.shop.name if membership.shop_id else "",
     }
 
 
@@ -153,7 +161,7 @@ def requester_memberships(user):
     return DepartmentMembership.objects.filter(
         Q(is_primary=True) | Q(school__isnull=False, department__isnull=False),
         user=user, is_active=True,
-    ).select_related("school", "department", "section").prefetch_related("department__campuses")
+    ).select_related("school", "department", "section", "shop").prefetch_related("department__campuses")
 
 
 def valid_requester_membership(membership):
@@ -165,6 +173,8 @@ def valid_requester_membership(membership):
     return (
         (any(item.pk == school.pk for item in schools) if schools else department.campus == school.name)
         and (not membership.section_id or membership.section.school_id == school.pk)
+        and (not membership.shop_id or not membership.shop.physical_campus_id
+             or membership.shop.physical_campus_id == school.physical_campus_id)
     )
 
 
@@ -187,7 +197,7 @@ class UserOrganisationAssignmentView(APIView):
 
     def get(self, request, pk=None):
         memberships = DepartmentMembership.objects.filter(is_active=True).select_related(
-            "school__physical_campus", "physical_campus", "department", "section",
+            "school__physical_campus", "physical_campus", "department", "section", "shop",
         )
         users = User.objects.order_by("username").prefetch_related(
             Prefetch("department_memberships", queryset=memberships, to_attr="active_memberships"),
@@ -223,7 +233,7 @@ class UserOrganisationAssignmentView(APIView):
             record_audit(action=AuditLog.Action.UPDATE, module='departments', request=request,
                 instance=previous, details='Replaced primary school and department assignment.',
                 changes=diff(before, snapshot(previous)))
-        candidates = DepartmentMembership.objects.filter(user=user, department=department)
+        candidates = DepartmentMembership.objects.filter(user=user, department=department, shop__isnull=True)
         membership = candidates.filter(school=school, section=form.validated_data.get("section")).first()
         if membership is None:
             membership = candidates.filter(school__isnull=True, physical_campus__isnull=True).first()
@@ -232,7 +242,9 @@ class UserOrganisationAssignmentView(APIView):
         created = membership is None
         if created:
             membership = DepartmentMembership.objects.create(user=user, department=department)
-        candidates.exclude(pk=membership.pk).filter(is_primary=True).update(is_primary=False, is_active=False)
+        DepartmentMembership.objects.filter(
+            user=user, department=department, is_primary=True
+        ).exclude(pk=membership.pk).update(is_primary=False, is_active=False)
         before = snapshot(membership)
         if 'section' in form.validated_data or membership.school_id != school.pk:
             membership.section = form.validated_data.get('section')

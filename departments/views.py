@@ -55,6 +55,8 @@ class RequisitionLookupView(APIView):
                     }
                     if membership.section_id:
                         result.update(section=membership.section_id, section_name=membership.section.name)
+                    if membership.shop_id:
+                        result.update(shop=membership.shop_id, shop_name=membership.shop.name)
                     return result
 
                 choices = [choice(item) for item in memberships if valid_requester_membership(item)]

@@ -103,6 +103,7 @@ Campus = School
 
 
 class DepartmentMembership(models.Model):
+    shop = models.ForeignKey("Shop", null=True, blank=True, on_delete=models.PROTECT)
     physical_campus = models.ForeignKey(
         "PhysicalCampus", null=True, blank=True, on_delete=models.PROTECT,
     )
@@ -137,7 +138,7 @@ class DepartmentMembership(models.Model):
             ),
             models.UniqueConstraint(
                 models.F("user"), Coalesce("department_id", 0), Coalesce("school_id", 0),
-                Coalesce("section_id", 0), Coalesce("physical_campus_id", 0),
+                Coalesce("section_id", 0), Coalesce("physical_campus_id", 0), Coalesce("shop_id", 0),
                 name="unique_user_organisation_membership",
             )
         ]
@@ -155,6 +156,9 @@ class PhysicalCampus(models.Model):
 
 
 class Shop(models.Model):
+    reviewers = models.ManyToManyField(
+        settings.AUTH_USER_MODEL, blank=True, related_name="reviewed_shops",
+    )
     name = models.CharField(max_length=120, unique=True)
     physical_campus = models.ForeignKey(
         PhysicalCampus, null=True, blank=True, on_delete=models.PROTECT, related_name="shops",

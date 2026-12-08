@@ -32,6 +32,7 @@ class Requisition(models.Model):
         PARTIALLY_PAID = "PARTIALLY_PAID", "Partially paid"
         PAID = "PAID", "Paid"
 
+    shop = models.ForeignKey("departments.Shop", null=True, blank=True, on_delete=models.PROTECT)
     section = models.ForeignKey("departments.Section", null=True, blank=True, on_delete=models.PROTECT)
     requester = models.ForeignKey(
         settings.AUTH_USER_MODEL,

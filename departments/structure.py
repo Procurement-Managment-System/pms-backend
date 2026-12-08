@@ -24,9 +24,21 @@ class PhysicalCampusSerializer(serializers.ModelSerializer):
 
 
 class ShopSerializer(serializers.ModelSerializer):
+    reviewers = serializers.PrimaryKeyRelatedField(
+        queryset=get_user_model().objects.filter(is_active=True)
+        .exclude(groups__name__iexact="Supplier").exclude(groups__name__iexact="Store Manager")
+        .exclude(pk__in=SupplierAccount.objects.values("user_id")),
+        many=True, required=False,
+    )
+
+    def validate_reviewers(self, users):
+        if any(is_auditor(user) for user in users):
+            raise serializers.ValidationError("Select staff who can approve requests.")
+        return users
+
     class Meta:
         model = Shop
-        fields = ("id", "name", "physical_campus")
+        fields = ("id", "name", "physical_campus", "reviewers")
 
 
 class SchoolCampusSerializer(serializers.ModelSerializer):
@@ -101,7 +113,10 @@ class OrganisationStructureView(APIView):
         serializer = get_object_or_404_serializer(kind)
         if pk is not None:
             return Response(serializer(get_object_or_404(serializer.Meta.model, pk=pk)).data)
-        return Response(serializer(serializer.Meta.model.objects.all(), many=True).data)
+        records = serializer.Meta.model.objects.all()
+        if kind == "shops":
+            records = records.prefetch_related("reviewers")
+        return Response(serializer(records, many=True).data)
 
     @transaction.atomic
     def post(self, request, kind, pk=None):
@@ -168,9 +183,14 @@ class OrganisationStructureView(APIView):
     def save_record(request, serializer, action):
         serializer.is_valid(raise_exception=True)
         before = snapshot(serializer.instance) if serializer.instance else {}
+        if isinstance(serializer.instance, Shop):
+            before["reviewers"] = sorted(serializer.instance.reviewers.values_list("pk", flat=True))
         instance = serializer.save()
+        after = snapshot(instance)
+        if isinstance(instance, Shop):
+            after["reviewers"] = sorted(instance.reviewers.values_list("pk", flat=True))
         record_audit(action=action, module="departments", request=request, instance=instance,
-                     changes=diff(before, snapshot(instance)))
+                     changes=diff(before, after))
         code = status.HTTP_201_CREATED if action == AuditLog.Action.CREATE else status.HTTP_200_OK
         return Response(serializer.data, status=code)
 

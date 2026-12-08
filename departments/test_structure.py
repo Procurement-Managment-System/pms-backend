@@ -197,7 +197,7 @@ class OrganisationScopeTests(TestCase):
         from departments.models import PhysicalCampus
         from departments.user_assignments import UserOrganisationAssignmentView
         from departments.views import RequisitionLookupView
-        from requisitions.views import _requester_section
+        from requisitions.views import _requester_origin
         from users.serializers import UserSerializer
 
         campus = PhysicalCampus.objects.create(name="Second campus")
@@ -243,7 +243,52 @@ class OrganisationScopeTests(TestCase):
         draft = SimpleNamespace(instance=None, validated_data={
             "school": self.school, "department": self.department, "section": second_section,
         })
-        self.assertEqual(_requester_section(draft, self.requester), second_section)
+        self.assertEqual(_requester_origin(draft, self.requester)["section"], second_section)
         draft.validated_data["school"] = self.other_school
         with self.assertRaises(PermissionDenied):
-            _requester_section(draft, self.requester)
+            _requester_origin(draft, self.requester)
+
+    def test_shop_reviews_route_to_its_reviewers_and_all_shop_heads(self):
+        from django.contrib.auth.models import Group
+        from rest_framework.exceptions import ValidationError
+
+        from departments.models import Shop
+        from requisitions.budget_holder_scope import requests_in_holder_scope
+        from requisitions.services import (
+            SHOP_BUDGET_HOLDER_ROLE, get_approvers, validate_shop_review_route,
+        )
+
+        shop = Shop.objects.create(name="Shop A")
+        other_shop = Shop.objects.create(name="Shop B")
+        shop.reviewers.add(self.reviewer)
+        other_shop.reviewers.add(self.head)
+        holder_one = get_user_model().objects.create_user("shop-holder-one")
+        holder_two = get_user_model().objects.create_user("shop-holder-two")
+        role = Group.objects.get(name=SHOP_BUDGET_HOLDER_ROLE)
+        holder_one.groups.add(role)
+        holder_two.groups.add(role)
+        review_level = ApprovalLevel.objects.create(name="Review", role="Reviewer", order=10)
+        holder_level = ApprovalLevel.objects.create(name="Budget", role="Budget Holder", order=20)
+
+        self.request.shop = shop
+        self.request.title = "Shop request"
+        self.request.save()
+        validate_shop_review_route(self.request)
+        self.assertEqual(get_approvers(review_level, self.request), [self.reviewer])
+        self.assertCountEqual(get_approvers(holder_level, self.request), [holder_one, holder_two])
+        self.assertIn("Reviewer", _user_data(self.reviewer)["roles"])
+        self.assertIn("Budget Holder", _user_data(holder_one)["roles"])
+
+        self.request.shop = other_shop
+        self.request.save(update_fields=["shop"])
+        self.assertEqual(get_approvers(review_level, self.request), [self.head])
+        self.assertCountEqual(get_approvers(holder_level, self.request), [holder_one, holder_two])
+        self.request.shop = None
+        self.request.save(update_fields=["shop"])
+        self.assertFalse(requests_in_holder_scope(Requisition.objects.all(), holder_one).exists())
+        self.request.shop = shop
+
+        review_level.is_active = False
+        review_level.save(update_fields=["is_active"])
+        with self.assertRaises(ValidationError):
+            validate_shop_review_route(self.request)

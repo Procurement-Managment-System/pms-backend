@@ -127,7 +127,11 @@ def usage_totals(budgets):
 
 
 def holder_can_use_plan(holder, requisition, plan):
+    from .services import is_shop_budget_holder
+
     centre = plan.line.allocation.cost_center
+    if requisition.shop_id and is_shop_budget_holder(holder):
+        return centre.is_active
     return centre.is_active and (
         centre.owner_id == holder.pk
         or (centre.owner_id is None and requisition.school_id
