@@ -7,7 +7,7 @@ from django.db import migrations, models
 class Migration(migrations.Migration):
 
     dependencies = [
-        ('requisitions', '0054_alter_requisitionattachment_file'),
+        ('requisitions', '0053_merge_20261208_1721'),
     ]
 
     operations = [
