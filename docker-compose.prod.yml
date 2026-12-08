@@ -12,9 +12,17 @@ services:
     restart: unless-stopped
     environment:
       PRIVATE_MEDIA_ROOT: /app/private_media
+      ARCHIVE_STORAGE_ROOT: /app/archive_media
     volumes:
       # Payment evidence stays private and survives container rebuilds.
       - payment_evidence:/app/private_media
+      # Bind this to a separately mounted durable host disk. Compose refuses
+      # to create a missing host path, preventing a same-disk false setup.
+      - type: bind
+        source: ${ARCHIVE_STORAGE_HOST_PATH:-/mnt/pms-archive}
+        target: /app/archive_media
+        bind:
+          create_host_path: false
     expose:
       - "8000"          # reachable by Caddy on the shared network, not by the internet
     healthcheck:

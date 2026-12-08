@@ -115,6 +115,12 @@ class ArchiveDocumentTests(APITestCase):
         self.client.force_authenticate(clerk)
         self.assertEqual(self.client.get("/api/archive/storage/").status_code, 403)
 
+    def test_storage_status_reports_archive_as_unready_when_write_probe_fails(self):
+        with patch("configuration.archive_views.tempfile.NamedTemporaryFile", side_effect=OSError("Read-only mount")):
+            response = self.client.get("/api/archive/storage/")
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(response.data["ready"])
+
     def test_archived_files_are_not_overwritten_by_new_uploads(self):
         self.archive_request()
         storage = PrivateDocumentStorage(location=self.primary.location)
