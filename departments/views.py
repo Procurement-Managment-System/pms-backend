@@ -468,7 +468,7 @@ class CampusListCreateView(APIView):
 
     @extend_schema(tags=["Organisations"], summary="List campuses", responses=CampusSerializer(many=True))
     def get(self, request):
-        campuses = Campus.objects.select_related("owner").all()
+        campuses = Campus.objects.select_related("owner").filter(is_active=True)
         paginator = PageNumberPagination()
         page = paginator.paginate_queryset(campuses, request, view=self)
         return paginator.get_paginated_response(CampusSerializer(page, many=True).data)

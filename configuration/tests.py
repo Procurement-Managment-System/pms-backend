@@ -572,6 +572,23 @@ class ConfigurationWorkspaceTests(APITestCase):
             end_date=today.replace(month=12, day=31),
         )
 
+    def test_deactivated_school_is_not_returned_in_system_admin_organisation_data(self):
+        from departments.models import Campus
+
+        inactive = Campus.objects.create(name="Inactive workspace school", code="INACTIVE")
+        inactive.is_active = False
+        inactive.save(update_fields=["is_active"])
+
+        response = self.client.get("/api/configuration/workspace/")
+
+        self.assertEqual(response.status_code, 200, response.data)
+        school_ids = {
+            row["id"] for row in response.data["records"]["Schools & departments"]
+            if row.get("kind") == "School"
+        }
+        self.assertNotIn(f"campus:{inactive.pk}", school_ids)
+        self.assertNotIn(inactive.name, [school["name"] for school in response.data["schools"]])
+
     def proposal(self, tab="Schools & departments", record=None, effective=None):
         return self.client.post(
             "/api/configuration/changes/",

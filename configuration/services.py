@@ -550,7 +550,7 @@ def workspace_data(financial_year_id=None, user=None):
         ).first()
     activate_due_organisations()
     activate_due_configurations()
-    campuses = list(Campus.objects.select_related("owner", "created_by"))
+    campuses = list(Campus.objects.filter(Q(is_active=True) | Q(activation_pending=True)).select_related("owner", "created_by"))
     departments = list(Department.objects.select_related("head", "created_by").prefetch_related("campuses"))
     centres = list(CostCenter.objects.select_related("owner", "department", "created_by"))
     allocations = (

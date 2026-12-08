@@ -114,7 +114,11 @@ class OrganisationStructureView(APIView):
         if pk is not None:
             return Response(serializer(get_object_or_404(serializer.Meta.model, pk=pk)).data)
         records = serializer.Meta.model.objects.all()
-        if kind == "shops":
+        if kind == "schools":
+            records = records.filter(is_active=True, activation_pending=False)
+        elif kind == "sections":
+            records = records.filter(school__is_active=True, school__activation_pending=False)
+        elif kind == "shops":
             records = records.prefetch_related("reviewers")
         return Response(serializer(records, many=True).data)
 

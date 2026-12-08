@@ -124,6 +124,19 @@ class OrganisationScopeTests(TestCase):
             action=AuditLog.Action.DELETE, object_type="departments.School", object_id=str(unused.pk),
         ).exists())
 
+    def test_school_delete_api_removes_an_unused_school_from_the_database(self):
+        from rest_framework.test import APIClient
+
+        admin = get_user_model().objects.create_superuser("school-delete-api-admin")
+        school = School.objects.create(name="Unused API school", code="S-API")
+        client = APIClient()
+        client.force_authenticate(admin)
+
+        response = client.delete(f"/api/organisation-structure/schools/{school.pk}/")
+
+        self.assertEqual(response.status_code, 204, response.data)
+        self.assertFalse(School.objects.filter(pk=school.pk).exists())
+
     def test_school_configuration_creates_and_moves_school_between_campuses(self):
         from configuration.services import _payload
         from departments.models import PhysicalCampus
