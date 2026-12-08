@@ -13,6 +13,7 @@ class Requisition(models.Model):
     class RequestType(models.TextChoices):
         GOODS = "goods", "Goods"
         SERVICES = "services", "Services"
+        MIXED = "mixed", "Goods & services"
 
     class Status(models.TextChoices):
         DRAFT = "DRAFT", "Draft"
@@ -31,6 +32,7 @@ class Requisition(models.Model):
         PARTIALLY_PAID = "PARTIALLY_PAID", "Partially paid"
         PAID = "PAID", "Paid"
 
+    section = models.ForeignKey("departments.Section", null=True, blank=True, on_delete=models.PROTECT)
     requester = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.PROTECT,
@@ -189,6 +191,10 @@ class RequisitionItem(models.Model):
         blank=True,
         on_delete=models.PROTECT,
         related_name="requisition_items",
+    )
+    item_type = models.CharField(
+        max_length=20, choices=Requisition.RequestType.choices[:2],
+        blank=True,
     )
     # Used instead of a catalogue item for a non-catalogue request.
     custom_name = models.CharField(max_length=255, blank=True)
@@ -479,7 +485,7 @@ class PurchaseOrder(models.Model):
     )
     requisition = models.OneToOneField(Requisition, on_delete=models.PROTECT, related_name="purchase_order")
     supplier = models.ForeignKey("suppliers.Supplier", on_delete=models.PROTECT, related_name="purchase_orders")
-    quote = models.OneToOneField("SupplierQuote", null=True, blank=True, on_delete=models.PROTECT, related_name="purchase_order")
+    quote = models.ForeignKey("SupplierQuote", null=True, blank=True, on_delete=models.PROTECT, related_name="purchase_orders")
     supplier_name = models.CharField(max_length=255)
     supplier_email = models.EmailField()
     supplier_address = models.TextField(blank=True)
@@ -657,11 +663,29 @@ class Solicitation(models.Model):
         QuotationDocument, on_delete=models.PROTECT, null=True, blank=True,
         related_name="sourcing_solicitation",
     )
+    class InvitationMode(models.TextChoices):
+        INVITED = "INVITED", "Invited suppliers"
+        OPEN = "OPEN", "Open to suppliers"
+        DIRECT = "DIRECT", "Direct invitation"
+
+    @classmethod
+    def public_invitation_kinds(cls):
+        return (cls.Kind.OPEN_TENDER, cls.Kind.RFQ, cls.Kind.RFP)
+
+    @classmethod
+    def default_invitation_mode(cls, kind):
+        return {
+            cls.Kind.OPEN_TENDER: cls.InvitationMode.OPEN,
+            cls.Kind.DIRECT: cls.InvitationMode.DIRECT,
+        }.get(kind, cls.InvitationMode.INVITED)
+
     kind = models.CharField(max_length=20, choices=Kind.choices)
+    invitation_mode = models.CharField(max_length=7, choices=InvitationMode.choices)
     title = models.CharField(max_length=150, blank=True)
     procurement_rule = models.ForeignKey("configuration.ProcurementRule", null=True, blank=True, on_delete=models.PROTECT)
     opening_at = models.DateTimeField(null=True, blank=True)
     requirements = models.JSONField(default=dict, blank=True, editable=False)
+    published_pdf = models.BinaryField(null=True, editable=False)
     shared_attachment_ids = models.JSONField(default=list, blank=True)
     instructions = models.TextField()
     closing_at = models.DateTimeField()
@@ -681,6 +705,11 @@ class Solicitation(models.Model):
                 | Q(status="PUBLISHED", published_at__isnull=False, published_by__isnull=False, closing_at__gt=models.F("published_at"))
             ), name="solicitation_publication_complete"),
         ]
+
+    def save(self, *args, **kwargs):
+        if not self.invitation_mode:
+            self.invitation_mode = self.default_invitation_mode(self.kind)
+        super().save(*args, **kwargs)
 
     @property
     def effective_status(self):
@@ -981,6 +1010,13 @@ class BidEvaluation(models.Model):
     Records the evaluation criteria, scores, and the award recommendation
     so that award decisions remain compliant and auditable.
     """
+
+    class Source(models.TextChoices):
+        OFFICER = "OFFICER", "Procurement officer"
+        COMMITTEE = "COMMITTEE", "Evaluation committee"
+
+    source = models.CharField(max_length=9, choices=Source.choices, default=Source.OFFICER)
+    member_count = models.PositiveSmallIntegerField(null=True, blank=True)
 
     class Recommendation(models.TextChoices):
         AWARD = "award", "Award"

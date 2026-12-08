@@ -452,13 +452,14 @@ class ContractWorkflowTests(APITestCase):
         )
         self.assertEqual(response.status_code, 400)
         self.assertIn("OCR", str(response.data))
-        for name in ("broken.docx", "broken.pdf", "agreement.exe"):
-            response = self.client.post(
-                reverse("contract-extract"),
-                {"file": SimpleUploadedFile(name, b"invalid")},
-                format="multipart",
-            )
-            self.assertEqual(response.status_code, 400, response.data)
+        with self.assertLogs("pypdf._reader", level="WARNING"):
+            for name in ("broken.docx", "broken.pdf", "agreement.exe"):
+                response = self.client.post(
+                    reverse("contract-extract"),
+                    {"file": SimpleUploadedFile(name, b"invalid")},
+                    format="multipart",
+                )
+                self.assertEqual(response.status_code, 400, response.data)
         self.assertEqual(
             self.client.post(
                 reverse("contract-extract"), {}, format="multipart"

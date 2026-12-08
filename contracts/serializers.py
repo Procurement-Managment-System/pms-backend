@@ -46,6 +46,10 @@ class ContractSerializer(serializers.ModelSerializer):
         fields = [
             "id",
             "reference",
+            "requisition",
+            "award",
+            "winning_quote",
+            "service_lines",
             "title",
             "supplier",
             "supplier_name",
@@ -67,7 +71,7 @@ class ContractSerializer(serializers.ModelSerializer):
             "pending_changes",
             "pending_evidence",
         ]
-        read_only_fields = ["status", "created_at", "updated_at"]
+        read_only_fields = ["status", "award", "winning_quote", "service_lines", "created_at", "updated_at"]
 
     def get_added_by(self, obj):
         return person(obj.created_by)
@@ -87,7 +91,88 @@ class ContractSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError(
                 {"currency": "Contracts are currently recorded in UGX."}
             )
+        requisition = attrs.get("requisition", getattr(self.instance, "requisition", None))
+        if self.instance and "requisition" in attrs and requisition != self.instance.requisition:
+            raise serializers.ValidationError({"requisition": "The linked requisition cannot be changed."})
+        if requisition:
+            self.validate_service_requisition(attrs, requisition)
         return attrs
+
+
+    def validate_service_requisition(self, attrs, requisition):
+        from requisitions.models import PurchaseOrder, Requisition, SingleSourcePurchase
+        from requisitions.orders import (
+            _check_order_access, awarded_line_prices, finalized_purchase_order_award,
+            purchase_order_solicitation,
+        )
+
+        kind = attrs.get("kind", getattr(self.instance, "kind", None))
+        department = attrs.get("department", getattr(self.instance, "department", None))
+        supplier = attrs.get("supplier", getattr(self.instance, "supplier", None))
+        value = attrs.get("value", getattr(self.instance, "value", None))
+        if (
+            kind != "SERVICES" or requisition.is_archived
+            or requisition.status != Requisition.Status.APPROVED
+            or requisition.request_type not in (Requisition.RequestType.SERVICES, Requisition.RequestType.MIXED)
+            or department != requisition.department
+        ):
+            raise serializers.ValidationError({"requisition": "Link an approved services or mixed request in the same department."})
+        request = self.context.get("request")
+        if self.instance is None and request:
+            _check_order_access(request, requisition)
+        from requisitions.services import requisition_total
+
+        approved = requisition.budget_reserved_amount or requisition_total(requisition)
+        goods_commitment = 0
+        if requisition.request_type == Requisition.RequestType.MIXED:
+            goods_commitment = PurchaseOrder.objects.filter(requisition=requisition).values_list("total", flat=True).first() or 0
+        if value is None or value + goods_commitment > approved:
+            raise serializers.ValidationError({"value": "The contract exceeds the approved requisition amount."})
+        solicitation = purchase_order_solicitation(requisition)
+        if solicitation:
+            award = finalized_purchase_order_award(solicitation)
+            if not award or award.winning_quote.invitation.supplier_id != supplier.pk:
+                raise serializers.ValidationError({"supplier": "Use the supplier on the finalized award."})
+            items = list(requisition.items.select_related("catalogue_item"))
+            quote = award.winning_quote
+            prices = awarded_line_prices(requisition, solicitation, quote, items)
+            service_items = (
+                [item for item in items if item.item_type == Requisition.RequestType.SERVICES]
+                if requisition.request_type == Requisition.RequestType.MIXED else items
+            )
+            if prices and service_items:
+                expected = sum(prices[item.pk] * item.quantity for item in service_items)
+            elif requisition.request_type == Requisition.RequestType.SERVICES and not solicitation.request_links.exclude(requisition=requisition).exists():
+                expected = quote.amount
+            else:
+                raise serializers.ValidationError({"value": "The winning quote must cover the services on this request."})
+            if self.instance is None:
+                attrs["award"] = award
+                attrs["winning_quote"] = quote
+                attrs["service_lines"] = [
+                    {"requisition_item": item.pk, "name": item.display_name, "quantity": item.quantity,
+                     "unit_price": str(prices[item.pk]) if item.pk in prices else None}
+                    for item in service_items
+                ]
+            if value != expected:
+                raise serializers.ValidationError({"value": "Use the awarded services amount for this request."})
+        else:
+            if not SingleSourcePurchase.objects.filter(requisition=requisition, supplier=supplier).exists():
+                raise serializers.ValidationError({"supplier": "Use the supplier on an approved sourcing decision."})
+            items = requisition.items.select_related("catalogue_item")
+            if requisition.request_type == Requisition.RequestType.MIXED:
+                items = items.filter(item_type=Requisition.RequestType.SERVICES)
+            items = list(items)
+            if not items or any(not item.estimated_unit_cost or item.estimated_unit_cost <= 0 for item in items):
+                raise serializers.ValidationError({"value": "Price the approved service lines before creating the contract."})
+            if value != sum(item.estimated_unit_cost * item.quantity for item in items):
+                raise serializers.ValidationError({"value": "Use the approved single-source services amount."})
+            if self.instance is None:
+                attrs["service_lines"] = [
+                    {"requisition_item": item.pk, "name": item.display_name, "quantity": item.quantity,
+                     "unit_price": str(item.estimated_unit_cost)}
+                    for item in items
+                ]
 
 
 class EventSerializer(serializers.ModelSerializer):
@@ -109,6 +194,7 @@ class MilestoneSerializer(serializers.ModelSerializer):
             "title",
             "due_date",
             "obligation",
+            "amount",
             "completed_at",
             "completion_notes",
         ]
@@ -138,6 +224,7 @@ class EvidenceSerializer(serializers.ModelSerializer):
         model = ServiceEvidence
         fields = [
             "id",
+            "milestone",
             "title",
             "description",
             "delivered_on",
@@ -150,6 +237,15 @@ class EvidenceSerializer(serializers.ModelSerializer):
             "created_at",
         ]
         read_only_fields = ["status", "reason", "reviewed_at", "created_at"]
+
+    def validate(self, attrs):
+        contract = self.context.get("contract")
+        milestone = attrs.get("milestone")
+        if contract and contract.requisition_id and milestone is None:
+            raise serializers.ValidationError({"milestone": "Select the milestone covered by this evidence."})
+        if milestone and (not contract or milestone.contract_id != contract.pk):
+            raise serializers.ValidationError({"milestone": "Select a milestone on this contract."})
+        return attrs
 
     def validate_delivered_on(self, value):
         from django.utils import timezone

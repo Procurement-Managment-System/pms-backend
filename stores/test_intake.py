@@ -105,6 +105,28 @@ class PurchaseOrderIntakeTests(APITestCase):
                 self.assertEqual(response.data["results"][0]["id"], self.order.pk)
         self.assertEqual(self.client.get(self.url, {"q": "unmatched"}).data["count"], 0)
 
+    def test_shared_acknowledged_service_order_is_visible_without_goods_to_receive(self):
+        order = create_order(self.procurement, self.supplier)
+        order.requisition.request_type = Requisition.RequestType.SERVICES
+        order.requisition.save(update_fields=["request_type"])
+        order.distribution_recipient_ids = [self.manager.pk]
+        order.save(update_fields=["distribution_recipient_ids"])
+
+        self.assertEqual(self.client.get(self.url, {"q": order.reference}).data["count"], 0)
+        order.acknowledged_at = timezone.now()
+        order.save(update_fields=["acknowledged_at"])
+
+        response = self.client.get(self.url, {"q": order.reference})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["count"], 1)
+        row = response.data["results"][0]
+        self.assertEqual(row["status"], "ACKNOWLEDGED")
+        self.assertEqual(row["outstanding_qty"], 0)
+        self.assertFalse(self.detail(order).data["receivable"])
+
+        self.client.force_authenticate(create_role_user("other-store", "Store Manager"))
+        self.assertEqual(self.client.get(self.url, {"q": order.reference}).data["count"], 0)
+
     def test_str_01_list_paginates_eligible_orders(self):
         newest = create_order(self.procurement, self.supplier)
         with patch.object(StorePurchaseOrderListView.pagination_class, "page_size", 1):

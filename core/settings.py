@@ -95,6 +95,7 @@ MIDDLEWARE = [
     'django.middleware.common.CommonMiddleware',
     'django.middleware.csrf.CsrfViewMiddleware',
     'django.contrib.auth.middleware.AuthenticationMiddleware',
+    'evaluations.board_access.InvitedBoardAccessMiddleware',
     'django.contrib.messages.middleware.MessageMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
     'configuration.middleware.EffectiveDateMiddleware',
@@ -105,7 +106,7 @@ ROOT_URLCONF = 'core.urls'
 TEMPLATES = [
     {
         'BACKEND': 'django.template.backends.django.DjangoTemplates',
-        'DIRS': [],
+        'DIRS': [BASE_DIR / 'core' / 'templates'],
         'APP_DIRS': True,
         'OPTIONS': {
             'context_processors': [
@@ -188,6 +189,9 @@ USE_TZ = True
 
 STATIC_URL = 'static/'
 STATIC_ROOT = BASE_DIR / 'staticfiles'
+if TESTING:
+    # Tests serve requests without a collectstatic build.
+    WHITENOISE_AUTOREFRESH = True
 
 PRIVATE_MEDIA_ROOT = Path(
     config(
@@ -391,3 +395,7 @@ PMS_OPEN_ACCESS = config(
 )
 SAGE_ENABLED = config("SAGE_ENABLED", cast=bool, default=False)
 SAGE_CLIENT_CLASS = config("SAGE_CLIENT_CLASS", default="")
+SAGE_300_API_URL = config("SAGE_300_API_URL", default="")
+SAGE_300_COMPANY = config("SAGE_300_COMPANY", default="")
+SAGE_300_USERNAME = config("SAGE_300_USERNAME", default="")
+SAGE_300_PASSWORD = config("SAGE_300_PASSWORD", default="")

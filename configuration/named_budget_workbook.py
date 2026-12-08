@@ -48,6 +48,13 @@ def read_named_budget(upload):
             if not all(record.values()):
                 raise ValidationError({'file': f'Budget lines row {row_number}: school, department, cost centre, item and unit are required.'})
             record['campus'] = str(value('campus') or '').strip() if 'campus' in header else ''
+            if 'section' in header:
+                record['section'] = str(value('section') or '').strip()
+            if 'shared department' in header:
+                shared = str(value('shared department') or '').strip().casefold()
+                if shared not in ("", "yes", "no", "true", "false", "1", "0"):
+                    raise ValidationError({'file': f'Budget lines row {row_number}: use Yes or No for Shared department.'})
+                record['shared_department'] = shared in ("yes", "true", "1")
             record.update(unit_cost=str(cost), maximum_quantity=str(quantity), amount=str(amount),
                           start_date=start.isoformat(), end_date=end.isoformat())
             result.append(record)

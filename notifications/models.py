@@ -49,6 +49,11 @@ class NotificationEvent(models.TextChoices):
         "Board Attention Required",
     )
     BOARD_DECISION_RECORDED = "board_decision_recorded", "Board Decision Recorded"
+    AUDIT_ISSUE_ASSIGNED = "audit_issue_assigned", "Audit Issue Assigned"
+    AUDIT_ISSUE_REPLIED = "audit_issue_replied", "Audit Issue Replied"
+    AUDIT_ISSUE_FOLLOW_UP = "audit_issue_follow_up", "Audit Issue Follow-up"
+    AUDIT_ISSUE_CLOSED = "audit_issue_closed", "Audit Issue Closed"
+    AUDIT_ISSUE_ESCALATED = "audit_issue_escalated", "Audit Issue Escalated"
 
 
 class NotificationChannel(models.TextChoices):

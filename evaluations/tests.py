@@ -696,7 +696,7 @@ class BoardMemberTests(APITestCase):
 
     def test_board_member_sees_items_requiring_attention(self):
         self.client.force_authenticate(self.board_user)
-        response = self.client.get(f"{self.base}/requisitions-for-review/")
+        response = self.client.get(f"{self.base}/member/requisitions-for-review/")
         self.assertEqual(response.status_code, 200, response.data)
         ids = [row["id"] for row in response.data["results"]]
         self.assertIn(self.requisition.pk, ids)
@@ -705,15 +705,15 @@ class BoardMemberTests(APITestCase):
 
     def test_non_board_member_is_denied(self):
         self.client.force_authenticate(self.other_user)
-        response = self.client.get(f"{self.base}/requisitions-for-review/")
+        response = self.client.get(f"{self.base}/member/requisitions-for-review/")
         self.assertEqual(response.status_code, 403)
 
     def test_listing_notifies_board_members_once(self):
         from notifications.models import Notification, NotificationEvent
 
         self.client.force_authenticate(self.board_user)
-        self.assertEqual(self.client.get(f"{self.base}/requisitions-for-review/").status_code, 200)
-        self.assertEqual(self.client.get(f"{self.base}/requisitions-for-review/").status_code, 200)
+        self.assertEqual(self.client.get(f"{self.base}/member/requisitions-for-review/").status_code, 200)
+        self.assertEqual(self.client.get(f"{self.base}/member/requisitions-for-review/").status_code, 200)
         alerts = Notification.objects.filter(
             recipient=self.board_user,
             event=NotificationEvent.BOARD_ATTENTION_REQUIRED,
@@ -726,7 +726,7 @@ class BoardMemberTests(APITestCase):
 
         self.client.force_authenticate(self.board_user)
         response = self.client.post(
-            f"{self.base}/requisitions/{self.requisition.pk}/decision/",
+            f"{self.base}/member/requisitions/{self.requisition.pk}/decision/",
             {"decision": "approved"},
             format="json",
         )
@@ -742,7 +742,7 @@ class BoardMemberTests(APITestCase):
             ).exists()
         )
         duplicate = self.client.post(
-            f"{self.base}/requisitions/{self.requisition.pk}/decision/",
+            f"{self.base}/member/requisitions/{self.requisition.pk}/decision/",
             {"decision": "approved"}, format="json",
         )
         self.assertEqual(duplicate.status_code, 400)
@@ -756,14 +756,14 @@ class BoardMemberTests(APITestCase):
 
         self.client.force_authenticate(self.board_user)
         missing = self.client.post(
-            f"{self.base}/requisitions/{self.requisition.pk}/decision/",
+            f"{self.base}/member/requisitions/{self.requisition.pk}/decision/",
             {"decision": "rejected"},
             format="json",
         )
         self.assertEqual(missing.status_code, 400)
 
         response = self.client.post(
-            f"{self.base}/requisitions/{self.requisition.pk}/decision/",
+            f"{self.base}/member/requisitions/{self.requisition.pk}/decision/",
             {"decision": "rejected", "comment": "Over budget"},
             format="json",
         )
@@ -784,7 +784,7 @@ class BoardMemberTests(APITestCase):
 
         self.client.force_authenticate(self.board_user)
         response = self.client.post(
-            f"{self.base}/requisitions/{self.requisition.pk}/decision/",
+            f"{self.base}/member/requisitions/{self.requisition.pk}/decision/",
             {"decision": "approved"},
             format="json",
         )
@@ -805,7 +805,7 @@ class BoardMemberTests(APITestCase):
         from requisitions.models import Requisition
         self.client.force_authenticate(self.board_user)
         response = self.client.post(
-            f"{self.base}/requisitions/{self.requisition.pk}/decision/",
+            f"{self.base}/member/requisitions/{self.requisition.pk}/decision/",
             {"decision": "clarification", "comment": "Please clarify specifications."},
             format="json",
         )
@@ -875,7 +875,7 @@ class BoardMemberTests(APITestCase):
 
     def test_board_notifications_are_scoped_to_member(self):
         self.client.force_authenticate(self.board_user)
-        self.client.get(f"{self.base}/requisitions-for-review/")
+        self.client.get(f"{self.base}/member/requisitions-for-review/")
         response = self.client.get(f"{self.base}/notifications/")
         self.assertEqual(response.status_code, 200, response.data)
         self.assertEqual(response.data["count"], 1)

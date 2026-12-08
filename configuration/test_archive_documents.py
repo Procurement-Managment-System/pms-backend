@@ -86,7 +86,7 @@ class ArchiveDocumentTests(APITestCase):
 
     def test_database_rollback_never_removes_primary_document(self):
         with patch("audit.services.record_audit", side_effect=RuntimeError("Audit failed")):
-            with self.assertRaises(RuntimeError):
+            with self.assertLogs("django.request", level="ERROR"), self.assertRaises(RuntimeError):
                 self.archive_request()
         self.requisition.refresh_from_db()
         self.assertIsNone(self.requisition.archived_at)

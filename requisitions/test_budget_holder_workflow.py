@@ -273,7 +273,10 @@ class BudgetHolderWorkflowTests(BudgetHolderApprovalSetup, TemporaryMediaMixin, 
             start_date=self.year.start_date, end_date=self.year.end_date, unit="chair",
             unit_cost="10.00", maximum_quantity=10, amount="100.00",
         )
-        SystemSetting.objects.filter(key="budget.alert_high_usage_percent").update(value="55")
+        SystemSetting.objects.update_or_create(
+            key="budget.alert_high_usage_percent",
+            defaults={"label": "High budget usage threshold (%)", "value": "55", "value_type": "decimal"},
+        )
         pk = self.create_and_submit(quantity=6, school=school)
         self.head_approve(pk)
         approved = self.as_user(self.holder).post(f"{BASE}{pk}/approve/")

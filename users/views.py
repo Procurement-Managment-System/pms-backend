@@ -112,7 +112,7 @@ class UserListCreateView(UserBase, GenericAPIView):
         tags=["USERS"],
     )
     def get(self, request):
-        queryset = self.get_queryset()
+        queryset = self.get_queryset().order_by("pk")
         page = self.paginate_queryset(queryset)
         if page is not None:
             return self.get_paginated_response(self.get_serializer(page, many=True).data)

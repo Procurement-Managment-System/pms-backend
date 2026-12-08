@@ -23,7 +23,8 @@ class P2HealthTests(TestCase):
 
     def test_p2_readiness_failure_hides_exception_text(self):
         with patch("core.health.connection.cursor", side_effect=DatabaseError("password=hunter2 host=db.internal")):
-            response = self.client.get("/healthz/ready")
+            with self.assertLogs("django.request", level="ERROR"):
+                response = self.client.get("/healthz/ready")
         self.assertEqual(response.status_code, 503)
         self.assertEqual(response.json(), {"status": "unavailable"})
         self.assertNotIn(b"hunter2", response.content)

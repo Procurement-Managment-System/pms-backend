@@ -385,6 +385,8 @@ class BudgetLine(models.Model):
 class BudgetItem(models.Model):
     """An item limit within a cost-centre line; legacy aggregate lines remain valid."""
 
+    section = models.ForeignKey("departments.Section", on_delete=models.PROTECT, null=True, blank=True)
+    shared_department = models.BooleanField(default=False)
     line = models.ForeignKey(BudgetLine, on_delete=models.PROTECT, related_name="items")
     school = models.ForeignKey("departments.School", on_delete=models.PROTECT, related_name="budget_items")
     catalogue_item = models.ForeignKey("catalogue.CatalogueItem", on_delete=models.PROTECT, related_name="budget_items")
@@ -425,6 +427,10 @@ class BudgetItem(models.Model):
         matches = center.campus == self.school.name if center.campus else self.school_id in schools or center.department.campus == self.school.name
         if not matches:
             raise ValidationError("Choose a school belonging to this cost centre.")
+        if self.section_id and self.section.school_id != self.school_id:
+            raise ValidationError("Choose a section in the budget school.")
+        if self.shared_department and (center.campus or self.section_id):
+            raise ValidationError("A shared department item requires a shared cost centre and no section.")
         from catalogue.availability import items_for, categories_for
         from catalogue.models import CatalogueItem
         pairs = [(self.school_id, center.department_id)]
@@ -449,12 +455,13 @@ class BudgetItem(models.Model):
         if cache is None:
             overlaps = BudgetItem.objects.filter(
                 line__allocation__financial_year=year, line__allocation__cost_center__department=center.department,
-                school_id=self.school_id, catalogue_item_id=self.catalogue_item_id,
+                shared_department=self.shared_department, section_id=self.section_id, catalogue_item_id=self.catalogue_item_id,
+                **({} if self.shared_department else {'school_id': self.school_id}),
                 start_date__lte=self.end_date, end_date__gte=self.start_date,
             ).exclude(pk=self.pk).exists()
         else:
             overlaps = any(start <= self.end_date and end >= self.start_date
-                           for start, end in cache["overlaps"].get((center.department_id, self.school_id, self.catalogue_item_id), ()))
+                           for start, end in cache["overlaps"].get((center.department_id, None if self.shared_department else self.school_id, self.section_id, self.catalogue_item_id), ()))
         if overlaps:
             raise ValidationError("This item already has a budget for these dates.")
         from django.db.models import Sum

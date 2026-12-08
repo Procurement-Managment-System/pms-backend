@@ -5,6 +5,92 @@ from decimal import Decimal
 from .models import AuditLog
 
 
+ROLE_KEYS = (
+    "admin",
+    "cfo",
+    "board",
+    "finance",
+    "procurement",
+    "contract_officer",
+    "store_manager",
+    "budget_holder",
+    "department_head",
+    "auditor",
+    "requester",
+)
+
+# ``system`` and ``unknown`` are accepted by the role filter even though they
+# are not groups: rows written without an actor, and old rows with no role.
+ROLE_FILTER_KEYS = frozenset(ROLE_KEYS) | {"system", "unknown"}
+
+
+def primary_role(user):
+    """Return the first matching role key for ``user``.
+
+    The order is deliberate: a user with several roles is described by the
+    most privileged one. ``None`` means the event had no actor.
+    """
+
+    if user is None or not getattr(user, "is_authenticated", False) or not getattr(user, "is_active", False):
+        return "system"
+
+    from core.permissions import (
+        FINANCE_ROLE_PATTERN,
+        PROCUREMENT_ROLE_PATTERN,
+        is_admin,
+        is_auditor,
+        is_board_member,
+        is_cfo,
+        is_contract_officer,
+        is_department_head,
+    )
+
+    if is_admin(user):
+        return "admin"
+    if is_cfo(user):
+        return "cfo"
+    if is_board_member(user):
+        return "board"
+    if user.groups.filter(name__iregex=FINANCE_ROLE_PATTERN).exists():
+        return "finance"
+    if user.groups.filter(name__iregex=PROCUREMENT_ROLE_PATTERN).exists():
+        return "procurement"
+    if is_contract_officer(user):
+        return "contract_officer"
+    if user.groups.filter(name__iexact="Store Manager").exists():
+        return "store_manager"
+    from requisitions.services import is_budget_holder
+
+    if is_budget_holder(user):
+        return "budget_holder"
+    if is_department_head(user):
+        return "department_head"
+    if is_auditor(user):
+        return "auditor"
+    return "requester"
+
+
+def eligible_issue_owners():
+    from django.contrib.auth import get_user_model
+
+    from core.permissions import AUDITOR_ROLE_PATTERN
+    from suppliers.models import SupplierAccount
+
+    return (
+        get_user_model().objects.filter(is_active=True)
+        .exclude(groups__name__iexact="Supplier")
+        .exclude(groups__name__iexact="Store Manager")
+        .exclude(groups__name__iregex=AUDITOR_ROLE_PATTERN)
+        .exclude(pk__in=SupplierAccount.objects.values("user_id"))
+    )
+
+
+def actor_roles_snapshot(user):
+    if user is None or not getattr(user, "is_authenticated", False):
+        return []
+    return sorted(user.groups.values_list("name", flat=True))
+
+
 def snapshot(instance):
     """Return a JSON-safe dict of an instance's concrete field values."""
 
@@ -85,6 +171,8 @@ def record_audit(
     return AuditLog.objects.create(
         actor=actor,
         actor_name_snapshot=actor_name_snapshot,
+        actor_role=primary_role(actor),
+        actor_roles=actor_roles_snapshot(actor),
         action=action,
         module=module,
         object_type=object_type,

@@ -49,6 +49,15 @@ class NamedBudgetWorkbookTests(SimpleTestCase):
 
 
 class NamedBudgetResolutionTests(TestCase):
+    def test_corrupt_workbook_is_rejected_with_a_readable_error(self):
+        user = get_user_model().objects.create_user(username="corrupt-workbook-holder")
+        user.groups.add(Group.objects.create(name="Budget Holder"))
+        upload = SimpleUploadedFile("damaged.xlsx", b"not an Excel workbook")
+        with self.assertRaises(ValidationError) as caught:
+            extract(user, upload)
+        self.assertEqual(caught.exception.status_code, 400)
+        self.assertEqual(str(caught.exception.detail["file"]), "This file could not be read as an Excel workbook.")
+
     def test_budget_holder_can_download_excel_template(self):
         user = get_user_model().objects.create_user(username='template-holder')
         user.groups.add(Group.objects.create(name='Budget Holder'))

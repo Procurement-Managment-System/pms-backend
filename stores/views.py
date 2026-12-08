@@ -42,7 +42,7 @@ from .serializers import (
 from .services import (
     calculate_vendor_overall,
     is_receiving_eligible,
-    receivable_purchase_orders,
+    store_purchase_orders,
     lock_receipt_with_order,
     po_line_progress,
     verify_receipt,
@@ -73,7 +73,7 @@ class StorePurchaseOrderListView(GenericAPIView):
         responses=StorePurchaseOrderSerializer(many=True),
     )
     def get(self, request):
-        orders = receivable_purchase_orders(request.query_params.get("q", ""))
+        orders = store_purchase_orders(request.user, request.query_params.get("q", ""))
         page = self.paginate_queryset(orders)
         return self.get_paginated_response(self.get_serializer(page, many=True).data)
 

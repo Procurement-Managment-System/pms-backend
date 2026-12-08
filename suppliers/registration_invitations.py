@@ -4,7 +4,6 @@ from secrets import token_urlsafe
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
-from django.core.mail import send_mail
 from django.db import IntegrityError, transaction
 from django.utils import timezone
 from rest_framework.exceptions import APIException, NotFound, ValidationError
@@ -12,7 +11,7 @@ from rest_framework.exceptions import APIException, NotFound, ValidationError
 from audit.models import AuditLog
 from audit.services import record_audit
 from configuration import services as configuration
-from core.email import email_transport_configured
+from core.email import email_transport_configured, send_procurement_mail as send_mail
 from notifications.models import NotificationEvent
 from notifications.services import notify_user
 from requisitions.models import Solicitation
@@ -105,13 +104,14 @@ def _send_registration_invitation(invitation, link):
         local = timezone.localtime(expiry, configuration.ORGANISATION_TIME_ZONE)
         expires = f"{local.day} {local:%B %Y, %H:%M} EAT"
     officer = invitation.invited_by.get_full_name() or invitation.invited_by.get_username()
+    introduction = f"{officer} invited you to register as a supplier with GreenHill Procurement."
+    next_steps = "After you register, Procurement will review your details and documents."
     body = (
-        f"{officer} invited you to register as a supplier with GreenHill Procurement.\n\n"
+        f"{introduction}\n\n"
         f"Open this link to register:\n{link}\n\n"
         "We will email you a verification code to confirm your address. "
         f"This link is personal and expires on {expires}.\n\n"
-        "After you register, Procurement will review your details and documents. "
-        "If you did not expect this invitation, you can ignore this email."
+        f"{next_steps} If you did not expect this invitation, you can ignore this email."
     )
     sent = False
     if email_transport_configured():
@@ -119,6 +119,16 @@ def _send_registration_invitation(invitation, link):
             sent = send_mail(
                 "Invitation to register as a supplier - GreenHill Procurement",
                 body, settings.DEFAULT_FROM_EMAIL, [invitation.email], fail_silently=False,
+                branding={
+                    "title": "Invitation to register as a supplier",
+                    "summary": introduction,
+                    "body": f"We will email you a verification code to confirm your address. {next_steps}",
+                    "deadline": expires,
+                    "deadline_label": "Invitation expires",
+                    "action_url": link,
+                    "action_label": "Register as a supplier",
+                    "footer_note": "If you did not expect this invitation, you can ignore this email.",
+                },
             ) == 1
         except Exception:
             pass

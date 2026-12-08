@@ -353,7 +353,7 @@ class SupplierAccountLinkTests(APITestCase):
 class SupplierApiNoLeakTests(APITestCase):
     def setUp(self):
         self.supplier_user = User.objects.create_user(username="supplier-no-leak")
-        self.supplier_user.groups.add(Group.objects.get(name="Supplier"))
+        self.supplier_user.groups.add(Group.objects.get_or_create(name="Supplier")[0])
         self.supplier = Supplier.objects.create(
             name="No Leak Supplier", email="noleak@example.test"
         )
@@ -539,7 +539,7 @@ class SupplierApiNoLeakTests(APITestCase):
 class StoreManagerRouteTests(APITestCase):
     def setUp(self):
         self.manager = User.objects.create_user(username="store-manager-route-user")
-        self.manager.groups.add(Group.objects.get(name="Store Manager"))
+        self.manager.groups.add(Group.objects.get_or_create(name="Store Manager")[0])
         # A department assignment lets requester routes reach validation (P3).
         from departments.models import Department, DepartmentMembership
         DepartmentMembership.objects.create(

@@ -130,20 +130,35 @@ def submittable_errors(requisition):
             "submitted until the delegate returns it."
         )
 
-    request_type = (requisition.request_type or "").strip()
-    if request_type and "items" not in errors:
-        mismatched = [
-            item.catalogue_item.name
-            for item in requisition.items.select_related("catalogue_item")
-            if item.catalogue_item_id and item.catalogue_item.type != request_type
-        ]
-        if mismatched:
-            errors["items"] = [
-                f"These items are not {request_type} items: "
-                f"{', '.join(mismatched)}."
-            ]
+    if requisition.request_type and "items" not in errors:
+        message = requisition_item_type_error(
+            requisition.request_type,
+            [(item.item_type, item.catalogue_item) for item in requisition.items.select_related("catalogue_item")],
+        )
+        if message:
+            errors["items"] = [message]
 
     return errors
+
+
+def requisition_item_type_error(request_type, items):
+    """Validate line classification consistently on draft writes and submission."""
+    if not request_type:
+        return None
+    mixed = request_type == Requisition.RequestType.MIXED
+    types = set()
+    for explicit_type, catalogue_item in items:
+        line_type = explicit_type or (catalogue_item.type if mixed and catalogue_item else request_type)
+        if line_type not in (Requisition.RequestType.GOODS, Requisition.RequestType.SERVICES):
+            return "Choose Goods or Services for every line."
+        if not mixed and line_type != request_type:
+            return f"All lines must match the {request_type} request type."
+        if catalogue_item and catalogue_item.type != line_type:
+            return f"'{catalogue_item.name}' is not a {line_type} item."
+        types.add(line_type)
+    if mixed and types != {Requisition.RequestType.GOODS, Requisition.RequestType.SERVICES}:
+        return "A mixed request needs at least one goods line and one services line."
+    return None
 
 
 def notify_draft_saved(requisition):
@@ -252,7 +267,7 @@ def is_budget_holder_level(level):
 
 
 def is_department_head_level(level):
-    return bool(level and level.role.strip().lower().replace('_', ' ').replace('-', ' ') in {'department head', 'head of department'})
+    return bool(level and level.role.strip().lower().replace('_', ' ').replace('-', ' ') in {'department head', 'head of department', 'reviewer', 'reviewers', 'head of section'})
 
 
 def department_head_budget_block(budget):
@@ -305,7 +320,8 @@ def finance_budget_validated(requisition):
 def is_budget_holder(user):
     return bool(
         user and user.is_authenticated and user.is_active
-        and user.groups.filter(name__iregex=BUDGET_HOLDER_ROLE_PATTERN).exists()
+        and (user.groups.filter(name__iregex=BUDGET_HOLDER_ROLE_PATTERN).exists()
+             or user.owned_campuses.filter(is_active=True, activation_pending=False).exists())
     )
 
 
@@ -316,7 +332,10 @@ def budget_holder_departments(user):
     from .budget_holder_scope import departments_in_holder_schools
 
     return departments_in_holder_schools(Department.objects.filter(
-        is_active=True, cost_centers__is_active=True, cost_centers__owner=user,
+        Q(cost_centers__is_active=True, cost_centers__owner=user)
+        | Q(campuses__owner=user, campuses__is_active=True, campuses__activation_pending=False)
+        | Q(campus__in=user.owned_campuses.filter(is_active=True, activation_pending=False).values("name")),
+        is_active=True,
     ), user).distinct()
 
 
@@ -427,6 +446,25 @@ def approval_level_for_user(user, requisition):
     return None
 
 
+def assigned_reviewer_queue(requests, user):
+    scope = Q(pk__in=[])
+    for assignment in user.reviewer_assignments.all():
+        match = Q(department__is_active=True, department__activation_pending=False)
+        if assignment.school_id:
+            match &= Q(school_id=assignment.school_id)
+        if assignment.department_id:
+            match &= Q(department_id=assignment.department_id)
+        scope |= match
+    candidates = requests.filter(
+        scope, status=Requisition.Status.SUBMITTED, department__isnull=False,
+    ).exclude(requester=user).select_related("department__head", "school", "section", "current_level")
+    eligible = [
+        item.pk for item in candidates
+        if is_department_head_level(approval_level_for_user(user, item))
+    ]
+    return requests.filter(pk__in=eligible)
+
+
 def get_approvers(level, requisition):
     if level is None or not level.is_active:
         return []
@@ -468,22 +506,24 @@ def base_approvers(level, requisition):
     first_level = get_first_level(requisition)
     if is_budget_holder_level(level) and (
         requisition.workflow_route_id
+        or (requisition.school_id and requisition.school.owner_id)
         or CostCenter.objects.filter(
             department_id=requisition.department_id, is_active=True, owner__isnull=False,
         ).exists()
     ):
         # Unconfigured legacy departments retain the established head fallback.
         return list(User.objects.filter(
-            is_active=True, groups__name=level.role,
-            owned_cost_centers__department_id=requisition.department_id,
-            owned_cost_centers__is_active=True,
-            owned_cost_centers__department__is_active=True,
+            Q(groups__name=level.role, owned_cost_centers__department_id=requisition.department_id,
+              owned_cost_centers__is_active=True, owned_cost_centers__department__is_active=True)
+            | Q(owned_campuses=requisition.school_id, owned_campuses__is_active=True,
+                owned_campuses__activation_pending=False),
+            is_active=True,
         ).exclude(pk__in=excluded_approver_ids(level, requisition)).distinct())
     if first_level is None:
         return []
-    if requisition.workflow_route_id and level.role.strip().lower().replace('_', ' ').replace('-', ' ') in {'department head', 'head of department'}:
-        head = requisition.department.head if requisition.department_id and requisition.department.is_active else None
-        return [head] if head and head.is_active and head.pk != requisition.requester_id else []
+    if is_department_head_level(level):
+        from departments.reviewers import organisational_reviewers
+        return organisational_reviewers(requisition)
     if requisition.workflow_route_id or is_finance_level(level) or level.pk != first_level.pk or (
         requisition.workflow_route_id and requisition.workflow_route.is_emergency_path
     ):
@@ -497,12 +537,8 @@ def base_approvers(level, requisition):
         return list(User.objects.filter(role_filter, is_active=True).exclude(
             pk__in=excluded_approver_ids(level, requisition),
         ).distinct())
-    head = requisition.department.head if requisition.department_id else None
-    if requisition.department_id and not requisition.department.is_active:
-        return []
-    if head is None or not head.is_active or head.pk == requisition.requester_id:
-        return []
-    return [head]
+    from departments.reviewers import organisational_reviewers
+    return organisational_reviewers(requisition)
 
 
 def alert_approvers(level, requisition, *, overdue=False):
@@ -763,11 +799,14 @@ def within_approval_limit(level, requisition):
 def approval_request_total(requisition):
     """Use the same complete, positive cost requirement for approval and exceptions."""
     items = list(requisition.items.all())
-    if not items or any(
-        item.quantity <= 0 or item.estimated_unit_cost is None or item.estimated_unit_cost <= 0
-        for item in items
-    ):
-        raise ValidationError({'items': 'Every item needs a positive quantity and estimated cost before approval.'})
+    if not items:
+        raise ValidationError({"items": "Add at least one item before approval."})
+    unpriced = [
+        item.display_name for item in items
+        if item.quantity <= 0 or item.estimated_unit_cost is None or item.estimated_unit_cost <= 0
+    ]
+    if unpriced:
+        raise ValidationError({"items": "A positive quantity and estimated cost are required for: " + ", ".join(unpriced)})
     return sum((item.quantity * item.estimated_unit_cost for item in items), Decimal('0.00'))
 
 

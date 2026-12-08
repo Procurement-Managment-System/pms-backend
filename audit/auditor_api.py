@@ -1,8 +1,9 @@
 from decimal import Decimal
 
 from django.contrib.contenttypes.models import ContentType
+from django.db import transaction
 from django.db.models import Sum
-from django.http import FileResponse
+from django.http import FileResponse, Http404
 from django.shortcuts import get_object_or_404
 from django.utils.dateparse import parse_date
 from rest_framework import serializers, status
@@ -10,10 +11,19 @@ from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from core.permissions import CanAccessAudit
+from core.permissions import (
+    CanAccessAudit,
+    IsActiveUser,
+    IsInternalUser,
+    IsNotStoreManager,
+    is_admin,
+    is_auditor,
+    is_board_member,
+    is_cfo,
+)
 
 from .models import AuditException, AuditEvidence, AuditFinding, AuditLog
-from .services import record_audit, snapshot
+from .services import eligible_issue_owners, primary_role, record_audit, snapshot
 
 
 def record_models():
@@ -51,7 +61,10 @@ class AuditRecordListView(APIView):
 
     def get(self, request):
         models = record_models()
-        wanted = request.query_params.get("type")
+        requested_type = request.query_params.get("type")
+        wanted = requested_type
+        if wanted == "rfq":
+            wanted = "solicitation"
         if wanted and wanted not in models:
             return Response({"type": "Unknown record type."}, status=400)
         start_text, end_text = request.query_params.get("date_from"), request.query_params.get("date_to")
@@ -77,7 +90,7 @@ class AuditRecordListView(APIView):
                 qs = qs.filter(**{f"{date_field}{lookup}": end})
             for obj in qs[:100]:
                 row = json_record(obj)
-                row["type"] = kind
+                row["type"] = requested_type or kind
                 records.append(row)
         records.sort(key=lambda row: str(row.get("created_at") or row.get("updated_at") or ""), reverse=True)
         return Response({"count": len(records), "results": records})
@@ -87,7 +100,7 @@ class AuditRecordDetailView(APIView):
     permission_classes = [CanAccessAudit]
 
     def get(self, request, record_type, pk):
-        model = record_models().get(record_type)
+        model = record_models().get("solicitation" if record_type == "rfq" else record_type)
         if model is None:
             return Response({"detail": "Unknown record type."}, status=404)
         obj = get_object_or_404(model, pk=pk)
@@ -229,13 +242,22 @@ class AuditFormOptionsView(APIView):
     permission_classes = [CanAccessAudit]
 
     def get(self, request):
-        from django.contrib.auth import get_user_model
-        User = get_user_model()
-        managers = User.objects.filter(is_active=True, groups__name__iregex=r"(manager|head|director)").distinct()
+        owners = eligible_issue_owners().order_by("first_name", "last_name", "username")
+        managers = owners.filter(groups__name__iregex=r"(manager|head|director)").distinct()
         return Response({
             "exception_types": ["budget", "procurement", "approval", "documentation", "delivery", "payment", "other"],
             "finding_areas": ["procurement", "finance", "approvals", "contracts", "suppliers", "records", "other"],
-            "responsible_managers": [{"id": u.pk, "name": u.get_full_name() or u.get_username()} for u in managers],
+            "responsible_managers": [
+                {"id": user.pk, "name": user.get_full_name() or user.get_username()} for user in managers
+            ],
+            "owners": [
+                {
+                    "id": user.pk,
+                    "name": user.get_full_name() or user.get_username(),
+                    "role": primary_role(user),
+                }
+                for user in owners
+            ],
         })
 
 
@@ -245,7 +267,30 @@ class AuditFindingSerializer(serializers.ModelSerializer):
     class Meta:
         model = AuditFinding
         fields = "__all__"
-        read_only_fields = ("created_by", "created_at", "updated_at")
+        read_only_fields = (
+            "created_by", "created_at", "updated_at", "audit_log", "escalated_at",
+            "follow_up_count", "replied_at", "closed_at", "closed_by",
+        )
+
+    def validate_status(self, value):
+        current = self.instance.status if self.instance else AuditFinding.Status.AWAITING_REPLY
+        if value != current:
+            raise serializers.ValidationError("Use the audit issue workflow to change status.")
+        return value
+
+    def validate_responsible(self, value):
+        if value is not None and not eligible_issue_owners().filter(pk=value.pk).exists():
+            raise serializers.ValidationError("Choose an eligible internal owner.")
+        return value
+
+    def validate(self, attrs):
+        if self.instance and self.instance.record_type:
+            protected = {"responsible", "due_date", "severity", "record_type", "record_id", "record_reference"}
+            if protected.intersection(attrs):
+                raise serializers.ValidationError("Use the audit issue endpoint to update workflow fields.")
+        elif self.instance is None and attrs.get("record_type"):
+            raise serializers.ValidationError("Use the audit issue endpoint to raise a linked issue.")
+        return attrs
 
     def get_evidence_files(self, obj):
         return [{"id": item.pk, "name": item.original_name,
@@ -291,8 +336,9 @@ class AuditFindingDetailView(APIView):
         data["exceptions"] = list(finding.exceptions.values("id", "exception_type", "severity", "status"))
         return Response(data)
 
+    @transaction.atomic
     def patch(self, request, pk):
-        finding = get_object_or_404(AuditFinding, pk=pk)
+        finding = get_object_or_404(AuditFinding.objects.select_for_update(), pk=pk)
         serializer = AuditFindingSerializer(finding, data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
         updated = serializer.save()
@@ -342,11 +388,17 @@ class AuditEvidenceUploadView(APIView):
     parser_classes = [MultiPartParser, FormParser]
 
     def post(self, request):
+        from .models import AuditIssueReply
+
         owner_type = request.data.get("owner_type")
         owner_id = request.data.get("owner_id")
-        owner_model = {"finding": AuditFinding, "exception": AuditException}.get(owner_type)
+        owner_model = {
+            "finding": AuditFinding,
+            "exception": AuditException,
+            "reply": AuditIssueReply,
+        }.get(owner_type)
         if not owner_model:
-            return Response({"owner_type": "Choose finding or exception."}, status=400)
+            return Response({"owner_type": "Choose finding, reply or exception."}, status=400)
         owner = get_object_or_404(owner_model, pk=owner_id)
         upload = request.FILES.get("file")
         if upload is None:
@@ -358,9 +410,28 @@ class AuditEvidenceUploadView(APIView):
         return Response({"id": evidence.pk, "name": evidence.original_name}, status=201)
 
 
+def _evidence_issue(evidence):
+    from .models import AuditIssueReply
+
+    if isinstance(evidence.content_object, AuditFinding):
+        return evidence.content_object
+    if isinstance(evidence.content_object, AuditIssueReply):
+        return evidence.content_object.issue
+    return None
+
+
 class AuditEvidenceDownloadView(APIView):
-    permission_classes = [CanAccessAudit]
+    permission_classes = [IsActiveUser, IsInternalUser, IsNotStoreManager]
 
     def get(self, request, pk):
+        user = request.user
         evidence = get_object_or_404(AuditEvidence, pk=pk)
+        if not (is_admin(user) or is_auditor(user)):
+            issue = _evidence_issue(evidence)
+            is_owner = issue is not None and issue.responsible_id == user.pk
+            if not is_owner:
+                if not (is_cfo(user) or is_board_member(user)):
+                    return Response({"detail": "Auditor access is required."}, status=403)
+                if issue is None or issue.escalated_at is None:
+                    raise Http404("Not found.")
         return FileResponse(evidence.file.open("rb"), as_attachment=True, filename=evidence.original_name)

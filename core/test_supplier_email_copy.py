@@ -41,6 +41,7 @@ class SupplierEmailCopyTests(TestCase):
         with (
             patch.object(orders.PurchaseOrder, "objects") as records,
             patch.object(orders, "_check_order_access"),
+            patch.object(orders, "purchase_order_copy_recipients", return_value=([], [])),
             patch.object(orders, "record_audit"),
             patch.object(orders, "notify_user"),
         ):

@@ -78,7 +78,8 @@ class SolicitationBatchPublishView(APIView):
         records = []
         for pk in sorted(ids):
             item = get_object_or_404(Solicitation, pk=pk)
-            records.append(publish_solicitation(item, serializer.validated_data["suppliers"], request))
+            records.append(publish_solicitation(item, serializer.validated_data["suppliers"], request,
+                invitation_mode=serializer.validated_data.get("invitation_mode")))
         return Response(SolicitationSerializer(records, many=True, context={"request": request}).data)
 
 

@@ -1,11 +1,17 @@
 """Budget document preview, independent review and atomic allocation publication."""
 import json
+from xml.etree.ElementTree import ParseError
+from zipfile import BadZipFile, ZipFile
+from zlib import error as ZlibError
+
+from openpyxl.utils.exceptions import InvalidFileException
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from pathlib import Path
 from datetime import date
 
 from django.contrib.auth import get_user_model
 from django.db import transaction
+from django.db.models import Q
 from django.http import FileResponse
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
@@ -15,7 +21,7 @@ from rest_framework.views import APIView
 
 from core.document_tables import read_document_table
 from core.permissions import IsActiveUser, IsInternalUser, IsNotStoreManager
-from departments.models import CostCenter, School
+from departments.models import CostCenter, School, Section
 from notifications.models import Notification
 from audit.services import record_audit
 from .models import BudgetSubmission, BudgetAllocation, BudgetLine, FinancialYear
@@ -62,15 +68,31 @@ def visible(user):
     return items.filter(Q(submitted_by=user) | Q(pk__in=delegated_ids))
 
 
+def holder_upload_scope(user, centers):
+    from requisitions.services import BUDGET_HOLDER_ROLE_PATTERN
+
+    schools = School.objects.filter(is_active=True, activation_pending=False)
+    if has_role(user, BUDGET_HOLDER_ROLE_PATTERN):
+        return centers, schools
+    schools = schools.filter(owner=user)
+    school_names = schools.values("name")
+    return centers.filter(
+        Q(campus__in=school_names)
+        | (Q(campus="") & (Q(department__campus__in=school_names) | Q(department__campuses__in=schools))),
+    ).filter(Q(owner=user) | Q(owner__isnull=True)).distinct(), schools
+
+
 def options(user):
     require_budget_holder(user)
     centers = CostCenter.objects.filter(is_active=True, activation_pending=False, department__is_active=True, department__activation_pending=False)
+    centers, schools = holder_upload_scope(user, centers)
     return {
         "cost_centers": [{"id": center.pk, "code": center.code, "name": center.name,
                           "department_id": center.department_id, "department__name": center.department.name,
                           "schools": [center.campus] if center.campus else list(center.department.campuses.values_list("name", flat=True)) or [center.department.campus]}
                          for center in centers.select_related("department").prefetch_related("department__campuses")],
-        "schools": list(School.objects.filter(is_active=True).values("id", "code", "name")),
+        "schools": list(schools.values("id", "code", "name")),
+        "sections": list(Section.objects.filter(school__in=schools).values("id", "name", "school_id")),
         "financial_years": list(FinancialYear.objects.filter(is_closed=False).values("id", "name")),
     }
 
@@ -89,6 +111,8 @@ def normalize_rows(user, rows, allow_unassigned=False):
         is_active=True, activation_pending=False, department__is_active=True,
         department__activation_pending=False,
     )
+    center_queryset, allowed_schools = holder_upload_scope(user, center_queryset)
+    school_codes = set(allowed_schools.values_list("code", flat=True))
     centers = {c.code.casefold(): c for c in center_queryset.select_related("department")}
     from .budget_items import budget_lookups, item_fields
     lookups = budget_lookups(rows)
@@ -120,6 +144,8 @@ def normalize_rows(user, rows, allow_unassigned=False):
                       "department": center.department.name if center else "", "name": name, "code": code,
                       "gl_code": gl, "amount": str(amount)})
         clean[-1].update(item_fields(row, lookups))
+        if clean[-1].get("school_code") and clean[-1]["school_code"] not in school_codes:
+            raise PermissionDenied("Only include schools within your budget scope.")
         source = row.get("source")
         if source is not None:
             try:
@@ -141,8 +167,17 @@ def normalize_rows(user, rows, allow_unassigned=False):
     return clean
 
 
+INVALID_WORKBOOK = "This file could not be read as an Excel workbook."
+
+
+def read_excel_data(reader, upload, *args, **kwargs):
+    try:
+        return reader(upload, *args, **kwargs)
+    except (BadZipFile, ZlibError, InvalidFileException, ParseError, OSError, KeyError, ValueError) as exc:
+        raise ValidationError({"file": INVALID_WORKBOOK}) from exc
+
+
 def validate_excel(upload):
-    from zipfile import ZipFile, BadZipFile
     if not upload.size or upload.size > 10 * 1024 * 1024:
         raise ValidationError({'file': 'Choose a workbook smaller than 10 MB.'})
     try:
@@ -150,7 +185,7 @@ def validate_excel(upload):
             if sum(entry.file_size for entry in archive.infolist()) > 40 * 1024 * 1024:
                 raise ValidationError({'file': 'The workbook is too large when unpacked.'})
     except BadZipFile as exc:
-        raise ValidationError({'file': 'Choose a valid Excel workbook.'}) from exc
+        raise ValidationError({"file": INVALID_WORKBOOK}) from exc
     finally:
         upload.seek(0)
 
@@ -160,7 +195,7 @@ def extract(user, upload, cost_center_code="", school=None, skipped=None):
     if upload and Path(upload.name).suffix.lower() == '.xlsx':
         validate_excel(upload)
         from .named_budget_workbook import read_named_budget
-        named = read_named_budget(upload)
+        named = read_excel_data(read_named_budget, upload)
         if named is not None:
             resolved = resolve_named_budget(named, school, skipped=skipped)
             if not resolved:
@@ -181,7 +216,7 @@ def extract(user, upload, cost_center_code="", school=None, skipped=None):
     if not {"cost_center_code", "name", "amount"}.issubset(headers):
         if upload and Path(upload.name).suffix.lower() == ".xlsx":
             from .budget_spreadsheets import read_monthly_budget
-            rows = normalize_rows(user, read_monthly_budget(upload, cost_center_code, allow_unassigned=bool(school)), allow_unassigned=bool(school))
+            rows = normalize_rows(user, read_excel_data(read_monthly_budget, upload, cost_center_code, allow_unassigned=bool(school)), allow_unassigned=bool(school))
             validate_school_rows(rows, school)
             return rows
         raise ValidationError({"file": "Include Cost centre code, Budget line and Amount columns. Optional: Code and GL code. Amounts are in UGX."})
@@ -200,7 +235,8 @@ def resolve_named_budget(rows, selected=None, skipped=None):
     def school_key(value):
         return re.sub(r'[^\w]+', '', name_key(value))
 
-    schools = list(School.objects.filter(is_active=True, activation_pending=False))
+    schools = list(School.objects.filter(is_active=True, activation_pending=False)
+                   .select_related("physical_campus").prefetch_related("sections"))
     centers = list(CostCenter.objects.filter(is_active=True, activation_pending=False,
         department__is_active=True, department__activation_pending=False).select_related('department').prefetch_related('department__campuses'))
     items = {}
@@ -212,6 +248,15 @@ def resolve_named_budget(rows, selected=None, skipped=None):
         campus = row.get('campus', '')
         full_name = f'{document_school} {campus}'.strip()
         matches = [candidate for candidate in schools if school_key(candidate.name) == school_key(full_name)]
+        if campus:
+            configured_matches = [
+                candidate for candidate in schools
+                if candidate.physical_campus and school_key(candidate.physical_campus.name) == school_key(campus)
+                and school_key(document_school) in {
+                    school_key(candidate.name), school_key(candidate.get_school_type_display()),
+                }
+            ]
+            matches = configured_matches or matches
         if not matches and campus and school_key(document_school).endswith(school_key(campus)):
             matches = [candidate for candidate in schools if school_key(candidate.name) == school_key(document_school)]
         if len(matches) != 1:
@@ -239,7 +284,15 @@ def resolve_named_budget(rows, selected=None, skipped=None):
         unit = normalize_unit(row['unit'])
         if not item.unit or normalize_unit(item.unit) != unit:
             raise ValidationError({'rows': f"Row {index}: unit for '{item.name}' must match the catalogue unit ({item.unit or 'not set'})."})
-        output.append({'cost_center_code': matching[0].code, 'name': item.name, 'amount': row['amount'],
+        section = None
+        if row.get("section"):
+            sections = [entry for entry in school.sections.all() if name_key(entry.name) == name_key(row["section"])]
+            if len(sections) != 1:
+                raise ValidationError({"rows": f"Row {index}: choose one section in {school.name}."})
+            section = sections[0]
+        output.append({**({"section_id": section.pk} if section else {}),
+            **({"shared_department": True} if row.get("shared_department") else {}),
+            'cost_center_code': matching[0].code, 'name': item.name, 'amount': row['amount'],
             'item_code': item.code, 'category_code': category.code, 'school_code': school.code,
             'unit': item.unit, 'unit_cost': row['unit_cost'], 'maximum_quantity': row['maximum_quantity'],
             'start_date': row['start_date'], 'end_date': row['end_date']})
@@ -366,7 +419,7 @@ class BudgetSubmissionListView(APIView):
             if Path(upload.name).suffix.lower() == '.xlsx':
                 validate_excel(upload)
                 from .named_budget_workbook import read_named_budget
-                if read_named_budget(upload) is None:
+                if read_excel_data(read_named_budget, upload) is None:
                     read_document_table(upload)
             else:
                 read_document_table(upload)

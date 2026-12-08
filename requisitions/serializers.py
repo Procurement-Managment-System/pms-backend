@@ -122,6 +122,7 @@ class SolicitationInvitationSerializer(serializers.ModelSerializer):
 
 
 class SolicitationSerializer(serializers.ModelSerializer):
+    kind_display = serializers.CharField(source="get_kind_display", read_only=True)
     requisition_title = serializers.CharField(source="requisition.title", read_only=True)
     effective_status = serializers.CharField(read_only=True)
     invitations = SolicitationInvitationSerializer(many=True, read_only=True)
@@ -134,16 +135,21 @@ class SolicitationSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Solicitation
-        fields = ["id", "reference", "title", "requisition", "requisitions", "requisition_ids", "requisition_title", "prepared_quotation", "kind", "procurement_rule", "instructions", "opening_at", "closing_at", "document", "shared_attachment_ids", "status", "effective_status", "created_by", "created_at", "published_by", "published_at", "invitations", "public_link"]
-        read_only_fields = ["id", "status", "created_by", "created_at", "published_by", "published_at"]
-        extra_kwargs = {"requisition": {"validators": [], "required": False}}
+        fields = ["id", "reference", "title", "requisition", "requisitions", "requisition_ids", "requisition_title", "prepared_quotation", "kind", "kind_display", "invitation_mode", "procurement_rule", "instructions", "opening_at", "closing_at", "document", "shared_attachment_ids", "status", "effective_status", "created_by", "created_at", "published_by", "published_at", "invitations", "public_link"]
+        read_only_fields = ["id", "status", "created_by", "created_at", "published_by", "published_at", "procurement_rule"]
+        extra_kwargs = {field: {"required": False} for field in ("kind", "invitation_mode")}
+        extra_kwargs["requisition"] = {"validators": [], "required": False}
 
     def get_requisition_ids(self, obj) -> list[int]:
         from .sourcing import solicitation_requests
         return [r.pk for r in solicitation_requests(obj)]
 
     def get_public_link(self, obj) -> str | None:
-        if obj.kind != "OPEN_TENDER" or obj.status != "PUBLISHED":
+        if (
+            obj.invitation_mode != Solicitation.InvitationMode.OPEN
+            or obj.kind not in Solicitation.public_invitation_kinds()
+            or obj.status != Solicitation.Status.PUBLISHED
+        ):
             return None
         from django.conf import settings
         from urllib.parse import quote
@@ -168,7 +174,8 @@ class SolicitationSerializer(serializers.ModelSerializer):
 
 
 class SolicitationPublishSerializer(serializers.Serializer):
-    suppliers = serializers.PrimaryKeyRelatedField(queryset=Supplier.objects.all(), many=True, allow_empty=True)
+    suppliers = serializers.PrimaryKeyRelatedField(queryset=Supplier.objects.all(), many=True, allow_empty=True, default=list)
+    invitation_mode = serializers.ChoiceField(choices=Solicitation.InvitationMode.choices, required=False)
 
 
 class SupplierQuoteLineSerializer(serializers.Serializer):
@@ -284,13 +291,15 @@ class AwardCreateSerializer(serializers.Serializer):
 
 
 class AwardSerializer(serializers.ModelSerializer):
+    source = serializers.CharField(source="bid_evaluation.source", read_only=True, allow_null=True)
+    member_count = serializers.IntegerField(source="bid_evaluation.member_count", read_only=True, allow_null=True)
     winning_quote_reference = serializers.CharField(source="winning_quote.reference", read_only=True)
 
     class Meta:
         model = Award
         fields = [
             "id", "reference", "solicitation", "requisition", "winning_quote",
-            "winning_quote_reference", "bid_evaluation", "justification",
+            "winning_quote_reference", "bid_evaluation", "source", "member_count", "justification",
             "awarded_by", "awarded_at", "status", "finalized_at",
         ]
         read_only_fields = fields
@@ -462,6 +471,7 @@ class RequisitionItemSerializer(serializers.ModelSerializer):
             "id",
             "catalogue_item",
             "catalogue_item_name",
+            "item_type",
             "item_name",
             "custom_name",
             "custom_details",
@@ -559,6 +569,8 @@ class RequisitionSerializer(serializers.ModelSerializer):
     items can be completed before it is submitted. Submitting enforces them.
     """
 
+    section_name = serializers.CharField(source="section.name", read_only=True, default=None)
+    physical_campus_name = serializers.CharField(source="school.physical_campus.name", read_only=True, default=None)
     campus = RequestSchoolField(source='school', required=False, allow_null=True)
     single_source_purchase = SingleSourcePurchaseSerializer(read_only=True, default=None)
     attachments = serializers.SerializerMethodField()
@@ -566,6 +578,7 @@ class RequisitionSerializer(serializers.ModelSerializer):
     procurement_rule = serializers.SerializerMethodField()
     sourcing_status = serializers.SerializerMethodField()
     purchase_order_award = serializers.SerializerMethodField()
+    contract_award = serializers.SerializerMethodField()
     estimated_total = serializers.SerializerMethodField()
 
     @extend_schema_field(OpenApiTypes.DECIMAL)
@@ -590,8 +603,9 @@ class RequisitionSerializer(serializers.ModelSerializer):
         return RequisitionAttachmentSerializer(obj.attachments.all(), many=True, context=self.context).data
 
     def _sourcing_document(self, obj):
-        link = obj.sourcing_document_links.select_related("solicitation").first()
-        return link.solicitation if link else obj.solicitations.first()
+        from .orders import purchase_order_solicitation
+
+        return purchase_order_solicitation(obj)
 
     def get_procurement_method(self, obj) -> str | None:
         document = self._sourcing_document(obj)
@@ -605,23 +619,72 @@ class RequisitionSerializer(serializers.ModelSerializer):
         document = self._sourcing_document(obj)
         return document.effective_status if document else ("COMPLETED" if getattr(obj, "single_source_purchase", None) else "NOT_ASSIGNED")
 
+    def get_contract_award(self, obj):
+        from .orders import finalized_purchase_order_award
+
+        if (
+            obj.status != Requisition.Status.APPROVED or obj.is_archived
+            or obj.request_type not in (Requisition.RequestType.SERVICES, Requisition.RequestType.MIXED)
+            or hasattr(obj, "service_contract")
+        ):
+            return None
+        document = self._sourcing_document(obj)
+        if document:
+            award = finalized_purchase_order_award(document)
+            if award:
+                return {
+                    "award_id": award.pk,
+                    "winning_quote_id": award.winning_quote_id,
+                    "supplier_id": award.winning_quote.invitation.supplier_id,
+                    "supplier_name": award.winning_quote.invitation.supplier.name,
+                    "method": document.kind,
+                    "method_display": document.get_kind_display(),
+                }
+        else:
+            decision = getattr(obj, "single_source_purchase", None)
+            if decision:
+                return {
+                    "supplier_id": decision.supplier_id,
+                    "supplier_name": decision.supplier.name,
+                    "method": "SINGLE_SOURCE",
+                    "method_display": "Single source",
+                }
+        return None
+
     def get_purchase_order_award(self, obj):
         """Identify a finalized award accepted by the existing order workflow."""
-        if obj.status != Requisition.Status.APPROVED or obj.request_type != Requisition.RequestType.GOODS or obj.is_archived:
+        from .orders import (
+            awarded_line_prices, finalized_purchase_order_award, purchase_order_items,
+            uses_requisition_quote_subtotal,
+        )
+
+        if (
+            obj.status != Requisition.Status.APPROVED or obj.is_archived
+            or not obj.request_type
+        ):
             return None
-        document = obj.solicitations.first()
-        if not document or document.effective_status != "CLOSED":
-            return None
+        document = self._sourcing_document(obj)
         if hasattr(obj, "purchase_order"):
             return None
-        if not BidEvaluation.objects.filter(requisition=obj, recommendation=BidEvaluation.Recommendation.AWARD).exists():
+        award = finalized_purchase_order_award(document)
+        if award is None:
             return None
-        award = Award.objects.filter(
-            requisition=obj, solicitation=document, status=Award.Status.FINALIZED,
-            winning_quote__status=SupplierQuote.Status.AWARDED,
-            winning_quote__invitation__solicitation=document,
-        ).values("solicitation_id", "winning_quote_id").first()
-        return award
+        all_items = list(obj.items.select_related("catalogue_item"))
+        items = purchase_order_items(obj, all_items)
+        award_prices = awarded_line_prices(obj, document, award.winning_quote, all_items)
+        prices = {item.pk: award_prices[item.pk] for item in items if item.pk in award_prices}
+        details = {
+            "solicitation_id": document.pk,
+            "winning_quote_id": award.winning_quote_id,
+            "supplier_id": award.winning_quote.invitation.supplier_id,
+            "line_prices": {item_id: str(price) for item_id, price in prices.items()},
+        }
+        if uses_requisition_quote_subtotal(obj, document):
+            if not prices:
+                return None
+            details["requisition_quote_amount"] = str(sum(prices[item.pk] * item.quantity for item in items))
+        return details
+
     workflow_route_is_exception = serializers.BooleanField(source="workflow_route.is_exception_path", read_only=True, default=False)
     exception_authorization_valid = serializers.SerializerMethodField()
     payment_status_display = serializers.CharField(source="get_payment_status_display", read_only=True)
@@ -704,6 +767,8 @@ class RequisitionSerializer(serializers.ModelSerializer):
             "justification",
             "department",
             "department_name",
+            "section_name",
+            "physical_campus_name",
             "campus",
             "request_type",
             "request_type_display",
@@ -722,7 +787,7 @@ class RequisitionSerializer(serializers.ModelSerializer):
             "payment_status_display",
             "payment_totals",
             "single_source_purchase",
-            "attachments", "procurement_method", "procurement_rule", "sourcing_status", "purchase_order_award",
+            "attachments", "procurement_method", "procurement_rule", "sourcing_status", "purchase_order_award", "contract_award",
             "workflow_route",
             "workflow_route_name",
             "workflow_route_is_exception", "exception_authorized_by", "exception_authorized_at",
@@ -838,8 +903,15 @@ class RequisitionSerializer(serializers.ModelSerializer):
         elif self.instance is not None and any(field in attrs for field in ('request_type', 'department', 'school')):
             # The type is changing while the basket stays: the items already
             # on the requisition still have to match it.
+            retype_custom_items = (
+                request_type != self.instance.request_type
+                and request_type != Requisition.RequestType.MIXED
+            )
             items = [
-                {"catalogue_item": item.catalogue_item}
+                {
+                    "catalogue_item": item.catalogue_item,
+                    "item_type": request_type if retype_custom_items and not item.catalogue_item_id else item.item_type,
+                }
                 for item in self.instance.items.all()
             ]
         else:
@@ -850,21 +922,19 @@ class RequisitionSerializer(serializers.ModelSerializer):
         allowed_ids = set(items_for(published_items().filter(pk__in=item_ids), request_pairs(department, school)).values_list('pk', flat=True)) if item_ids else set()
         if any(pk not in allowed_ids for pk in item_ids):
             raise serializers.ValidationError({'items': 'An item is not available for your school and department.'})
-        for item in items:
-            catalogue_item = item.get("catalogue_item")
-            # A non-catalogue item has no catalogue type to check.
-            if (
-                catalogue_item is not None
-                and request_type
-                and catalogue_item.type != request_type
-            ):
-                raise serializers.ValidationError(
-                    {
-                        "items": (
-                            f"'{catalogue_item.name}' is not a "
-                            f"{request_type} item."
-                        )
-                    }
+        if items or "items" in attrs or "request_type" in attrs:
+            from .services import requisition_item_type_error
+
+            message = requisition_item_type_error(
+                request_type, [(item.get("item_type"), item.get("catalogue_item")) for item in items],
+            )
+            if message:
+                raise serializers.ValidationError({"items": message})
+        for item in attrs.get("items", []):
+            if not item.get("item_type"):
+                catalogue_item = item.get("catalogue_item")
+                item["item_type"] = (
+                    catalogue_item.type if catalogue_item else request_type or ""
                 )
         return attrs
 
@@ -881,6 +951,7 @@ class RequisitionSerializer(serializers.ModelSerializer):
     @transaction.atomic
     def update(self, instance, validated_data):
         items = validated_data.pop("items", None)
+        previous_request_type = instance.request_type
         instance = super().update(instance, validated_data)
         if items is not None:
             instance.items.all().delete()
@@ -890,6 +961,8 @@ class RequisitionSerializer(serializers.ModelSerializer):
                     for item in items
                 ]
             )
+        elif instance.request_type != previous_request_type and instance.request_type != Requisition.RequestType.MIXED:
+            instance.items.filter(catalogue_item__isnull=True).update(item_type=instance.request_type)
         return instance
 
 
@@ -1773,6 +1846,8 @@ class BidEvaluationSerializer(serializers.ModelSerializer):
             "evaluated_by",
             "evaluator_name",
             "evaluation_date",
+            "source",
+            "member_count",
             "criteria",
             "score",
             "recommendation",
@@ -1784,6 +1859,8 @@ class BidEvaluationSerializer(serializers.ModelSerializer):
             "id",
             "evaluated_by",
             "evaluation_date",
+            "source",
+            "member_count",
             "created_at",
             "updated_at",
         ]

@@ -369,7 +369,7 @@ class SupplierOnboardingOTPTests(APITestCase):
         EMAIL_BACKEND="django.core.mail.backends.console.EmailBackend",
     )
     def test_request_code_refuses_to_claim_email_was_sent_without_smtp(self):
-        with patch("suppliers.services.send_mail") as mail:
+        with patch("suppliers.services.send_mail") as mail, self.assertLogs("django.request", level="ERROR"):
             response = self.client.post(
                 self.request_url, {"email": self.payload["email"]}, format="json"
             )
@@ -1298,13 +1298,34 @@ class SupplierPurchaseOrderAcceptanceTests(APITestCase):
 
         self.client.force_authenticate(self.procurement)
         with override_settings(EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend"):
+            with self.captureOnCommitCallbacks(execute=False) as callbacks:
+                response = self.client.post(dispatch_url, recipients, format="json")
+            self.assertEqual(response.status_code, 200, response.data)
+            store_role = self.store_manager.groups.get(name__iexact="store manager")
+            self.store_manager.groups.remove(store_role)
+            for callback in callbacks:
+                callback()
+            order.refresh_from_db()
+            self.assertEqual(order.delivery_status, PurchaseOrder.DeliveryStatus.FAILED)
+            self.assertIn("Choose active store manager and finance users", order.last_error)
+            self.store_manager.groups.add(store_role)
+
+        with override_settings(EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend"):
             with self.captureOnCommitCallbacks(execute=True):
                 response = self.client.post(dispatch_url, recipients, format="json")
         self.assertEqual(response.status_code, 200, response.data)
         order.refresh_from_db()
         self.assertEqual(order.delivery_status, PurchaseOrder.DeliveryStatus.SENT)
         self.assertEqual(order.status, "DISPATCHED")
-        self.assertEqual(order.delivery_attempts, 2)
+        self.assertEqual(order.delivery_attempts, 3)
+        from django.core import mail
+        messages = [message for message in mail.outbox if message.subject == f"Purchase Order {order.reference}"]
+        self.assertEqual(len(messages), 1)
+        self.assertEqual(messages[0].to, [self.supplier.email])
+        self.assertEqual(set(messages[0].bcc), {
+            "sup009-store@example.test", "sup009-finance@example.test", "sup009-cfo@example.test",
+        })
+        self.assertEqual(messages[0].attachments[0][0], f"{order.reference}.xlsx")
         self.assertEqual(order.last_error, "")
 
 
@@ -1615,9 +1636,14 @@ class SupplierRFQAcceptanceTests(APITestCase):
         self.assertEqual(response.status_code, 404)
 
     def test_sup_004_publication_rejects_pending_rejected_inactive_and_suspended_suppliers(self):
-        from requisitions.sourcing import publish_solicitation
         from rest_framework.exceptions import ValidationError
 
+        from configuration.models import ProcurementRule
+        from requisitions.sourcing import publish_solicitation
+
+        ProcurementRule.objects.create(
+            name="Supplier eligibility RFQ", code="SUP-004-RFQ", procurement_method="rfq", minimum_quotes=3,
+        )
         active_suppliers = [
             Supplier.objects.create(
                 name=f"Active publication supplier {index}",

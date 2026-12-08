@@ -155,10 +155,20 @@ class SolicitationSetup:
         RequisitionTestBase.setUp(self)
         from suppliers.models import Supplier
 
+        from configuration.models import ProcurementRule
+
+        from .models import Solicitation
+
+        for kind, _ in Solicitation.Kind.choices:
+            ProcurementRule.objects.create(
+                name=kind, code=f"TEST-{kind}", procurement_method=kind.lower(),
+                minimum_quotes=1 if kind == Solicitation.Kind.DIRECT else 3,
+            )
         self.officer = make_user("publishingofficer")
         self.officer.groups.add(Group.objects.create(name="Procurement Officer"))
         self.suppliers = [Supplier.objects.create(name=f"Supplier {i}", email=f"supplier{i}@example.com") for i in range(3)]
         self.requisition = RequisitionTestBase.make_requisition(self)
+        self.requisition.items.update(estimated_unit_cost=100)
         self.requisition.status = Requisition.Status.APPROVED
         self.requisition.save(update_fields=["status"])
         self.client.force_authenticate(self.officer)
@@ -458,7 +468,7 @@ class SolicitationTests(SolicitationSetup, RequisitionTestBase):
         pk = self.draft().data["id"]
         with self.captureOnCommitCallbacks(execute=True):
             with patch("requisitions.sourcing.record_audit", side_effect=RuntimeError("audit offline")):
-                with self.assertRaises(RuntimeError):
+                with self.assertLogs("django.request", level="ERROR"), self.assertRaises(RuntimeError):
                     self.publish(pk)
         self.assertEqual(Solicitation.objects.get(pk=pk).status, "DRAFT")
         self.assertFalse(SolicitationInvitation.objects.exists())
@@ -507,6 +517,105 @@ class ConcurrentSolicitationTests(SolicitationSetup, APITransactionTestCase):
         self.assertEqual(result, [201, 400])
         self.assertEqual(SupplierQuote.objects.count(), 1)
         self.assertEqual(Notification.objects.filter(recipient=self.officer, title="RFQ response received").count(), 1)
+
+
+@override_settings(EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend")
+class SolicitationAwardTests(SolicitationSetup, APITransactionTestCase):
+    def test_procurement_officer_can_save_draft_award_in_autocommit(self):
+        from configuration.models import RecordCodeSequence
+        from .models import Award, BidEvaluation, Solicitation, SupplierQuote
+
+        draft = self.draft()
+        self.assertEqual(draft.status_code, 201, draft.data)
+        solicitation_id = draft.data["id"]
+        published = self.client.post(
+            reverse("solicitation-publish", args=[solicitation_id]),
+            {"suppliers": [supplier.pk for supplier in self.suppliers]},
+            format="json",
+        )
+        self.assertEqual(published.status_code, 200, published.data)
+        solicitation = Solicitation.objects.get(pk=solicitation_id)
+        quote = SupplierQuote.objects.create(
+            invitation=solicitation.invitations.first(),
+            amount="95.00",
+            response="Delivery within seven days.",
+            reference="QUO-0001",
+        )
+        closed_at = timezone.now() - timedelta(minutes=1)
+        Solicitation.objects.filter(pk=solicitation_id).update(
+            published_at=closed_at - timedelta(days=1),
+            closing_at=closed_at,
+        )
+        evaluation = BidEvaluation.objects.create(
+            requisition=self.requisition,
+            evaluated_by=self.officer,
+            criteria="Price and delivery",
+            score=95,
+            recommendation=BidEvaluation.Recommendation.AWARD,
+        )
+        RecordCodeSequence.objects.update_or_create(prefix="AWD", defaults={"value": 7})
+
+        self.assertTrue(connection.get_autocommit())
+        response = self.client.post(
+            reverse("solicitation-award-list", args=[solicitation_id]),
+            {
+                "winning_quote": quote.pk,
+                "bid_evaluation": evaluation.pk,
+                "justification": "Best price and delivery terms.",
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 201, response.data)
+        award = Award.objects.get(pk=response.data["id"])
+        self.assertEqual(award.status, Award.Status.DRAFT)
+        self.assertEqual(award.reference, "AWD-0008")
+        self.assertEqual(award.winning_quote_id, quote.pk)
+        self.assertTrue(AuditLog.objects.filter(
+            action=AuditLog.Action.CREATE,
+            object_type="requisitions.Award",
+            details="Award draft AWD-0008 created.",
+        ).exists())
+
+
+class SolicitationClarificationTests(SolicitationSetup, APITransactionTestCase):
+    def test_procurement_officer_can_reply_in_autocommit(self):
+        from .models import Solicitation, SolicitationClarification
+
+        draft = self.draft()
+        self.assertEqual(draft.status_code, 201, draft.data)
+        solicitation = Solicitation.objects.get(pk=draft.data["id"])
+        solicitation.status = Solicitation.Status.PUBLISHED
+        solicitation.published_at = timezone.now()
+        solicitation.published_by = self.officer
+        solicitation.save(update_fields=["status", "published_at", "published_by"])
+        supplier = self.suppliers[0]
+        invitation = solicitation.invitations.create(supplier=supplier, email=supplier.email)
+        supplier_user = make_user("clarification-supplier")
+        clarification = SolicitationClarification.objects.create(
+            solicitation=solicitation,
+            supplier=supplier,
+            invitation=invitation,
+            question="Is delivery included?",
+            asked_by=supplier_user,
+        )
+
+        self.assertTrue(connection.get_autocommit())
+        response = self.client.patch(
+            reverse("solicitation-clarification-respond", args=[solicitation.pk, clarification.pk]),
+            {"answer": "Yes, include delivery in your quote."},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200, response.data)
+        clarification.refresh_from_db()
+        self.assertEqual(clarification.answer, "Yes, include delivery in your quote.")
+        self.assertEqual(clarification.answered_by_id, self.officer.pk)
+        self.assertIsNotNone(clarification.published_at)
+        self.assertTrue(Notification.objects.filter(
+            recipient=supplier_user,
+            title="RFQ clarification answered",
+        ).exists())
 
 
 class SingleSourcePurchaseTests(RequisitionTestBase):
@@ -613,7 +722,7 @@ class SingleSourcePurchaseTests(RequisitionTestBase):
         from .models import SingleSourcePurchase
 
         with patch("requisitions.services.record_audit", side_effect=RuntimeError("audit offline")):
-            with self.assertRaises(RuntimeError):
+            with self.assertLogs("django.request", level="ERROR"), self.assertRaises(RuntimeError):
                 self.create_purchase()
         self.assertFalse(SingleSourcePurchase.objects.exists())
         self.assertFalse(Notification.objects.exists())
@@ -622,7 +731,7 @@ class SingleSourcePurchaseTests(RequisitionTestBase):
         from .models import SingleSourcePurchase
 
         with patch("requisitions.services.notify_user", side_effect=RuntimeError("notification offline")):
-            with self.assertRaises(RuntimeError):
+            with self.assertLogs("django.request", level="ERROR"), self.assertRaises(RuntimeError):
                 self.create_purchase()
         self.assertFalse(SingleSourcePurchase.objects.exists())
         self.assertFalse(AuditLog.objects.filter(object_type="requisitions.SingleSourcePurchase").exists())
@@ -3850,7 +3959,7 @@ class ConfiguredApprovalTests(RequisitionTestBase):
         notification_count = Notification.objects.count()
         self.client.force_authenticate(self.head)
         with patch("requisitions.views.record_audit", side_effect=RuntimeError("Audit unavailable")):
-            with self.assertRaises(RuntimeError):
+            with self.assertLogs("django.request", level="ERROR"), self.assertRaises(RuntimeError):
                 self.client.post(f"{BASE}{requisition.pk}/approve/", format="json")
         requisition.refresh_from_db()
         self.assertEqual(requisition.status, "SUBMITTED")
@@ -4366,6 +4475,7 @@ class NonCatalogueItemTests(RequisitionTestBase):
             f"{BASE}{created.data['id']}/", {"request_type": "services"}, format="json"
         )
         self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data["items"][0]["item_type"], "services")
 
     def test_changing_the_type_still_checks_the_catalogue_items(self):
         created = self.create([self.catalogue_line(), self.custom_item()])
@@ -4803,7 +4913,7 @@ class FinanceParallelReviewTests(BudgetHolderApprovalSetup, APITestCase):
     def test_failed_audit_rolls_back_branch_review_and_reservation(self):
         requisition = self.pending()
         with patch("requisitions.views.record_audit", side_effect=RuntimeError("Audit unavailable")):
-            with self.assertRaises(RuntimeError):
+            with self.assertLogs("django.request", level="ERROR"), self.assertRaises(RuntimeError):
                 self.decide(requisition)
         requisition.refresh_from_db()
         self.assertIsNone(requisition.budget_reserved_amount)
@@ -5249,7 +5359,7 @@ class BudgetHolderApprovalTests(BudgetHolderApprovalSetup, APITestCase):
         requisition = self.pending()
         count = Notification.objects.count()
         with patch("requisitions.views.record_audit", side_effect=RuntimeError("Audit failed")):
-            with self.assertRaises(RuntimeError):
+            with self.assertLogs("django.request", level="ERROR"), self.assertRaises(RuntimeError):
                 self.decide(requisition)
         requisition.refresh_from_db()
         self.assertIsNone(requisition.budget_reserved_amount)
@@ -5265,7 +5375,7 @@ class BudgetHolderApprovalTests(BudgetHolderApprovalSetup, APITestCase):
                 count = Notification.objects.count()
                 actor = self.finance_user
                 with patch("requisitions.views.record_audit", side_effect=RuntimeError("Audit failed")):
-                    with self.assertRaises(RuntimeError):
+                    with self.assertLogs("django.request", level="ERROR"), self.assertRaises(RuntimeError):
                         self.decide(requisition, actor, action=action, reason="Changed.")
                 requisition.refresh_from_db()
                 self.assertEqual(requisition.budget_reserved_amount, Decimal("20.00"))
@@ -6268,7 +6378,7 @@ class PaymentConfirmationTests(RequisitionTestBase):
     def test_audit_failure_rolls_back_payment_status_and_receipt(self):
         from pathlib import Path
         with patch('requisitions.services.record_audit', side_effect=RuntimeError('audit unavailable')):
-            with self.assertRaises(RuntimeError):
+            with self.assertLogs("django.request", level="ERROR"), self.assertRaises(RuntimeError):
                 self.confirm()
         self.req.refresh_from_db()
         self.assertEqual(self.req.payment_status, 'UNPAID')
@@ -6278,7 +6388,7 @@ class PaymentConfirmationTests(RequisitionTestBase):
 
     def test_notification_failure_rolls_back_audits_and_payment(self):
         with patch('requisitions.services.notify_user', side_effect=RuntimeError('notification unavailable')):
-            with self.assertRaises(RuntimeError):
+            with self.assertLogs("django.request", level="ERROR"), self.assertRaises(RuntimeError):
                 self.confirm()
         self.assertFalse(RequisitionPayment.objects.exists())
         self.assertFalse(AuditLog.objects.exists())
@@ -6487,7 +6597,7 @@ class BudgetHolderReturnTests(BudgetHolderApprovalSetup, APITestCase):
                 notifications = Notification.objects.count()
                 audits = AuditLog.objects.count()
                 with patch(target, side_effect=RuntimeError('Persistence unavailable')):
-                    with self.assertRaises(RuntimeError):
+                    with self.assertLogs("django.request", level="ERROR"), self.assertRaises(RuntimeError):
                         self.return_request(requisition, reason='Correct the cost.')
                 requisition.refresh_from_db()
                 self.assertEqual(requisition.status, 'SUBMITTED')
@@ -6821,7 +6931,7 @@ class ExceptionApprovalTests(ExceptionApprovalSetup, APITestCase):
                 notifications = Notification.objects.count()
                 audits = AuditLog.objects.count()
                 with patch(target, side_effect=RuntimeError('Persistence failure')):
-                    with self.assertRaises(RuntimeError):
+                    with self.assertLogs("django.request", level="ERROR"), self.assertRaises(RuntimeError):
                         self.authorize(requisition)
                 requisition.refresh_from_db()
                 self.assertEqual(requisition.workflow_route_id, self.route.pk)
@@ -7296,6 +7406,7 @@ class CombinedSourcingTests(SolicitationSetup, RequisitionTestBase):
         self.second.status = Requisition.Status.APPROVED
         self.second.title = "Second approved request"
         self.second.save()
+        self.second.items.update(estimated_unit_cost=100)
         self.rule = ProcurementRule.objects.create(name="Combined RFQ", code="COMB-RFQ", procurement_method="rfq", min_amount=0, max_amount=100000000, minimum_quotes=3)
 
     def combined(self, **extra):
@@ -7344,11 +7455,11 @@ class CombinedSourcingTests(SolicitationSetup, RequisitionTestBase):
         pdf = self.client.get(f"{self.url}{pk}/document/?file_format=pdf")
         self.assertEqual(pdf.status_code, 200)
         text = "\n".join(p.extract_text() for p in PdfReader(BytesIO(b"".join(pdf.streaming_content))).pages)
-        self.assertIn("DRAFT - NOT ISSUED", text)
-        self.assertIn("Lot 2: Second approved request", text)
-        self.assertIn("Supplier unit price:", text)
-        self.assertIn("Line total:", text)
-        self.assertIn("Total quotation amount:", text)
+        self.assertIn("PREPARED", text)
+        self.assertIn("Second approved request", text)
+        self.assertIn("UNIT COST", text)
+        self.assertIn("TOTAL COST", text)
+        self.assertIn("Closing:", text)
         word = self.client.get(f"{self.url}{pk}/document/?file_format=docx")
         self.assertEqual(word.status_code, 200)
         with ZipFile(BytesIO(b"".join(word.streaming_content))) as archive:
@@ -7358,19 +7469,23 @@ class CombinedSourcingTests(SolicitationSetup, RequisitionTestBase):
         self.assertEqual(len(mail.outbox), 3)
         self.assertTrue(all(message.attachments[0][0].endswith(".pdf") for message in mail.outbox))
         self.assertTrue(all("?supplierInvitation=" in message.body for message in mail.outbox))
-        self.assertNotIn("DRAFT - NOT ISSUED", PdfReader(BytesIO(mail.outbox[0].attachments[0][1])).pages[0].extract_text())
+        sent_pdf = mail.outbox[0].attachments[0][1]
+        self.assertIn("SENT", PdfReader(BytesIO(sent_pdf)).pages[0].extract_text())
+        pdf = self.client.get(f"{self.url}{pk}/document/?file_format=pdf")
+        self.assertEqual(b"".join(pdf.streaming_content), sent_pdf)
         self.assertEqual(self.combined(requisitions=[self.second.pk]).status_code, 400)
 
-    def test_rechecks_requests_but_does_not_require_administrator_policy(self):
+    def test_rechecks_requests_and_requires_current_administrator_policy(self):
         created = self.combined()
         pk = created.data["id"]
         self.second.status = Requisition.Status.REJECTED; self.second.save()
         self.assertEqual(self.publish(pk).status_code, 400)
         self.second.status = Requisition.Status.APPROVED; self.second.save()
-        self.rule.is_active = False; self.rule.save()
-        self.assertEqual(self.publish(pk).status_code, 200)
+        from configuration.models import ProcurementRule
+        ProcurementRule.objects.filter(procurement_method="rfq").update(is_active=False)
+        self.assertEqual(self.publish(pk).status_code, 400)
         from .models import SolicitationInvitation
-        self.assertEqual(SolicitationInvitation.objects.count(), 3)
+        self.assertFalse(SolicitationInvitation.objects.exists())
 
     def test_rejects_unapproved_duplicate_self_processed_and_already_sourced_lots(self):
         for ids in ([self.requisition.pk, self.requisition.pk], [self.requisition.pk, 999999]):

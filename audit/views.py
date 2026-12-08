@@ -6,6 +6,7 @@ from django.utils.dateparse import parse_date
 from django.db.models.functions import TruncMonth
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiParameter, extend_schema
+from rest_framework.exceptions import ValidationError
 from rest_framework.generics import GenericAPIView
 from rest_framework.permissions import SAFE_METHODS
 from rest_framework.response import Response
@@ -17,6 +18,7 @@ from core.permissions import CanAccessAudit, CanAccessFinance, CanAccessProcurem
 from .finance import filter_requisition_reference, finance_audit_queryset
 from .models import AuditLog, PROCUREMENT_MODULES
 from .serializers import AuditLogSerializer, FinanceAuditDetailSerializer, FinanceAuditFilterSerializer
+from .services import ROLE_FILTER_KEYS, ROLE_KEYS
 
 
 # -------------------------------------------------------------- Audit logs
@@ -52,7 +54,9 @@ class AuditLogBase:
         return is_admin(user)
 
     def get_queryset(self):
-        queryset = super().get_queryset()
+        return self.apply_filters(super().get_queryset(), include_role=True)
+
+    def apply_filters(self, queryset, *, include_role):
         user = self.request.user
 
         if not self._is_admin(user):
@@ -73,7 +77,8 @@ class AuditLogBase:
 
         object_type = params.get("object_type")
         if object_type:
-            queryset = queryset.filter(object_type=object_type)
+            labels = [label.strip() for label in object_type.split(",") if label.strip()]
+            queryset = queryset.filter(object_type__in=labels)
 
         object_id = params.get("object_id")
         if object_id:
@@ -97,6 +102,16 @@ class AuditLogBase:
         date_to = params.get("date_to")
         if date_to:
             queryset = queryset.filter(created_at__date__lte=date_to)
+
+        if include_role:
+            role = params.get("role")
+            if role:
+                keys = [key.strip() for key in role.split(",") if key.strip()]
+                unknown = [key for key in keys if key not in ROLE_FILTER_KEYS]
+                if unknown:
+                    raise ValidationError({"role": f"Unknown role: {unknown[0]}."})
+                values = ["" if key == "unknown" else key for key in keys]
+                queryset = queryset.filter(actor_role__in=values)
 
         return queryset
 
@@ -160,6 +175,38 @@ class AuditLogDetailView(AuditLogBase, GenericAPIView):
     def get(self, request, pk):
         instance = get_object_or_404(self.get_queryset(), pk=pk)
         return Response(self.get_serializer(instance).data)
+
+
+class AuditRoleCountsView(AuditLogBase, GenericAPIView):
+    """Count the filtered events for every actor role."""
+
+    permission_classes = [CanAccessAudit]
+
+    @extend_schema(
+        summary="Count audit events by actor role",
+        parameters=[
+            OpenApiParameter("module", str, description="Filter by module."),
+            OpenApiParameter("action", str, description="Filter by action."),
+            OpenApiParameter("object_type", str, description="Filter by object type (comma-separated)."),
+            OpenApiParameter("object_id", str, description="Filter by object ID."),
+            OpenApiParameter("actor", int, description="Filter by the ID of the user who acted."),
+            OpenApiParameter("search", str, description="Search in object representation and details."),
+            OpenApiParameter("date_from", OpenApiTypes.DATE, description="Only entries on or after this date."),
+            OpenApiParameter("date_to", OpenApiTypes.DATE, description="Only entries on or before this date."),
+        ],
+        tags=["AUDIT LOGS"],
+    )
+    def get(self, request):
+        queryset = self.apply_filters(super().get_queryset(), include_role=False)
+        grouped = {
+            (row["actor_role"] or "unknown"): row["count"]
+            for row in queryset.values("actor_role").annotate(count=Count("id"))
+        }
+        counts = [
+            {"role": key, "count": grouped.get(key, 0)}
+            for key in (*ROLE_KEYS, "system", "unknown")
+        ]
+        return Response({"total": queryset.count(), "counts": counts})
 
 
 class FinanceAuditLogListView(GenericAPIView):

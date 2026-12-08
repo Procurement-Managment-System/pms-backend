@@ -7,7 +7,6 @@ from decimal import Decimal, ROUND_HALF_UP
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
-from django.core.mail import send_mail
 from django.db import transaction
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
@@ -21,7 +20,7 @@ from rest_framework.views import APIView
 from audit.models import AuditLog
 from audit.services import record_audit
 from configuration.services import format_kampala_datetime
-from core.email import email_transport_configured
+from core.email import email_transport_configured, send_procurement_mail as send_mail
 from core.permissions import CanAccessProcurement, PROCUREMENT_ROLE_PATTERN
 from notifications.models import NotificationEvent
 from notifications.services import notify_users
@@ -273,19 +272,32 @@ def _send_invite(assignment, request, *, resend=False):
     url = f"{settings.FRONTEND_URL.rstrip('/')}/committee-evaluation/{raw}"
     subject = f"Evaluation committee invitation: {assignment.committee.solicitation.reference}"
     deadline = format_kampala_datetime(assignment.committee.deadline) if assignment.committee.deadline else "Not specified"
-    body = (f"You have been invited to evaluate bids for {assignment.committee.solicitation.reference}.\n"
-            f"Deadline: {deadline}\nLink expires: {format_kampala_datetime(expires)}\n\n{url}")
+    details = (
+        f"You have been invited to evaluate bids for {assignment.committee.solicitation.reference}.\n"
+        f"Deadline: {deadline}\nLink expires: {format_kampala_datetime(expires)}"
+    )
     name = (getattr(assignment.member, "full_name", "") or "").strip() or "committee member"
-    body = (f"Dear {name},\n\n{body}\n\n"
-            "Open the link, state any conflict of interest, then score the bids.\n"
-            "This link is personal. Please do not forward it.\n"
-            "If you were not expecting this invitation, you can ignore this email or contact the procurement office.\n\n"
-            "GreenHill Procurement")
+    greeting = f"Dear {name},"
+    instructions = (
+        "Open the link, state any conflict of interest, then score the bids.\n"
+        "This link is personal. Please do not forward it.\n"
+        "If you were not expecting this invitation, you can ignore this email or contact the procurement office."
+    )
+    body = "\n\n".join((greeting, details, url, instructions, "GreenHill Procurement"))
     try:
         if not email_transport_configured():
             # Do not report a console-only "delivery" as sent; Procurement can resend later.
             raise RuntimeError(EMAIL_NOT_SET_UP)
-        sent = send_mail(subject, body, settings.DEFAULT_FROM_EMAIL, [assignment.member.email], fail_silently=False)
+        sent = send_mail(
+            subject, body, settings.DEFAULT_FROM_EMAIL, [assignment.member.email], fail_silently=False,
+            branding={
+                "title": "Evaluation committee invitation",
+                "greeting": greeting,
+                "body": f"{details}\n\n{instructions}",
+                "action_url": url,
+                "action_label": "Open evaluation",
+            },
+        )
         if not sent:
             raise RuntimeError("Email provider did not accept the invitation.")
         assignment.delivery_status = CommitteeAssignment.DeliveryStatus.SENT
@@ -488,13 +500,15 @@ class CommitteeRecommendationView(APIView):
         rows = _consolidated(committee)
         score = Decimal(next((r["weighted_total"] for r in rows if quote and r["quote"] == quote.pk), "0"))
         member_notes = []
-        for assignment in committee.assignments.filter(status="SUBMITTED").select_related("member").prefetch_related("recommendation"):
+        submitted = list(committee.assignments.filter(status="SUBMITTED").select_related("member", "recommendation"))
+        for assignment in submitted:
             rec = getattr(assignment, "recommendation", None)
             if rec:
                 member_notes.append(f"{assignment.member.full_name}: {rec.decision} — {rec.justification}")
         bid = BidEvaluation.objects.create(
             requisition=committee.solicitation.requisition, evaluated_by=request.user,
             criteria="Evaluation committee", score=score,
+            source=BidEvaluation.Source.COMMITTEE, member_count=len(submitted),
             recommendation=decision, notes="\n".join([justification, *member_notes]),
         )
         CommitteeRecommendation.objects.create(committee=committee, decision=decision, quote=quote,

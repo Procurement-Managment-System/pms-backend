@@ -26,8 +26,10 @@ class KampalaEmailTests(TestCase):
         requisition = SimpleNamespace(is_archived=False)
         solicitation = SimpleNamespace(
             reference="RFQ-SAMPLE", title="Sample", instructions="Submit a quote.",
+            kind="RFQ", get_kind_display=lambda: "Request for quotation",
             closing_at=self.closing, status="PUBLISHED", effective_status="PUBLISHED",
             requisition=requisition, request_links=Mock(), prepared_quotation_id=None,
+            published_at=self.closing - timedelta(days=1), published_pdf=None,
         )
         solicitation.request_links.select_related.return_value.prefetch_related.return_value = []
         solicitation.requirements = {
@@ -36,7 +38,7 @@ class KampalaEmailTests(TestCase):
             "instructions": solicitation.instructions, "lots": [],
         }
         invitation = SimpleNamespace(
-            solicitation=solicitation, supplier=SimpleNamespace(status="ACTIVE"),
+            solicitation=solicitation, supplier=SimpleNamespace(status="ACTIVE", name="Sample supplier"),
             supplier_id=1, email="supplier@example.test", delivery_status="PENDING",
             delivery_attempts=0, save=Mock(),
         )
@@ -44,6 +46,11 @@ class KampalaEmailTests(TestCase):
             records.select_for_update.return_value.select_related.return_value.get.return_value = invitation
             sourcing.deliver_invitation(1, "https://portal.example.test/", Mock())
         self.assertIn(f"Closing date: {self.local_closing}", mail.outbox[0].body)
+        html = mail.outbox[0].alternatives[0].content
+        self.assertIn(self.local_closing, html)
+        self.assertIn('href="https://portal.example.test/"', html)
+        self.assertIn("View RFQ and submit quote", html)
+        self.assertEqual(mail.outbox[0].attachments[0].filename, "RFQ-SAMPLE.pdf")
         pdf, _ = generate_document(solicitation)
         self.assertIn(f"Closing: {self.local_closing}", PdfReader(BytesIO(pdf)).pages[0].extract_text())
 

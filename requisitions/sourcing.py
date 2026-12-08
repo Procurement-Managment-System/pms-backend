@@ -1,31 +1,26 @@
 """Competitive sourcing, supplier delivery and deadline enforcement."""
 
+from datetime import timedelta
 from decimal import Decimal
 
 from django.conf import settings
-from django.core.mail import EmailMessage
 from django.db import transaction
+from django.db.models import Q
 from django.shortcuts import get_object_or_404
 from django.urls import reverse
 from django.utils import timezone
+from django.utils.dateparse import parse_datetime
 from rest_framework.exceptions import PermissionDenied, ValidationError
 
 from audit.models import AuditLog
 from audit.services import diff, record_audit, snapshot
 from configuration.services import format_kampala_datetime
-from core.email import email_transport_configured
+from core.email import email_transport_configured, send_procurement_mail as send_mail
 from core.permissions import CanAccessProcurement
 from notifications.services import notify_user
 from suppliers.models import Supplier
 
 from .models import Requisition, SingleSourcePurchase, Solicitation, SolicitationInvitation, SupplierQuote, SupplierQuoteLine, SupplierQuoteStatusChange, SolicitationRequisition, RequisitionAttachment
-
-
-def send_mail(subject, message, from_email, recipient_list, fail_silently=False, attachments=()):
-    email = EmailMessage(subject, message, from_email, recipient_list)
-    for filename, content, mime in attachments:
-        email.attach(filename, content, mime)
-    return email.send(fail_silently=fail_silently)
 
 
 def invitation_url(invitation):
@@ -56,6 +51,33 @@ def _check_procurement(request, requisition, prepared_quotation=None):
         raise ValidationError({"requisition": "This request is already processed as Single-Source."})
     if hasattr(requisition, "purchase_order"):
         raise ValidationError({"requisition": "A Purchase Order already exists for this request."})
+
+
+def matching_procurement_rule(kind, requests):
+    from configuration.models import ProcurementRule
+    from .services import approval_request_total
+
+    try:
+        total = sum(approval_request_total(item) for item in requests)
+    except ValidationError:
+        return None
+    return (
+        ProcurementRule.objects.filter(
+            is_active=True, procurement_method=kind.lower(), currency="UGX", min_amount__lte=total,
+        )
+        .filter(Q(max_amount__isnull=True) | Q(max_amount__gte=total))
+        .order_by("-min_amount", "pk")
+        .first()
+    )
+
+
+def validate_invitation_mode(kind, mode):
+    allowed = {
+        Solicitation.Kind.RFP: (Solicitation.InvitationMode.INVITED, Solicitation.InvitationMode.OPEN),
+        Solicitation.Kind.RFQ: (Solicitation.InvitationMode.INVITED, Solicitation.InvitationMode.OPEN),
+    }
+    if mode not in allowed.get(kind, (Solicitation.default_invitation_mode(kind),)):
+        raise ValidationError({"invitation_mode": "This invitation mode is unavailable for the selected method."})
 
 
 @transaction.atomic
@@ -95,10 +117,38 @@ def save_solicitation(serializer, request):
     closing = serializer.validated_data.get("closing_at", getattr(serializer.instance, "closing_at", None))
     if closing <= timezone.now():
         raise ValidationError({"closing_at": "The closing date must be in the future."})
-    kind = serializer.validated_data.get("kind", getattr(serializer.instance, "kind", "RFQ"))
+    previous_kind = getattr(serializer.instance, "kind", None)
+    requested_kind = serializer.validated_data.get("kind", previous_kind)
+    prepared_kind = quotation.content.get("kind") if quotation else None
+    kind = (Solicitation.Kind.RFP if prepared_kind == Solicitation.Kind.RFP else
+            requested_kind or prepared_kind or Solicitation.Kind.RFQ)
+    mode = serializer.validated_data.get("invitation_mode")
+    if mode is None:
+        if requested_kind and requested_kind != kind:
+            # Older clients sent the distribution choice in the kind field.
+            mode = Solicitation.default_invitation_mode(requested_kind)
+        elif serializer.instance and kind == previous_kind:
+            mode = serializer.instance.invitation_mode
+        else:
+            mode = Solicitation.default_invitation_mode(kind)
+    validate_invitation_mode(kind, mode)
+    serializer.validated_data.update(
+        kind=kind, invitation_mode=mode, procurement_rule=matching_procurement_rule(kind, requests),
+    )
     opening = serializer.validated_data.get("opening_at", getattr(serializer.instance, "opening_at", None))
     if kind in ["OPEN_TENDER", "RESTRICTED_TENDER"] and (not opening or opening < closing):
         raise ValidationError({"opening_at": "Set a tender opening time at or after its closing time."})
+    if quotation and quotation.content.get("kind") == "RFP":
+        proposal_dates = [
+            (field, parse_datetime(quotation.content[field]))
+            for field in ("site_visit_at", "questions_by") if quotation.content.get(field)
+        ]
+        proposal_dates.append(("closing_at", closing))
+        if opening:
+            proposal_dates.append(("opening_at", opening))
+        for (previous_field, previous), (field, value) in zip(proposal_dates, proposal_dates[1:]):
+            if value <= previous:
+                raise ValidationError({field: f"Must be after {previous_field}."})
     shared = serializer.validated_data.get("shared_attachment_ids", getattr(serializer.instance, "shared_attachment_ids", []))
     if set(shared) - set(RequisitionAttachment.objects.filter(requisition_id__in=ids).values_list("pk", flat=True)):
         raise ValidationError({"shared_attachment_ids": "Only attachments from the selected requests can be shared."})
@@ -111,7 +161,7 @@ def save_solicitation(serializer, request):
 
 
 @transaction.atomic
-def publish_solicitation(solicitation, suppliers, request):
+def publish_solicitation(solicitation, suppliers, request, invitation_mode=None):
     requests = solicitation_requests(solicitation)
     list(Requisition.objects.select_for_update().filter(pk__in=[r.pk for r in requests]).order_by("pk"))
     solicitation = Solicitation.objects.select_for_update().get(pk=solicitation.pk)
@@ -122,17 +172,21 @@ def publish_solicitation(solicitation, suppliers, request):
         return solicitation
     if solicitation.closing_at <= timezone.now():
         raise ValidationError({"closing_at": "The closing date must be in the future."})
-    minimum = 1 if solicitation.kind == "DIRECT" else 3
-    if solicitation.kind == "OPEN_TENDER":
+    mode = invitation_mode or solicitation.invitation_mode
+    validate_invitation_mode(solicitation.kind, mode)
+    rule = matching_procurement_rule(solicitation.kind, requests)
+    if rule is None:
+        raise ValidationError({"procurement_rule": "No active procurement rule matches this method and request value."})
+    if mode == Solicitation.InvitationMode.OPEN:
         suppliers = list(Supplier.objects.filter(status=Supplier.Status.ACTIVE).exclude(email=""))
     ids = [supplier.pk for supplier in suppliers]
     if len(ids) != len(set(ids)):
         raise ValidationError({"suppliers": "Select each supplier only once."})
     suppliers = list(Supplier.objects.select_for_update().filter(pk__in=ids).order_by("pk"))
-    if solicitation.kind == "DIRECT" and len(suppliers) != 1:
+    if mode == Solicitation.InvitationMode.DIRECT and len(suppliers) != 1:
         raise ValidationError({"suppliers": "Direct procurement requires exactly one supplier."})
-    if solicitation.kind != "OPEN_TENDER" and len(suppliers) < minimum:
-        raise ValidationError({"suppliers": f"Invite at least {minimum} suppliers."})
+    if mode == Solicitation.InvitationMode.INVITED and len(suppliers) < rule.minimum_quotes:
+        raise ValidationError({"suppliers": f"Invite at least {rule.minimum_quotes} suppliers under {rule.name}."})
     inactive_suppliers = [
         f"{item.name} ({item.status})"
         for item in suppliers
@@ -152,13 +206,22 @@ def publish_solicitation(solicitation, suppliers, request):
         raise ValidationError(
             {"suppliers": f"Every supplier must have an email address: {', '.join(suppliers_without_email)}."}
         )
-    from .sourcing_documents import document_data
+    from .sourcing_documents import document_data, generate_document
     before = snapshot(solicitation)
+    solicitation.invitation_mode = mode
+    solicitation.procurement_rule = rule
     solicitation.requirements = document_data(solicitation)
     solicitation.status = Solicitation.Status.PUBLISHED
     solicitation.published_at = timezone.now()
     solicitation.published_by = request.user
-    solicitation.save(update_fields=["status", "published_at", "published_by", "requirements"])
+    changes = diff(before, snapshot(solicitation))
+    solicitation.published_pdf, _ = generate_document(solicitation)
+    solicitation.save(update_fields=[
+        "status", "published_at", "published_by", "requirements",
+        "invitation_mode", "procurement_rule", "published_pdf",
+    ])
+    if solicitation.prepared_quotation_id and solicitation.prepared_quotation.content.get("kind") == "RFP":
+        seed_prepared_proposal_criteria(solicitation)
     for supplier in suppliers:
         invitation = SolicitationInvitation.objects.create(solicitation=solicitation, supplier=supplier, email=supplier.email)
         url = invitation_url(invitation)
@@ -175,12 +238,53 @@ def publish_solicitation(solicitation, suppliers, request):
         )
     record_audit(action=AuditLog.Action.UPDATE, module="requisitions", request=request, instance=solicitation,
         details="Sourcing document published to selected suppliers.",
-        changes={**diff(before, snapshot(solicitation)), "suppliers": {"from": [], "to": ids}})
+        changes={**changes, "suppliers": {"from": [], "to": ids}})
     for requisition in requests:
         notify_user(requisition.requester, title=f"{solicitation.kind} published",
             message=f"Competitive sourcing for '{requisition.title}' closes at {solicitation.closing_at.isoformat()}.",
             related=requisition, deduplication_key=f"solicitation-published:{solicitation.pk}:{requisition.pk}")
     return solicitation
+
+
+def seed_prepared_proposal_criteria(solicitation):
+    from evaluations.models import EvaluationCommittee, EvaluationCriterion
+
+    content = solicitation.prepared_quotation.content
+    criteria = content.get("criteria")
+    if not criteria:
+        return  # Older prepared proposals have no criteria to seed.
+    quality_weight, price_weight = content["quality_weight"], content["price_weight"]
+    committee, created = EvaluationCommittee.objects.get_or_create(
+        solicitation=solicitation,
+        defaults={
+            "technical_weight": quality_weight,
+            "commercial_weight": price_weight,
+            "deadline": solicitation.closing_at + timedelta(days=7),
+            "minimum_members": getattr(solicitation.procurement_rule, "minimum_evaluation_committee_members", 3),
+        },
+    )
+    if not created:
+        return
+    # The prepared weights are points out of the overall score. Committee
+    # criterion weights are percentages within their section.
+    weights = [
+        (Decimal(entry["weight"]) * 100 / quality_weight).quantize(Decimal("0.01"))
+        for entry in criteria
+    ]
+    largest = max(range(len(weights)), key=weights.__getitem__)
+    weights[largest] += Decimal("100") - sum(weights)
+    rows = [
+        EvaluationCriterion(
+            committee=committee, section=EvaluationCriterion.Section.TECHNICAL,
+            name=entry["name"], weight=weight, order=index,
+        )
+        for index, (entry, weight) in enumerate(zip(criteria, weights, strict=True))
+    ]
+    if price_weight:
+        rows.append(EvaluationCriterion(
+            committee=committee, section=EvaluationCriterion.Section.COMMERCIAL, name="Price", weight=100,
+        ))
+    EvaluationCriterion.objects.bulk_create(rows)
 
 
 @transaction.atomic
@@ -201,14 +305,39 @@ def deliver_invitation(invitation_id, url, request):
         if (solicitation.effective_status != Solicitation.Status.PUBLISHED
                 or any(r.is_archived for r in solicitation_requests(solicitation)) or invitation.supplier.status != Supplier.Status.ACTIVE):
             raise ValueError("Invitation is no longer available.")
-        from .sourcing_documents import generate_document
+        from .sourcing_documents import document_data, generate_document
+
+        document = document_data(solicitation)
         content, mime = generate_document(solicitation)
+        reference = document["reference"]
+        title = document["title"]
+        instructions = document["instructions"]
+        filename = f"{reference.replace('/', '-')}.pdf"
+        closing = format_kampala_datetime(solicitation.closing_at)
+        is_rfq = solicitation.kind == Solicitation.Kind.RFQ
+
         sent = send_mail(
-            f"{solicitation.reference}: {solicitation.title or solicitation.requisition.title}",
-            f"{solicitation.instructions}\n\nClosing date: {format_kampala_datetime(solicitation.closing_at)}\n"
-            f"View requirements and submit your response using your private link:\n{url}",
-            settings.DEFAULT_FROM_EMAIL, [invitation.email], fail_silently=False,
-            attachments=[(f"{solicitation.reference}.pdf", content, mime)],
+            f"{reference}: {title}",
+            f"Closing date: {closing}\n"
+            f"View requirements and submit your response using your private link:\n{url}\n\n"
+            f"{instructions}",
+            settings.DEFAULT_FROM_EMAIL,
+            [invitation.email],
+            fail_silently=False,
+            attachments=[(filename, content, mime)],
+            branding={
+                "title": solicitation.get_kind_display(),
+                "reference": reference,
+                "greeting": f"Hello {invitation.supplier.name},",
+                "summary": f"Greenhill invites you to respond to {title}. Review the attached document for details.",
+                "body": instructions,
+                "deadline": closing,
+                "deadline_label": "Submission deadline",
+                "action_url": url,
+                "action_label": "View RFQ and submit quote" if is_rfq else "View invitation and respond",
+                "attachment_name": filename,
+                "footer_note": "This invitation link is private. Please share it only with the person responsible for your response.",
+            },
         )
         if sent != 1:
             raise ValueError("Email backend did not accept the invitation.")
@@ -323,7 +452,6 @@ def submit_supplier_quote(invitation, data, request):
     )
     from notifications.models import NotificationEvent
     from django.contrib.auth import get_user_model
-    from django.db.models import Q
     User = get_user_model()
     procurement_users = User.objects.filter(is_active=True).filter(
         Q(is_staff=True)

@@ -15,22 +15,49 @@ ZERO = Decimal("0.00")
 CENT = Decimal("0.01")
 
 
-def matching_budget_items(requisition, rows=None, *, cache=True):
+def scoped_plans(requisition, plans):
+    """Prefer the nearest section, then the school, then a shared department limit."""
+    from departments.reviewers import section_ancestors
+
+    ancestors = {pk: index for index, pk in enumerate(section_ancestors(requisition.section, requisition.school_id))}
+    ranked = {}
+    for plan in plans:
+        if plan.shared_department:
+            rank = len(ancestors) + 1
+        elif plan.school_id != requisition.school_id:
+            continue
+        elif plan.section_id is None:
+            rank = len(ancestors)
+        elif plan.section_id in ancestors:
+            rank = ancestors[plan.section_id]
+        else:
+            continue
+        key = plan.catalogue_item_id
+        if key not in ranked or rank < ranked[key][0]:
+            ranked[key] = (rank, [plan])
+        elif rank == ranked[key][0]:
+            ranked[key][1].append(plan)
+    return {key: value[1] for key, value in ranked.items()}
+
+
+def matching_budget_items(requisition, rows=None, *, cache=True, year=None):
     """Resolve an unambiguous item budget in the request's own scope and period."""
+    cache = cache and year is None
     if cache and hasattr(requisition, '_matched_item_budgets'):
         return requisition._matched_item_budgets
     rows = list(rows if rows is not None else requisition.items.all())
     matches = {}
     if requisition.school_id and requisition.department_id and requisition.submitted_at:
         day = organisation_date(requisition.submitted_at)
-        plans = BudgetItem.objects.filter(school_id=requisition.school_id,
+        plans = BudgetItem.objects.filter(
             line__allocation__cost_center__department_id=requisition.department_id,
-            line__allocation__financial_year__is_closed=False,
             catalogue_item_id__in={row.catalogue_item_id for row in rows if row.catalogue_item_id},
             start_date__lte=day, end_date__gte=day).select_related('line__allocation__cost_center')
-        by_item = {}
-        for plan in plans:
-            by_item.setdefault(plan.catalogue_item_id, []).append(plan)
+        if year is None:
+            plans = plans.filter(line__allocation__financial_year__is_closed=False)
+        else:
+            plans = plans.filter(line__allocation__financial_year=year)
+        by_item = scoped_plans(requisition, plans)
         for row in rows:
             candidates = by_item.get(row.catalogue_item_id, [])
             if len(candidates) == 1 and (not row.unit or row.unit == candidates[0].unit):
@@ -99,7 +126,17 @@ def usage_totals(budgets):
     return totals
 
 
-def reserve_items(requisition, year, *, persist=True):
+def holder_can_use_plan(holder, requisition, plan):
+    centre = plan.line.allocation.cost_center
+    return centre.is_active and (
+        centre.owner_id == holder.pk
+        or (centre.owner_id is None and requisition.school_id
+            and requisition.school.owner_id == holder.pk
+            and centre.campus.casefold() == requisition.school.name.casefold())
+    )
+
+
+def reserve_items(requisition, year, *, persist=True, holder=None):
     """Validate every match before writing, so a failed check never leaves holds."""
     budgets = BudgetItem.objects.filter(
         line__allocation__cost_center__department_id=requisition.department_id,
@@ -113,15 +150,24 @@ def reserve_items(requisition, year, *, persist=True):
     day = organisation_date(requisition.submitted_at)
     existing = {hold.requisition_item_id: hold for hold in requisition.item_budget_reservations.filter(
         submission_at=requisition.submitted_at, released_at__isnull=True)}
+    by_item = scoped_plans(requisition, [budget for budget in budgets if budget.start_date <= day <= budget.end_date])
     pending = []
     for row in requisition.items.order_by("pk"):
-        matches = [budget for budget in budgets if budget.school_id == requisition.school_id
-                   and budget.catalogue_item_id == row.catalogue_item_id and budget.start_date <= day <= budget.end_date]
+        matches = by_item.get(row.catalogue_item_id, [])
         if not matches:
-            raise ValidationError({"item_budget": f"{row.display_name}: out of budget because no approved item budget matches this school and date. Check the item budget or request exception review."})
+            scope = "this school and date"
+            if requisition.section_id:
+                scope = "the request's section, school or shared department for this date"
+            raise ValidationError({"item_budget": (
+                f"{row.display_name}: out of budget because no approved item budget matches "
+                f"{scope}. Check the item budget or request exception review."
+            )})
         if len(matches) != 1:
             raise ValidationError({"item_budget": f"{row.display_name}: multiple budget lines match. Ask the Budget Holder to correct them."})
         budget = matches[0]
+        if holder and (requisition.section_id or budget.section_id or budget.shared_department):
+            if not holder_can_use_plan(holder, requisition, budget):
+                raise ValidationError({"item_budget": f"{row.display_name}: the applicable budget is outside your assigned scope."})
         if row.unit and row.unit != budget.unit:
             raise ValidationError({"item_budget": "The item unit changed. Ask the Budget Holder to review it."})
         if row.estimated_unit_cost is None or row.estimated_unit_cost <= ZERO:

@@ -70,6 +70,18 @@ class Supplier(models.Model):
         return self.name
 
 
+class SageSupplierLink(models.Model):
+    company = models.CharField(max_length=64)
+    vendor_number = models.CharField(max_length=128)
+    supplier = models.ForeignKey(Supplier, on_delete=models.CASCADE, related_name="sage_links")
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["company", "vendor_number"], name="sage_vendor_company_unique"),
+            models.UniqueConstraint(fields=["company", "supplier"], name="sage_supplier_company_unique"),
+        ]
+
+
 class SupplierRegistrationInvitation(models.Model):
     class Status(models.TextChoices):
         PENDING = "PENDING", "Pending"

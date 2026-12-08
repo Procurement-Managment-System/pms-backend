@@ -22,7 +22,7 @@ from core.permissions import (
 from audit.models import AuditLog
 from audit.services import diff, record_audit, snapshot
 
-from .models import Campus, CostCenter, Department, DepartmentMembership
+from .models import Campus, CostCenter, Department, DepartmentMembership, Section
 from .serializers import (
     CampusSerializer,
     CostCenterSerializer,
@@ -53,7 +53,9 @@ class RequisitionLookupView(APIView):
                 if (school_matches and school.is_active and not school.activation_pending
                         and department.is_active and not department.activation_pending):
                     return Response({"campus": school.name, "department": str(department.pk),
-                        "department_name": department.name, "message": ""})
+                        "department_name": department.name,
+                        **({"section": primary.section_id, "section_name": primary.section.name} if primary.section_id else {}),
+                        "message": ""})
                 return Response({"campus": "", "department": "", "department_name": "",
                     "message": "Ask your administrator to update your school and department assignment."})
             departments = Department.objects.filter(is_active=True, activation_pending=False).filter(
@@ -79,6 +81,8 @@ class RequisitionLookupView(APIView):
                 "department_name": department.name, "message": ""})
         elif kind == "schools":
             records = list(Campus.objects.filter(is_active=True, activation_pending=False).values("id", "name", "code", "is_active"))
+        elif kind == "sections":
+            records = list(Section.objects.filter(school__is_active=True, school__activation_pending=False).values("id", "name", "school_id", "parent_id"))
         elif kind == "departments":
             records = [{"id": department.pk, "name": department.name, "code": department.code,
                 "campus": department.campus, "is_active": department.is_active,

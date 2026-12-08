@@ -325,7 +325,16 @@ class DocumentTemplateTests(APITestCase):
         self.saved(self.upload())
         self.order.signing_state = "SIGNED"
         self.order.signed_document = b"Signed order"
-        self.order.save(update_fields=["signing_state", "signed_document"])
+        from django.contrib.auth.models import Group
+        recipients = []
+        for role in ("Store Manager", "Finance", "CFO"):
+            username = role.lower().replace(" ", "-")
+            user = type(self.admin).objects.create_user(username=username, email=f"{username}@example.test")
+            user.groups.add(Group.objects.get_or_create(name=role)[0])
+            if role != "CFO":
+                recipients.append(user.pk)
+        self.order.distribution_recipient_ids = recipients
+        self.order.save(update_fields=["signing_state", "signed_document", "distribution_recipient_ids"])
         request = APIRequestFactory().post("/orders/dispatch/")
         request.user = self.admin
         deliver_purchase_order(self.order.pk, request)
@@ -2419,7 +2428,13 @@ class BudgetSubmissionTests(APITestCase):
         self.rows[0]["amount"] = "10"
         self.center.is_active = False; self.center.save()
         self.assertEqual(self.submit().status_code, 400)
-        self.assertEqual(self.client.post("/api/budget-submissions/extract/", {"file": SimpleUploadedFile("bad.pdf", b"invalid")}, format="multipart").status_code, 400)
+        with self.assertLogs("pypdf._reader", level="WARNING"):
+            response = self.client.post(
+                "/api/budget-submissions/extract/",
+                {"file": SimpleUploadedFile("bad.pdf", b"invalid")},
+                format="multipart",
+            )
+        self.assertEqual(response.status_code, 400)
         self.assertEqual(self.client.post("/api/budget-submissions/extract/", {}, format="multipart").status_code, 400)
         self.client.force_authenticate(None)
         self.assertEqual(self.client.get("/api/budget-submissions/").status_code, 403)
