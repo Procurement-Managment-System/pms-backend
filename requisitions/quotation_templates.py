@@ -5,6 +5,7 @@ from xml.sax.saxutils import escape
 from zipfile import ZIP_DEFLATED, ZipFile
 from textwrap import wrap
 
+from configuration.services import format_kampala_datetime
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Protection, Side
 from openpyxl.worksheet.datavalidation import DataValidation
@@ -226,6 +227,11 @@ def pdf_document(document):
         text(375, 726, 'REFERENCE NUMBER', 8, True, '1 1 1')
         text(375, 710, document.reference, 10, True, '1 1 1')
         text(375, 698, 'Issued ' + display_date(content.get('issued_on')), 8, color='1 1 1')
+        text(42, 676, "SENT" if content.get("sent") else "PREPARED", 8, True)
+        if content.get("closing_at"):
+            text(270, 676, "Closing: " + format_kampala_datetime(content["closing_at"]), 8)
+        if content.get("opening_at"):
+            text(270, 662, "Opening: " + format_kampala_datetime(content["opening_at"]), 8)
         text(42, 665, 'REQUESTING SCHOOL / BUSINESS UNIT', 8, True)
         text(42, 650, ', '.join(s.get('name', '') for s in content.get('schools', [])) or 'Not specified', 9)
         text(42, 628, 'SUPPLIER / BUSINESS NAME: __________________________________________', 9, True)
@@ -265,7 +271,10 @@ def pdf_document(document):
         rect(300, y, 253, 17, '0.09 0.16 0.27' if label.startswith('TOTAL') else '0.94 0.96 0.98')
         text(308, y + 5, label, 8, label.startswith('TOTAL'), '1 1 1' if label.startswith('TOTAL') else '0.10 0.17 0.29')
     y -= 24
-    text(42, y, 'Payment terms: ____________________    Offer valid until: ____________________', 9, True)
+    terms = content.get("payment_terms") or "Supplier to provide"
+    validity = content.get("price_valid_days")
+    text(42, y, f"Payment terms: {terms}", 9, True)
+    text(42, y - 12, f"Offer validity: {validity} days" if validity else "Offer valid until: Supplier to provide", 9)
     text(42, y - 20, 'Authorised supplier representative: ________________________________________', 9, True)
     y -= 42
     if content.get('instructions'):

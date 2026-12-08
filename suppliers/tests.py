@@ -1636,9 +1636,14 @@ class SupplierRFQAcceptanceTests(APITestCase):
         self.assertEqual(response.status_code, 404)
 
     def test_sup_004_publication_rejects_pending_rejected_inactive_and_suspended_suppliers(self):
-        from requisitions.sourcing import publish_solicitation
         from rest_framework.exceptions import ValidationError
 
+        from configuration.models import ProcurementRule
+        from requisitions.sourcing import publish_solicitation
+
+        ProcurementRule.objects.create(
+            name="Supplier eligibility RFQ", code="SUP-004-RFQ", procurement_method="rfq", minimum_quotes=3,
+        )
         active_suppliers = [
             Supplier.objects.create(
                 name=f"Active publication supplier {index}",

@@ -52,12 +52,80 @@ def item_data(item):
     }
 
 
+class ProposalEntry(serializers.Serializer):
+    id = serializers.CharField(max_length=100)
+    name = serializers.CharField(max_length=255)
+
+
+class ProposalSubmission(ProposalEntry):
+    required = serializers.BooleanField()
+    criterion_id = serializers.CharField(max_length=100)
+
+
+class ProposalCriterion(ProposalEntry):
+    weight = serializers.IntegerField(min_value=1, max_value=100)
+
+
+PROPOSAL_FIELDS = (
+    "work_title", "location", "work_window", "finish_by", "deliverables", "submission_items",
+    "site_visit_at", "questions_by", "quality_weight", "price_weight", "pass_mark", "criteria",
+)
+
+
 class QuotationInput(serializers.Serializer):
     title = serializers.CharField(max_length=150)
     kind = serializers.ChoiceField(choices=('RFQ', 'RFP'), default='RFQ')
-    items = serializers.ListField(child=serializers.IntegerField(min_value=1), min_length=1, max_length=2000)
+    items = serializers.ListField(child=serializers.IntegerField(min_value=1), min_length=1, max_length=2000, required=False)
+    requisition_ids = serializers.ListField(child=serializers.IntegerField(min_value=1), min_length=1, max_length=2000, required=False)
+    work_title = serializers.CharField(max_length=255, required=False)
+    location = serializers.CharField(max_length=255, required=False)
+    work_window = serializers.CharField(max_length=255, required=False)
+    finish_by = serializers.DateField(required=False)
+    deliverables = ProposalEntry(many=True, allow_empty=False, required=False)
+    submission_items = ProposalSubmission(many=True, allow_empty=False, required=False)
+    site_visit_at = serializers.DateTimeField(required=False, allow_null=True)
+    questions_by = serializers.DateTimeField(required=False, allow_null=True)
+    quality_weight = serializers.IntegerField(min_value=1, max_value=100, required=False)
+    price_weight = serializers.IntegerField(min_value=0, max_value=100, required=False)
+    pass_mark = serializers.IntegerField(min_value=1, max_value=100, required=False)
+    criteria = ProposalCriterion(many=True, allow_empty=False, required=False)
     required_delivery_date = serializers.DateField(required=False, allow_null=True)
+    delivery_place = serializers.CharField(required=False, allow_blank=True, max_length=300)
+    price_valid_days = serializers.IntegerField(required=False, min_value=1)
+    payment_terms = serializers.CharField(required=False, allow_blank=True, max_length=2000)
     instructions = serializers.CharField(required=False, allow_blank=True, max_length=5000)
+
+    def validate(self, data):
+        if data["kind"] == "RFQ":
+            if "requisition_ids" in data:
+                raise serializers.ValidationError({"requisition_ids": "Select catalogue items for an RFQ."})
+            if not data.get("items"):
+                raise serializers.ValidationError({"items": "Select at least one item."})
+            return data
+        if bool(data.get("items")) == bool(data.get("requisition_ids")):
+            raise serializers.ValidationError({"requisition_ids": "Provide either requisition_ids or items."})
+        required = set(PROPOSAL_FIELDS) - {"site_visit_at", "questions_by"}
+        if missing := required - data.keys():
+            raise serializers.ValidationError({field: "This field is required." for field in sorted(missing)})
+        for field in ("deliverables", "submission_items", "criteria"):
+            if len({entry["id"] for entry in data[field]}) != len(data[field]):
+                raise serializers.ValidationError({field: "IDs must be unique."})
+        if data["quality_weight"] + data["price_weight"] != 100:
+            raise serializers.ValidationError({"price_weight": "Quality and price weights must add up to 100."})
+        if sum(entry["weight"] for entry in data["criteria"]) != data["quality_weight"]:
+            raise serializers.ValidationError({"criteria": "Criteria weights must add up to the quality weight."})
+        criteria_ids = {entry["id"] for entry in data["criteria"]}
+        if any(entry["criterion_id"] not in criteria_ids for entry in data["submission_items"]):
+            raise serializers.ValidationError({"submission_items": "Each item must reference a quality criterion."})
+        site_visit, questions_by = data.get("site_visit_at"), data.get("questions_by")
+        if site_visit and questions_by and site_visit >= questions_by:
+            raise serializers.ValidationError({"questions_by": "Must be after the site visit."})
+        return data
+
+    def validate_requisition_ids(self, value):
+        if len(value) != len(set(value)):
+            raise serializers.ValidationError("Select each requisition once.")
+        return value
 
     def validate_items(self, value):
         if len(value) != len(set(value)):
@@ -68,17 +136,22 @@ class QuotationInput(serializers.Serializer):
 class QuotationOutput(serializers.ModelSerializer):
     reference = serializers.CharField(read_only=True)
     sourcing_id = serializers.IntegerField(source="sourcing_solicitation.id", read_only=True, allow_null=True, default=None)
+    closing_at = serializers.DateTimeField(source="sourcing_solicitation.closing_at", read_only=True, default=None)
+    opening_at = serializers.DateTimeField(source="sourcing_solicitation.opening_at", read_only=True, default=None)
 
     class Meta:
         model = QuotationDocument
-        fields = ["id", "reference", "title", "created_at", "content", "sourcing_id"]
+        fields = ["id", "reference", "title", "created_at", "content", "sourcing_id", "closing_at", "opening_at"]
         read_only_fields = fields
 
 
 def document_data(document):
+    sourcing = getattr(document, "sourcing_solicitation", None)
     return {"id": document.pk, "reference": document.reference, "title": document.title,
             "created_at": document.created_at.isoformat(), "content": document.content,
-            "sourcing_id": getattr(getattr(document, "sourcing_solicitation", None), "pk", None)}
+            "sourcing_id": sourcing.pk if sourcing else None,
+            "closing_at": sourcing.closing_at.isoformat() if sourcing else None,
+            "opening_at": sourcing.opening_at.isoformat() if sourcing and sourcing.opening_at else None}
 
 
 class QuotationAccess(APIView):
@@ -107,22 +180,38 @@ class QuotationFilesView(QuotationAccess):
         serializer = QuotationInput(data=request.data)
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
-        ids = data["items"]
-        request_ids = RequisitionItem.objects.filter(pk__in=ids).values_list("requisition_id", flat=True)
+        ids = data.get("items", [])
+        explicit_requests = data.get("requisition_ids") if data["kind"] == "RFP" else None
+        request_ids = explicit_requests or RequisitionItem.objects.filter(pk__in=ids).values_list("requisition_id", flat=True)
         # Use the same lock order as competitive sourcing; availability is rechecked under the locks.
-        list(Requisition.objects.select_for_update().filter(pk__in=request_ids).order_by("pk"))
-        items = {item.pk: item for item in available_items(request.user).filter(pk__in=ids)}
-        if len(items) != len(ids):
-            raise ValidationError({"items": "Some items are unavailable. Refresh and select again."})
-        chosen = [items[pk] for pk in ids]
-        schools = {item.requisition.school_id: item.requisition.school for item in chosen if item.requisition.school_id}
+        requests = list(Requisition.objects.select_for_update().filter(pk__in=request_ids).order_by("pk"))
+        candidates = available_items(request.user)
+        if explicit_requests:
+            chosen = list(candidates.filter(requisition_id__in=explicit_requests))
+            all_items = set(RequisitionItem.objects.filter(requisition_id__in=explicit_requests).values_list("pk", flat=True))
+            if {item.requisition_id for item in chosen} != set(explicit_requests) or {item.pk for item in chosen} != all_items:
+                raise ValidationError({"requisition_ids": "Some approved requisitions are unavailable."})
+        else:
+            items = {item.pk: item for item in candidates.filter(pk__in=ids)}
+            if len(items) != len(ids):
+                raise ValidationError({"items": "Some items are unavailable. Refresh and select again."})
+            chosen = [items[pk] for pk in ids]
+        schools = {requisition.school_id: requisition.school for requisition in requests if requisition.school_id}
+        proposal = {}
+        if data["kind"] == "RFP":
+            for field in PROPOSAL_FIELDS:
+                value = data.get(field)
+                proposal[field] = value.isoformat() if hasattr(value, "isoformat") else value
+            proposal["requisition_ids"] = [requisition.pk for requisition in requests]
         content = {
             "kind": data["kind"],
             "schools": [{"name": school.name, "address": school.address, "phone": school.phone} for school in schools.values()],
             "items": [item_data(item) for item in chosen],
+            **proposal,
             "required_delivery_date": data.get("required_delivery_date").isoformat() if data.get("required_delivery_date") else None,
             "instructions": data.get("instructions", ""),
             "issued_on": organisation_today().isoformat(),
+            **{field: data[field] for field in ("delivery_place", "price_valid_days", "payment_terms") if field in data},
         }
         document = QuotationDocument.objects.create(title=data["title"], content=content, created_by=request.user)
         QuotationDocumentItem.objects.bulk_create([QuotationDocumentItem(document=document, item=item) for item in chosen])
@@ -153,7 +242,11 @@ class QuotationFileDownloadView(QuotationAccess):
         format = request.query_params.get("file_format", "xlsx")
         if format not in ("xlsx", "docx", "pdf"):
             raise ValidationError({"file_format": "Choose PDF, Excel or Word."})
-        content, mime = generate_quotation_file(document, format)
+        if hasattr(document, "sourcing_solicitation"):
+            from .sourcing_documents import generate_document
+            content, mime = generate_document(document.sourcing_solicitation, format)
+        else:
+            content, mime = generate_quotation_file(document, format)
         record_audit(action=AuditLog.Action.VIEW, module="requisitions", request=request, instance=document,
                      details=f"Quotation file downloaded as {format}.")
         response = HttpResponse(content, content_type=mime)

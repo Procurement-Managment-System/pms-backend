@@ -500,13 +500,15 @@ class CommitteeRecommendationView(APIView):
         rows = _consolidated(committee)
         score = Decimal(next((r["weighted_total"] for r in rows if quote and r["quote"] == quote.pk), "0"))
         member_notes = []
-        for assignment in committee.assignments.filter(status="SUBMITTED").select_related("member").prefetch_related("recommendation"):
+        submitted = list(committee.assignments.filter(status="SUBMITTED").select_related("member", "recommendation"))
+        for assignment in submitted:
             rec = getattr(assignment, "recommendation", None)
             if rec:
                 member_notes.append(f"{assignment.member.full_name}: {rec.decision} — {rec.justification}")
         bid = BidEvaluation.objects.create(
             requisition=committee.solicitation.requisition, evaluated_by=request.user,
             criteria="Evaluation committee", score=score,
+            source=BidEvaluation.Source.COMMITTEE, member_count=len(submitted),
             recommendation=decision, notes="\n".join([justification, *member_notes]),
         )
         CommitteeRecommendation.objects.create(committee=committee, decision=decision, quote=quote,

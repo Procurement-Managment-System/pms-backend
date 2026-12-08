@@ -799,11 +799,14 @@ def within_approval_limit(level, requisition):
 def approval_request_total(requisition):
     """Use the same complete, positive cost requirement for approval and exceptions."""
     items = list(requisition.items.all())
-    if not items or any(
-        item.quantity <= 0 or item.estimated_unit_cost is None or item.estimated_unit_cost <= 0
-        for item in items
-    ):
-        raise ValidationError({'items': 'Every item needs a positive quantity and estimated cost before approval.'})
+    if not items:
+        raise ValidationError({"items": "Add at least one item before approval."})
+    unpriced = [
+        item.display_name for item in items
+        if item.quantity <= 0 or item.estimated_unit_cost is None or item.estimated_unit_cost <= 0
+    ]
+    if unpriced:
+        raise ValidationError({"items": "A positive quantity and estimated cost are required for: " + ", ".join(unpriced)})
     return sum((item.quantity * item.estimated_unit_cost for item in items), Decimal('0.00'))
 
 
