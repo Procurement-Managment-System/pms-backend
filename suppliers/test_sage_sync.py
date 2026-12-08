@@ -87,7 +87,7 @@ class SageSupplierSyncTests(SimpleTestCase):
                 },
                 "/v{apiVersion}/{tenant}/{company}/AP/APPostedDocuments": {
                     "get": {"parameters": [
-                        {"in": "query", "name": "$select", "items": {"enum": ["AmountDue"]}},
+                        {"in": "query", "name": "$select", "items": {"enum": ["VendorCurrencyAmountDue"]}},
                     ]},
                 },
             },
@@ -100,7 +100,7 @@ class SageSupplierSyncTests(SimpleTestCase):
         self.assertIn("Swagger advertises HTTPS on port 80", report)
         self.assertIn("Expected fields listed: VendorNumber, VendorName.", report)
         self.assertIn("Verify against a sample: ShortName, Status, CurrencyCode, TaxGroup.", report)
-        self.assertIn("Expected fields listed: AmountDue.", report)
+        self.assertIn("Expected fields listed: VendorCurrencyAmountDue.", report)
         self.assertIn("items: collection GET not listed", report)
         session_factory.assert_not_called()
 
@@ -141,14 +141,14 @@ class SageSupplierSyncTests(SimpleTestCase):
     @patch("suppliers.sage_datasets.read_collection")
     @patch("suppliers.sage_sync.is_auditor", return_value=False)
     def test_preview_reports_accounts_with_only_recognised_fields(self, auditor, read):
-        read.return_value = [{"AccountNumber": "6000", "Segment1": "S01", "Balance": 123}]
+        read.return_value = [{"AccountNumber": "6000", "AccountSegmentCode1": "S01", "Balance": 123}]
         request = Mock(user=Mock(pk=43), data={"dataset": "accounts"})
         request.user.groups.filter.return_value.exists.return_value = True
 
         result = SageSupplierPreviewView().post(request)
 
-        self.assertEqual(result.data["fields"], ["AccountNumber", "Segment1"])
-        self.assertEqual(result.data["rows"][0]["values"], {"AccountNumber": "6000", "Segment1": "S01"})
+        self.assertEqual(result.data["fields"], ["AccountNumber", "AccountSegmentCode1"])
+        self.assertEqual(result.data["rows"][0]["values"], {"AccountNumber": "6000", "AccountSegmentCode1": "S01"})
         read.assert_called_once_with("GL/GLAccounts", limit=5)
 
     @patch("suppliers.sage_datasets.CanAccessFinance.has_permission", return_value=False)
