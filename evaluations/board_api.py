@@ -8,7 +8,6 @@ from django.contrib.auth import authenticate, get_user_model, login
 from django.contrib.auth.models import Group
 from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError as DjangoValidationError
-from django.core.mail import send_mail
 from django.db import transaction
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
@@ -24,6 +23,7 @@ from rest_framework.throttling import AnonRateThrottle
 from rest_framework.views import APIView
 
 from approvals.routing import escalation_recipients
+from core.email import send_procurement_mail as send_mail
 from core.permissions import IsInternalUser, IsNotStoreManager, PROCUREMENT_ROLE_PATTERN
 from notifications.models import NotificationEvent
 from notifications.services import notify_users
@@ -138,20 +138,30 @@ def invitation_link(invitation):
 
 
 def deliver(invitation):
-    body = [
-        f"Hello {invitation.full_name},",
+    link = invitation_link(invitation)
+    greeting = f"Hello {invitation.full_name},"
+    summary = (
         f"{display_name(invitation.invited_by)} invited you to review "
-        f"REQ-{invitation.requisition_id:04d} in GreenHill PMS.",
-        f"Accept your invitation: {invitation_link(invitation)}",
-        f"Link expires: {invitation.expires_at.isoformat()}",
-    ]
+        f"REQ-{invitation.requisition_id:04d} in GreenHill PMS."
+    )
+    details = [f"Link expires: {invitation.expires_at.isoformat()}"]
     if invitation.decision_due:
-        body.append(f"Decision due: {invitation.decision_due}")
+        details.append(f"Decision due: {invitation.decision_due}")
     if invitation.message:
-        body.append(invitation.message)
+        details.append(invitation.message)
+    body = "\n\n".join((greeting, summary, f"Accept your invitation: {link}", *details))
     try:
-        sent = send_mail("GreenHill PMS Board invitation", "\n\n".join(body),
-                         settings.DEFAULT_FROM_EMAIL, [invitation.email])
+        sent = send_mail(
+            "GreenHill PMS Board invitation", body, settings.DEFAULT_FROM_EMAIL, [invitation.email],
+            branding={
+                "title": "Board invitation",
+                "greeting": greeting,
+                "summary": summary,
+                "body": "\n\n".join(details),
+                "action_url": link,
+                "action_label": "Accept invitation",
+            },
+        )
     except Exception:
         logger.warning("Board invitation delivery failed for invitation %s", invitation.pk)
         sent = 0
