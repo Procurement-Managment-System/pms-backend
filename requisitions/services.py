@@ -503,6 +503,13 @@ def base_approvers(level, requisition):
     """
     if level is None or not level.is_active:
         return []
+    from evaluations.board_access import is_board_level, BOARD_ROLES, INVITED_ROLE
+    if is_board_level(level):
+        members = User.objects.filter(is_active=True, groups__name__iregex=BOARD_ROLES).exclude(
+            groups__name__in=[INVITED_ROLE, "Supplier", "Store Manager"],
+        ).exclude(email="").filter(Q(board_member__isnull=True) | Q(board_member__is_active=True))
+        if members.exists():
+            return list(members.exclude(pk__in=excluded_approver_ids(level, requisition)).distinct())
     first_level = get_first_level(requisition)
     if is_budget_holder_level(level) and (
         requisition.workflow_route_id
@@ -903,6 +910,11 @@ def authorize_exception_route(requisition, *, route_id, reason, request):
     from .budget_ledger import apply_budget_prices
     apply_budget_prices(requisition, request=request)
     total = approval_request_total(requisition)
+    from evaluations.board_access import is_board_level, requires_board_value
+    if requires_board_value(total) and not any(
+        stage.is_required and is_board_level(stage.approval_level) for stage in stages
+    ):
+        raise ValidationError({"workflow_route": "This request requires an exception route with a required Board approval stage."})
     try:
         Requisition._meta.get_field("exception_authorized_amount").run_validators(total)
     except ModelValidationError as error:
@@ -1145,6 +1157,18 @@ def resolve_workflow_route(requisition):
         requisition_type__in=[request_type, 'any'],
     ) if (not route.requester_role or route.requester_role.strip().casefold() in roles)
         and (not route.requester_department_id or route.requester_department_id == requisition.department_id)]
+    # Honor active Board-required procurement value bands without altering ordinary
+    # request selection. An administrator must configure a matching Board route.
+    from evaluations.board_access import is_board_level, requires_board_value
+    requires_board = requires_board_value(requisition_total(requisition))
+    if requires_board:
+        candidates = [
+            route for route in candidates
+            if any(is_board_level(stage.approval_level) for stage in
+                   route.stages.filter(is_required=True).select_related("approval_level"))
+        ]
+        if not candidates:
+            raise ValidationError({"workflow_route": "This request requires Board approval, but no matching active Board route is configured. Contact the system administrator."})
     candidates.sort(key=lambda route: (route.selection_priority, route.pk))
     if len(candidates) > 1 and candidates[0].selection_priority == candidates[1].selection_priority:
         raise ValidationError({'workflow_route': 'More than one approval route has the same priority. Ask an administrator to set distinct priorities.'})

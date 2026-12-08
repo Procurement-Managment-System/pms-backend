@@ -1,28 +1,30 @@
 # Board Member API
 
-All routes below are under `/api/evaluations/`. They require an authenticated internal user with an active `evaluations.BoardMember` profile. Staff administrators are permitted by the existing Board permission. Board decisions are blocked for the requester and are accepted only while a configured Board/Committee approval level is pending.
+All paths below are relative to /api/evaluations/.
 
-## Dashboard and package review
+## Collective Board review
 
-- `GET board/requisitions-for-review/?page=1&page_size=20&status=SUBMITTED` returns the paginated Board queue. Response fields follow DRF pagination (`count`, `next`, `previous`, `results`) plus `summary` (`total`, `by_status`, `exceptions`). Each result includes id, title, status, department, requester, total, submitted/required dates, Board stage, active Board assignment options, and `deadline`. The deadline uses the existing approval escalation rule and reminder setting; it is `null` if there is no submission timestamp.
-- `GET board/requisitions/{id}/` returns request details, line items, current stage, estimated total, requisition documents, associated solicitation and submitted supplier quotes (when present), and an associated purchase order (when present).
-- `GET board/requisitions/{id}/documents/{attachment_id}/download/` streams a private supporting document and records the view in the audit log.
-- `GET board/requisitions/{id}/quotes/{quote_id}/documents/{attachment_id}/download/` streams a quote document only when it belongs to that requisition's solicitation and the requisition is currently at a Board stage.
+- GET board/requisitions-for-review/ lists pending decisions available to the authenticated voter, with review reason, deadline, assigned count, votes cast, majority required, and the voter's clarification requests.
+- POST board/requisitions/{id}/decision/ accepts decision (approved, rejected, or abstained) and comment (required for rejection). Each eligible member votes once. The first vote freezes the electorate; at least three eligible members are required. The existing workflow advances only when a majority is reached, or rejects when a majority becomes impossible.
+- GET board/my-decisions/ lists only the caller's votes, receipts, and Board outcomes (including superseded submission rounds).
+- POST board/requisitions/{id}/clarifications/ accepts question. It does not return or reject the requisition. Submitted request versions remain locked; resubmission starts a new ballot round.
+- Permanent members with the Board role are automatically eligible at explicit Board stages; external members require an accepted invitation for the request. The requester is excluded. Evaluation Committee stages are not Board stages.
 
-## Decisions and history
+## CFO coordination
 
-- `POST board/requisitions/{id}/decision/` accepts `{"decision":"approved|rejected|clarification", "comment":"..."}`. Rejection and clarification require a nonblank comment. Approval records a `RequisitionReview` and advances the existing configured workflow. Rejection uses the existing terminal rejection outcome. Clarification uses the existing return-for-revision workflow, which routes the item to its requester. All decisions are atomic and audited; a second or stale decision returns 400 because the Board stage is no longer pending.
-- `GET board/requisitions/{id}/history/` returns the Board-stage review decisions and matching audit transitions, with actor, timestamp, comment/details, and stage.
-- `GET board/exceptions/?page=1&page_size=20` lists exception-authorized requisitions on an existing workflow route marked `is_exception_path` that are currently at a Board/Committee stage.
-- `POST board/exceptions/{id}/decision/` uses the same decision body and validation, and is limited to records in that exception queue.
+- GET/POST board/requisitions/{id}/invitations/ retains the existing invitation process and exposes participation status and collective outcome, not individual vote choices.
+- POST board/requisitions/{id}/deadline/ accepts decision_due (YYYY-MM-DD). A common deadline applies to all voters in that submission. Existing invitation-specific deadlines remain the fallback.
+- POST board/requisitions/{id}/remind/{member_id}/ records an in-app reminder for a pending voter, deduplicated by member, request, submission and day.
+- POST board/requisitions/{id}/clarifications/{question_id}/respond/ accepts response. Only the CFO can respond.
+- Invitations cannot change the electorate after voting begins. A deadline can be extended by the CFO; expiry prevents further votes but does not automatically reject the requisition. A separate governance decision is required before adding automatic expiry resolution.
 
-## Reports and notifications
+## Routing and deployment
 
-- `GET board/reports/?date_from=YYYY-MM-DD&date_to=YYYY-MM-DD&status=SUBMITTED` returns Board decisions (up to 1,000 newest), the applied filters, generated timestamp, and counts for approvals/rejections. Invalid dates return 400 with a field error.
-- `GET board/notifications/?page=1&page_size=20` returns only the current Board member's Board attention/decision alerts. Existing `/api/notifications/{id}/read/` and `/api/notifications/{id}/open/` endpoints provide read/open handling and remain scoped to the recipient.
+- An active UGX procurement value band marked requires_board_approval selects a matching configured route with a required explicit Board stage. If none exists, submission fails with a configuration error rather than skipping the required stage. Exception authorization also requires a Board stage when the value band requires one.
+- Ordinary requests retain existing route selection. No threshold or route is created automatically. Administrators must configure the appropriate Board route and eligible members before enabling a Board-required value band.
+- Migration 0010_boardclarification adds the BoardClarification and BoardReviewDeadline tables; existing ballot and vote records are retained.
+- No production migration is run by development or tests. Deployment requires the standard reviewed migration process.
 
-## Errors and governance notes
+## Legacy Board APIs
 
-- 401: authentication is required. 403: active Board membership is required, the user is the requester, or the item is outside the Board stage. 404: the item/attachment does not exist. 400: invalid decision, missing required comment, invalid date filter, stale decision, or a configured workflow validation failure.
-- The repository defines no separate Board SLA; dashboard deadlines follow the existing approval escalation/reminder settings. It defines an exception path and Board stages but no separate Board exception policy; therefore exception decisions are allowed only when the configured exception route itself has reached a Board/Committee stage. Clarification returns to the requester because that is the existing supported revision route; returning to a different team/stage requires an organization workflow policy and configuration change.
-- Board attention alerts use existing notification records. They are created when approval routing alerts a Board stage and reconciled when the Board queue is read; they are deduplicated per requisition submission round and workflow level. Audit records use the append-only `AuditLog` model; no Board-specific schema migration is needed.
+Profile-only legacy Board approvals remain at board/member/requisitions-for-review/ and board/member/requisitions/{id}/decision/. Existing package, document, exception, report and notification endpoints remain available under their existing permission checks. Collective Board stages cannot be decided through the older single-reviewer API or general requisition approve/reject path.

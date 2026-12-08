@@ -1135,8 +1135,8 @@ class RequisitionApproveView(RequisitionAccessMixin, APIView):
             level_before, blocked_reason = approval_access(user, requisition)
             if blocked_reason:
                 raise PermissionDenied(blocked_reason)
-            from evaluations.board_access import is_board_level
-            if is_board_level(level_before) and requisition.board_invitations.exists():
+            from evaluations.board_access import uses_collective_board
+            if uses_collective_board(requisition, level_before):
                 raise PermissionDenied("Record the decision through the Board voting endpoint.")
         else:
             level_before = board_level
@@ -1372,8 +1372,8 @@ class RequisitionRejectView(RequisitionAccessMixin, APIView):
 
         before = snapshot(requisition)
         level_before = board_level or approval_level_for_user(current_user(request), requisition) or requisition.current_level
-        from evaluations.board_access import is_board_level
-        if board_level is None and is_board_level(level_before) and requisition.board_invitations.exists():
+        from evaluations.board_access import uses_collective_board
+        if board_level is None and uses_collective_board(requisition, level_before):
             raise PermissionDenied("Record the decision through the Board voting endpoint.")
         with transaction.atomic():
             reject_requisition(requisition, reason)
