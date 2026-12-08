@@ -203,7 +203,8 @@ class SolicitationPublishView(SolicitationAccessMixin, generics.GenericAPIView):
     def post(self, request, pk):
         serializer = SolicitationPublishSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        solicitation = publish_solicitation(self.get_object(), serializer.validated_data["suppliers"], request)
+        solicitation = publish_solicitation(self.get_object(), serializer.validated_data["suppliers"], request,
+                invitation_mode=serializer.validated_data.get("invitation_mode"))
         return Response(self.get_serializer(solicitation).data)
 
 
@@ -238,6 +239,9 @@ class SupplierSolicitationView(APIView):
         invitation = supplier_invitation(token)
         record_audit(action=AuditLog.Action.VIEW, module=MODULE, request=request, instance=invitation.solicitation, details=f"Supplier {invitation.supplier_id} accessed its invitation.")
         data = SupplierSolicitationSerializer(invitation.solicitation).data
+        from .sourcing_documents import document_data, proposal_details
+
+        data.update(proposal_details(document_data(invitation.solicitation)))
         data["response_submitted"] = hasattr(invitation, "quote")
         return Response(data)
 

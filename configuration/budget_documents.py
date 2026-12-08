@@ -1,5 +1,10 @@
 """Budget document preview, independent review and atomic allocation publication."""
 import json
+from xml.etree.ElementTree import ParseError
+from zipfile import BadZipFile, ZipFile
+from zlib import error as ZlibError
+
+from openpyxl.utils.exceptions import InvalidFileException
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from pathlib import Path
 from datetime import date
@@ -162,8 +167,17 @@ def normalize_rows(user, rows, allow_unassigned=False):
     return clean
 
 
+INVALID_WORKBOOK = "This file could not be read as an Excel workbook."
+
+
+def read_excel_data(reader, upload, *args, **kwargs):
+    try:
+        return reader(upload, *args, **kwargs)
+    except (BadZipFile, ZlibError, InvalidFileException, ParseError, OSError, KeyError, ValueError) as exc:
+        raise ValidationError({"file": INVALID_WORKBOOK}) from exc
+
+
 def validate_excel(upload):
-    from zipfile import ZipFile, BadZipFile
     if not upload.size or upload.size > 10 * 1024 * 1024:
         raise ValidationError({'file': 'Choose a workbook smaller than 10 MB.'})
     try:
@@ -171,7 +185,7 @@ def validate_excel(upload):
             if sum(entry.file_size for entry in archive.infolist()) > 40 * 1024 * 1024:
                 raise ValidationError({'file': 'The workbook is too large when unpacked.'})
     except BadZipFile as exc:
-        raise ValidationError({'file': 'Choose a valid Excel workbook.'}) from exc
+        raise ValidationError({"file": INVALID_WORKBOOK}) from exc
     finally:
         upload.seek(0)
 
@@ -181,7 +195,7 @@ def extract(user, upload, cost_center_code="", school=None, skipped=None):
     if upload and Path(upload.name).suffix.lower() == '.xlsx':
         validate_excel(upload)
         from .named_budget_workbook import read_named_budget
-        named = read_named_budget(upload)
+        named = read_excel_data(read_named_budget, upload)
         if named is not None:
             resolved = resolve_named_budget(named, school, skipped=skipped)
             if not resolved:
@@ -202,7 +216,7 @@ def extract(user, upload, cost_center_code="", school=None, skipped=None):
     if not {"cost_center_code", "name", "amount"}.issubset(headers):
         if upload and Path(upload.name).suffix.lower() == ".xlsx":
             from .budget_spreadsheets import read_monthly_budget
-            rows = normalize_rows(user, read_monthly_budget(upload, cost_center_code, allow_unassigned=bool(school)), allow_unassigned=bool(school))
+            rows = normalize_rows(user, read_excel_data(read_monthly_budget, upload, cost_center_code, allow_unassigned=bool(school)), allow_unassigned=bool(school))
             validate_school_rows(rows, school)
             return rows
         raise ValidationError({"file": "Include Cost centre code, Budget line and Amount columns. Optional: Code and GL code. Amounts are in UGX."})
@@ -405,7 +419,7 @@ class BudgetSubmissionListView(APIView):
             if Path(upload.name).suffix.lower() == '.xlsx':
                 validate_excel(upload)
                 from .named_budget_workbook import read_named_budget
-                if read_named_budget(upload) is None:
+                if read_excel_data(read_named_budget, upload) is None:
                     read_document_table(upload)
             else:
                 read_document_table(upload)

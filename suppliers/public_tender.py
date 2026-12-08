@@ -23,8 +23,10 @@ def public_tender(token):
         raise NotFound("This public tender is unavailable.") from None
     if type(pk) is not int:
         raise NotFound("This public tender is unavailable.")
-    tender = get_object_or_404(Solicitation, pk=pk, kind=Solicitation.Kind.OPEN_TENDER,
-                               status=Solicitation.Status.PUBLISHED)
+    tender = get_object_or_404(
+        Solicitation, pk=pk, invitation_mode=Solicitation.InvitationMode.OPEN,
+        status=Solicitation.Status.PUBLISHED, kind__in=Solicitation.public_invitation_kinds(),
+    )
     if tender.effective_status != "PUBLISHED" or any(r.is_archived for r in solicitation_requests(tender)):
         raise NotFound("This public tender is closed or unavailable.")
     return tender

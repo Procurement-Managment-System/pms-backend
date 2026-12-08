@@ -48,6 +48,15 @@ class ContractAccess(BasePermission):
                     ).exists()
                 )
             )
+        if view is not None and (
+            (isinstance(view, ContractView) and request.method in ("GET", "HEAD"))
+            or (
+                isinstance(view, ContractResourceView)
+                and request.method == "POST"
+                and view.kwargs.get("resource") == "milestones"
+            )
+        ) and CanAccessProcurement().has_permission(request, view):
+            return True
         user = request.user
         return bool(
             user.is_authenticated

@@ -35,11 +35,56 @@ class QuotationFilesTests(SolicitationSetup, RequisitionTestBase):
         self.goods_item.save()
         self.first.estimated_unit_cost = "987654.32"
         self.first.save()
-        self.second = RequisitionItem.objects.create(requisition=self.requisition, catalogue_item=self.services_item, quantity=3, unit="Day")
+        self.second = RequisitionItem.objects.create(requisition=self.requisition, catalogue_item=self.services_item, quantity=3, unit="Day", estimated_unit_cost=100)
 
     def prepare(self, ids=None, **extra):
-        return self.client.post(BASE, {"title": "Classroom RFQ", "items": ids or [self.first.pk],
+        if extra.get("kind") == "RFP":
+            proposal = {
+                "work_title": "Classroom works", "location": "Classroom", "work_window": "School holiday",
+                "finish_by": "2026-12-11", "deliverables": [{"id": "d1", "name": "Complete the works"}],
+                "submission_items": [{"id": "a1", "name": "Method statement", "required": True, "criterion_id": "c1"}],
+                "quality_weight": 60, "price_weight": 40, "pass_mark": 50,
+                "criteria": [{"id": "c1", "name": "Method", "weight": 60}],
+            }
+            extra = {**proposal, **extra}
+        selection = {} if "requisition_ids" in extra else {"items": ids or [self.first.pk]}
+        return self.client.post(BASE, {"title": "Classroom RFQ", **selection,
             "required_delivery_date": "2026-12-11", **extra}, format="json")
+
+    def test_prepared_rfq_preserves_procurement_terms(self):
+        response = self.prepare(delivery_place="Main campus", price_valid_days=30, payment_terms="Within 30 days")
+        self.assertEqual(response.status_code, 201, response.data)
+        content = response.data["content"]
+        self.assertEqual(content["delivery_place"], "Main campus")
+        self.assertEqual(content["price_valid_days"], 30)
+        self.assertEqual(content["payment_terms"], "Within 30 days")
+
+    def test_prepared_rfp_checks_criterion_weights(self):
+        response = self.prepare(kind="RFP", criteria=[{"id": "c1", "name": "Method", "weight": 30}])
+        self.assertEqual(response.status_code, 400, response.data)
+        self.assertIn("criteria", response.data)
+
+    def test_prepared_rfp_accepts_approved_requisition_ids(self):
+        response = self.prepare(kind="RFP", requisition_ids=[self.requisition.pk])
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertEqual(response.data["content"]["requisition_ids"], [self.requisition.pk])
+        self.assertEqual(response.data["content"]["submission_items"][0]["criterion_id"], "c1")
+
+    def test_prepared_rfp_keeps_its_kind_and_checks_the_invitation_minimum(self):
+        prepared = self.prepare(kind="RFP")
+        draft = self.draft(kind="RESTRICTED_TENDER", prepared_quotation=prepared.data["id"])
+        self.assertEqual(draft.status_code, 201, draft.data)
+        self.assertEqual(draft.data["kind"], "RFP")
+        self.assertEqual(draft.data["invitation_mode"], "INVITED")
+        self.assertTrue(draft.data["reference"].startswith("RFP-"))
+        suppliers = [supplier.pk for supplier in self.suppliers]
+        response = self.publish(draft.data["id"], suppliers[:2])
+        self.assertEqual(response.status_code, 400, response.data)
+        self.assertIn("Invite at least 3", str(response.data))
+        response = self.publish(draft.data["id"], suppliers)
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data["kind_display"], "Request for proposal")
+        self.assertEqual(len(response.data["invitations"]), 3)
 
     def test_candidates_are_individual_approved_items_without_internal_prices(self):
         response = self.client.get(BASE + "items/")
@@ -106,8 +151,9 @@ class QuotationFilesTests(SolicitationSetup, RequisitionTestBase):
         self.assertEqual(response.status_code, 200, response.data)
         self.assertEqual(len(response.data["invitations"]), 1)
 
-    def test_sourcing_does_not_require_a_matching_administrator_rule(self):
+    def test_sourcing_refuses_publication_without_a_matching_rule(self):
         from configuration.models import ProcurementRule
+        ProcurementRule.objects.all().update(is_active=False)
         ProcurementRule.objects.create(name="Unrelated rule", code="OTHER-TEST", procurement_method="rfq", min_amount=0, max_amount=1, minimum_quotes=8)
         quotation = self.prepare()
         draft = self.draft(kind="RESTRICTED_TENDER", prepared_quotation=quotation.data["id"],
@@ -115,7 +161,8 @@ class QuotationFilesTests(SolicitationSetup, RequisitionTestBase):
         self.assertEqual(draft.status_code, 201, draft.data)
         response = self.client.post(f"{self.url}{draft.data['id']}/publish/",
                                     {"suppliers": [supplier.pk for supplier in self.suppliers]}, format="json")
-        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.status_code, 400, response.data)
+        self.assertIn("procurement_rule", response.data)
 
     def test_items_from_one_request_can_be_sourced_in_separate_rfqs(self):
         first = self.prepare()

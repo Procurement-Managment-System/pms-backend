@@ -29,6 +29,7 @@ class KampalaEmailTests(TestCase):
             kind="RFQ", get_kind_display=lambda: "Request for quotation",
             closing_at=self.closing, status="PUBLISHED", effective_status="PUBLISHED",
             requisition=requisition, request_links=Mock(), prepared_quotation_id=None,
+            published_at=self.closing - timedelta(days=1), published_pdf=None,
         )
         solicitation.request_links.select_related.return_value.prefetch_related.return_value = []
         solicitation.requirements = {

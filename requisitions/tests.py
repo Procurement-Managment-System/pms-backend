@@ -155,10 +155,20 @@ class SolicitationSetup:
         RequisitionTestBase.setUp(self)
         from suppliers.models import Supplier
 
+        from configuration.models import ProcurementRule
+
+        from .models import Solicitation
+
+        for kind, _ in Solicitation.Kind.choices:
+            ProcurementRule.objects.create(
+                name=kind, code=f"TEST-{kind}", procurement_method=kind.lower(),
+                minimum_quotes=1 if kind == Solicitation.Kind.DIRECT else 3,
+            )
         self.officer = make_user("publishingofficer")
         self.officer.groups.add(Group.objects.create(name="Procurement Officer"))
         self.suppliers = [Supplier.objects.create(name=f"Supplier {i}", email=f"supplier{i}@example.com") for i in range(3)]
         self.requisition = RequisitionTestBase.make_requisition(self)
+        self.requisition.items.update(estimated_unit_cost=100)
         self.requisition.status = Requisition.Status.APPROVED
         self.requisition.save(update_fields=["status"])
         self.client.force_authenticate(self.officer)
@@ -7396,6 +7406,7 @@ class CombinedSourcingTests(SolicitationSetup, RequisitionTestBase):
         self.second.status = Requisition.Status.APPROVED
         self.second.title = "Second approved request"
         self.second.save()
+        self.second.items.update(estimated_unit_cost=100)
         self.rule = ProcurementRule.objects.create(name="Combined RFQ", code="COMB-RFQ", procurement_method="rfq", min_amount=0, max_amount=100000000, minimum_quotes=3)
 
     def combined(self, **extra):
@@ -7444,11 +7455,11 @@ class CombinedSourcingTests(SolicitationSetup, RequisitionTestBase):
         pdf = self.client.get(f"{self.url}{pk}/document/?file_format=pdf")
         self.assertEqual(pdf.status_code, 200)
         text = "\n".join(p.extract_text() for p in PdfReader(BytesIO(b"".join(pdf.streaming_content))).pages)
-        self.assertIn("DRAFT - NOT ISSUED", text)
-        self.assertIn("Lot 2: Second approved request", text)
-        self.assertIn("Supplier unit price:", text)
-        self.assertIn("Line total:", text)
-        self.assertIn("Total quotation amount:", text)
+        self.assertIn("PREPARED", text)
+        self.assertIn("Second approved request", text)
+        self.assertIn("UNIT COST", text)
+        self.assertIn("TOTAL COST", text)
+        self.assertIn("Closing:", text)
         word = self.client.get(f"{self.url}{pk}/document/?file_format=docx")
         self.assertEqual(word.status_code, 200)
         with ZipFile(BytesIO(b"".join(word.streaming_content))) as archive:
@@ -7458,19 +7469,23 @@ class CombinedSourcingTests(SolicitationSetup, RequisitionTestBase):
         self.assertEqual(len(mail.outbox), 3)
         self.assertTrue(all(message.attachments[0][0].endswith(".pdf") for message in mail.outbox))
         self.assertTrue(all("?supplierInvitation=" in message.body for message in mail.outbox))
-        self.assertNotIn("DRAFT - NOT ISSUED", PdfReader(BytesIO(mail.outbox[0].attachments[0][1])).pages[0].extract_text())
+        sent_pdf = mail.outbox[0].attachments[0][1]
+        self.assertIn("SENT", PdfReader(BytesIO(sent_pdf)).pages[0].extract_text())
+        pdf = self.client.get(f"{self.url}{pk}/document/?file_format=pdf")
+        self.assertEqual(b"".join(pdf.streaming_content), sent_pdf)
         self.assertEqual(self.combined(requisitions=[self.second.pk]).status_code, 400)
 
-    def test_rechecks_requests_but_does_not_require_administrator_policy(self):
+    def test_rechecks_requests_and_requires_current_administrator_policy(self):
         created = self.combined()
         pk = created.data["id"]
         self.second.status = Requisition.Status.REJECTED; self.second.save()
         self.assertEqual(self.publish(pk).status_code, 400)
         self.second.status = Requisition.Status.APPROVED; self.second.save()
-        self.rule.is_active = False; self.rule.save()
-        self.assertEqual(self.publish(pk).status_code, 200)
+        from configuration.models import ProcurementRule
+        ProcurementRule.objects.filter(procurement_method="rfq").update(is_active=False)
+        self.assertEqual(self.publish(pk).status_code, 400)
         from .models import SolicitationInvitation
-        self.assertEqual(SolicitationInvitation.objects.count(), 3)
+        self.assertFalse(SolicitationInvitation.objects.exists())
 
     def test_rejects_unapproved_duplicate_self_processed_and_already_sourced_lots(self):
         for ids in ([self.requisition.pk, self.requisition.pk], [self.requisition.pk, 999999]):
