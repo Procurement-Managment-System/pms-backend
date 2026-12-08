@@ -43,23 +43,30 @@ class RequisitionLookupView(APIView):
 
     def get(self, request, kind):
         if kind == "requester":
-            primary = DepartmentMembership.objects.select_related("school", "department").filter(
-                user=request.user, is_primary=True, is_active=True,
-            ).first()
-            if primary:
-                school, department = primary.school, primary.department
-                school_matches = school and (department.campuses.filter(pk=school.pk).exists()
-                    or (not department.campuses.exists() and department.campus == school.name))
-                if (school_matches and school.is_active and not school.activation_pending
-                        and department.is_active and not department.activation_pending):
-                    return Response({"campus": school.name, "department": str(department.pk),
-                        "department_name": department.name,
-                        **({"section": primary.section_id, "section_name": primary.section.name} if primary.section_id else {}),
-                        "message": ""})
+            from .user_assignments import requester_memberships, valid_requester_membership
+
+            memberships = list(requester_memberships(request.user).order_by("-is_primary", "pk"))
+            if memberships:
+                def choice(membership):
+                    result = {
+                        "campus": membership.school.name,
+                        "department": str(membership.department_id),
+                        "department_name": membership.department.name,
+                    }
+                    if membership.section_id:
+                        result.update(section=membership.section_id, section_name=membership.section.name)
+                    return result
+
+                choices = [choice(item) for item in memberships if valid_requester_membership(item)]
+                if choices:
+                    return Response({
+                        **choices[0], "message": "",
+                        **({"assignments": choices} if len(choices) > 1 else {}),
+                    })
                 return Response({"campus": "", "department": "", "department_name": "",
                     "message": "Ask your administrator to update your school and department assignment."})
             departments = Department.objects.filter(is_active=True, activation_pending=False).filter(
-                Q(head=request.user) | Q(memberships__user=request.user, memberships__is_active=True)
+                Q(head=request.user) | Q(memberships__user=request.user, memberships__is_active=True, memberships__physical_campus__isnull=True)
             ).distinct()
             if not departments.exists():
                 departments = Department.objects.filter(
@@ -80,7 +87,7 @@ class RequisitionLookupView(APIView):
             return Response({"campus": schools.get().name, "department": str(department.pk),
                 "department_name": department.name, "message": ""})
         elif kind == "schools":
-            records = list(Campus.objects.filter(is_active=True, activation_pending=False).values("id", "name", "code", "is_active"))
+            records = list(Campus.objects.filter(is_active=True, activation_pending=False).values("id", "name", "code", "is_active", "physical_campus_id"))
         elif kind == "sections":
             records = list(Section.objects.filter(school__is_active=True, school__activation_pending=False).values("id", "name", "school_id", "parent_id"))
         elif kind == "departments":

@@ -185,3 +185,65 @@ class OrganisationScopeTests(TestCase):
         shop.refresh_from_db()
         self.assertEqual(shop.name, "Shop B")
         self.assertEqual(shop.physical_campus, campus)
+
+    def test_staff_can_keep_multiple_roles_and_organisation_assignments(self):
+        from types import SimpleNamespace
+
+        from django.contrib.auth.models import Group
+        from rest_framework.exceptions import PermissionDenied
+        from rest_framework.test import APIRequestFactory, force_authenticate
+
+        from catalogue.availability import organisation_pairs
+        from departments.models import PhysicalCampus
+        from departments.user_assignments import UserOrganisationAssignmentView
+        from departments.views import RequisitionLookupView
+        from requisitions.views import _requester_section
+        from users.serializers import UserSerializer
+
+        campus = PhysicalCampus.objects.create(name="Second campus")
+        self.other_school.physical_campus = campus
+        self.other_school.save(update_fields=["physical_campus"])
+        second_section = Section.objects.create(school=self.school, name="Upper primary")
+        admin = get_user_model().objects.create_superuser("multi-assignment-admin")
+        for role in ("General User", "Finance Officer"):
+            Group.objects.get_or_create(name=role)
+        serializer = UserSerializer(self.requester, data={"roles": ["General User", "Finance Officer"]}, partial=True)
+        serializer.is_valid(raise_exception=True)
+        serializer.save()
+        self.assertCountEqual(serializer.data["roles"], ["General User", "Finance Officer"])
+        update = UserSerializer(self.requester, data={"first_name": "Updated"}, partial=True)
+        update.is_valid(raise_exception=True)
+        update.save()
+        self.assertCountEqual(update.data["roles"], ["General User", "Finance Officer"])
+
+        factory = APIRequestFactory()
+        url = f"/api/user-organisation-assignments/{self.requester.pk}/"
+        payload = {"assignments": [
+            {"school": self.school.pk, "department": self.department.pk, "section": self.section.pk, "is_primary": True},
+            {"school": self.school.pk, "department": self.department.pk, "section": second_section.pk},
+            {"school": self.other_school.pk, "department": self.department.pk},
+            {"physical_campus": campus.pk},
+        ]}
+        view = UserOrganisationAssignmentView.as_view()
+        for _ in range(2):
+            request = factory.patch(url, payload, format="json")
+            force_authenticate(request, user=admin)
+            response = view(request, pk=self.requester.pk)
+            self.assertEqual(response.status_code, 200, response.data)
+            self.assertEqual(len(response.data["assignments"]), 4)
+        self.assertCountEqual(organisation_pairs(self.requester), [
+            (self.school.pk, self.department.pk), (self.other_school.pk, self.department.pk),
+        ])
+
+        request = factory.get("/api/requisition-lookups/requester/")
+        force_authenticate(request, user=self.requester)
+        response = RequisitionLookupView.as_view()(request, kind="requester")
+        self.assertEqual(response.data["section"], self.section.pk)
+        self.assertEqual(len(response.data["assignments"]), 3)
+        draft = SimpleNamespace(instance=None, validated_data={
+            "school": self.school, "department": self.department, "section": second_section,
+        })
+        self.assertEqual(_requester_section(draft, self.requester), second_section)
+        draft.validated_data["school"] = self.other_school
+        with self.assertRaises(PermissionDenied):
+            _requester_section(draft, self.requester)

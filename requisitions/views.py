@@ -652,21 +652,16 @@ def _requester_departments(user):
     departments = Department.objects.filter(is_active=True, activation_pending=False)
     if not user.is_active:
         return departments.none()
-    primary = DepartmentMembership.objects.select_related("school", "department").filter(
-        user=user, is_primary=True, is_active=True,
-    ).first()
-    if primary:
-        school, department = primary.school, primary.department
-        matches = school and (
-            department.campuses.filter(pk=school.pk).exists()
-            or (not department.campuses.exists() and department.campus == school.name)
-        )
-        if not matches or not school.is_active or school.activation_pending:
-            return departments.none()
-        return departments.filter(pk=department.pk)
+    from departments.user_assignments import requester_memberships, valid_requester_membership
+
+    memberships = list(requester_memberships(user))
+    if memberships:
+        return departments.filter(pk__in=[
+            item.department_id for item in memberships if valid_requester_membership(item)
+        ])
     return departments.filter(
         Q(head=user)
-        | Q(memberships__user=user, memberships__is_active=True)
+        | Q(memberships__user=user, memberships__is_active=True, memberships__physical_campus__isnull=True)
         | Q(cost_centers__owner=user, cost_centers__is_active=True,
             cost_centers__activation_pending=False)
     ).distinct()
@@ -677,18 +672,31 @@ def _requester_section(serializer, user):
     instance = serializer.instance
     school = data.get("school", getattr(instance, "school", None))
     department = data.get("department", getattr(instance, "department", None))
-    if instance and instance.school_id == getattr(school, "pk", None) and instance.department_id == getattr(department, "pk", None):
-        if instance.section_id or instance.submitted_at:
-            return instance.section
-    assignment = DepartmentMembership.objects.filter(
-        user=user, school=school, department=department, is_primary=True, is_active=True,
-    ).select_related("section").first()
-    if assignment:
-        return assignment.section
-    if school and DepartmentMembership.objects.filter(
-        user=user, is_primary=True, is_active=True, section__isnull=False,
-    ).exists():
-        raise PermissionDenied("Use the school and department assigned to your section.")
+    if not school or not department:
+        if data.get("section"):
+            raise ValidationError({"section": "A section requires a school and department."})
+        return None
+    from departments.user_assignments import requester_memberships, valid_requester_membership
+
+    memberships = list(requester_memberships(user).order_by("-is_primary", "pk"))
+    matches = [
+        item for item in memberships
+        if item.school_id == school.pk and item.department_id == department.pk
+        and valid_requester_membership(item)
+    ]
+    if "section" in data:
+        section = data["section"]
+        if any(item.section_id == getattr(section, "pk", None) for item in matches):
+            return section
+        if section or memberships:
+            raise PermissionDenied("Choose a section assigned to you for this school and department.")
+    elif matches:
+        if instance and instance.school_id == school.pk and instance.department_id == department.pk:
+            if any(item.section_id == instance.section_id for item in matches):
+                return instance.section
+        return matches[0].section
+    elif memberships:
+        raise PermissionDenied("Choose a school and department assigned to you.")
     return None
 
 

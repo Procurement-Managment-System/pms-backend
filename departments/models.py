@@ -1,5 +1,6 @@
 from django.conf import settings
 from django.db import models
+from django.db.models.functions import Coalesce
 
 
 class Department(models.Model):
@@ -102,6 +103,9 @@ Campus = School
 
 
 class DepartmentMembership(models.Model):
+    physical_campus = models.ForeignKey(
+        "PhysicalCampus", null=True, blank=True, on_delete=models.PROTECT,
+    )
     section = models.ForeignKey("Section", null=True, blank=True, on_delete=models.PROTECT)
     school = models.ForeignKey(
         "School", on_delete=models.PROTECT, null=True, blank=True,
@@ -115,7 +119,7 @@ class DepartmentMembership(models.Model):
     )
 
     department = models.ForeignKey(
-        Department,
+        Department, null=True, blank=True,
         on_delete=models.PROTECT,
         related_name="memberships",
     )
@@ -132,8 +136,9 @@ class DepartmentMembership(models.Model):
                 name="unique_active_primary_department",
             ),
             models.UniqueConstraint(
-                fields=["user", "department"],
-                name="unique_user_department_membership",
+                models.F("user"), Coalesce("department_id", 0), Coalesce("school_id", 0),
+                Coalesce("section_id", 0), Coalesce("physical_campus_id", 0),
+                name="unique_user_organisation_membership",
             )
         ]
 

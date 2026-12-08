@@ -750,6 +750,7 @@ class RequisitionSerializer(serializers.ModelSerializer):
             "justification",
             "department",
             "department_name",
+            "section",
             "section_name",
             "physical_campus_name",
             "campus",
