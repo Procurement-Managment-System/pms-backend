@@ -1,3 +1,4 @@
+import json
 from io import StringIO
 from unittest.mock import Mock, patch
 
@@ -69,6 +70,39 @@ class SageSupplierSyncTests(SimpleTestCase):
         self.assertNotIn("1234.56", output.getvalue())
         self.assertEqual(session.get.call_args.kwargs["params"], {"$top": 1})
         session.get.assert_called_once()
+
+    @patch("core.sage_300.requests.Session")
+    @patch("pathlib.Path.read_text")
+    def test_saved_swagger_check_compares_paths_and_fields_offline(self, read_text, session_factory):
+        read_text.return_value = json.dumps({
+            "swagger": "2.0",
+            "host": "sage.example:80",
+            "schemes": ["https"],
+            "basePath": "/Sage300WebApi",
+            "paths": {
+                "/v{apiVersion}/{tenant}/{company}/AP/APVendors": {
+                    "get": {"parameters": [
+                        {"in": "query", "name": "$select", "enum": ["VendorNumber", "VendorName"]},
+                    ]},
+                },
+                "/v{apiVersion}/{tenant}/{company}/AP/APPostedDocuments": {
+                    "get": {"parameters": [
+                        {"in": "query", "name": "$select", "items": {"enum": ["AmountDue"]}},
+                    ]},
+                },
+            },
+        })
+        output = StringIO()
+
+        call_command("check_sage_300", "--spec", "sage300-swagger.json", stdout=output)
+
+        report = output.getvalue()
+        self.assertIn("Swagger advertises HTTPS on port 80", report)
+        self.assertIn("Expected fields listed: VendorNumber, VendorName.", report)
+        self.assertIn("Verify against a sample: ShortName, Status, CurrencyCode, TaxGroup.", report)
+        self.assertIn("Expected fields listed: AmountDue.", report)
+        self.assertIn("items: collection GET not listed", report)
+        session_factory.assert_not_called()
 
     @patch("suppliers.sage_sync.fetch_vendors")
     @patch("suppliers.sage_sync.is_auditor", return_value=False)
