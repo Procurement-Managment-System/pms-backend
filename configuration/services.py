@@ -1641,7 +1641,7 @@ def simulate_route(data):
     scenario = Requisition(requester=requester, department=department, title='Simulation', request_type=data['requisition_type'], is_emergency=data['emergency'], required_date=data.get('required_date'))
     try:
         apply_emergency_deadline_policy(scenario)
-        route = resolve_workflow_route(scenario)
+        route = resolve_workflow_route(scenario, scenario_amount=amount)
     except ValidationError as error:
         return {'blocked': True, 'reason': str(error.detail), 'steps': []}
     if route is None or not route.stages.exists():

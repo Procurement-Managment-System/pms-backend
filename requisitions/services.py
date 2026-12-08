@@ -1145,8 +1145,8 @@ def receive_requisition(requisition, *, notify_requester=True):
 # --------------------------------------------------------------------------
 # Workflow routes (which path, expedited or standard)
 # --------------------------------------------------------------------------
-def resolve_workflow_route(requisition):
-    """Return the ``WorkflowRoute`` a requisition should follow."""
+def resolve_workflow_route(requisition, *, scenario_amount=None):
+    """Return the route; simulations provide an amount before a request is saved."""
     request_type = (requisition.request_type or "").lower()
     roles = {name.casefold() for name in requisition.requester.groups.values_list('name', flat=True)}
     queryset = WorkflowRoute.objects.all()
@@ -1160,7 +1160,10 @@ def resolve_workflow_route(requisition):
     # Honor active Board-required procurement value bands without altering ordinary
     # request selection. An administrator must configure a matching Board route.
     from evaluations.board_access import is_board_level, requires_board_value
-    requires_board = requires_board_value(requisition_total(requisition))
+    amount = scenario_amount if scenario_amount is not None else (
+        requisition_total(requisition) if requisition.pk is not None else None
+    )
+    requires_board = amount is not None and requires_board_value(amount)
     if requires_board:
         candidates = [
             route for route in candidates

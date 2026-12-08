@@ -55,6 +55,9 @@ class CollectiveBoardTests(TestCase):
         ProcurementRule.objects.create(name="Board value", code="B", procurement_method="open_tender",
                                        min_amount=100, requires_board_approval=True)
         self.assertEqual(resolve_workflow_route(self.req), normal)
+        scenario = Requisition(requester=self.requester, title="Simulation", request_type="goods")
+        self.assertEqual(resolve_workflow_route(scenario, scenario_amount=50), normal)
+        self.assertEqual(resolve_workflow_route(scenario, scenario_amount=200), special)
         RequisitionItem.objects.create(requisition=self.req, custom_name="Bus", quantity=1, estimated_unit_cost=200)
         self.assertEqual(resolve_workflow_route(self.req), special)
 
