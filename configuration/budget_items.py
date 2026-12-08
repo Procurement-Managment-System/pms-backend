@@ -6,7 +6,7 @@ from django.core.exceptions import ValidationError as ModelValidationError
 from rest_framework import serializers
 
 from catalogue.models import CatalogueCategory, CatalogueItem
-from departments.models import School
+from departments.models import School, Section
 from .models import BudgetAllocation, BudgetItem, BudgetLine
 
 
@@ -36,6 +36,8 @@ class ItemBudgetInput(serializers.Serializer):
     item_code = CachedSlugRelatedField(slug_field="code", queryset=CatalogueItem.objects.filter(is_active=True, review_status="Approved"), source="catalogue_item")
     category_code = CachedSlugRelatedField(slug_field="code", queryset=CatalogueCategory.objects.filter(is_active=True), source="category")
     school_code = CachedSlugRelatedField(slug_field="code", queryset=School.objects.filter(is_active=True), source="school")
+    section_id = serializers.PrimaryKeyRelatedField(source="section", queryset=Section.objects.all(), required=False, allow_null=True)
+    shared_department = serializers.BooleanField(required=False, default=False)
     start_date = serializers.DateField()
     end_date = serializers.DateField()
     unit_cost = serializers.DecimalField(max_digits=14, decimal_places=2, min_value=Decimal("0.01"))
@@ -46,7 +48,7 @@ class ItemBudgetInput(serializers.Serializer):
 def item_fields(row, lookups=None):
     """Aggregate budgets need no item; partial item records must be corrected."""
     keys = set(ItemBudgetInput().fields)
-    if not any(row.get(key) not in (None, "") for key in keys):
+    if not any(row.get(key) not in (None, "", False) for key in keys):
         return {}
     values = dict(row)
     for key in ("start_date", "end_date"):
@@ -68,6 +70,8 @@ def item_fields(row, lookups=None):
         raise serializers.ValidationError("Use the catalogue item's unit.")
     return {"item_code": values["catalogue_item"].code, "category_code": values["category"].code,
             "school_code": values["school"].code, "unit": unit,
+            **({"section_id": values["section"].pk, "section_name": values["section"].name} if values.get("section") else {}),
+            **({"shared_department": True} if values["shared_department"] else {}),
             "start_date": values["start_date"].isoformat(), "end_date": values["end_date"].isoformat(),
             "unit_cost": str(values["unit_cost"]), "maximum_quantity": str(values["maximum_quantity"])}
 
@@ -97,8 +101,8 @@ def validate_item_rows(rows, year, school=None):
                            set(categories_for([pair]).values_list("pk", flat=True))) for pair in pairs}
     item_categories = set(CatalogueItem.categories.through.objects.filter(catalogueitem_id__in=item_ids).values_list("catalogueitem_id", "cataloguecategory_id"))
     overlaps = defaultdict(list)
-    for department_id, school_id, item_id, start, end in BudgetItem.objects.filter(line__allocation__financial_year=year, line__allocation__cost_center__department_id__in=departments, catalogue_item_id__in=item_ids).values_list("line__allocation__cost_center__department_id", "school_id", "catalogue_item_id", "start_date", "end_date"):
-        overlaps[(department_id, school_id, item_id)].append((start, end))
+    for department_id, school_id, section_id, item_id, start, end, shared in BudgetItem.objects.filter(line__allocation__financial_year=year, line__allocation__cost_center__department_id__in=departments, catalogue_item_id__in=item_ids).values_list("line__allocation__cost_center__department_id", "school_id", "section_id", "catalogue_item_id", "start_date", "end_date", "shared_department"):
+        overlaps[(department_id, None if shared else school_id, section_id, item_id)].append((start, end))
     cache = {"campuses": campuses, "availability": availability, "item_categories": item_categories, "overlaps": overlaps}
     for row in rows:
         if not row.get("item_code"):
@@ -115,7 +119,7 @@ def validate_item_rows(rows, year, school=None):
             item.clean()
         except ModelValidationError as exc:
             raise serializers.ValidationError(exc.messages)
-        key = (center.department_id, item.school_id, item.catalogue_item_id)
+        key = (center.department_id, None if item.shared_department else item.school_id, item.section_id, item.catalogue_item_id)
         for previous, start, end in seen:
             if previous == key and start <= item.end_date and end >= item.start_date:
                 raise serializers.ValidationError("An item has overlapping budget dates.")

@@ -249,6 +249,6 @@ class CostCenterSerializer(AutomaticCodeMixin, serializers.ModelSerializer):
         campus = attrs.get("campus", getattr(self.instance, "campus", ""))
         if not campus and len(names) == 1:
             attrs["campus"] = next(iter(names))
-        elif names and campus not in names:
+        elif campus and names and campus not in names:
             raise serializers.ValidationError({"campus": "Choose a school assigned to this department."})
         return effective_state(attrs)

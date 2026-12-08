@@ -395,3 +395,7 @@ PMS_OPEN_ACCESS = config(
 )
 SAGE_ENABLED = config("SAGE_ENABLED", cast=bool, default=False)
 SAGE_CLIENT_CLASS = config("SAGE_CLIENT_CLASS", default="")
+SAGE_300_API_URL = config("SAGE_300_API_URL", default="")
+SAGE_300_COMPANY = config("SAGE_300_COMPANY", default="")
+SAGE_300_USERNAME = config("SAGE_300_USERNAME", default="")
+SAGE_300_PASSWORD = config("SAGE_300_PASSWORD", default="")

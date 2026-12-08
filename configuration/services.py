@@ -600,7 +600,7 @@ def workspace_data(financial_year_id=None, user=None):
         _row(
             c,
             "costcenter",
-            scope=c.campus or c.department.campus or "All schools",
+            scope=c.campus or "All schools",
             owner=_name(c.owner),
             value=c.department.name,
             code=c.code,
@@ -609,6 +609,7 @@ def workspace_data(financial_year_id=None, user=None):
             spent=None,
             details={
                 "department_id": c.department_id,
+                "shared_department": not c.campus,
                 "owner_id": c.owner_id,
                 "financial_year_id": year.pk if year else None,
                 "allocation_id": allocations[c.pk].pk if c.pk in allocations else None,
@@ -1016,7 +1017,7 @@ def _payload(tab, record, target):
         return {
             **base,
             "code": record.get("code", ""),
-            "campus": scope,
+            "campus": "" if details.get("shared_department") else scope,
             "department_id": details.get("department_id"),
             "owner_id": details.get("owner_id"),
         }

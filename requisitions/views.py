@@ -129,6 +129,7 @@ from .services import (
     is_budget_holder,
     is_budget_holder_level,
     is_department_head_level,
+    assigned_reviewer_queue,
     department_head_budget_block,
     is_finance_level,
     is_finance_user,
@@ -523,6 +524,8 @@ def _can_return(user, requisition):
         return False
     if requisition.workflow_route_id:
         return approval_level_for_user(user, requisition) is not None
+    if is_department_head_level(approval_level_for_user(user, requisition)):
+        return True
     return bool(
         (is_department_head(user, requisition) and not is_delegated_away(user, requisition))
         or is_delegated_department_reviewer(user, requisition)
@@ -669,6 +672,26 @@ def _requester_departments(user):
     ).distinct()
 
 
+def _requester_section(serializer, user):
+    data = serializer.validated_data
+    instance = serializer.instance
+    school = data.get("school", getattr(instance, "school", None))
+    department = data.get("department", getattr(instance, "department", None))
+    if instance and instance.school_id == getattr(school, "pk", None) and instance.department_id == getattr(department, "pk", None):
+        if instance.section_id or instance.submitted_at:
+            return instance.section
+    assignment = DepartmentMembership.objects.filter(
+        user=user, school=school, department=department, is_primary=True, is_active=True,
+    ).select_related("section").first()
+    if assignment:
+        return assignment.section
+    if school and DepartmentMembership.objects.filter(
+        user=user, is_primary=True, is_active=True, section__isnull=False,
+    ).exists():
+        raise PermissionDenied("Use the school and department assigned to your section.")
+    return None
+
+
 def _create_requisition(view, request):
     """Save a draft requisition, audit it and tell the requester (DH-002)."""
 
@@ -684,7 +707,7 @@ def _create_requisition(view, request):
     ):
         raise PermissionDenied("Choose your assigned department.")
     requisition = audited_create(
-        serializer, request, MODULE, notify=False, requester=requester
+        serializer, request, MODULE, notify=False, requester=requester, section=_requester_section(serializer, requester)
     )
     if requisition.is_emergency:
         _record_emergency_flag(request, requisition)
@@ -715,7 +738,7 @@ def _update_requisition(view, request, pk):
     ):
         raise PermissionDenied("Choose your assigned department.")
     was_emergency = requisition.is_emergency
-    audited_update(serializer, request, MODULE, notify=False)
+    audited_update(serializer, request, MODULE, notify=False, section=_requester_section(serializer, request.user))
     requisition.refresh_from_db()
     if requisition.is_emergency and not was_emergency:
         _record_emergency_flag(request, requisition)
@@ -2169,6 +2192,10 @@ def _can_review(user, requisition):
         return True
     if is_department_head(user, requisition):
         return True
+    if requisition.reviews.filter(reviewer=user).exists():
+        from departments.reviewers import reviewer_assignments_for_request
+        if reviewer_assignments_for_request(requisition).filter(user=user).exists():
+            return True
     if is_finance_user(user) and user.pk != requisition.requester_id:
         if has_finance_history(requisition):
             return True
@@ -2259,6 +2286,11 @@ class RequisitionReviewListView(RequisitionAccessMixin, APIView):
             requisitions = self.get_queryset().filter(
                 Q(pk__in=requisitions.values('pk')) | Q(pk__in=headed.values('pk'))
             )
+        if user and user.reviewer_assignments.exists():
+            assigned = assigned_reviewer_queue(self.get_queryset(), user)
+            requisitions = self.get_queryset().filter(
+                Q(pk__in=requisitions.values("pk")) | Q(pk__in=assigned.values("pk"))
+            )
         from approvals.models import Delegation
         from configuration.services import organisation_today
 
@@ -2329,7 +2361,7 @@ class RequisitionReviewDetailView(RequisitionAccessMixin, APIView):
             return Response(
                 {
                     "detail": (
-                        "Only the Department Head, a routed Finance reviewer or an assigned Budget Holder "
+                        "Only an assigned reviewer, a routed Finance reviewer or an assigned Budget Holder "
                         "can review this request."
                     )
                 },
@@ -2540,8 +2572,12 @@ class DepartmentBudgetView(APIView):
                 status=status.HTTP_403_FORBIDDEN,
             )
 
-        if user.is_staff or user.is_superuser:
-            department_id = request.query_params.get("department", "").strip()
+        reviewer_scope = None
+        department_id = request.query_params.get("department", "").strip()
+        is_admin = user.is_staff or user.is_superuser
+        headed_department = None if is_admin else Department.objects.filter(head=user).first()
+        holder = None
+        if is_admin:
             if not department_id:
                 return Response(
                     {"detail": "The department parameter is required."},
@@ -2553,9 +2589,11 @@ class DepartmentBudgetView(APIView):
                     status=status.HTTP_400_BAD_REQUEST,
                 )
             department = get_object_or_404(Department, pk=int(department_id))
+        elif headed_department is not None and not department_id:
+            department = headed_department
         elif is_budget_holder(user):
+            holder = user
             departments = budget_holder_departments(user)
-            department_id = request.query_params.get("department", "").strip()
             if department_id:
                 if not department_id.isdigit():
                     raise ValidationError({"department": "The department parameter must be a number."})
@@ -2571,12 +2609,14 @@ class DepartmentBudgetView(APIView):
                 department = choices[0]
         else:
             # A Department Head only ever sees their own department.
-            department = Department.objects.filter(head=user).first()
+            department = headed_department
             if department is None:
-                return Response(
-                    {"detail": "No department is assigned to you as head. Ask your administrator to assign one."},
-                    status=status.HTTP_403_FORBIDDEN,
-                )
+                from configuration.reviewer_budget_scope import reviewer_budget_scope
+
+                scopes = list(user.reviewer_assignments.all())
+                if not scopes:
+                    raise PermissionDenied("No reviewer scope is assigned to you.")
+                reviewer_scope = reviewer_budget_scope(scopes)
 
         year_id = request.query_params.get("financial_year", "").strip()
         if year_id:
@@ -2594,14 +2634,23 @@ class DepartmentBudgetView(APIView):
         else:
             year = default_financial_year()
 
+        if reviewer_scope is not None:
+            from configuration.models import BudgetItem
+            from .budget import item_scope_budget
+
+            plans = list(BudgetItem.objects.filter(reviewer_scope, line__allocation__financial_year=year)
+                         .select_related("section", "line__allocation__cost_center__department"))
+            summary = item_scope_budget(None, year, plans)
+            summary["available_years"] = available_financial_years()
+            return Response(DepartmentBudgetSerializer(summary).data)
+
         school = None
-        if not (user.is_staff or user.is_superuser or is_budget_holder(user)):
+        if not is_admin and holder is None:
             membership = DepartmentMembership.objects.filter(
                 user=user, department=department, is_active=True, is_primary=True,
             ).select_related('school').first()
             if membership:
                 school = membership.school
-        holder = user if not (user.is_staff or user.is_superuser) and is_budget_holder(user) else None
         if holder is not None:
             summary = holder_department_budget(department, year, holder)
         else:

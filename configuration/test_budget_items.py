@@ -42,6 +42,53 @@ class BudgetItemTests(TestCase):
         self.assertEqual(BudgetItem.objects.get().catalogue_item_id, self.item.pk)
         self.assertEqual(CatalogueItem.objects.count(), 1)
 
+    def test_section_funds_are_applied_without_using_other_school_funds(self):
+        from datetime import datetime, timezone
+        from departments.models import Section
+        from requisitions.budget import request_budget, reserve_budget
+        from requisitions.models import Requisition, RequisitionItem
+
+        self.center.campus = self.school.name
+        self.center.save(update_fields=["campus"])
+        section = Section.objects.create(school=self.school, name="Lower primary")
+        allocation = BudgetAllocation.objects.create(cost_center=self.center, financial_year=self.year, amount=11000)
+        for code, amount, section_id, maximum in (
+            ("SCHOOL", 10000, None, "10.000"),
+            ("SECTION", 1000, section.pk, "1.000"),
+        ):
+            line = BudgetLine.objects.create(allocation=allocation, name="Rice", code=code, amount=amount)
+            publish_item(self.row(amount=str(amount), section_id=section_id, maximum_quantity=maximum), line)
+
+        requester = get_user_model().objects.create_user(username="section-requester")
+        request = Requisition.objects.create(
+            requester=requester, department=self.department, school=self.school, section=section,
+            submitted_at=datetime(2026, 3, 1, tzinfo=timezone.utc),
+            status=Requisition.Status.SUBMITTED, title="Rice",
+        )
+        row = RequisitionItem.objects.create(
+            requisition=request, catalogue_item=self.item, quantity=2, unit="kg", estimated_unit_cost=1000,
+        )
+        self.assertEqual(request_budget(request)["available"], Decimal("1000.00"))
+        self.assertTrue(request_budget(request)["exceeds_available"])
+        with self.assertRaises(ValidationError):
+            reserve_budget(request)
+
+        row.quantity = 1
+        row.save(update_fields=["quantity"])
+        reserve_budget(request)
+        self.assertEqual(request.item_budget_reservations.get().budget_item.section_id, section.pk)
+
+        school_request = Requisition.objects.create(
+            requester=requester, department=self.department, school=self.school,
+            submitted_at=request.submitted_at, status=Requisition.Status.SUBMITTED, title="School rice",
+        )
+        RequisitionItem.objects.create(
+            requisition=school_request, catalogue_item=self.item, quantity=1, unit="kg", estimated_unit_cost=1000,
+        )
+        self.assertEqual(request_budget(school_request)["available"], Decimal("10000.00"))
+        reserve_budget(school_request)
+        self.assertIsNone(school_request.item_budget_reservations.get().budget_item.section_id)
+
     def test_uploaded_item_limits_publish_only_after_finance_and_cfo_approval(self):
         actors = []
         for username, role in (("holder", "Budget Holder"), ("finance", "Finance"), ("cfo", "Chief Financial Officer")):

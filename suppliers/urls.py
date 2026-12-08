@@ -1,5 +1,7 @@
 from django.urls import path
 
+from .sage_sync import SageSupplierPreviewView
+
 from .views import (
     SupplierApproveView,
     SupplierPerformanceView,
@@ -48,6 +50,7 @@ from .invitation_views import (
 )
 
 urlpatterns = [
+    path("suppliers/sage-sync/", SageSupplierPreviewView.as_view(), name="supplier-sage-sync"),
     path("suppliers/invitations/", SupplierInvitationListView.as_view(), name="supplier-invitation-list"),
     path("suppliers/invitations/<int:pk>/resend/", SupplierInvitationResendView.as_view(), name="supplier-invitation-resend"),
     path("suppliers/invitations/<int:pk>/revoke/", SupplierInvitationRevokeView.as_view(), name="supplier-invitation-revoke"),

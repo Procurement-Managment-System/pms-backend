@@ -267,7 +267,7 @@ def is_budget_holder_level(level):
 
 
 def is_department_head_level(level):
-    return bool(level and level.role.strip().lower().replace('_', ' ').replace('-', ' ') in {'department head', 'head of department'})
+    return bool(level and level.role.strip().lower().replace('_', ' ').replace('-', ' ') in {'department head', 'head of department', 'reviewer', 'reviewers', 'head of section'})
 
 
 def department_head_budget_block(budget):
@@ -320,7 +320,8 @@ def finance_budget_validated(requisition):
 def is_budget_holder(user):
     return bool(
         user and user.is_authenticated and user.is_active
-        and user.groups.filter(name__iregex=BUDGET_HOLDER_ROLE_PATTERN).exists()
+        and (user.groups.filter(name__iregex=BUDGET_HOLDER_ROLE_PATTERN).exists()
+             or user.owned_campuses.filter(is_active=True, activation_pending=False).exists())
     )
 
 
@@ -331,7 +332,10 @@ def budget_holder_departments(user):
     from .budget_holder_scope import departments_in_holder_schools
 
     return departments_in_holder_schools(Department.objects.filter(
-        is_active=True, cost_centers__is_active=True, cost_centers__owner=user,
+        Q(cost_centers__is_active=True, cost_centers__owner=user)
+        | Q(campuses__owner=user, campuses__is_active=True, campuses__activation_pending=False)
+        | Q(campus__in=user.owned_campuses.filter(is_active=True, activation_pending=False).values("name")),
+        is_active=True,
     ), user).distinct()
 
 
@@ -442,6 +446,25 @@ def approval_level_for_user(user, requisition):
     return None
 
 
+def assigned_reviewer_queue(requests, user):
+    scope = Q(pk__in=[])
+    for assignment in user.reviewer_assignments.all():
+        match = Q(department__is_active=True, department__activation_pending=False)
+        if assignment.school_id:
+            match &= Q(school_id=assignment.school_id)
+        if assignment.department_id:
+            match &= Q(department_id=assignment.department_id)
+        scope |= match
+    candidates = requests.filter(
+        scope, status=Requisition.Status.SUBMITTED, department__isnull=False,
+    ).exclude(requester=user).select_related("department__head", "school", "section", "current_level")
+    eligible = [
+        item.pk for item in candidates
+        if is_department_head_level(approval_level_for_user(user, item))
+    ]
+    return requests.filter(pk__in=eligible)
+
+
 def get_approvers(level, requisition):
     if level is None or not level.is_active:
         return []
@@ -483,22 +506,24 @@ def base_approvers(level, requisition):
     first_level = get_first_level(requisition)
     if is_budget_holder_level(level) and (
         requisition.workflow_route_id
+        or (requisition.school_id and requisition.school.owner_id)
         or CostCenter.objects.filter(
             department_id=requisition.department_id, is_active=True, owner__isnull=False,
         ).exists()
     ):
         # Unconfigured legacy departments retain the established head fallback.
         return list(User.objects.filter(
-            is_active=True, groups__name=level.role,
-            owned_cost_centers__department_id=requisition.department_id,
-            owned_cost_centers__is_active=True,
-            owned_cost_centers__department__is_active=True,
+            Q(groups__name=level.role, owned_cost_centers__department_id=requisition.department_id,
+              owned_cost_centers__is_active=True, owned_cost_centers__department__is_active=True)
+            | Q(owned_campuses=requisition.school_id, owned_campuses__is_active=True,
+                owned_campuses__activation_pending=False),
+            is_active=True,
         ).exclude(pk__in=excluded_approver_ids(level, requisition)).distinct())
     if first_level is None:
         return []
-    if requisition.workflow_route_id and level.role.strip().lower().replace('_', ' ').replace('-', ' ') in {'department head', 'head of department'}:
-        head = requisition.department.head if requisition.department_id and requisition.department.is_active else None
-        return [head] if head and head.is_active and head.pk != requisition.requester_id else []
+    if is_department_head_level(level):
+        from departments.reviewers import organisational_reviewers
+        return organisational_reviewers(requisition)
     if requisition.workflow_route_id or is_finance_level(level) or level.pk != first_level.pk or (
         requisition.workflow_route_id and requisition.workflow_route.is_emergency_path
     ):
@@ -512,12 +537,8 @@ def base_approvers(level, requisition):
         return list(User.objects.filter(role_filter, is_active=True).exclude(
             pk__in=excluded_approver_ids(level, requisition),
         ).distinct())
-    head = requisition.department.head if requisition.department_id else None
-    if requisition.department_id and not requisition.department.is_active:
-        return []
-    if head is None or not head.is_active or head.pk == requisition.requester_id:
-        return []
-    return [head]
+    from departments.reviewers import organisational_reviewers
+    return organisational_reviewers(requisition)
 
 
 def alert_approvers(level, requisition, *, overdue=False):
