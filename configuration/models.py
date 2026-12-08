@@ -483,7 +483,8 @@ class BudgetUsageAlert(models.Model):
 
 
 def budget_document_storage():
-    return FileSystemStorage(location=settings.PRIVATE_MEDIA_ROOT)
+    from core.private_storage import private_document_storage
+    return private_document_storage()
 
 
 def budget_document_path(instance, filename):
@@ -566,7 +567,8 @@ class ConfigurationChange(models.Model):
 
 
 def document_template_storage():
-    return FileSystemStorage(location=settings.PRIVATE_MEDIA_ROOT)
+    from core.private_storage import private_document_storage
+    return private_document_storage()
 
 
 def document_template_path(instance, filename):
@@ -593,8 +595,15 @@ class RetentionPolicy(models.Model):
     class RecordType(models.TextChoices):
         REQUISITION = (
             "requisitions.requisition",
-            "Requisitions and linked approval/delivery records",
+            "Requisitions and linked procurement documents",
         )
+        SUPPLIER = ("suppliers.supplier", "Supplier records")
+        CONTRACT = ("contracts.contract", "Contracts")
+        CATALOGUE_SUBMISSION = ("catalogue.cataloguesubmission", "Catalogue submissions")
+        BUDGET_SUBMISSION = ("configuration.budgetsubmission", "Budget submissions")
+        DOCUMENT_TEMPLATE = ("configuration.documenttemplatefile", "Document templates")
+        AUDIT_RECORD = ("audit.auditfinding", "Closed audit records")
+        DELIVERY_DISCREPANCY = ("stores.deliverydiscrepancy", "Resolved delivery records")
 
     record_type = models.CharField(
         max_length=100,
@@ -602,7 +611,10 @@ class RetentionPolicy(models.Model):
         default=RecordType.REQUISITION,
         unique=True,
     )
-    retention_days = models.PositiveIntegerField(validators=[MinValueValidator(1)])
+    retention_years = models.DecimalField(
+        max_digits=6, decimal_places=3, default=Decimal("1.000"),
+        validators=[MinValueValidator(Decimal("0.001"))]
+    )
     is_active = models.BooleanField(default=True)
     description = models.TextField(blank=True)
     created_by = models.ForeignKey(
@@ -626,10 +638,29 @@ class RetentionPolicy(models.Model):
         ordering = ["record_type"]
         constraints = [
             models.CheckConstraint(
-                condition=Q(retention_days__gt=0),
-                name="retention_policy_days_positive",
+                condition=Q(retention_years__gt=0),
+                name="retention_policy_years_positive",
             ),
         ]
 
     def __str__(self):
-        return f"{self.get_record_type_display()}: {self.retention_days} days"
+        return f"{self.get_record_type_display()}: {self.retention_years} years"
+
+
+class ArchivedDocument(models.Model):
+    """Archive status for a single private file while its owner record remains live."""
+
+    content_type = models.ForeignKey("contenttypes.ContentType", on_delete=models.PROTECT)
+    object_id = models.PositiveBigIntegerField()
+    field_name = models.CharField(max_length=80)
+    record_type = models.CharField(max_length=100)
+    original_name = models.CharField(max_length=255, blank=True)
+    storage_name = models.CharField(max_length=500)
+    archived_at = models.DateTimeField(null=True, blank=True)
+    archived_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL)
+    archive_reason = models.TextField(blank=True)
+
+    class Meta:
+        ordering = ["-archived_at", "pk"]
+        constraints = [models.UniqueConstraint(fields=["content_type", "object_id", "field_name"], name="archive_document_owner_field_unique")]
+        indexes = [models.Index(fields=["record_type", "archived_at"])]

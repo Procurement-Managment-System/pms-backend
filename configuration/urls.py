@@ -10,6 +10,8 @@ from .budget_documents import (
 
 
 from .views import (
+    ArchiveDocumentListView,
+    ArchiveDocumentActionView,
     DocumentTemplateUploadView,
     DocumentTemplateDownloadView,
     DocumentTemplateGenerateView,
@@ -44,6 +46,8 @@ from .views import (
 
 urlpatterns = [
     path("archive/storage/", ArchiveStorageStatusView.as_view(), name="archive-storage-status"),
+    path("archive/documents/", ArchiveDocumentListView.as_view(), name="archive-document-list"),
+    path("archive/documents/<int:pk>/<str:action>/", ArchiveDocumentActionView.as_view(), name="archive-document-action"),
     path("budget-items/", BudgetItemListView.as_view(), name="budget-item-list"),
     path("configuration/organisation-import/preview/", OrganisationImportPreviewView.as_view(), name="organisation-import-preview"),
     path("configuration/organisation-import/submit/", OrganisationImportSubmitView.as_view(), name="organisation-import-submit"),

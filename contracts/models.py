@@ -1,12 +1,12 @@
 from django.conf import settings
 from django.db import models
-from django.core.files.storage import FileSystemStorage
 from django.utils import timezone
 from zoneinfo import ZoneInfo
+from core.private_storage import private_document_storage
 
 
 def contract_file_storage():
-    return FileSystemStorage(location=settings.PRIVATE_MEDIA_ROOT)
+    return private_document_storage()
 
 
 class Contract(models.Model):

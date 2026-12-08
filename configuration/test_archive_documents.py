@@ -28,7 +28,7 @@ class ArchiveDocumentTests(APITestCase):
         self.archive = archive_storage()
         self.admin = get_user_model().objects.create_user(username="archive-files-admin", is_staff=True)
         self.client.force_authenticate(self.admin)
-        RetentionPolicy.objects.create(retention_days=1)
+        RetentionPolicy.objects.create(retention_years="0.003")
         self.requisition = Requisition.objects.create(
             requester=self.admin, title="Closed request", status="REJECTED",
         )

@@ -406,13 +406,24 @@ def requisition_attachment_path(instance, filename):
     return f"requisitions/{instance.requisition_id}/{filename}"
 
 
+def payment_evidence_storage():
+    """Receipts are served through the authenticated Finance endpoint only."""
+    from core.private_storage import private_document_storage
+    return private_document_storage()
+
+
+def requisition_attachment_storage():
+    from core.private_storage import private_document_storage
+    return private_document_storage()
+
+
 class RequisitionAttachment(models.Model):
     """A supporting document on a requisition (DH-002, shown in DH-004)."""
 
     requisition = models.ForeignKey(
         Requisition, on_delete=models.CASCADE, related_name="attachments"
     )
-    file = models.FileField(upload_to=requisition_attachment_path)
+    file = models.FileField(upload_to=requisition_attachment_path, storage=requisition_attachment_storage)
     original_name = models.CharField(max_length=255)
     uploaded_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,

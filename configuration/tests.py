@@ -1,6 +1,7 @@
 """Tests for configuration API permissions, validation, and seeded workflows."""
 
 from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
 from unittest.mock import patch
 
 from core.testing import requires_auth
@@ -2044,18 +2045,18 @@ class RequisitionArchiveTests(APITestCase):
     def test_admin_can_set_and_update_retention_period(self):
         self.policy.delete()
         created = self.client.post(
-            "/api/retention-policies/", {"retention_days": 45}, format="json"
+            "/api/retention-policies/", {"retention_years": "1.500"}, format="json"
         )
         self.assertEqual(created.status_code, status.HTTP_201_CREATED, created.data)
         updated = self.client.patch(
             f"/api/retention-policies/{created.data['id']}/",
-            {"retention_days": 90}, format="json",
+            {"retention_years": "2.500"}, format="json",
         )
         self.assertEqual(updated.status_code, status.HTTP_200_OK, updated.data)
-        self.assertEqual(RetentionPolicy.objects.get().retention_days, 90)
+        self.assertEqual(RetentionPolicy.objects.get().retention_years, Decimal("2.500"))
         invalid = self.client.patch(
             f"/api/retention-policies/{created.data['id']}/",
-            {"retention_days": 0}, format="json",
+            {"retention_years": 0}, format="json",
         )
         self.assertEqual(invalid.status_code, status.HTTP_400_BAD_REQUEST)
 
@@ -2075,7 +2076,7 @@ class RequisitionArchiveTests(APITestCase):
     def test_archive_access_stays_admin_only_when_open_access_is_enabled(self):
         self.client.force_authenticate(self.clerk)
         with self.settings(PMS_OPEN_ACCESS=True):
-            for path in ["/api/archive/requisitions/", "/api/archive/requisitions/eligible/", "/api/retention-policies/"]:
+            for path in ["/api/archive/requisitions/", "/api/archive/requisitions/eligible/", "/api/archive/documents/", "/api/retention-policies/"]:
                 self.assertEqual(self.client.get(path).status_code, status.HTTP_403_FORBIDDEN)
 
     def setUp(self):
@@ -2090,7 +2091,7 @@ class RequisitionArchiveTests(APITestCase):
         )
         self.policy = RetentionPolicy.objects.create(
             record_type=RetentionPolicy.RecordType.REQUISITION,
-            retention_days=30,
+            retention_years=Decimal("1.000"),
         )
         self.client.force_authenticate(self.admin)
 
@@ -2099,7 +2100,7 @@ class RequisitionArchiveTests(APITestCase):
         *,
         status=Requisition.Status.VERIFIED,
         payment_status=Requisition.PaymentStatus.PAID,
-        age_days=60,
+        age_days=400,
         **kwargs,
     ):
         requisition = Requisition.objects.create(

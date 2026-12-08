@@ -176,7 +176,7 @@ class ConfigurationChangeAdmin(admin.ModelAdmin):
 class RetentionPolicyAdmin(admin.ModelAdmin):
     list_display = (
         "record_type",
-        "retention_days",
+        "retention_years",
         "is_active",
         "created_by",
         "updated_by",
