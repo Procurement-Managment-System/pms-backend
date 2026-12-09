@@ -68,8 +68,8 @@ def move_request_documents(requisition, *, restore=False):
     names = request_document_names(requisition)
     if not names:
         return
-    from core.private_storage import private_document_storage
-    primary = private_document_storage()
+    # Transfers must check physical copies. Application reads can fall back to the archive.
+    primary = FileSystemStorage()
     if restore and all(primary.exists(name) for name in names) and not getattr(settings, "ARCHIVE_STORAGE_ROOT", ""):
         # Requests archived before document offloading can be restored normally.
         return
