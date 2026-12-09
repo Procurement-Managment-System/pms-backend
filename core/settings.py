@@ -329,15 +329,15 @@ FRONTEND_URL = config(
 )
 
 PMS_SSO_ENABLED = config('PMS_SSO_ENABLED', default=False, cast=bool)
-OIDC_ISSUER = config('OIDC_ISSUER', default='').rstrip('/')
+OIDC_ISSUER = config('OIDC_ISSUER', default='').strip()
 OIDC_CLIENT_ID = config('OIDC_CLIENT_ID', default='')
 OIDC_CLIENT_SECRET = config('OIDC_CLIENT_SECRET', default='')
 OIDC_REDIRECT_URI = config('OIDC_REDIRECT_URI', default='')
 OIDC_DISCOVERY_URL = config(
-    'OIDC_DISCOVERY_URL', default=f'{OIDC_ISSUER}/.well-known/openid-configuration/',
+    'OIDC_DISCOVERY_URL', default=f"{OIDC_ISSUER.rstrip('/')}/.well-known/openid-configuration/",
 )
 OIDC_LOGOUT_URL = config(
-    'OIDC_LOGOUT_URL', default=f"{OIDC_ISSUER.removesuffix('/o')}/auth/logout-redirect/",
+    'OIDC_LOGOUT_URL', default=f"{OIDC_ISSUER.rstrip('/').removesuffix('/o')}/auth/logout-redirect/",
 )
 if PMS_SSO_ENABLED and not all((
     OIDC_ISSUER, OIDC_CLIENT_ID, OIDC_CLIENT_SECRET, OIDC_REDIRECT_URI,
