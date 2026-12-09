@@ -1,4 +1,5 @@
 import logging
+from time import time
 from urllib.parse import urlencode
 
 from authlib.integrations.base_client.errors import OAuthError
@@ -11,9 +12,9 @@ from django.views.decorators.http import require_GET
 
 from .models import AuthIdentity
 from .oauth import oauth
+from .sessions import SSO_SESSION_KEY, has_pms_access
 
 logger = logging.getLogger(__name__)
-SSO_SESSION_KEY = "greenhill_sso"
 
 
 def _login_error(code):
@@ -29,13 +30,6 @@ def _enabled():
         settings.OIDC_CLIENT_SECRET,
         settings.OIDC_REDIRECT_URI,
     ))
-
-
-def has_pms_access(claims):
-    systems = claims.get("authorized_systems")
-    return isinstance(systems, list) and any(
-        isinstance(system, str) and system.casefold() == "pms" for system in systems
-    )
 
 
 @require_GET
@@ -60,8 +54,8 @@ def callback_view(request):
 
     try:
         token = oauth.greenhill.authorize_access_token(request)
-    except OAuthError:
-        return _login_error("verification_failed")
+    except OAuthError as error:
+        return _login_error("access_denied" if error.error == "access_denied" else "verification_failed")
     except Exception:
         logger.warning("Could not complete GreenHill authorization")
         return _login_error("unavailable")
@@ -91,5 +85,6 @@ def callback_view(request):
         "issuer": settings.OIDC_ISSUER,
         "subject": subject,
         "access_token": token["access_token"],
+        "checked_at": time(),
     }
     return redirect(settings.FRONTEND_URL)
