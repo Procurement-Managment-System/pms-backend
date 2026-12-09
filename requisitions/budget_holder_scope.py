@@ -53,6 +53,16 @@ def departments_in_holder_schools(departments, user):
 
 
 def requests_in_holder_scope(requests, user):
+    from .services import is_shop_budget_holder
+
+    ordinary = requests.filter(shop__isnull=True)
+    scoped = school_requests_in_holder_scope(ordinary, user)
+    if is_shop_budget_holder(user):
+        return requests.filter(Q(shop__isnull=False) | Q(pk__in=scoped.values("pk")))
+    return scoped
+
+
+def school_requests_in_holder_scope(requests, user):
     links = SchoolLink.objects.filter(department_id=OuterRef("department_id"))
     requests = requests_in_holder_schools(requests, user).alias(
         budget_scope_day=TruncDate("submitted_at", tzinfo=ORGANISATION_TIME_ZONE),
@@ -145,7 +155,8 @@ def holder_visible_requests(requests, user):
     """
     scoped = requests_in_holder_scope(requests, user)
     visible = requests.filter(
-        Q(requester=user) | Q(department__head=user) | Q(pk__in=scoped.values("pk"))
+        Q(requester=user) | Q(department__head=user, shop__isnull=True) | Q(shop__reviewers=user)
+        | Q(pk__in=scoped.values("pk"))
         | Q(pk__in=covered_request_ids(requests, user))
     )
     return requests.filter(pk__in=visible.values("pk"))

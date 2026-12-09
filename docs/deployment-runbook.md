@@ -9,7 +9,7 @@ This runbook is for the people who release and operate the PMS backend. Every st
   1. rsync uploads the checkout to `/srv/backend/` on the server (secrets `SERVER_HOST`, `SERVER_USER`, `SSH_PRIVATE_KEY`). The exclude list keeps secrets, caches and uploads out.
   2. Over SSH, the workflow runs `docker compose -f docker-compose.prod.yml up -d --build` and then `docker image prune -f`.
 - **Production compose** (`docker-compose.prod.yml`) has these services:
-  - `backend` builds the `Dockerfile`, reads `/srv/backend/.env` and stores private uploads on the named volume `payment_evidence` at `/app/private_media`. It exposes port 8000 only on the external Docker network `pms_net`, where Caddy reaches it as `pms-backend`. **The Caddy configuration is not in this repository (not verified).**
+  - `backend` builds the `Dockerfile`, reads `/srv/backend/.env`, stores private uploads on the named volume `payment_evidence` at `/app/private_media`, and mounts the host archive disk at `ARCHIVE_STORAGE_HOST_PATH` (default `/mnt/pms-archive`) as `/app/archive_media`. The host archive mount must exist before deploy; it must be a separate durable filesystem to free primary disk capacity. It exposes port 8000 only on the external Docker network `pms_net`, where Caddy reaches it as `pms-backend`. **The Caddy configuration is not in this repository (not verified).**
   - `finance-notifications` runs `process_finance_notifications --watch`.
   - `scheduler` is optional. It starts only with the `scheduler` profile (section 5).
 - **Container start** (`docker/start.sh`, the `Dockerfile` CMD):
@@ -58,6 +58,7 @@ Names and meaning only. Never paste values into tickets or chat.
 | Variable | Meaning |
 | --- | --- |
 | `PRIVATE_MEDIA_ROOT` | Folder for private uploads. Back it up, and never serve it publicly. |
+| `ARCHIVE_STORAGE_HOST_PATH` | Existing host mount for a separate, durable archive disk. Production Compose binds this at `/app/archive_media`; missing paths fail deployment instead of silently creating a same-disk directory. |
 | `CFO_BOOTSTRAP_USERNAME`, `CFO_BOOTSTRAP_EMAIL`, `CFO_BOOTSTRAP_NAME`, `CFO_BOOTSTRAP_PASSWORD` | Create the first CFO account once. An existing account is never changed. |
 | `SAGE_ENABLED`, `SAGE_CLIENT_CLASS` | Stores goods received note (GRN) synchronisation to Sage. |
 

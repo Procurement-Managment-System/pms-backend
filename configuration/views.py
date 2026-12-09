@@ -442,6 +442,7 @@ class ArchiveRequisitionBase(GenericAPIView):
             queryset = queryset.filter(
                 is_legal_hold=legal_hold.strip().lower() == "true"
             )
+        archived_view = self.request.path.endswith("/restore/")
         return queryset
 
 
@@ -501,7 +502,11 @@ class ArchiveEligibleRequisitionListView(ArchiveRequisitionBase):
         )
         records = []
         policy = active_retention_policy()
-        for requisition in self.get_queryset().filter(archived_at__isnull=True):
+        queryset = self.get_queryset().filter(archived_at__isnull=True)
+        status_filter = request.query_params.get("status", "").strip()
+        if status_filter:
+            queryset = queryset.filter(status=status_filter.upper())
+        for requisition in queryset:
             evaluation = evaluate_requisition_archive(requisition, policy=policy)
             if evaluation["eligible"] or include_ineligible:
                 records.append(
@@ -590,6 +595,43 @@ class RestoreRequisitionView(GenericAPIView):
     def post(self, request, pk):
         requisition = restore_requisition(pk, request)
         return Response(ArchivedRequisitionSerializer(requisition).data)
+
+
+class ArchiveDocumentListView(GenericAPIView):
+    authentication_classes = [SessionAuthentication]
+    permission_classes = [IsStrictSystemAdmin]
+    pagination_class = None
+
+    def get(self, request):
+        from .archive_registry import candidate_records
+        include_blocked = request.query_params.get("include_blocked", "true").lower() == "true"
+        archived = request.query_params.get("archived")
+        rows = candidate_records(include_blocked=include_blocked)
+        if archived is not None:
+            expected = archived.lower() == "true"
+            rows = [row for row in rows if row["is_archived"] == expected]
+        record_type = request.query_params.get("record_type")
+        if record_type:
+            rows = [row for row in rows if row["record_type"] == record_type]
+        search = request.query_params.get("search", "").strip().casefold()
+        if search:
+            rows = [row for row in rows if search in row["title"].casefold() or search in row["original_name"].casefold() or search in row["owner"].casefold()]
+        return Response(rows)
+
+
+class ArchiveDocumentActionView(GenericAPIView):
+    authentication_classes = [SessionAuthentication]
+    permission_classes = [IsStrictSystemAdmin]
+
+    def post(self, request, pk, action):
+        from .archive_registry import archive_document, restore_document
+        if action == "archive":
+            serializer = RequisitionArchiveRequestSerializer(data=request.data)
+            serializer.is_valid(raise_exception=True)
+            entry = archive_document(pk, request.user, serializer.validated_data.get("reason", ""))
+        else:
+            entry = restore_document(pk, request.user)
+        return Response({"id": entry.pk, "archived_at": entry.archived_at, "original_name": entry.original_name})
 
 
 # ------------------------------------------------------ Procurement rules

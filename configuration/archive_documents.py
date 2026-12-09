@@ -21,6 +21,12 @@ logger = logging.getLogger(__name__)
 def request_document_names(requisition):
     names = set(requisition.attachments.exclude(file="").values_list("file", flat=True))
     names.update(requisition.payments.exclude(evidence="").values_list("evidence", flat=True))
+    names.update(requisition.invoices.exclude(document="").values_list("document", flat=True))
+    names.update(
+        requisition.solicitations.values_list("invitations__quote__attachments__file", flat=True)
+    )
+    names.discard(None)
+    names.discard("")
     return sorted(names)
 
 
@@ -62,7 +68,8 @@ def move_request_documents(requisition, *, restore=False):
     names = request_document_names(requisition)
     if not names:
         return
-    primary = FileSystemStorage(location=settings.PRIVATE_MEDIA_ROOT)
+    from core.private_storage import private_document_storage
+    primary = private_document_storage()
     if restore and all(primary.exists(name) for name in names) and not getattr(settings, "ARCHIVE_STORAGE_ROOT", ""):
         # Requests archived before document offloading can be restored normally.
         return

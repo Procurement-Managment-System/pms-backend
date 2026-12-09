@@ -21,11 +21,14 @@ def _user_data(user):
             user.groups.order_by("name").values_list("name", flat=True)
         ),
     }
-    if "Budget Holder" not in data["roles"] and user.owned_campuses.filter(
-        is_active=True, activation_pending=False,
-    ).exists():
+    from requisitions.services import is_shop_budget_holder
+
+    if "Budget Holder" not in data["roles"] and (
+        user.owned_campuses.filter(is_active=True, activation_pending=False).exists()
+        or is_shop_budget_holder(user)
+    ):
         data["roles"].append("Budget Holder")
-    if user.reviewer_assignments.exists():
+    if user.reviewer_assignments.exists() or user.reviewed_shops.exists():
         data["roles"].append("Reviewer")
     if user.groups.filter(name__iexact="Supplier").exists():
         from suppliers.services import get_supplier_for_user

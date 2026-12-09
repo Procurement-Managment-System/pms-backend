@@ -419,6 +419,10 @@ def item_scope_budget(department, year, plans):
 
 
 def requisition_budget_summary(requisition, year, *, holder=None):
+    from .services import is_shop_budget_holder
+
+    if requisition.shop_id and holder and is_shop_budget_holder(holder):
+        holder = None
     department = requisition.department
     if year and requisition.school_id:
         from .budget_ledger import holder_can_use_plan, matching_budget_items

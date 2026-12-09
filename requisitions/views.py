@@ -656,44 +656,54 @@ def _requester_departments(user):
     departments = Department.objects.filter(is_active=True, activation_pending=False)
     if not user.is_active:
         return departments.none()
-    primary = DepartmentMembership.objects.select_related("school", "department").filter(
-        user=user, is_primary=True, is_active=True,
-    ).first()
-    if primary:
-        school, department = primary.school, primary.department
-        matches = school and (
-            department.campuses.filter(pk=school.pk).exists()
-            or (not department.campuses.exists() and department.campus == school.name)
-        )
-        if not matches or not school.is_active or school.activation_pending:
-            return departments.none()
-        return departments.filter(pk=department.pk)
+    from departments.user_assignments import requester_memberships, valid_requester_membership
+
+    memberships = list(requester_memberships(user))
+    if memberships:
+        return departments.filter(pk__in=[
+            item.department_id for item in memberships if valid_requester_membership(item)
+        ])
     return departments.filter(
         Q(head=user)
-        | Q(memberships__user=user, memberships__is_active=True)
+        | Q(memberships__user=user, memberships__is_active=True, memberships__physical_campus__isnull=True)
         | Q(cost_centers__owner=user, cost_centers__is_active=True,
             cost_centers__activation_pending=False)
     ).distinct()
 
 
-def _requester_section(serializer, user):
+def _requester_origin(serializer, user):
     data = serializer.validated_data
     instance = serializer.instance
     school = data.get("school", getattr(instance, "school", None))
     department = data.get("department", getattr(instance, "department", None))
-    if instance and instance.school_id == getattr(school, "pk", None) and instance.department_id == getattr(department, "pk", None):
-        if instance.section_id or instance.submitted_at:
-            return instance.section
-    assignment = DepartmentMembership.objects.filter(
-        user=user, school=school, department=department, is_primary=True, is_active=True,
-    ).select_related("section").first()
-    if assignment:
-        return assignment.section
-    if school and DepartmentMembership.objects.filter(
-        user=user, is_primary=True, is_active=True, section__isnull=False,
-    ).exists():
-        raise PermissionDenied("Use the school and department assigned to your section.")
-    return None
+    origin_fields = ("section", "shop")
+    if not school or not department:
+        if any(data.get(field) for field in origin_fields):
+            raise ValidationError({"campus": "A section or shop requires a school and department."})
+        return dict.fromkeys(origin_fields)
+
+    from departments.user_assignments import requester_memberships, valid_requester_membership
+
+    memberships = list(requester_memberships(user).order_by("-is_primary", "pk"))
+    matches = [
+        item for item in memberships
+        if item.school_id == school.pk and item.department_id == department.pk
+        and valid_requester_membership(item)
+        and all(
+            field not in data or getattr(item, f"{field}_id") == getattr(data[field], "pk", None)
+            for field in origin_fields
+        )
+    ]
+    if matches:
+        chosen = matches[0]
+        if instance and instance.school_id == school.pk and instance.department_id == department.pk:
+            chosen = next((item for item in matches if all(
+                getattr(item, f"{field}_id") == getattr(instance, f"{field}_id") for field in origin_fields
+            )), chosen)
+        return {field: getattr(chosen, field) for field in origin_fields}
+    if memberships or any(data.get(field) for field in origin_fields):
+        raise PermissionDenied("Choose a school, department, section or shop assigned to you.")
+    return dict.fromkeys(origin_fields)
 
 
 def _create_requisition(view, request):
@@ -711,7 +721,7 @@ def _create_requisition(view, request):
     ):
         raise PermissionDenied("Choose your assigned department.")
     requisition = audited_create(
-        serializer, request, MODULE, notify=False, requester=requester, section=_requester_section(serializer, requester)
+        serializer, request, MODULE, notify=False, requester=requester, **_requester_origin(serializer, requester)
     )
     if requisition.is_emergency:
         _record_emergency_flag(request, requisition)
@@ -742,7 +752,7 @@ def _update_requisition(view, request, pk):
     ):
         raise PermissionDenied("Choose your assigned department.")
     was_emergency = requisition.is_emergency
-    audited_update(serializer, request, MODULE, notify=False, section=_requester_section(serializer, request.user))
+    audited_update(serializer, request, MODULE, notify=False, **_requester_origin(serializer, request.user))
     requisition.refresh_from_db()
     if requisition.is_emergency and not was_emergency:
         _record_emergency_flag(request, requisition)
@@ -2198,7 +2208,9 @@ def _can_review(user, requisition):
         return True
     if requisition.reviews.filter(reviewer=user).exists():
         from departments.reviewers import reviewer_assignments_for_request
-        if reviewer_assignments_for_request(requisition).filter(user=user).exists():
+        if (requisition.shop_id and requisition.shop.reviewers.filter(pk=user.pk).exists()) or (
+            not requisition.shop_id and reviewer_assignments_for_request(requisition).filter(user=user).exists()
+        ):
             return True
     if is_finance_user(user) and user.pk != requisition.requester_id:
         if has_finance_history(requisition):
@@ -2280,17 +2292,17 @@ class RequisitionReviewListView(RequisitionAccessMixin, APIView):
                 requisitions = requisitions.none()
             elif not (user.is_staff or user.is_superuser):
                 # Keep the established Department Head review workspace.
-                requisitions = requisitions.filter(department__head=user).exclude(requester=user)
+                requisitions = requisitions.filter(department__head=user, shop__isnull=True).exclude(requester=user)
         if user and user.is_active and not (user.is_staff or user.is_superuser):
             # A user can hold another role as well as being an assigned department head.
             # Keep that role's queue and include submitted requests they head.
             headed = self.get_queryset().filter(status=Requisition.Status.SUBMITTED,
-                department__head=user, department__is_active=True,
+                department__head=user, department__is_active=True, shop__isnull=True,
                 department__activation_pending=False).exclude(requester=user)
             requisitions = self.get_queryset().filter(
                 Q(pk__in=requisitions.values('pk')) | Q(pk__in=headed.values('pk'))
             )
-        if user and user.reviewer_assignments.exists():
+        if user and (user.reviewer_assignments.exists() or user.reviewed_shops.exists()):
             assigned = assigned_reviewer_queue(self.get_queryset(), user)
             requisitions = self.get_queryset().filter(
                 Q(pk__in=requisitions.values("pk")) | Q(pk__in=assigned.values("pk"))
@@ -2389,7 +2401,9 @@ class RequisitionReviewDetailView(RequisitionAccessMixin, APIView):
         scoped_holder = None
         if is_budget_holder(user) and (
             is_budget_holder_level(deciding_level)
-            or not (user.is_staff or user.is_superuser or is_finance_user(user) or is_department_head(user, requisition))
+            or not (user.is_staff or user.is_superuser or is_finance_user(user)
+                    or is_department_head(user, requisition)
+                    or (requisition.shop_id and is_department_head_level(deciding_level)))
         ):
             scoped_holder = user
         budget = request_budget(

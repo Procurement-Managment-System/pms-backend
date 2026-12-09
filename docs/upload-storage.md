@@ -24,15 +24,21 @@ The request archive can offload supporting attachments and payment receipts.
 It does not delete requests, approvals, audit records, catalogue uploads or budgets.
 Files remain private and existing authenticated download links still work.
 
-Mount a durable archive disk outside `PRIVATE_MEDIA_ROOT`, then set
-`ARCHIVE_STORAGE_ROOT` to its absolute mount path. The mount must already exist.
-Keep the primary and archive disks backed up. A second folder on the same disk
-does not free disk capacity; `/tmp` and ephemeral deployment directories are
-not suitable archives. This adapter uses a mounted filesystem, not a bucket URL.
+For production, mount a durable archive disk on the host at the path configured
+by `ARCHIVE_STORAGE_HOST_PATH` (default `/mnt/pms-archive`) before starting the
+Compose stack. The production Compose file exposes that disk in the backend as
+`/app/archive_media` and sets `ARCHIVE_STORAGE_ROOT` accordingly. Compose refuses
+to create a missing host path, so deployment cannot silently substitute an
+ordinary directory. Keep the primary and archive disks backed up. A second
+folder on the same disk does not free disk capacity; `/tmp` and ephemeral
+deployment directories are not suitable archives. This adapter uses a mounted
+filesystem, not a bucket URL.
 
 With no archive disk configured, requests with files cannot be offloaded.
 File-free requests can still be archived, and older requests whose files were
-never offloaded can still be restored. The admin screen reports storage readiness.
+never offloaded can still be restored. The admin screen verifies that the
+archive directory accepts a temporary write and reports whether it is on a
+different filesystem from primary storage.
 
 Transfers compare SHA-256 hashes before changing archive state. Primary copies
 are removed only after the database transaction commits. A cleanup failure keeps

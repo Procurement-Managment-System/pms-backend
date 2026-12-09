@@ -8,14 +8,21 @@ from stores.models import GoodsReceipt
 
 
 DATASETS = {
-    "items": ("Items", "IC/ICItems", ("ItemNumber", "Description", "StockingUnit", "Status")),
-    "accounts": ("GL accounts", "GL/GLAccounts", ("AccountNumber", "Description")),
-    "account-structures": ("GL account structures", "GL/GLAccountStructures", ("StructureCode", "Description")),
-    "purchase-orders": ("Purchase orders", "PO/POPurchaseOrders", ("PurchaseOrderNumber", "VendorNumber")),
-    "receipts": ("Goods receipts", "PO/POReceipts", ("ReceiptNumber", "PurchaseOrderNumber", "VendorNumber")),
+    "items": ("Items", "IC/ICItems", ("ItemNumber", "Description", "StockingUnitOfMeasure", "Status")),
+    "accounts": ("GL accounts", "GL/GLAccounts", (
+        "AccountNumber", "Description", "StructureCode",
+        *(f"AccountSegmentCode{number}" for number in range(1, 11)),
+    )),
+    "segment-codes": ("GL segment codes", "GL/GLSegmentCodes", (
+        "SegmentNumber", "SegmentCodeKey", "SegmentCodeDescription",
+    )),
+    "purchase-orders": ("Purchase orders", "PO/POPurchaseOrders", ("PurchaseOrderNumber", "Vendor")),
+    "receipts": ("Goods receipts", "PO/POReceipts", ("ReceiptNumber", "PurchaseOrderNumber", "Vendor")),
     "invoices": ("Invoices and payments", "AP/APPostedDocuments", (
         "DocumentNumber", "VendorNumber", "DocumentDate", "DueDate",
-        "DocumentTotalIncludingTax", "AmountDue", "FullyPaid", "DocumentStatus",
+        "DocumentType", "CurrencyCode", "VendorCurrencyInvoiceAmount", "VendorCurrencyAmountDue",
+        "FunctionalCurrencyInvoiceAmount", "FunctionalCurrencyAmountDue",
+        "FullyPaid", "PaymentStatus", "DatePaymentStatusChanged", "DatePaid",
     )),
 }
 PREVIEW_LIMIT = 5
@@ -45,9 +52,6 @@ def preview_dataset(dataset, request, view):
     rows = list(read_collection(resource, limit=PREVIEW_LIMIT))
     field_names = {field for row in rows for field in row}
     fields = [field for field in allowed_fields if field in field_names]
-    if dataset in {"accounts", "account-structures"}:
-        fields.extend(sorted(field for field in field_names if re.fullmatch(r"Segment[1-9][0-9]*", field)))
-
     show_values = dataset != "invoices" or CanAccessFinance().has_permission(request, view)
     references = greenhill_references(dataset, rows)
     return {
