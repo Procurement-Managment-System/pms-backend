@@ -45,6 +45,8 @@ from core.permissions import (
     CanAccessAudit,
     CanAccessFinance,
     CanAccessProcurement,
+    CanAccessProcurementOrCFOReadOnly,
+    CanManageSupplierAwards,
     FINANCE_ROLE_PATTERN,
     IsInternalUser,
     IsNotAuditor,
@@ -154,7 +156,7 @@ MODULE = "requisitions"
 
 class SolicitationAccessMixin:
     authentication_classes = [SessionAuthentication]
-    permission_classes = [CanAccessProcurement, AuditorReadOnly]
+    permission_classes = [CanAccessProcurementOrCFOReadOnly, AuditorReadOnly]
     serializer_class = SolicitationSerializer
     queryset = Solicitation.objects.select_related("requisition", "created_by", "published_by", "procurement_rule").prefetch_related("invitations__supplier", "request_links__requisition__items__catalogue_item", "request_links__requisition__department", "request_links__requisition__attachments")
 
@@ -311,7 +313,7 @@ class BidEvaluationListCreateView(generics.ListCreateAPIView):
     """
 
     authentication_classes = [SessionAuthentication]
-    permission_classes = [CanAccessProcurement, AuditorReadOnly]
+    permission_classes = [CanAccessProcurementOrCFOReadOnly, AuditorReadOnly]
     serializer_class = BidEvaluationSerializer
     pagination_class = PageNumberPagination
     queryset = BidEvaluation.objects.select_related(
@@ -348,7 +350,7 @@ class BidEvaluationDetailView(generics.RetrieveAPIView):
     """Review a single bid evaluation (PROC-05)."""
 
     authentication_classes = [SessionAuthentication]
-    permission_classes = [CanAccessProcurement, AuditorReadOnly]
+    permission_classes = [CanAccessProcurementOrCFOReadOnly, AuditorReadOnly]
     serializer_class = BidEvaluationSerializer
     queryset = BidEvaluation.objects.select_related("requisition", "evaluated_by")
 
@@ -3077,7 +3079,7 @@ class SolicitationStartEvaluationView(generics.GenericAPIView):
 
 
 class SolicitationAwardListCreateView(generics.GenericAPIView):
-    permission_classes = [CanAccessProcurement, AuditorReadOnly]
+    permission_classes = [CanManageSupplierAwards, AuditorReadOnly]
     serializer_class = AwardCreateSerializer
 
     @extend_schema(tags=["AWARDS"], summary="List draft and finalized awards", responses={200: AwardSerializer(many=True)})
@@ -3129,7 +3131,7 @@ class SolicitationAwardListCreateView(generics.GenericAPIView):
 
 
 class SolicitationAwardDetailView(generics.GenericAPIView):
-    permission_classes = [CanAccessProcurement, AuditorReadOnly]
+    permission_classes = [CanManageSupplierAwards, AuditorReadOnly]
     serializer_class = AwardSerializer
 
     @extend_schema(tags=["AWARDS"], summary="Retrieve an award", responses={200: AwardSerializer, 404: OpenApiTypes.OBJECT})
@@ -3139,7 +3141,7 @@ class SolicitationAwardDetailView(generics.GenericAPIView):
 
 
 class SolicitationAwardFinalizeView(generics.GenericAPIView):
-    permission_classes = [CanAccessProcurement, AuditorReadOnly]
+    permission_classes = [CanManageSupplierAwards, AuditorReadOnly]
     serializer_class = AwardSerializer
 
     @extend_schema(tags=["AWARDS"], summary="Finalize an award", request=None, responses={200: AwardSerializer, 409: OpenApiTypes.OBJECT})
