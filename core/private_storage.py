@@ -12,7 +12,7 @@ def archive_storage():
     if not root:
         raise ImproperlyConfigured("Archive storage is not configured.")
     archive = Path(root).resolve()
-    primary = Path(settings.PRIVATE_MEDIA_ROOT).resolve()
+    primary = Path(settings.MEDIA_ROOT).resolve()
     if archive == primary or archive in primary.parents or primary in archive.parents:
         raise ImproperlyConfigured("Archive storage must be outside private media.")
     if not archive.is_dir():
@@ -52,4 +52,4 @@ class PrivateDocumentStorage(FileSystemStorage):
 
 
 def private_document_storage():
-    return PrivateDocumentStorage(location=settings.PRIVATE_MEDIA_ROOT)
+    return PrivateDocumentStorage()
