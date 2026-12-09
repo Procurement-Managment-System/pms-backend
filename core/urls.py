@@ -96,6 +96,7 @@ urlpatterns = [
     path("api/", include("audit.urls")),
     path("api/", include("departments.urls")),
     path("api/", include("reports.urls")),
+    path("api/auth/", include("shared_auth.urls")),
     path("api/", include("users.urls")),
     path("api/", include("suppliers.urls")),
     path("api/", include("catalogue.urls")),

@@ -326,6 +326,18 @@ FRONTEND_URL = config(
     default='http://127.0.0.1:5173',
 )
 
+PMS_SSO_ENABLED = config('PMS_SSO_ENABLED', default=False, cast=bool)
+OIDC_ISSUER = config('OIDC_ISSUER', default='').rstrip('/')
+OIDC_CLIENT_ID = config('OIDC_CLIENT_ID', default='')
+OIDC_CLIENT_SECRET = config('OIDC_CLIENT_SECRET', default='')
+OIDC_REDIRECT_URI = config('OIDC_REDIRECT_URI', default='')
+OIDC_DISCOVERY_URL = config(
+    'OIDC_DISCOVERY_URL', default=f'{OIDC_ISSUER}/.well-known/openid-configuration/',
+)
+OIDC_LOGOUT_URL = config(
+    'OIDC_LOGOUT_URL', default=f"{OIDC_ISSUER.removesuffix('/o')}/auth/logout-redirect/",
+)
+
 SUPPLIER_INVITATION_VALID_DAYS = config("SUPPLIER_INVITATION_VALID_DAYS", default=14, cast=int)
 SUPPLIER_REGISTRATION_INVITATION_REQUIRED = config(
     "SUPPLIER_REGISTRATION_INVITATION_REQUIRED", default=True, cast=bool,
