@@ -9,6 +9,7 @@ from django.http import Http404
 from django.shortcuts import redirect
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_GET
+from joserfc.errors import JoseError
 
 from .models import AuthIdentity
 from .oauth import oauth
@@ -21,23 +22,16 @@ def _login_error(code):
     return redirect(f"{settings.FRONTEND_URL.rstrip('/')}/?{urlencode({'ssoError': code})}")
 
 
-def _enabled():
+def _require_sso():
     if not settings.PMS_SSO_ENABLED:
         raise Http404
-    return all((
-        settings.OIDC_ISSUER,
-        settings.OIDC_CLIENT_ID,
-        settings.OIDC_CLIENT_SECRET,
-        settings.OIDC_REDIRECT_URI,
-    ))
 
 
 @require_GET
 @never_cache
 def login_view(request):
     """Send the browser to GreenHill Auth with OIDC state, nonce and PKCE."""
-    if not _enabled():
-        return _login_error("unavailable")
+    _require_sso()
     try:
         return oauth.greenhill.authorize_redirect(request, settings.OIDC_REDIRECT_URI)
     except Exception:
@@ -49,13 +43,14 @@ def login_view(request):
 @never_cache
 def callback_view(request):
     """Exchange the code and open a session on the existing linked PMS account."""
-    if not _enabled():
-        return _login_error("unavailable")
+    _require_sso()
 
     try:
         token = oauth.greenhill.authorize_access_token(request)
     except OAuthError as error:
         return _login_error("access_denied" if error.error == "access_denied" else "verification_failed")
+    except JoseError:
+        return _login_error("verification_failed")
     except Exception:
         logger.warning("Could not complete GreenHill authorization")
         return _login_error("unavailable")
