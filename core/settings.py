@@ -16,6 +16,7 @@ import sys
 import dj_database_url
 from corsheaders.defaults import default_headers
 from decouple import Csv, config
+from django.core.exceptions import ImproperlyConfigured
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
 
@@ -95,6 +96,7 @@ MIDDLEWARE = [
     'django.middleware.common.CommonMiddleware',
     'django.middleware.csrf.CsrfViewMiddleware',
     'django.contrib.auth.middleware.AuthenticationMiddleware',
+    'shared_auth.sessions.GreenHillSessionMiddleware',
     'evaluations.board_access.InvitedBoardAccessMiddleware',
     'django.contrib.messages.middleware.MessageMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
@@ -326,6 +328,23 @@ FRONTEND_URL = config(
     default='http://127.0.0.1:5173',
 )
 
+PMS_SSO_ENABLED = config('PMS_SSO_ENABLED', default=False, cast=bool)
+OIDC_ISSUER = config('OIDC_ISSUER', default='').strip()
+OIDC_CLIENT_ID = config('OIDC_CLIENT_ID', default='')
+OIDC_CLIENT_SECRET = config('OIDC_CLIENT_SECRET', default='')
+OIDC_REDIRECT_URI = config('OIDC_REDIRECT_URI', default='')
+OIDC_DISCOVERY_URL = config(
+    'OIDC_DISCOVERY_URL', default=f"{OIDC_ISSUER.rstrip('/')}/.well-known/openid-configuration/",
+)
+OIDC_LOGOUT_URL = config(
+    'OIDC_LOGOUT_URL', default=f"{OIDC_ISSUER.rstrip('/').removesuffix('/o')}/auth/logout-redirect/",
+)
+if PMS_SSO_ENABLED and not all((
+    OIDC_ISSUER, OIDC_CLIENT_ID, OIDC_CLIENT_SECRET, OIDC_REDIRECT_URI,
+    OIDC_DISCOVERY_URL, OIDC_LOGOUT_URL,
+)):
+    raise ImproperlyConfigured('PMS SSO requires complete OIDC configuration.')
+
 SUPPLIER_INVITATION_VALID_DAYS = config("SUPPLIER_INVITATION_VALID_DAYS", default=14, cast=int)
 SUPPLIER_REGISTRATION_INVITATION_REQUIRED = config(
     "SUPPLIER_REGISTRATION_INVITATION_REQUIRED", default=True, cast=bool,
@@ -393,6 +412,9 @@ PMS_OPEN_ACCESS = config(
     cast=bool,
     default=False,
 )
+if PMS_SSO_ENABLED and PMS_OPEN_ACCESS:
+    raise ImproperlyConfigured('Disable PMS_OPEN_ACCESS before enabling GreenHill sign-in.')
+
 SAGE_ENABLED = config("SAGE_ENABLED", cast=bool, default=False)
 SAGE_CLIENT_CLASS = config("SAGE_CLIENT_CLASS", default="")
 SAGE_300_API_URL = config("SAGE_300_API_URL", default="")

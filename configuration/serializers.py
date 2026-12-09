@@ -223,7 +223,7 @@ class RetentionPolicySerializer(serializers.ModelSerializer):
             "id",
             "record_type",
             "record_type_display",
-            "retention_days",
+            "retention_years",
             "is_active",
             "description",
             "created_by",
@@ -301,7 +301,7 @@ class ArchivedRequisitionSerializer(serializers.ModelSerializer):
 class RequisitionArchiveEligibilitySerializer(ArchivedRequisitionSerializer):
     eligible = serializers.BooleanField(read_only=True)
     reasons = serializers.ListField(child=serializers.CharField(), read_only=True)
-    retention_days = serializers.IntegerField(read_only=True, allow_null=True)
+    retention_years = serializers.DecimalField(max_digits=6, decimal_places=3, read_only=True, allow_null=True)
     age_days = serializers.IntegerField(read_only=True, allow_null=True)
     last_activity_at = serializers.DateTimeField(read_only=True, allow_null=True)
     eligible_on = serializers.DateField(read_only=True, allow_null=True)
@@ -310,7 +310,7 @@ class RequisitionArchiveEligibilitySerializer(ArchivedRequisitionSerializer):
         fields = ArchivedRequisitionSerializer.Meta.fields + [
             "eligible",
             "reasons",
-            "retention_days",
+            "retention_years",
             "age_days",
             "last_activity_at",
             "eligible_on",

@@ -1,12 +1,12 @@
 from django.db import models
 from django.conf import settings
-from django.core.files.storage import FileSystemStorage
 from pathlib import Path
 from uuid import uuid4
+from core.private_storage import private_document_storage
 
 
 def catalogue_source_storage():
-    return FileSystemStorage(location=settings.PRIVATE_MEDIA_ROOT)
+    return private_document_storage()
 
 
 def catalogue_source_path(instance, filename):

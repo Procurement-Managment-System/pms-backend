@@ -267,7 +267,7 @@ def is_budget_holder_level(level):
 
 
 def is_department_head_level(level):
-    return bool(level and level.role.strip().lower().replace('_', ' ').replace('-', ' ') in {'department head', 'head of department', 'reviewer', 'reviewers', 'head of section'})
+    return bool(level and level.role.strip().lower().replace('_', ' ').replace('-', ' ') in {'department head', 'head of department', 'reviewer', 'reviewers', 'head of section', 'shop reviewer'})
 
 
 def department_head_budget_block(budget):
@@ -317,11 +317,20 @@ def finance_budget_validated(requisition):
     )
 
 
+SHOP_BUDGET_HOLDER_ROLE = "Head of Shops"
+
+
+def is_shop_budget_holder(user):
+    return bool(user and user.is_authenticated and user.is_active
+                and user.groups.filter(name__iexact=SHOP_BUDGET_HOLDER_ROLE).exists())
+
+
 def is_budget_holder(user):
     return bool(
         user and user.is_authenticated and user.is_active
         and (user.groups.filter(name__iregex=BUDGET_HOLDER_ROLE_PATTERN).exists()
-             or user.owned_campuses.filter(is_active=True, activation_pending=False).exists())
+             or user.owned_campuses.filter(is_active=True, activation_pending=False).exists()
+             or is_shop_budget_holder(user))
     )
 
 
@@ -447,7 +456,7 @@ def approval_level_for_user(user, requisition):
 
 
 def assigned_reviewer_queue(requests, user):
-    scope = Q(pk__in=[])
+    scope = Q(shop__reviewers=user)
     for assignment in user.reviewer_assignments.all():
         match = Q(department__is_active=True, department__activation_pending=False)
         if assignment.school_id:
@@ -471,7 +480,9 @@ def get_approvers(level, requisition):
     from approvals.routing import covered_reviewers, request_school
     from approvals.routing import escalation_recipients
     rule, escalated = escalation_recipients(requisition, level)
-    if rule and rule.transfer_approval and escalated:
+    if rule and rule.transfer_approval and escalated and not (
+        requisition.shop_id and (is_budget_holder_level(level) or is_department_head_level(level))
+    ):
         return escalated
     principals = base_approvers(level, requisition)
     if is_budget_holder_level(level):
@@ -503,6 +514,16 @@ def base_approvers(level, requisition):
     """
     if level is None or not level.is_active:
         return []
+    from evaluations.board_access import BOARD_ROLES, INVITED_ROLE, is_board_level
+    if is_board_level(level):
+        members = User.objects.filter(is_active=True, groups__name__iregex=BOARD_ROLES).exclude(
+            groups__name__in=[INVITED_ROLE, "Supplier", "Store Manager"],
+        ).exclude(email="").filter(Q(board_member__isnull=True) | Q(board_member__is_active=True))
+        if members.exists():
+            return list(members.exclude(pk__in=excluded_approver_ids(level, requisition)).distinct())
+    if requisition.shop_id and is_budget_holder_level(level):
+        return list(User.objects.filter(groups__name__iexact=SHOP_BUDGET_HOLDER_ROLE, is_active=True)
+                    .exclude(pk__in=excluded_approver_ids(level, requisition)).distinct())
     first_level = get_first_level(requisition)
     if is_budget_holder_level(level) and (
         requisition.workflow_route_id
@@ -903,6 +924,11 @@ def authorize_exception_route(requisition, *, route_id, reason, request):
     from .budget_ledger import apply_budget_prices
     apply_budget_prices(requisition, request=request)
     total = approval_request_total(requisition)
+    from evaluations.board_access import is_board_level, requires_board_value
+    if requires_board_value(total) and not any(
+        stage.is_required and is_board_level(stage.approval_level) for stage in stages
+    ):
+        raise ValidationError({"workflow_route": "This request requires an exception route with a required Board approval stage."})
     try:
         Requisition._meta.get_field("exception_authorized_amount").run_validators(total)
     except ModelValidationError as error:
@@ -1062,7 +1088,7 @@ def is_department_head(user, requisition):
     for revision (DH-006). A head cannot return their own request, and an
     inactive head no longer holds the role.
     """
-    if user is None or requisition.department_id is None:
+    if user is None or requisition.department_id is None or requisition.shop_id:
         return False
     head = requisition.department.head
     if head is None or not head.is_active:
@@ -1133,8 +1159,8 @@ def receive_requisition(requisition, *, notify_requester=True):
 # --------------------------------------------------------------------------
 # Workflow routes (which path, expedited or standard)
 # --------------------------------------------------------------------------
-def resolve_workflow_route(requisition):
-    """Return the ``WorkflowRoute`` a requisition should follow."""
+def resolve_workflow_route(requisition, *, scenario_amount=None):
+    """Return the route; simulations provide an amount before a request is saved."""
     request_type = (requisition.request_type or "").lower()
     roles = {name.casefold() for name in requisition.requester.groups.values_list('name', flat=True)}
     queryset = WorkflowRoute.objects.all()
@@ -1145,6 +1171,21 @@ def resolve_workflow_route(requisition):
         requisition_type__in=[request_type, 'any'],
     ) if (not route.requester_role or route.requester_role.strip().casefold() in roles)
         and (not route.requester_department_id or route.requester_department_id == requisition.department_id)]
+    # Honor active Board-required procurement value bands without altering ordinary
+    # request selection. An administrator must configure a matching Board route.
+    from evaluations.board_access import is_board_level, requires_board_value
+    amount = scenario_amount if scenario_amount is not None else (
+        requisition_total(requisition) if requisition.pk is not None else None
+    )
+    requires_board = amount is not None and requires_board_value(amount)
+    if requires_board:
+        candidates = [
+            route for route in candidates
+            if any(is_board_level(stage.approval_level) for stage in
+                   route.stages.filter(is_required=True).select_related("approval_level"))
+        ]
+        if not candidates:
+            raise ValidationError({"workflow_route": "This request requires Board approval, but no matching active Board route is configured. Contact the system administrator."})
     candidates.sort(key=lambda route: (route.selection_priority, route.pk))
     if len(candidates) > 1 and candidates[0].selection_priority == candidates[1].selection_priority:
         raise ValidationError({'workflow_route': 'More than one approval route has the same priority. Ask an administrator to set distinct priorities.'})
@@ -1247,6 +1288,28 @@ def notify_emergency_approvers(requisition, route):
     )
 
 
+def validate_shop_review_route(requisition):
+    if not requisition.shop_id:
+        return
+    if requisition.workflow_route_id:
+        steps = [(stage.approval_level, stage.is_required) for stage in _approval_stages(requisition)]
+    else:
+        steps = [(level, True) for level in ApprovalLevel.objects.filter(is_active=True).order_by("order", "pk")]
+    holder_index = next((index for index, (level, _) in enumerate(steps) if is_budget_holder_level(level)), None)
+    if holder_index is None or not any(
+        required and is_department_head_level(level) for level, required in steps[:holder_index]
+    ):
+        raise ValidationError({"workflow_route": "Shop requests need a required reviewer step before the Budget Holder."})
+
+    from departments.reviewers import organisational_reviewers
+
+    reviewers = {reviewer.pk for reviewer in organisational_reviewers(requisition)}
+    holders = set(User.objects.filter(groups__name__iexact=SHOP_BUDGET_HOLDER_ROLE, is_active=True)
+                  .exclude(pk=requisition.requester_id).values_list("pk", flat=True))
+    if not reviewers or not holders or len(reviewers | holders) == 1:
+        raise ValidationError({"workflow_route": "Assign a shop reviewer and an independent Head of Shops for this request."})
+
+
 @transaction.atomic
 def submit_requisition(requisition, *, request=None):
     """Submit a requisition: set the approval level, the workflow route, and
@@ -1264,6 +1327,7 @@ def submit_requisition(requisition, *, request=None):
     if route is None and WorkflowRoute.objects.filter(is_active=True).exists():
         raise ValidationError({'workflow_route': 'No active approval route matches this request. Contact the system administrator.'})
     requisition.workflow_route = route
+    validate_shop_review_route(requisition)
     # Resolve the route before selecting and notifying its first approver.
     route_requisition(requisition)
     requisition.save(

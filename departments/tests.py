@@ -130,6 +130,15 @@ class DepartmentSchoolAssignmentTests(APITestCase):
         self.department = Department.objects.create(name="Shared department", code="SHARED", campus=self.first.name)
         self.department.campuses.set([self.first, self.second])
 
+    def test_inactive_schools_are_hidden_from_directory_and_assignment_lookups(self):
+        inactive = Campus.objects.create(name="Inactive school", code="INACTIVE", is_active=False)
+
+        campuses = self.client.get("/api/campuses/")
+        structure = self.client.get("/api/organisation-structure/schools/")
+
+        self.assertNotIn(inactive.pk, [item["id"] for item in campuses.data["results"]])
+        self.assertNotIn(inactive.pk, [item["id"] for item in structure.data])
+
     def test_department_can_be_assigned_to_multiple_existing_schools(self):
         response = self.client.post("/api/departments/", {
             "name": "New department", "code": "NEW",

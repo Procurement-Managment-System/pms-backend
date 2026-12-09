@@ -1,3 +1,4 @@
+import json
 from io import StringIO
 from unittest.mock import Mock, patch
 
@@ -70,6 +71,64 @@ class SageSupplierSyncTests(SimpleTestCase):
         self.assertEqual(session.get.call_args.kwargs["params"], {"$top": 1})
         session.get.assert_called_once()
 
+    @patch("core.sage_300.requests.Session")
+    @patch("pathlib.Path.read_text")
+    def test_saved_swagger_check_compares_paths_and_fields_offline(self, read_text, session_factory):
+        read_text.return_value = json.dumps({
+            "swagger": "2.0",
+            "host": "sage.example:80",
+            "schemes": ["https"],
+            "basePath": "/Sage300WebApi",
+            "paths": {
+                "/v{apiVersion}/{tenant}/{company}/AP/APVendors": {
+                    "get": {"parameters": [
+                        {"in": "query", "name": "$select", "enum": ["VendorNumber", "VendorName"]},
+                    ]},
+                },
+                "/v{apiVersion}/{tenant}/{company}/AP/APPostedDocuments": {
+                    "get": {"parameters": [
+                        {"in": "query", "name": "$select", "items": {"enum": ["VendorCurrencyAmountDue"]}},
+                    ]},
+                },
+            },
+        })
+        output = StringIO()
+
+        call_command("check_sage_300", "--spec", "sage300-swagger.json", stdout=output)
+
+        report = output.getvalue()
+        self.assertIn("Swagger advertises HTTPS on port 80", report)
+        self.assertIn("Expected fields listed: VendorNumber, VendorName.", report)
+        self.assertIn("Verify against a sample: ShortName, Status, CurrencyCode, TaxGroup.", report)
+        self.assertIn("Expected fields listed: VendorCurrencyAmountDue.", report)
+        self.assertIn("items: collection GET not listed", report)
+        session_factory.assert_not_called()
+
+    @patch("core.sage_300.requests.Session")
+    @patch("pathlib.Path.read_text")
+    def test_outbound_check_distinguishes_batch_creation_from_posting(self, read_text, session_factory):
+        read_text.return_value = json.dumps({
+            "swagger": "2.0",
+            "paths": {
+                "/v1.0/-/{company}/AP/APInvoiceBatches": {"post": {"parameters": [
+                    {"in": "body", "schema": {"$ref": "#/definitions/InvoiceBatch"}},
+                ]}},
+                "/v1.0/-/{company}/AP/APPostInvoices('$process')": {"post": {}},
+                "/v1.0/-/{company}/PO/POInvoices": {"get": {}},
+            },
+            "definitions": {"InvoiceBatch": {"properties": {"Invoices": {"type": "array"}}}},
+        })
+        output = StringIO()
+
+        call_command("check_sage_300", "--spec", "sage300-swagger.json", "--outbound", stdout=output)
+
+        report = output.getvalue()
+        self.assertIn("Accounts Payable invoice batch creation: POST listed", report)
+        self.assertIn("Nested collections: Invoices", report)
+        self.assertIn("Accounts Payable invoice posting: POST listed", report)
+        self.assertIn("Purchase Orders invoice creation: POST not listed", report)
+        session_factory.assert_not_called()
+
     @patch("suppliers.sage_sync.fetch_vendors")
     @patch("suppliers.sage_sync.is_auditor", return_value=False)
     def test_non_procurement_user_cannot_start_preview(self, auditor, fetch):
@@ -107,14 +166,14 @@ class SageSupplierSyncTests(SimpleTestCase):
     @patch("suppliers.sage_datasets.read_collection")
     @patch("suppliers.sage_sync.is_auditor", return_value=False)
     def test_preview_reports_accounts_with_only_recognised_fields(self, auditor, read):
-        read.return_value = [{"AccountNumber": "6000", "Segment1": "S01", "Balance": 123}]
+        read.return_value = [{"AccountNumber": "6000", "AccountSegmentCode1": "S01", "Balance": 123}]
         request = Mock(user=Mock(pk=43), data={"dataset": "accounts"})
         request.user.groups.filter.return_value.exists.return_value = True
 
         result = SageSupplierPreviewView().post(request)
 
-        self.assertEqual(result.data["fields"], ["AccountNumber", "Segment1"])
-        self.assertEqual(result.data["rows"][0]["values"], {"AccountNumber": "6000", "Segment1": "S01"})
+        self.assertEqual(result.data["fields"], ["AccountNumber", "AccountSegmentCode1"])
+        self.assertEqual(result.data["rows"][0]["values"], {"AccountNumber": "6000", "AccountSegmentCode1": "S01"})
         read.assert_called_once_with("GL/GLAccounts", limit=5)
 
     @patch("suppliers.sage_datasets.CanAccessFinance.has_permission", return_value=False)

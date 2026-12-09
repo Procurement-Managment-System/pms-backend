@@ -9,7 +9,7 @@ This runbook is for the people who release and operate the PMS backend. Every st
   1. rsync uploads the checkout to `/srv/backend/` on the server (secrets `SERVER_HOST`, `SERVER_USER`, `SSH_PRIVATE_KEY`). The exclude list keeps secrets, caches and uploads out.
   2. Over SSH, the workflow runs `docker compose -f docker-compose.prod.yml up -d --build` and then `docker image prune -f`.
 - **Production compose** (`docker-compose.prod.yml`) has these services:
-  - `backend` builds the `Dockerfile`, reads `/srv/backend/.env` and stores private uploads on the named volume `payment_evidence` at `/app/private_media`. It exposes port 8000 only on the external Docker network `pms_net`, where Caddy reaches it as `pms-backend`. **The Caddy configuration is not in this repository (not verified).**
+  - `backend` builds the `Dockerfile`, reads `/srv/backend/.env`, stores private uploads on the named volume `payment_evidence` at `/app/private_media`, and mounts the host archive disk at `ARCHIVE_STORAGE_HOST_PATH` (default `/mnt/pms-archive`) as `/app/archive_media`. The host archive mount must exist before deploy; it must be a separate durable filesystem to free primary disk capacity. It exposes port 8000 only on the external Docker network `pms_net`, where Caddy reaches it as `pms-backend`. **The Caddy configuration is not in this repository (not verified).**
   - `finance-notifications` runs `process_finance_notifications --watch`.
   - `scheduler` is optional. It starts only with the `scheduler` profile (section 5).
 - **Container start** (`docker/start.sh`, the `Dockerfile` CMD):
@@ -39,6 +39,57 @@ Names and meaning only. Never paste values into tickets or chat.
 | `SYSTEM_VERSION` | Version label shown by the API. |
 | `PORT` | Gunicorn port inside the container (default 8000). |
 
+### GreenHill staff sign-in
+
+PMS uses the registered confidential GreenHill OAuth client. The Auth service
+checks PMS system access. PMS keeps the linked user's existing record and
+enforces its local roles and workflow assignments.
+
+1. Confirm the existing PMS OAuth client allows `openid profile email pms`,
+   supports authorization code with PKCE, and has the exact browser-facing
+   PMS callback and post-logout return addresses registered. On the same-origin
+   `/backend` proxy, the callback is
+   `https://<pms-host>/backend/api/auth/callback/`. When the browser uses a
+   dedicated API origin, use `https://<api-host>/api/auth/callback/`. Use the
+   existing registration for each environment and ask its owner to resolve
+   any differences.
+2. In the PMS backend environment, set the values below. Copy the exact
+   `issuer` value published by Auth discovery, including `/o` if present.
+   Verify that discovery publishes the authorization, token, JWKS and userinfo
+   endpoints. `OIDC_DISCOVERY_URL` overrides the default discovery address
+   under the issuer. `OIDC_LOGOUT_URL` overrides the central
+   `/auth/logout-redirect/` endpoint when it is hosted elsewhere.
+   Keep the client secret in the backend service environment.
+3. Run `python manage.py migrate`. With the issuer configured, link each
+   existing staff account using
+   `python manage.py link_greenhill_identity <pms-user-id> <verified-auth-subject>`.
+   Obtain the subject from the Auth administrator or the verified identity for
+   this client and check the account mapping before running the command.
+   Repeating the same link is safe. New staff need an active PMS user and the
+   required PMS roles before linking.
+4. Set `PMS_SSO_ENABLED=True` in staging and redeploy the PMS backend and
+   frontend. Leave `PMS_OPEN_ACCESS=False`. Staff password access to the PMS
+   app ends when the flag is enabled. External suppliers use the supplier
+   sign-in form. The existing Django administration account policy is separate.
+
+| Variable | Meaning |
+| --- | --- |
+| `PMS_SSO_ENABLED` | Controls the staff SSO cutover. Defaults to `False`. |
+| `OIDC_ISSUER` | Issuer published in GreenHill discovery metadata. |
+| `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET` | Credentials for the registered PMS client. |
+| `OIDC_REDIRECT_URI` | Exact callback address reached by the browser. |
+| `FRONTEND_URL` | Public PMS frontend address and registered sign-out return address. |
+
+For staging verification, sign in as a linked staff member, check the user's
+existing workspace and records, and reload. Verify that an unlinked staff
+member and a user without PMS access receive an appropriate refusal. Sign out
+and verify central Auth ends the shared session. While PMS is open, revoke its
+Auth grant and confirm the next session check after the 60-second validation
+interval ends access. Also verify supplier sign-in and an existing public
+invitation link. Staff sessions require a fresh sign-in when the provider's
+access token expires. If central Auth is temporarily unavailable during
+revalidation, PMS asks the user to retry.
+
 ### Database
 
 | Variable | Meaning |
@@ -58,6 +109,7 @@ Names and meaning only. Never paste values into tickets or chat.
 | Variable | Meaning |
 | --- | --- |
 | `PRIVATE_MEDIA_ROOT` | Folder for private uploads. Back it up, and never serve it publicly. |
+| `ARCHIVE_STORAGE_HOST_PATH` | Existing host mount for a separate, durable archive disk. Production Compose binds this at `/app/archive_media`; missing paths fail deployment instead of silently creating a same-disk directory. |
 | `CFO_BOOTSTRAP_USERNAME`, `CFO_BOOTSTRAP_EMAIL`, `CFO_BOOTSTRAP_NAME`, `CFO_BOOTSTRAP_PASSWORD` | Create the first CFO account once. An existing account is never changed. |
 | `SAGE_ENABLED`, `SAGE_CLIENT_CLASS` | Stores goods received note (GRN) synchronisation to Sage. |
 

@@ -214,8 +214,13 @@ def audited_create(serializer, request, module, notify=False, **save_kwargs):
 
 def audited_update(serializer, request, module, notify=False, **save_kwargs):
     before = snapshot(serializer.instance)
+    is_user = serializer.instance._meta.label_lower == "users.user"
+    if is_user:
+        before["roles"] = actor_roles_snapshot(serializer.instance)
     instance = serializer.save(**save_kwargs)
     after = snapshot(instance)
+    if is_user:
+        after["roles"] = actor_roles_snapshot(instance)
     record_audit(
         action=AuditLog.Action.UPDATE,
         module=module,

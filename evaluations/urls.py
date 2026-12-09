@@ -36,10 +36,16 @@ from .committee_api import (
 
 from .board_api import (
     BoardDecisionView, BoardInvitationActionView, BoardInvitationOverviewView,
-    BoardReviewQueueView, MyBoardInvitationsView, PublicBoardInvitationView,
+    BoardClarificationView, BoardClarificationResponseView, BoardReminderView, BoardDeadlineView,
+    BoardReviewQueueView, BoardPersonalDecisionHistoryView, MyBoardInvitationsView, PublicBoardInvitationView,
 )
 
 urlpatterns = [
+    path("board/requisitions/<int:pk>/deadline/", BoardDeadlineView.as_view(), name="board-deadline"),
+    path("board/requisitions/<int:pk>/clarifications/", BoardClarificationView.as_view(), name="board-clarification"),
+    path("board/requisitions/<int:pk>/clarifications/<int:question_id>/respond/", BoardClarificationResponseView.as_view(), name="board-clarification-response"),
+    path("board/requisitions/<int:pk>/remind/<int:member_id>/", BoardReminderView.as_view(), name="board-reminder"),
+    path("board/my-decisions/", BoardPersonalDecisionHistoryView.as_view(), name="board-my-decisions"),
     path("board/my-invitations/", MyBoardInvitationsView.as_view(), name="board-my-invitations"),
     path("board/requisitions-for-review/", BoardReviewQueueView.as_view(), name="board-review-queue"),
     path("board/requisitions/<int:pk>/decision/", BoardDecisionView.as_view(), name="board-decision"),

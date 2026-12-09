@@ -6,6 +6,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
+from django.contrib.contenttypes.models import ContentType
 from django.core.files.base import ContentFile
 from django.core.files.storage import FileSystemStorage
 from django.test import override_settings
@@ -14,7 +15,7 @@ from rest_framework.test import APITestCase
 
 from core.private_storage import PrivateDocumentStorage, archive_storage
 from requisitions.models import Requisition, RequisitionAttachment
-from .models import RetentionPolicy
+from .models import ArchivedDocument, RetentionPolicy
 
 
 class ArchiveDocumentTests(APITestCase):
@@ -28,7 +29,7 @@ class ArchiveDocumentTests(APITestCase):
         self.archive = archive_storage()
         self.admin = get_user_model().objects.create_user(username="archive-files-admin", is_staff=True)
         self.client.force_authenticate(self.admin)
-        RetentionPolicy.objects.create(retention_days=1)
+        RetentionPolicy.objects.create(retention_years="0.003")
         self.requisition = Requisition.objects.create(
             requester=self.admin, title="Closed request", status="REJECTED",
         )
@@ -57,6 +58,27 @@ class ArchiveDocumentTests(APITestCase):
             restored = self.client.post(f"/api/archive/requisitions/{self.requisition.pk}/restore/")
         self.assertEqual(restored.status_code, 200, restored.data)
         self.assertTrue(self.primary.exists(self.name))
+        self.assertFalse(self.archive.exists(self.name))
+
+    def test_individual_restore_copies_bytes_before_deleting_archive(self):
+        with self.primary.open(self.name, "rb") as document:
+            self.assertEqual(self.archive.save(self.name, document), self.name)
+        self.primary.delete(self.name)
+        entry = ArchivedDocument.objects.create(
+            content_type=ContentType.objects.get_for_model(self.attachment),
+            object_id=self.attachment.pk,
+            field_name="file",
+            record_type=RetentionPolicy.RecordType.REQUISITION,
+            storage_name=self.name,
+            archived_at=timezone.now(),
+        )
+
+        with self.captureOnCommitCallbacks(execute=True):
+            response = self.client.post(f"/api/archive/documents/{entry.pk}/restore/")
+
+        self.assertEqual(response.status_code, 200, response.data)
+        with self.primary.open(self.name, "rb") as document:
+            self.assertEqual(document.read(), b"Private supporting document")
         self.assertFalse(self.archive.exists(self.name))
 
     def test_no_storage_blocks_transfer_without_changing_record_or_file(self):
@@ -114,6 +136,12 @@ class ArchiveDocumentTests(APITestCase):
         clerk = get_user_model().objects.create_user(username="archive-files-clerk")
         self.client.force_authenticate(clerk)
         self.assertEqual(self.client.get("/api/archive/storage/").status_code, 403)
+
+    def test_storage_status_reports_archive_as_unready_when_write_probe_fails(self):
+        with patch("configuration.archive_views.tempfile.NamedTemporaryFile", side_effect=OSError("Read-only mount")):
+            response = self.client.get("/api/archive/storage/")
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(response.data["ready"])
 
     def test_archived_files_are_not_overwritten_by_new_uploads(self):
         self.archive_request()

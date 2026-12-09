@@ -2,13 +2,13 @@ from django.conf import settings
 from django.db import models
 from django.db.models.functions import Lower
 from django.utils import timezone
-from django.core.files.storage import FileSystemStorage
 from pathlib import Path
 from uuid import uuid4
+from core.private_storage import private_document_storage
 
 
 def supplier_document_storage():
-    return FileSystemStorage(location=settings.PRIVATE_MEDIA_ROOT)
+    return private_document_storage()
 
 
 def supplier_document_path(instance, filename):

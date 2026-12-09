@@ -2,7 +2,7 @@
 from django.db.models import Q
 from rest_framework import serializers
 
-from departments.models import Department, DepartmentMembership, School
+from departments.models import Department, School
 from .models import CatalogueCategory, CategoryAvailability, ItemAvailability
 from core.permissions import FINANCE_ROLE_PATTERN, PROCUREMENT_ROLE_PATTERN
 
@@ -52,18 +52,14 @@ def availability_data(instance):
 def organisation_pairs(user):
     if not user or not user.is_authenticated or not user.is_active:
         return []
-    memberships = DepartmentMembership.objects.filter(user=user, is_active=True).select_related('department', 'school')
-    primary = memberships.filter(is_primary=True).first()
-    if primary:
-        department, school = primary.department, primary.school
-        if not school or not school.is_active or school.activation_pending or not department.is_active or department.activation_pending:
-            return []
-        matches = (department.campuses.filter(pk=school.pk).exists() if department.campuses.exists()
-                   else department.campus == school.name)
-        return [(school.pk, department.pk)] if matches else []
+    from departments.user_assignments import requester_memberships, valid_requester_membership
+
+    memberships = list(requester_memberships(user))
+    if memberships:
+        return sorted({(item.school_id, item.department_id) for item in memberships if valid_requester_membership(item)})
     pairs = set()
     departments = Department.objects.filter(is_active=True, activation_pending=False).filter(
-        Q(head=user) | Q(memberships__user=user, memberships__is_active=True)
+        Q(head=user) | Q(memberships__user=user, memberships__is_active=True, memberships__physical_campus__isnull=True)
         | Q(cost_centers__owner=user, cost_centers__is_active=True, cost_centers__activation_pending=False)
     ).distinct().prefetch_related('campuses')
     for department in departments:

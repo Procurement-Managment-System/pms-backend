@@ -1,6 +1,7 @@
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group
 from django.contrib.auth.password_validation import validate_password
+from django.db import transaction
 from rest_framework import serializers
 import base64
 import binascii
@@ -112,6 +113,9 @@ class RoleSerializer(serializers.ModelSerializer):
 class UserSerializer(serializers.ModelSerializer):
     password = serializers.CharField(write_only=True, required=False, allow_blank=False)
     role = RoleField(required=False, allow_null=True)
+    roles = serializers.SlugRelatedField(
+        source="groups", slug_field="name", queryset=Group.objects.all(), many=True, required=False,
+    )
     full_name = serializers.SerializerMethodField()
     status = serializers.SerializerMethodField()
     is_staff = serializers.BooleanField(write_only=True, required=False, default=False)
@@ -128,6 +132,7 @@ class UserSerializer(serializers.ModelSerializer):
             "full_name",
             "password",
             "role",
+            "roles",
             "status",
             "is_active",
             "date_joined",
@@ -188,6 +193,14 @@ class UserSerializer(serializers.ModelSerializer):
         return None
 
     def validate(self, attrs):
+        if "groups" in attrs:
+            if "role" in attrs:
+                raise serializers.ValidationError({"roles": "Send either role or roles."})
+            groups = attrs["groups"]
+            if any(group.name.casefold() == "supplier" for group in groups) and len(set(groups)) > 1:
+                raise serializers.ValidationError({"roles": "Supplier access must be assigned on its own."})
+            for group in groups or [None]:
+                validate_role_assignment(self.instance or User(), group)
         if "role" in attrs:
             role_value = attrs["role"]
             group = self._resolve_role(role_value)
@@ -208,8 +221,10 @@ class UserSerializer(serializers.ModelSerializer):
         elif user.pk is not None:
             user.groups.clear()
 
+    @transaction.atomic
     def create(self, validated_data):
         role_value = validated_data.pop("role", None)
+        groups = validated_data.pop("groups", None)
         validated_data.pop("is_staff", None)
         validated_data.pop("is_superuser", None)
         password = validated_data.pop("password", None)
@@ -219,12 +234,17 @@ class UserSerializer(serializers.ModelSerializer):
         else:
             user.set_unusable_password()
         user.save()
-        self._assign_role(user, role_value)
+        if groups is None:
+            self._assign_role(user, role_value)
+        else:
+            user.groups.set(groups)
         return user
 
+    @transaction.atomic
     def update(self, instance, validated_data):
         role_was_provided = "role" in validated_data
         role_value = validated_data.pop("role", None)
+        groups = validated_data.pop("groups", None)
         validated_data.pop("is_staff", None)
         validated_data.pop("is_superuser", None)
         password = validated_data.pop("password", None)
@@ -236,17 +256,8 @@ class UserSerializer(serializers.ModelSerializer):
             instance.set_password(password)
 
         instance.save()
-        if role_was_provided:
+        if groups is not None:
+            instance.groups.set(groups)
+        elif role_was_provided:
             self._assign_role(instance, role_value)
-        elif not (
-            instance.groups.filter(name__iexact="Supplier").exists()
-            or self._has_supplier_account(instance)
-        ):
-            self._assign_role(instance, None)
         return instance
-
-    @staticmethod
-    def _has_supplier_account(user):
-        from suppliers.models import SupplierAccount
-
-        return SupplierAccount.objects.filter(user_id=user.pk).exists()

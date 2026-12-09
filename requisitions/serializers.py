@@ -569,6 +569,7 @@ class RequisitionSerializer(serializers.ModelSerializer):
     items can be completed before it is submitted. Submitting enforces them.
     """
 
+    shop_name = serializers.CharField(source="shop.name", read_only=True, default=None)
     section_name = serializers.CharField(source="section.name", read_only=True, default=None)
     physical_campus_name = serializers.CharField(source="school.physical_campus.name", read_only=True, default=None)
     campus = RequestSchoolField(source='school', required=False, allow_null=True)
@@ -677,6 +678,7 @@ class RequisitionSerializer(serializers.ModelSerializer):
             "solicitation_id": document.pk,
             "winning_quote_id": award.winning_quote_id,
             "supplier_id": award.winning_quote.invitation.supplier_id,
+            "supplier_name": award.winning_quote.invitation.supplier.name,
             "line_prices": {item_id: str(price) for item_id, price in prices.items()},
         }
         if uses_requisition_quote_subtotal(obj, document):
@@ -767,7 +769,10 @@ class RequisitionSerializer(serializers.ModelSerializer):
             "justification",
             "department",
             "department_name",
+            "section",
             "section_name",
+            "shop",
+            "shop_name",
             "physical_campus_name",
             "campus",
             "request_type",

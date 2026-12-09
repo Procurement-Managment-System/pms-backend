@@ -6,8 +6,6 @@ level is a Board/Committee stage. Decisions reuse the established requisition
 approval workflow so status, notifications and audit records stay consistent.
 """
 
-import re
-
 from django.db import transaction
 
 from audit.models import AuditLog
@@ -15,14 +13,15 @@ from audit.services import diff, record_audit, snapshot
 from notifications.models import NotificationEvent
 from notifications.services import notify_users
 
-BOARD_LEVEL_PATTERN = r"board|committee"
+BOARD_LEVEL_PATTERN = r"^board([ _-]members?)?$"
 MODULE = "evaluations"
 
 
 def is_board_level(level):
     """Whether an approval level belongs to the Board or a Committee."""
 
-    return bool(level and re.search(BOARD_LEVEL_PATTERN, level.role or "", re.IGNORECASE))
+    from .board_access import is_board_level as explicit_board_level
+    return explicit_board_level(level)
 
 
 def pending_board_level(requisition):
@@ -129,6 +128,9 @@ def record_board_decision(requisition, *, user, decision, comment="", request=No
         raise ValidationError(
             {"detail": "This requisition is not awaiting Board attention."}
         )
+    from .board_access import uses_collective_board
+    if uses_collective_board(requisition, level):
+        raise PermissionDenied("Record the decision through the Board voting endpoint.")
     if requisition.requester_id == user.pk:
         raise PermissionDenied("You cannot decide on your own requisition.")
 
