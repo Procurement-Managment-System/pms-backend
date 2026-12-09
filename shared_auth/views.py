@@ -57,11 +57,14 @@ def callback_view(request):
 
     claims = token.get("userinfo") or {}
     subject = claims.get("sub")
+    access_token = token.get("access_token")
     if (
-        claims.get("iss") != settings.OIDC_ISSUER
+        not token.get("id_token")
+        or claims.get("iss") != settings.OIDC_ISSUER
         or not isinstance(subject, str)
         or not subject
-        or not token.get("access_token")
+        or not isinstance(access_token, str)
+        or not access_token
     ):
         return _login_error("verification_failed")
     if not has_pms_access(claims):
@@ -79,7 +82,7 @@ def callback_view(request):
     request.session[SSO_SESSION_KEY] = {
         "issuer": settings.OIDC_ISSUER,
         "subject": subject,
-        "access_token": token["access_token"],
+        "access_token": access_token,
         "checked_at": time(),
     }
     return redirect(settings.FRONTEND_URL)
