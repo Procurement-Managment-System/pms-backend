@@ -19,6 +19,11 @@ services:
       # Recovery after an interrupted shutdown can take several minutes.
       start_period: 10m
 
+  mailpit:
+    image: axllent/mailpit:v1.27
+    ports:
+      - "127.0.0.1:8025:8025"
+
   backend:
     build: .
     env_file:
@@ -28,7 +33,15 @@ services:
       DATABASE_URL: ""
       DB_HOST: db
       DB_PORT: "5432"
+      EMAIL_BACKEND: django.core.mail.backends.smtp.EmailBackend
+      EMAIL_HOST: mailpit
+      EMAIL_PORT: "1025"
+      EMAIL_USE_TLS: "false"
+      EMAIL_HOST_USER: ""
+      EMAIL_HOST_PASSWORD: ""
     depends_on:
+      mailpit:
+        condition: service_started
       db:
         condition: service_healthy
     ports:

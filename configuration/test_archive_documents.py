@@ -28,7 +28,7 @@ class ArchiveDocumentTests(APITestCase):
         self.archive = archive_storage()
         self.admin = get_user_model().objects.create_user(username="archive-files-admin", is_staff=True)
         self.client.force_authenticate(self.admin)
-        RetentionPolicy.objects.create(retention_days=1)
+        RetentionPolicy.objects.create(retention_years="0.003")
         self.requisition = Requisition.objects.create(
             requester=self.admin, title="Closed request", status="REJECTED",
         )
@@ -114,6 +114,12 @@ class ArchiveDocumentTests(APITestCase):
         clerk = get_user_model().objects.create_user(username="archive-files-clerk")
         self.client.force_authenticate(clerk)
         self.assertEqual(self.client.get("/api/archive/storage/").status_code, 403)
+
+    def test_storage_status_reports_archive_as_unready_when_write_probe_fails(self):
+        with patch("configuration.archive_views.tempfile.NamedTemporaryFile", side_effect=OSError("Read-only mount")):
+            response = self.client.get("/api/archive/storage/")
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(response.data["ready"])
 
     def test_archived_files_are_not_overwritten_by_new_uploads(self):
         self.archive_request()

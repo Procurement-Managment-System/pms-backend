@@ -138,6 +138,11 @@ class P8LifecycleTests(BudgetHolderApprovalSetup, TemporaryMediaMixin, APITestCa
         return supplier, supplier_user
 
     def source(self, request, supplier):
+        from configuration.models import ProcurementRule
+
+        ProcurementRule.objects.create(
+            name="Lifecycle RFQ", code="P8-RFQ", procurement_method="rfq", minimum_quotes=3,
+        )
         client = self.as_user(self.procurement)
         draft = client.post(f"{BASE}solicitations/", {
             "requisition": request.pk, "kind": "RFQ", "instructions": "Quote for the listed chairs.",

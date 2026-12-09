@@ -122,6 +122,7 @@ class SolicitationInvitationSerializer(serializers.ModelSerializer):
 
 
 class SolicitationSerializer(serializers.ModelSerializer):
+    kind_display = serializers.CharField(source="get_kind_display", read_only=True)
     requisition_title = serializers.CharField(source="requisition.title", read_only=True)
     effective_status = serializers.CharField(read_only=True)
     invitations = SolicitationInvitationSerializer(many=True, read_only=True)
@@ -134,16 +135,21 @@ class SolicitationSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Solicitation
-        fields = ["id", "reference", "title", "requisition", "requisitions", "requisition_ids", "requisition_title", "prepared_quotation", "kind", "procurement_rule", "instructions", "opening_at", "closing_at", "document", "shared_attachment_ids", "status", "effective_status", "created_by", "created_at", "published_by", "published_at", "invitations", "public_link"]
-        read_only_fields = ["id", "status", "created_by", "created_at", "published_by", "published_at"]
-        extra_kwargs = {"requisition": {"validators": [], "required": False}}
+        fields = ["id", "reference", "title", "requisition", "requisitions", "requisition_ids", "requisition_title", "prepared_quotation", "kind", "kind_display", "invitation_mode", "procurement_rule", "instructions", "opening_at", "closing_at", "document", "shared_attachment_ids", "status", "effective_status", "created_by", "created_at", "published_by", "published_at", "invitations", "public_link"]
+        read_only_fields = ["id", "status", "created_by", "created_at", "published_by", "published_at", "procurement_rule"]
+        extra_kwargs = {field: {"required": False} for field in ("kind", "invitation_mode")}
+        extra_kwargs["requisition"] = {"validators": [], "required": False}
 
     def get_requisition_ids(self, obj) -> list[int]:
         from .sourcing import solicitation_requests
         return [r.pk for r in solicitation_requests(obj)]
 
     def get_public_link(self, obj) -> str | None:
-        if obj.kind != "OPEN_TENDER" or obj.status != "PUBLISHED":
+        if (
+            obj.invitation_mode != Solicitation.InvitationMode.OPEN
+            or obj.kind not in Solicitation.public_invitation_kinds()
+            or obj.status != Solicitation.Status.PUBLISHED
+        ):
             return None
         from django.conf import settings
         from urllib.parse import quote
@@ -168,7 +174,8 @@ class SolicitationSerializer(serializers.ModelSerializer):
 
 
 class SolicitationPublishSerializer(serializers.Serializer):
-    suppliers = serializers.PrimaryKeyRelatedField(queryset=Supplier.objects.all(), many=True, allow_empty=True)
+    suppliers = serializers.PrimaryKeyRelatedField(queryset=Supplier.objects.all(), many=True, allow_empty=True, default=list)
+    invitation_mode = serializers.ChoiceField(choices=Solicitation.InvitationMode.choices, required=False)
 
 
 class SupplierQuoteLineSerializer(serializers.Serializer):
@@ -284,13 +291,15 @@ class AwardCreateSerializer(serializers.Serializer):
 
 
 class AwardSerializer(serializers.ModelSerializer):
+    source = serializers.CharField(source="bid_evaluation.source", read_only=True, allow_null=True)
+    member_count = serializers.IntegerField(source="bid_evaluation.member_count", read_only=True, allow_null=True)
     winning_quote_reference = serializers.CharField(source="winning_quote.reference", read_only=True)
 
     class Meta:
         model = Award
         fields = [
             "id", "reference", "solicitation", "requisition", "winning_quote",
-            "winning_quote_reference", "bid_evaluation", "justification",
+            "winning_quote_reference", "bid_evaluation", "source", "member_count", "justification",
             "awarded_by", "awarded_at", "status", "finalized_at",
         ]
         read_only_fields = fields
@@ -560,6 +569,7 @@ class RequisitionSerializer(serializers.ModelSerializer):
     items can be completed before it is submitted. Submitting enforces them.
     """
 
+    shop_name = serializers.CharField(source="shop.name", read_only=True, default=None)
     section_name = serializers.CharField(source="section.name", read_only=True, default=None)
     physical_campus_name = serializers.CharField(source="school.physical_campus.name", read_only=True, default=None)
     campus = RequestSchoolField(source='school', required=False, allow_null=True)
@@ -627,11 +637,19 @@ class RequisitionSerializer(serializers.ModelSerializer):
                     "award_id": award.pk,
                     "winning_quote_id": award.winning_quote_id,
                     "supplier_id": award.winning_quote.invitation.supplier_id,
+                    "supplier_name": award.winning_quote.invitation.supplier.name,
+                    "method": document.kind,
+                    "method_display": document.get_kind_display(),
                 }
         else:
             decision = getattr(obj, "single_source_purchase", None)
             if decision:
-                return {"supplier_id": decision.supplier_id}
+                return {
+                    "supplier_id": decision.supplier_id,
+                    "supplier_name": decision.supplier.name,
+                    "method": "SINGLE_SOURCE",
+                    "method_display": "Single source",
+                }
         return None
 
     def get_purchase_order_award(self, obj):
@@ -660,6 +678,7 @@ class RequisitionSerializer(serializers.ModelSerializer):
             "solicitation_id": document.pk,
             "winning_quote_id": award.winning_quote_id,
             "supplier_id": award.winning_quote.invitation.supplier_id,
+            "supplier_name": award.winning_quote.invitation.supplier.name,
             "line_prices": {item_id: str(price) for item_id, price in prices.items()},
         }
         if uses_requisition_quote_subtotal(obj, document):
@@ -750,7 +769,10 @@ class RequisitionSerializer(serializers.ModelSerializer):
             "justification",
             "department",
             "department_name",
+            "section",
             "section_name",
+            "shop",
+            "shop_name",
             "physical_campus_name",
             "campus",
             "request_type",
@@ -1829,6 +1851,8 @@ class BidEvaluationSerializer(serializers.ModelSerializer):
             "evaluated_by",
             "evaluator_name",
             "evaluation_date",
+            "source",
+            "member_count",
             "criteria",
             "score",
             "recommendation",
@@ -1840,6 +1864,8 @@ class BidEvaluationSerializer(serializers.ModelSerializer):
             "id",
             "evaluated_by",
             "evaluation_date",
+            "source",
+            "member_count",
             "created_at",
             "updated_at",
         ]

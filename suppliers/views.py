@@ -255,6 +255,7 @@ class SupplierRFQListView(generics.GenericAPIView):
                 "reference": solicitation.reference,
                 "title": document["title"],
                 "kind": solicitation.kind,
+                "kind_display": solicitation.get_kind_display(),
                 "closing_at": solicitation.closing_at,
                 "effective_status": solicitation.effective_status,
                 "quote_status": quote.status if quote else None,
@@ -387,13 +388,14 @@ class SupplierRFQDetailView(generics.GenericAPIView):
     @extend_schema(tags=["SUPPLIER RFQS"], summary="Retrieve an owned published RFQ", responses={200: SupplierRFQSerializer, 404: SupplierErrorSerializer})
     def get(self, request, invitation_id):
         invitation = self.get_invitation(request, invitation_id)
-        from requisitions.sourcing_documents import document_data
+        from requisitions.sourcing_documents import document_data, proposal_details
         document = document_data(invitation.solicitation)
-        return Response(SupplierRFQSerializer({
+        data = SupplierRFQSerializer({
             "invitation_id": invitation.pk,
             "reference": invitation.solicitation.reference,
             "title": document["title"],
             "kind": invitation.solicitation.kind,
+            "kind_display": invitation.solicitation.get_kind_display(),
             "closing_at": invitation.solicitation.closing_at,
             "effective_status": invitation.solicitation.effective_status,
             "quote_status": getattr(getattr(invitation, "quote", None), "status", None),
@@ -411,7 +413,9 @@ class SupplierRFQDetailView(generics.GenericAPIView):
                 for lot in document["lots"]
                 for attachment in lot["attachments"]
             ],
-        }).data)
+        }).data
+        data.update(proposal_details(document))
+        return Response(data)
 
 
 class SupplierRFQClarificationListView(generics.GenericAPIView):

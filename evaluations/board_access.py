@@ -1,3 +1,6 @@
+import re
+
+from django.contrib.auth import get_user_model
 from django.http import JsonResponse
 from django.shortcuts import get_object_or_404
 from django.utils.deprecation import MiddlewareMixin
@@ -5,7 +8,7 @@ from django.utils.deprecation import MiddlewareMixin
 from requisitions.models import Requisition
 from requisitions.services import pending_approval_levels
 
-from .models import BoardInvitation
+from .models import BoardInvitation, BoardBallot
 
 INVITED_ROLE = "Board member (invited)"
 BOARD_ROLES = r"^board([ _-]members?)?$"
@@ -13,8 +16,26 @@ BOARD_ROLES = r"^board([ _-]members?)?$"
 
 def is_board_level(level):
     return bool(level and level.is_active and (
-        "board" in level.name.lower() or "committee" in level.name.lower()
-        or "board" in level.role.lower()
+        re.search(r"\bboard\b", level.name, re.I)
+        or re.search(BOARD_ROLES, level.role.strip(), re.I)
+    ))
+
+
+def requires_board_value(total):
+    """Use the administrator's active UGX Board-required procurement bands."""
+    from configuration.models import ProcurementRule
+    from django.db.models import Q
+    return ProcurementRule.objects.filter(
+        is_active=True, requires_board_approval=True, currency__iexact="UGX", min_amount__lte=total,
+    ).filter(Q(max_amount__isnull=True) | Q(max_amount__gte=total)).exists()
+
+
+def uses_collective_board(requisition, level):
+    """Only explicit Board stages use collective voting; preserve legacy profile-only flows."""
+    return bool(is_board_level(level) and (
+        requisition.board_invitations.exists()
+        or BoardBallot.objects.filter(requisition=requisition, submitted_at=requisition.submitted_at).exists()
+        or get_user_model().objects.filter(is_active=True, groups__name__iregex=BOARD_ROLES).exists()
     ))
 
 
@@ -43,7 +64,7 @@ class InvitedBoardAccessMiddleware(MiddlewareMixin):
         name = match.url_name
         if name in {
             "auth-session", "auth-login", "auth-logout", "board-invitation-public",
-            "board-my-invitations", "board-review-queue", "board-decision",
+            "board-my-invitations", "board-review-queue", "board-decision", "board-my-decisions", "board-clarification",
         }:
             return None
         if request.method in {"GET", "HEAD"} and name in {

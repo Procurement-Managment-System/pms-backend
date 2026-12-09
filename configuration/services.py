@@ -46,6 +46,19 @@ def active_retention_policy(record_type=RetentionPolicy.RecordType.REQUISITION):
     ).first()
 
 
+def add_retention_years(value, years):
+    """Add a decimal year period using calendar years and a 365-day fraction."""
+    years = Decimal(str(years))
+    whole_years = int(years)
+    fraction_days = int(((years - whole_years) * Decimal("365")).quantize(Decimal("1")))
+    target_year = value.year + whole_years
+    try:
+        anniversary = value.replace(year=target_year)
+    except ValueError:
+        anniversary = value.replace(year=target_year, day=28)
+    return anniversary + timedelta(days=fraction_days)
+
+
 def evaluate_requisition_archive(requisition, policy=_POLICY_UNSET, today=None):
     """Return the AD-010 eligibility decision for one requisition."""
 
@@ -68,15 +81,15 @@ def evaluate_requisition_archive(requisition, policy=_POLICY_UNSET, today=None):
     if requisition.specification_delegations.filter(status="PENDING").exists():
         reasons.append("specification delegation pending")
 
-    retention_days = policy.retention_days if policy else None
+    retention_years = policy.retention_years if policy else None
     last_activity_at = requisition.updated_at
     age_days = None
     eligible_on = None
     if last_activity_at is not None:
         last_activity_date = organisation_date(last_activity_at)
         age_days = max((today - last_activity_date).days, 0)
-        if retention_days is not None:
-            eligible_on = last_activity_date + timedelta(days=retention_days)
+        if retention_years is not None:
+            eligible_on = add_retention_years(last_activity_date, retention_years)
             if eligible_on > today:
                 reasons.append("retention period not reached")
 
@@ -88,11 +101,33 @@ def evaluate_requisition_archive(requisition, policy=_POLICY_UNSET, today=None):
     return {
         "eligible": not reasons,
         "reasons": reasons,
-        "retention_days": retention_days,
+        "retention_years": retention_years,
         "age_days": age_days,
         "last_activity_at": last_activity_at,
         "eligible_on": eligible_on,
     }
+
+
+def evaluate_record_retention(record_type, last_activity_at, policy=_POLICY_UNSET, today=None):
+    today = today or organisation_today()
+    if policy is _POLICY_UNSET:
+        policy = active_retention_policy(record_type)
+    reasons = []
+    age_days = None
+    eligible_on = None
+    if last_activity_at:
+        activity_date = organisation_date(last_activity_at) if isinstance(last_activity_at, datetime) else last_activity_at
+        age_days = max((today - activity_date).days, 0)
+        if policy:
+            eligible_on = add_retention_years(activity_date, policy.retention_years)
+            if eligible_on > today:
+                reasons.append("retention period not reached")
+    if policy is None:
+        reasons.append("no active retention policy")
+    elif not policy.is_active:
+        reasons.append("retention policy is inactive")
+    return {"retention_years": policy.retention_years if policy else None,
+            "age_days": age_days, "eligible_on": eligible_on, "reasons": reasons}
 
 
 def attach_archive_evaluation(requisition, evaluation):
@@ -149,7 +184,7 @@ def archive_requisition(requisition_id, request, reason=""):
         request=request,
         instance=requisition,
         details=(
-            f"Archived requisition under a {policy.retention_days}-day "
+            f"Archived requisition under a {policy.retention_years}-year "
             "retention policy; linked records were preserved."
         ),
         changes=diff(before, snapshot(requisition)),
@@ -368,7 +403,10 @@ def _add_configuration_creators(records):
         if creation.before:
             continue
         record_id = record.get("_created_record_id")
-        if not record_id and creation.tab in SETTING_TABS:
+        if not record_id and creation.tab == "Archive & retention":
+            # Retention policies are addressed by their typed policy records.
+            record_id = None
+        if not record_id and creation.tab in SETTING_TABS and creation.tab != "Archive & retention":
             record_id = setting_ids.get(
                 f"workspace.{slugify(creation.tab)}.{slugify(record.get('id', ''))}"
             )
@@ -532,6 +570,7 @@ def workspace_data(financial_year_id=None, user=None):
     from catalogue.models import CatalogueCategory
     from catalogue.availability import availability_data
     from departments.models import Campus, CostCenter, Department
+    from .models import RetentionPolicy
     from notifications.models import (
         NotificationEvent,
         NotificationTemplate,
@@ -550,7 +589,7 @@ def workspace_data(financial_year_id=None, user=None):
         ).first()
     activate_due_organisations()
     activate_due_configurations()
-    campuses = list(Campus.objects.select_related("owner", "created_by"))
+    campuses = list(Campus.objects.filter(Q(is_active=True) | Q(activation_pending=True)).select_related("owner", "created_by"))
     departments = list(Department.objects.select_related("head", "created_by").prefetch_related("campuses"))
     centres = list(CostCenter.objects.select_related("owner", "department", "created_by"))
     allocations = (
@@ -562,6 +601,19 @@ def workspace_data(financial_year_id=None, user=None):
         else {}
     )
     records = {tab: [] for tab in WORKSPACE_TABS}
+    retention_labels = dict(RetentionPolicy.RecordType.choices)
+    records["Archive & retention"] = [
+        {
+            "id": f"retention:{policy.pk}",
+            "name": retention_labels.get(policy.record_type, policy.record_type),
+            "scope": "All records",
+            "owner": "System Administrator",
+            "value": policy.description or f"Retain for {policy.retention_years} years after last activity.",
+            "status": "Active" if policy.is_active else "Inactive",
+            "details": {"record_type": policy.record_type, "retention_years": str(policy.retention_years)},
+        }
+        for policy in RetentionPolicy.objects.all()
+    ]
     records["Schools & departments"] = [
         _row(
             c,
@@ -577,6 +629,7 @@ def workspace_data(financial_year_id=None, user=None):
                 "phone": c.phone,
                 "region": c.region,
                 "school_type": c.school_type,
+                "physical_campus": c.physical_campus_id,
                 "added_by": _name(c.created_by) if c.created_by else "",
                 "effective_from": str(c.effective_from) if c.effective_from else "",
                 "created_at": c.created_at.isoformat(),
@@ -913,7 +966,11 @@ def _binding(tab, record):
         WorkflowRouteSerializer,
         EscalationRuleSerializer,
         SystemSettingSerializer,
+        RetentionPolicySerializer,
     )
+
+    if tab == "Archive & retention":
+        return "retention", RetentionPolicySerializer
 
     bindings = {
         "Schools & departments": (
@@ -967,6 +1024,9 @@ def _target(tab, record, lock=False):
             raise ValidationError(
                 {"record": "This setting is not managed by this workspace."}
             )
+    elif prefix == "retention":
+        if target.record_type != record.get("details", {}).get("record_type"):
+            raise ValidationError({"record": "This retention policy does not match the selected record type."})
     return target
 
 
@@ -1002,6 +1062,7 @@ def _payload(tab, record, target):
             "owner_id": details.get("owner_id"),
             "region": details.get("region", ""),
             "school_type": details.get("school_type", ""),
+            **({"physical_campus": details["physical_campus"]} if "physical_campus" in details else {}),
             "phone": details.get("phone", ""),
         }
     if prefix == "department":
@@ -1114,7 +1175,20 @@ def _payload(tab, record, target):
             "template": details.get("template_id"),
             "recipient_roles": record["value"],
         }
-    key = target.key if target else f"workspace.{slugify(tab)}.{slugify(record['id'])}"
+    if prefix == "retention":
+        if not target:
+            record_type = details.get("record_type")
+            if record_type not in dict(RetentionPolicy.RecordType.choices):
+                raise ValidationError({"record_type": "Choose a supported document record type."})
+            if RetentionPolicy.objects.filter(record_type=record_type).exists():
+                raise ValidationError({"record_type": "A retention policy already exists for this record type."})
+        return {
+            "record_type": details.get("record_type"),
+            "retention_years": details.get("retention_years"),
+            "is_active": record.get("status") != "Inactive",
+            "description": record.get("value", ""),
+        }
+    key = target.key if target and prefix == "setting" else f"workspace.{slugify(tab)}.{slugify(record['id'])}"
     return {
         "key": key,
         "label": record["name"],
@@ -1188,7 +1262,7 @@ def prepare_workspace_change(tab, record, lock=False):
             or not serializer.validated_data["delegate"].is_active
         ):
             raise ValidationError({"delegate": "Delegation requires active users."})
-    if tab in SETTING_TABS:
+    if tab in SETTING_TABS and tab != "Archive & retention":
         _validate_policy(tab, record.get("details", {}))
     return _baseline(target)
 
@@ -1492,6 +1566,8 @@ def review_configuration_change(change_id, action, request, note=""):
                 if target
                 else audited_create(serializer, request, "configuration", **({"created_by": change.proposed_by} if change.tab in {"Schools & departments", "Cost centres"} else {}))
             )
+            if change.tab == "Archive & retention":
+                change.record["_created_record_id"] = f"retention:{instance.pk}"
             if change.tab == "Cost centres" and change.record.get("budget") is not None:
                 from .serializers import BudgetAllocationSerializer
 
@@ -1641,7 +1717,7 @@ def simulate_route(data):
     scenario = Requisition(requester=requester, department=department, title='Simulation', request_type=data['requisition_type'], is_emergency=data['emergency'], required_date=data.get('required_date'))
     try:
         apply_emergency_deadline_policy(scenario)
-        route = resolve_workflow_route(scenario)
+        route = resolve_workflow_route(scenario, scenario_amount=amount)
     except ValidationError as error:
         return {'blocked': True, 'reason': str(error.detail), 'steps': []}
     if route is None or not route.stages.exists():

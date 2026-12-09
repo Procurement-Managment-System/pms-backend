@@ -32,6 +32,7 @@ class Requisition(models.Model):
         PARTIALLY_PAID = "PARTIALLY_PAID", "Partially paid"
         PAID = "PAID", "Paid"
 
+    shop = models.ForeignKey("departments.Shop", null=True, blank=True, on_delete=models.PROTECT)
     section = models.ForeignKey("departments.Section", null=True, blank=True, on_delete=models.PROTECT)
     requester = models.ForeignKey(
         settings.AUTH_USER_MODEL,
@@ -405,13 +406,24 @@ def requisition_attachment_path(instance, filename):
     return f"requisitions/{instance.requisition_id}/{filename}"
 
 
+def payment_evidence_storage():
+    """Receipts are served through the authenticated Finance endpoint only."""
+    from core.private_storage import private_document_storage
+    return private_document_storage()
+
+
+def requisition_attachment_storage():
+    from core.private_storage import private_document_storage
+    return private_document_storage()
+
+
 class RequisitionAttachment(models.Model):
     """A supporting document on a requisition (DH-002, shown in DH-004)."""
 
     requisition = models.ForeignKey(
         Requisition, on_delete=models.CASCADE, related_name="attachments"
     )
-    file = models.FileField(upload_to=requisition_attachment_path)
+    file = models.FileField(upload_to=requisition_attachment_path, storage=requisition_attachment_storage)
     original_name = models.CharField(max_length=255)
     uploaded_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
@@ -663,11 +675,29 @@ class Solicitation(models.Model):
         QuotationDocument, on_delete=models.PROTECT, null=True, blank=True,
         related_name="sourcing_solicitation",
     )
+    class InvitationMode(models.TextChoices):
+        INVITED = "INVITED", "Invited suppliers"
+        OPEN = "OPEN", "Open to suppliers"
+        DIRECT = "DIRECT", "Direct invitation"
+
+    @classmethod
+    def public_invitation_kinds(cls):
+        return (cls.Kind.OPEN_TENDER, cls.Kind.RFQ, cls.Kind.RFP)
+
+    @classmethod
+    def default_invitation_mode(cls, kind):
+        return {
+            cls.Kind.OPEN_TENDER: cls.InvitationMode.OPEN,
+            cls.Kind.DIRECT: cls.InvitationMode.DIRECT,
+        }.get(kind, cls.InvitationMode.INVITED)
+
     kind = models.CharField(max_length=20, choices=Kind.choices)
+    invitation_mode = models.CharField(max_length=7, choices=InvitationMode.choices)
     title = models.CharField(max_length=150, blank=True)
     procurement_rule = models.ForeignKey("configuration.ProcurementRule", null=True, blank=True, on_delete=models.PROTECT)
     opening_at = models.DateTimeField(null=True, blank=True)
     requirements = models.JSONField(default=dict, blank=True, editable=False)
+    published_pdf = models.BinaryField(null=True, editable=False)
     shared_attachment_ids = models.JSONField(default=list, blank=True)
     instructions = models.TextField()
     closing_at = models.DateTimeField()
@@ -687,6 +717,11 @@ class Solicitation(models.Model):
                 | Q(status="PUBLISHED", published_at__isnull=False, published_by__isnull=False, closing_at__gt=models.F("published_at"))
             ), name="solicitation_publication_complete"),
         ]
+
+    def save(self, *args, **kwargs):
+        if not self.invitation_mode:
+            self.invitation_mode = self.default_invitation_mode(self.kind)
+        super().save(*args, **kwargs)
 
     @property
     def effective_status(self):
@@ -987,6 +1022,13 @@ class BidEvaluation(models.Model):
     Records the evaluation criteria, scores, and the award recommendation
     so that award decisions remain compliant and auditable.
     """
+
+    class Source(models.TextChoices):
+        OFFICER = "OFFICER", "Procurement officer"
+        COMMITTEE = "COMMITTEE", "Evaluation committee"
+
+    source = models.CharField(max_length=9, choices=Source.choices, default=Source.OFFICER)
+    member_count = models.PositiveSmallIntegerField(null=True, blank=True)
 
     class Recommendation(models.TextChoices):
         AWARD = "award", "Award"

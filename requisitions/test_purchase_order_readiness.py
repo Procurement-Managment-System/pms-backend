@@ -200,6 +200,7 @@ class PurchaseOrderReadinessTests(SolicitationSetup, RequisitionTestBase):
             "solicitation_id": solicitation.pk,
             "winning_quote_id": quote.pk,
             "supplier_id": invitation.supplier_id,
+            "supplier_name": invitation.supplier.name,
             "line_prices": {item.pk: "9.00"},
         })
         rejected_price = self.client.post(generate_url, {

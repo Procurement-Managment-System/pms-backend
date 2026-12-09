@@ -21,6 +21,16 @@ def reviewer_assignments_for_request(requisition):
 
 
 def organisational_reviewers(requisition):
+    if requisition.shop_id:
+        from requisitions.services import SHOP_BUDGET_HOLDER_ROLE
+
+        reviewers = requisition.shop.reviewers.filter(is_active=True).exclude(pk=requisition.requester_id)
+        holders = list(reviewers.model.objects.filter(
+            is_active=True, groups__name__iexact=SHOP_BUDGET_HOLDER_ROLE,
+        ).exclude(pk=requisition.requester_id).values_list("pk", flat=True)[:2])
+        if len(holders) == 1:
+            reviewers = reviewers.exclude(pk=holders[0])
+        return list(reviewers)
     department = requisition.department
     if department is None or not department.is_active or department.activation_pending:
         return []
