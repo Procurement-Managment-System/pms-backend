@@ -79,6 +79,20 @@ class CatalogueCategory(models.Model):
         return self.name
 
 
+class ReviewerCategory(models.Model):
+    name = models.CharField(max_length=100, unique=True)
+    department = models.ForeignKey("departments.Department", on_delete=models.PROTECT)
+    reviewers = models.ManyToManyField(
+        settings.AUTH_USER_MODEL, blank=True, related_name="catalogue_reviewer_categories",
+    )
+
+    class Meta:
+        ordering = ["name", "pk"]
+
+    def __str__(self):
+        return self.name
+
+
 class CatalogueAvailability(models.Model):
     """An explicit school/department pair; no rows means shared availability."""
 
