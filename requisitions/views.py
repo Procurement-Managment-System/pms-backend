@@ -1303,7 +1303,7 @@ class RequisitionReviewDetailView(RequisitionAccessMixin, APIView):
         )
 
 
-# Department budget (DH-008): Reviewers are explicitly denied budget access
+# Department budget (DH-008): Budget Holder group only
 
 class DepartmentBudgetView(APIView):
     authentication_classes = [SessionAuthentication]
@@ -1311,14 +1311,12 @@ class DepartmentBudgetView(APIView):
 
     @extend_schema(
         tags=["BUDGETS"],
-        summary="View my department's budget",
+        summary="View a department budget (Budget Holders only)",
         description=(
-            "Returns the department's allocated budget for a financial year "
-            "(set by an administrator), what is pending, committed and spent "
-            "by its purchase requests, the available balance and the "
-            "utilization. Authorized budget viewers see their permitted department; an "
-            "administrator names one with the department parameter. Without "
-            "the financial_year parameter the current year is used."
+            "Returns allocated, pending, committed and spent amounts, available "
+            "balance and utilization. Only users in the Budget Holder group may "
+            "access this endpoint and must select a department. Without the "
+            "financial_year parameter the current year is used."
         ),
         operation_id="department_budget",
         request=None,
@@ -1329,7 +1327,7 @@ class DepartmentBudgetView(APIView):
             OpenApiParameter(
                 "department",
                 int,
-                description="Department id (administrators only).",
+                description="Department id (Budget Holders only).",
             ),
         ],
         responses={
@@ -1341,39 +1339,26 @@ class DepartmentBudgetView(APIView):
     )
     def get(self, request):
         user = current_user(request)
-        if user is None:
+        if user is None or not user.groups.filter(
+            name__iexact="Budget Holder"
+        ).exists():
             return Response(
-                {"detail": "Only an authorized budget viewer can view a department budget."},
+                {"detail": "Only Budget Holders can access this information."},
                 status=status.HTTP_403_FORBIDDEN,
             )
 
-        if user.groups.filter(name__iexact="Reviewer").exists():
+        department_id = request.query_params.get("department", "").strip()
+        if not department_id:
             return Response(
-                {"detail": "Reviewers cannot access department budget information."},
-                status=status.HTTP_403_FORBIDDEN,
+                {"detail": "The department parameter is required."},
+                status=status.HTTP_400_BAD_REQUEST,
             )
-
-        if user.is_staff or user.is_superuser:
-            department_id = request.query_params.get("department", "").strip()
-            if not department_id:
-                return Response(
-                    {"detail": "The department parameter is required."},
-                    status=status.HTTP_400_BAD_REQUEST,
-                )
-            if not department_id.isdigit():
-                return Response(
-                    {"detail": "The department parameter must be a number."},
-                    status=status.HTTP_400_BAD_REQUEST,
-                )
-            department = get_object_or_404(Department, pk=int(department_id))
-        else:
-            # Non-administrative budget access is confined to the assigned department.
-            department = Department.objects.filter(head=user).first()
-            if department is None:
-                return Response(
-                    {"detail": "Only an authorized budget viewer can view a department budget."},
-                    status=status.HTTP_403_FORBIDDEN,
-                )
+        if not department_id.isdigit():
+            return Response(
+                {"detail": "The department parameter must be a number."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        department = get_object_or_404(Department, pk=int(department_id))
 
         year_id = request.query_params.get("financial_year", "").strip()
         if year_id:

@@ -1939,7 +1939,9 @@ class RequestReviewTests(RequisitionTestBase):
         self.client.force_authenticate(self.head)
 
     def test_reviewer_detail_omits_budget_but_keeps_request_prices(self):
-        level = ApprovalLevel.objects.create(name="Reviewer", order=1, role="Approver")
+        level = ApprovalLevel.objects.create(
+            name="Reviewer", order=1, role="Approver"
+        )
         requisition = self.submitted(current_level=level)
         reviewer_group, _ = Group.objects.get_or_create(name="Reviewer")
         self.head.groups.add(reviewer_group)
@@ -2872,8 +2874,7 @@ def money(value):
 
 
 class DepartmentBudgetTests(RequisitionTestBase):
-    """The budgets are configured by an administrator as budget allocations;
-    the Department Head sees them with what their requests have used."""
+    """Only Budget Holders can view budget allocations and balances."""
 
     def setUp(self):
         super().setUp()
@@ -2924,9 +2925,13 @@ class DepartmentBudgetTests(RequisitionTestBase):
         self.other_department = Department.objects.create(
             name="Mathematics", code="MAT", head=self.other_head
         )
-        self.client.force_authenticate(self.head)
+        budget_holder_group, _ = Group.objects.get_or_create(name="Budget Holder")
+        self.budget_holder = make_user("budgetholder")
+        self.budget_holder.groups.add(budget_holder_group)
+        self.client.force_authenticate(self.budget_holder)
 
     def budget(self, **params):
+        params.setdefault("department", self.department.pk)
         return self.client.get(BUDGET_BASE, params)
 
     def request_in(
@@ -2954,7 +2959,7 @@ class DepartmentBudgetTests(RequisitionTestBase):
         return requisition
 
     # ---------------------------------------------------------------- AC 1
-    def test_head_sees_the_allocated_budget_of_their_department(self):
+    def test_budget_holder_sees_the_selected_department_budget(self):
         response = self.budget()
         self.assertEqual(response.status_code, 200, response.data)
         self.assertEqual(response.data["department"]["name"], "Science")
@@ -3052,9 +3057,8 @@ class DepartmentBudgetTests(RequisitionTestBase):
         self.assertEqual(money(response.data["allocated"]), Decimal("2500.00"))
         self.assertEqual(money(response.data["available"]), Decimal("2400.00"))
 
-    def test_a_department_without_a_budget_reports_it(self):
-        self.client.force_authenticate(self.other_head)
-        response = self.budget()
+    def test_budget_holder_can_view_a_department_without_a_budget(self):
+        response = self.budget(department=self.other_department.pk)
         self.assertEqual(response.status_code, 200)
         self.assertFalse(response.data["has_budget"])
         self.assertEqual(money(response.data["allocated"]), Decimal("0"))
@@ -3114,7 +3118,7 @@ class DepartmentBudgetTests(RequisitionTestBase):
         self.assertEqual(response.status_code, 400)
 
     # -------------------------------------------------------- permissions
-    def test_a_user_who_is_not_a_head_cannot_view_a_budget(self):
+    def test_a_user_without_budget_holder_role_cannot_view_a_budget(self):
         self.client.force_authenticate(self.user)
         response = self.budget()
         self.assertEqual(response.status_code, 403)
@@ -3126,29 +3130,25 @@ class DepartmentBudgetTests(RequisitionTestBase):
         response = self.budget()
         self.assertEqual(response.status_code, 403)
 
-    def test_a_head_cannot_view_another_departments_budget(self):
+    def test_budget_holder_can_select_another_department(self):
         response = self.budget(department=self.other_department.pk)
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.data["department"]["name"], "Science")
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data["department"]["name"], "Mathematics")
 
-    def test_an_administrator_must_name_the_department(self):
-        self.client.force_authenticate(self.admin)
-        response = self.budget()
+    def test_budget_holder_must_name_the_department(self):
+        response = self.client.get(BUDGET_BASE)
         self.assertEqual(response.status_code, 400)
 
-    def test_an_administrator_can_view_any_department(self):
+    def test_administrator_without_budget_holder_role_is_denied(self):
         self.client.force_authenticate(self.admin)
-        response = self.budget(department=self.department.pk)
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(money(response.data["allocated"]), Decimal("1500.00"))
+        response = self.budget()
+        self.assertEqual(response.status_code, 403)
 
-    def test_an_administrator_gets_not_found_for_an_unknown_department(self):
-        self.client.force_authenticate(self.admin)
+    def test_budget_holder_gets_not_found_for_an_unknown_department(self):
         response = self.budget(department=99999)
         self.assertEqual(response.status_code, 404)
 
-    def test_an_administrator_cannot_use_an_invalid_department(self):
-        self.client.force_authenticate(self.admin)
+    def test_budget_holder_cannot_use_an_invalid_department(self):
         response = self.budget(department="abc")
         self.assertEqual(response.status_code, 400)
 
@@ -3166,75 +3166,32 @@ class DepartmentBudgetTests(RequisitionTestBase):
         requisition.save()
         return requisition
 
-    def review(self, requisition):
-        return self.client.get(f"{REVIEW_BASE}{requisition.id}/")
-
-    def test_review_shows_the_budget_and_the_effect_of_the_request(self):
+    def test_reviewer_detail_hides_budget_but_keeps_request_prices(self):
+        level = ApprovalLevel.objects.create(
+            name="Reviewer", order=1, role="Approver"
+        )
         requisition = self.submitted_request()
-        response = self.review(requisition)
+        requisition.current_level = level
+        requisition.save(update_fields=["current_level"])
+        reviewer_group, _ = Group.objects.get_or_create(name="Reviewer")
+        self.head.groups.add(reviewer_group)
+        ReviewerAssignment.objects.create(
+            user=self.head, title="Science reviewer", department=self.department
+        )
+        self.client.force_authenticate(self.head)
+
+        response = self.client.get(f"{REVIEW_BASE}{requisition.id}/")
+
         self.assertEqual(response.status_code, 200, response.data)
-
-        budget = response.data["department_budget"]
-        self.assertTrue(budget["has_budget"])
-        self.assertEqual(money(budget["allocated"]), Decimal("1500.00"))
-        self.assertEqual(money(budget["available"]), Decimal("1500.00"))
-        self.assertEqual(money(budget["pending"]), Decimal("20.00"))
-        self.assertEqual(money(budget["request_total"]), Decimal("20.00"))
+        self.assertNotIn("department_budget", response.data)
         self.assertEqual(
-            money(budget["available_after_request"]), Decimal("1480.00")
+            money(response.data["items"][0]["estimated_unit_cost"]), Decimal("10.00")
         )
-        self.assertFalse(budget["exceeds_available"])
-        self.assertEqual(budget["financial_year"]["name"], "FY current")
-
-    def test_review_flags_a_request_that_exceeds_the_available_budget(self):
-        BudgetAllocation.objects.filter(pk=self.labs_allocation.pk).update(
-            amount=Decimal("5.00")
-        )
-        BudgetAllocation.objects.filter(pk=self.library_allocation.pk).update(
-            amount=Decimal("5.00")
-        )
-        BudgetLine.objects.all().delete()
-        requisition = self.submitted_request()
-
-        budget = self.review(requisition).data["department_budget"]
-        self.assertEqual(money(budget["available"]), Decimal("10.00"))
         self.assertEqual(
-            money(budget["available_after_request"]), Decimal("-10.00")
-        )
-        self.assertTrue(budget["exceeds_available"])
-
-    def test_review_does_not_count_an_approved_request_twice(self):
-        requisition = self.submitted_request(Requisition.Status.APPROVED)
-        budget = self.review(requisition).data["department_budget"]
-        self.assertEqual(money(budget["committed"]), Decimal("20.00"))
-        self.assertEqual(money(budget["available"]), Decimal("1480.00"))
-        self.assertEqual(
-            money(budget["available_after_request"]), Decimal("1480.00")
+            money(response.data["items"][0]["line_total"]), Decimal("20.00")
         )
 
-    def test_review_without_a_budget_does_not_flag_an_overspend(self):
-        BudgetLine.objects.all().delete()
-        BudgetAllocation.objects.all().delete()
-        requisition = self.submitted_request()
-        budget = self.review(requisition).data["department_budget"]
-        self.assertFalse(budget["has_budget"])
-        self.assertFalse(budget["exceeds_available"])
 
-    def test_review_uses_the_year_the_request_was_submitted_in(self):
-        requisition = self.submitted_request()
-        requisition.submitted_at = timezone.now() - timedelta(days=400)
-        requisition.save()
-        BudgetAllocation.objects.create(
-            cost_center=self.labs,
-            financial_year=self.past_year,
-            amount=Decimal("300.00"),
-        )
-        budget = self.review(requisition).data["department_budget"]
-        self.assertEqual(budget["financial_year"]["name"], "FY past")
-        self.assertEqual(money(budget["allocated"]), Decimal("300.00"))
-
-
-# --------------------------------------------------------------------------
 # Non-catalogue items: a line that has no catalogue entry
 # --------------------------------------------------------------------------
 class NonCatalogueItemTests(RequisitionTestBase):

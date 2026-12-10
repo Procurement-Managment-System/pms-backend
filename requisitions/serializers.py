@@ -6,7 +6,6 @@ from rest_framework import serializers
 from drf_spectacular.utils import extend_schema_field
 
 from audit.models import AuditLog
-from .budget import request_budget
 from .services import get_approvers, within_approval_limit
 from .models import Requisition, RequisitionItem, SpecificationDelegation, RequisitionReview, RequisitionAttachment
 
@@ -615,23 +614,6 @@ class DepartmentBudgetSerializer(serializers.Serializer):
     cost_centers = BudgetCostCenterSerializer(many=True)
 
 
-class RequestBudgetSerializer(serializers.Serializer):
-    """What one purchase request means for its department's budget (DH-008 AC 2)."""
-
-    financial_year = BudgetFinancialYearSerializer(allow_null=True)
-    has_budget = serializers.BooleanField()
-    allocated = serializers.DecimalField(max_digits=18, decimal_places=2)
-    pending = serializers.DecimalField(max_digits=18, decimal_places=2)
-    committed = serializers.DecimalField(max_digits=18, decimal_places=2)
-    spent = serializers.DecimalField(max_digits=18, decimal_places=2)
-    available = serializers.DecimalField(max_digits=18, decimal_places=2)
-    request_total = serializers.DecimalField(max_digits=18, decimal_places=2)
-    available_after_request = serializers.DecimalField(
-        max_digits=18, decimal_places=2
-    )
-    exceeds_available = serializers.BooleanField()
-
-
 # Request review (DH-004)
 
 class RequisitionReviewItemSerializer(RequisitionItemSerializer):
@@ -662,7 +644,6 @@ class RequisitionReviewDetailSerializer(RequisitionSerializer):
     attachments = RequisitionAttachmentSerializer(many=True, read_only=True)
     can_approve = serializers.SerializerMethodField()
     approval_completes_workflow = serializers.SerializerMethodField()
-    department_budget = serializers.SerializerMethodField()
 
     class Meta(RequisitionSerializer.Meta):
         fields = RequisitionSerializer.Meta.fields + [
@@ -670,27 +651,7 @@ class RequisitionReviewDetailSerializer(RequisitionSerializer):
             "attachments",
             "can_approve",
             "approval_completes_workflow",
-            "department_budget",
         ]
-
-    def get_fields(self):
-        fields = super().get_fields()
-        request = self.context.get("request")
-        user = getattr(request, "user", None)
-        if user and user.is_authenticated and user.groups.filter(
-            name__iexact="Reviewer"
-        ).exists():
-            # Do not calculate or return budget balances in a Reviewer response.
-            fields.pop("department_budget", None)
-        return fields
-
-    @extend_schema_field(RequestBudgetSerializer(allow_null=True))
-    def get_department_budget(self, obj):
-        """The department's budget and what this request does to it (DH-008)."""
-        data = request_budget(obj)
-        if data is None:
-            return None
-        return RequestBudgetSerializer(data).data
 
     @extend_schema_field(OpenApiTypes.BOOL)
     def get_can_approve(self, obj):
@@ -718,13 +679,3 @@ class RequisitionReviewDetailSerializer(RequisitionSerializer):
             ),
             Decimal("0"),
         )
-
-    def to_representation(self, instance):
-        data = super().to_representation(instance)
-        request = self.context.get("request")
-        user = getattr(request, "user", None)
-        if user and user.is_authenticated and user.groups.filter(name__iexact="Reviewer").exists():
-            # Request prices remain visible to Reviewers; department budget
-            # figures are not part of their approval information.
-            data.pop("department_budget", None)
-        return data
