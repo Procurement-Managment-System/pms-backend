@@ -24,7 +24,7 @@ from .views import (
 )
 
 urlpatterns = [
-    # My requisitions (DH-002 / DH-003): a Department Head's own requests,
+    # My requisitions (DH-002 / DH-003): a Reviewer's own requests,
     # drafts included. The owner-only scoping lives in the views.
     path("my/", MyRequisitionListCreateView.as_view(), name="my-requisition-list"),
     path(
@@ -48,7 +48,7 @@ urlpatterns = [
         MyRequisitionAttachmentDetailView.as_view(),
         name="my-requisition-attachment-detail",
     ),
-    # Request review (DH-004): a Department Head reviews their department's
+    # Request review (DH-004): Reviewers review requests assigned to their
     # submitted requests.
     path(
         "review/",
@@ -60,7 +60,7 @@ urlpatterns = [
         RequisitionReviewDetailView.as_view(),
         name="requisition-review-detail",
     ),
-    # Department budget (DH-008): a Department Head views their budget.
+    # Department budget (DH-008): Reviewer access is denied.
     path(
         "budget/", 
          DepartmentBudgetView.as_view(), 

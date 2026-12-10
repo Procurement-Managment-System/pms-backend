@@ -5,6 +5,7 @@ from django.db.models import Q
 from django.shortcuts import get_object_or_404
 from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework import serializers, status
+from rest_framework.authentication import SessionAuthentication
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
@@ -14,7 +15,7 @@ from audit.models import AuditLog
 from audit.services import diff, record_audit, snapshot
 from core.permissions import IsSystemAdmin
 
-from .models import Campus, CostCenter, Department
+from .models import Campus, CostCenter, Department, ReviewerAssignment
 from .serializers import (
     CampusSerializer,
     CostCenterSerializer,
@@ -22,6 +23,7 @@ from .serializers import (
     DepartmentHeadSerializer,
     DepartmentPageSerializer,
     DepartmentSerializer,
+    ReviewerAssignmentSerializer,
 )
 
 User = get_user_model()
@@ -448,4 +450,36 @@ class CostCenterDetailView(APIView):
         item.is_active = False
         item.save(update_fields=["is_active", "updated_at"])
         record_audit(action=AuditLog.Action.UPDATE, module="departments", request=request, instance=item, details="Deactivated cost centre.", changes=diff(before, snapshot(item)))
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class ReviewerAssignmentListCreateView(APIView):
+    authentication_classes = [SessionAuthentication]
+    permission_classes = [IsSystemAdmin]
+
+    @extend_schema(tags=["Reviewer assignments"], summary="List reviewer assignments", responses=ReviewerAssignmentSerializer(many=True))
+    def get(self, request):
+        assignments = ReviewerAssignment.objects.select_related("user", "department").all()
+        user_id = request.query_params.get("user")
+        if user_id:
+            assignments = assignments.filter(user_id=user_id)
+        return Response(ReviewerAssignmentSerializer(assignments, many=True).data)
+
+    @extend_schema(tags=["Reviewer assignments"], summary="Assign a Reviewer scope", request=ReviewerAssignmentSerializer, responses={201: ReviewerAssignmentSerializer})
+    def post(self, request):
+        serializer = ReviewerAssignmentSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        assignment = serializer.save()
+        record_audit(action=AuditLog.Action.CREATE, module="departments", request=request, instance=assignment, details="Assigned a reviewer scope.")
+        return Response(ReviewerAssignmentSerializer(assignment).data, status=status.HTTP_201_CREATED)
+
+
+class ReviewerAssignmentDetailView(APIView):
+    authentication_classes = [SessionAuthentication]
+    permission_classes = [IsSystemAdmin]
+
+    def delete(self, request, pk):
+        assignment = get_object_or_404(ReviewerAssignment.objects.select_related("user", "department"), pk=pk)
+        record_audit(action=AuditLog.Action.DELETE, module="departments", request=request, instance=assignment, details="Removed a reviewer scope.")
+        assignment.delete()
         return Response(status=status.HTTP_204_NO_CONTENT)

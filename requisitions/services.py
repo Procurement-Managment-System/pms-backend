@@ -3,7 +3,7 @@
 Two mechanisms run side by side when a requisition is submitted:
 
 * ``current_level`` -- the classic approval level chain, which decides who is
-  asked to approve (department head, then later Finance/CFO) and notifies the
+  asked to approve (Reviewers, then later Finance/CFO) and notifies the
   requester.
 * ``workflow_route`` -- the configured ``WorkflowRoute`` the requisition
   follows. Emergency requisitions are steered to the expedited route, the one
@@ -18,6 +18,7 @@ from django.db.models import Q
 from django.utils import timezone
 
 from approvals.models import ApprovalLevel, ApprovalRule
+from departments.models import ReviewerAssignment
 from configuration.models import WorkflowRoute
 from notifications.models import NotificationEvent
 from notifications.services import notify_staff, notify_user, notify_users
@@ -28,7 +29,7 @@ User = get_user_model()
 
 
 # --------------------------------------------------------------------------
-# Draft workflow (DH-003: a Department Head's own requests)
+# Draft workflow (DH-003: a requester's own requests)
 # --------------------------------------------------------------------------
 def is_editable(requisition):
     """Only drafts and returned requests can be changed; submitted ones are locked.
@@ -138,11 +139,10 @@ def get_first_level():
 
 
 def get_approvers(level, requisition):
-    """Users who should be asked to approve this requisition at this level.
+    """Users assigned to review this requisition at the first approval level.
 
-    The first active level goes to the requester's department head. Later
-    levels go to active members of the level's configured Django Group role.
-    A head can never approve their own request (self-approval is blocked).
+    Later levels go to active members of their configured Django Group role.
+    Requesters cannot review their own requests.
     """
     if level is None or not level.is_active:
         return []
@@ -153,10 +153,55 @@ def get_approvers(level, requisition):
         return list(User.objects.filter(
             is_active=True, groups__name=level.role,
         ).exclude(pk=requisition.requester_id).distinct())
-    head = requisition.department.head
-    if head is None or not head.is_active or head.pk == requisition.requester_id:
-        return []
-    return [head]
+    assignment_ids = []
+    assignments = ReviewerAssignment.objects.filter(
+        user__is_active=True,
+        user__groups__name__iexact="Reviewer",
+    ).select_related("user")
+    for assignment in assignments:
+        if assignment.school is not None and assignment.school != requisition.school:
+            continue
+        if assignment.section is not None and assignment.section != requisition.section:
+            continue
+        if assignment.department_id is not None and assignment.department_id != requisition.department_id:
+            continue
+        if assignment.request_type != ReviewerAssignment.RequestType.ANY and assignment.request_type != requisition.request_type:
+            continue
+        if (assignment.school is not None or assignment.section is not None or
+                assignment.department_id is not None or
+                assignment.request_type != ReviewerAssignment.RequestType.ANY):
+            if assignment.user_id != requisition.requester_id:
+                assignment_ids.append(assignment.user_id)
+    return list(User.objects.filter(pk__in=assignment_ids, is_active=True).distinct())
+
+
+def reviewer_scope_query(user=None):
+    """Build an OR query for the active Reviewer assignments that match requests."""
+    assignments = ReviewerAssignment.objects.filter(
+        user__is_active=True,
+        user__groups__name__iexact="Reviewer",
+    )
+    if user is not None:
+        assignments = assignments.filter(user=user)
+    scope = Q(pk__in=[])
+    for assignment in assignments:
+        match = Q()
+        has_scope = False
+        if assignment.school is not None:
+            match &= Q(school=assignment.school)
+            has_scope = True
+        if assignment.section is not None:
+            match &= Q(section=assignment.section)
+            has_scope = True
+        if assignment.department_id is not None:
+            match &= Q(department_id=assignment.department_id)
+            has_scope = True
+        if assignment.request_type != ReviewerAssignment.RequestType.ANY:
+            match &= Q(request_type=assignment.request_type)
+            has_scope = True
+        if has_scope:
+            scope |= match
+    return scope
 
 
 def alert_approvers(level, requisition):
@@ -435,19 +480,30 @@ def reject_requisition(requisition, reason):
 # --------------------------------------------------------------------------
 # Return for revision (DH-006)
 # --------------------------------------------------------------------------
-def is_department_head(user, requisition):
-    """Whether ``user`` is the Department Head of the requisition's department.
-
-    Only the head of the requisition's own department may send a request back
-    for revision (DH-006). A head cannot return their own request, and an
-    inactive head no longer holds the role.
-    """
-    if user is None:
+def is_reviewer(user, requisition):
+    """Whether this active Reviewer is assigned to review this requisition."""
+    if user is None or not user.is_active or user.pk == requisition.requester_id:
         return False
-    head = requisition.department.head
-    if head is None or not head.is_active:
+    first_level = get_first_level()
+    if first_level is None or requisition.current_level_id != first_level.pk:
         return False
-    return head.pk == user.pk and requisition.requester_id != user.pk
+    if not user.groups.filter(name__iexact="Reviewer").exists():
+        return False
+    return ReviewerAssignment.objects.filter(
+        user=user,
+        user__is_active=True,
+        user__groups__name__iexact="Reviewer",
+    ).filter(
+        Q(school__isnull=True) | Q(school=requisition.school),
+        Q(section__isnull=True) | Q(section=requisition.section),
+        Q(department__isnull=True) | Q(department_id=requisition.department_id),
+        Q(request_type=ReviewerAssignment.RequestType.ANY) | Q(request_type=requisition.request_type),
+    ).exclude(
+        school__isnull=True,
+        section__isnull=True,
+        department__isnull=True,
+        request_type=ReviewerAssignment.RequestType.ANY,
+    ).exists()
 
 
 def return_requisition(requisition, reason):

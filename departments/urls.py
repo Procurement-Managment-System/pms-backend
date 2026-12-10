@@ -10,9 +10,13 @@ from .views import (
     CostCenterDetailView,
     CostCenterListCreateView,
     RemoveDepartmentHeadView,
+    ReviewerAssignmentListCreateView,
+    ReviewerAssignmentDetailView,
 )
 
 urlpatterns = [
+    path("organisation-structure/reviewers/", ReviewerAssignmentListCreateView.as_view(), name="reviewer-assignment-list"),
+    path("organisation-structure/reviewers/<int:pk>/", ReviewerAssignmentDetailView.as_view(), name="reviewer-assignment-detail"),
     path("campuses/", CampusListCreateView.as_view(), name="campus-list"),
     path("campuses/<int:pk>/", CampusDetailView.as_view(), name="campus-detail"),
     path("cost-centers/", CostCenterListCreateView.as_view(), name="cost-center-list"),

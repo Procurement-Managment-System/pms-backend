@@ -11,7 +11,7 @@ class ReportGenerateSerializer(serializers.Serializer):
     date_to = serializers.DateField(required=False, allow_null=True)
     module = serializers.CharField(required=False, allow_blank=False, max_length=100)
     action = serializers.CharField(required=False, allow_blank=False, max_length=32)
-    # Department reports (DH-010). A Department Head always gets their own
+    # Department reports (DH-010). A department report owner gets their own
     # department; an administrator names one with ``department``.
     department = serializers.IntegerField(required=False, min_value=1)
     financial_year = serializers.IntegerField(required=False, min_value=1)
@@ -107,7 +107,7 @@ class ReportTypeSerializer(serializers.Serializer):
     report_type = serializers.CharField()
     name = serializers.CharField()
     description = serializers.CharField()
-    # Who the report is for: "administrator" or "department_head".
+    # Who the report is for: "administrator" or an authorized department report owner.
     audience = serializers.CharField()
     filters = serializers.ListField(child=serializers.CharField())
     export_formats = serializers.ListField(child=serializers.CharField())

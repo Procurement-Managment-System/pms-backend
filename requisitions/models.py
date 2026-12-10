@@ -35,6 +35,10 @@ class Requisition(models.Model):
         on_delete=models.PROTECT,
         related_name="requisitions",
     )
+    # Scope used to route requests to school/section reviewers. These IDs are
+    # owned by the organisation lookup service, so keep them as scalar IDs.
+    school = models.PositiveBigIntegerField(null=True, blank=True)
+    section = models.PositiveBigIntegerField(null=True, blank=True)
     title = models.CharField(max_length=255)
     # Optional while the requisition is a draft: the type is chosen before the
     # request is submitted (DH-003).

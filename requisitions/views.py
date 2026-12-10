@@ -5,6 +5,7 @@ from django.shortcuts import get_object_or_404
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework import status
+from rest_framework.authentication import SessionAuthentication
 from rest_framework.exceptions import ValidationError
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.parsers import FormParser, MultiPartParser
@@ -47,8 +48,9 @@ from .serializers import (
 from .services import (
     approval_stages,
     approve_requisition,
+    get_first_level,
     get_approvers,
-    is_department_head,
+    is_reviewer,
     is_editable,
     notify_delegate_assignment,
     notify_draft_saved,
@@ -60,6 +62,7 @@ from .services import (
     return_requisition,
     submittable_errors,
     submit_requisition,
+    reviewer_scope_query,
 )
 
 MODULE = "requisitions"
@@ -97,6 +100,11 @@ class RequisitionAccessMixin:
             return queryset.none()
         if user.is_staff or user.is_superuser:
             return queryset
+        if user.groups.filter(name__iexact="Reviewer").exists():
+            return queryset.filter(
+                Q(requester=user)
+                | (Q(status=Requisition.Status.SUBMITTED) & reviewer_scope_query(user))
+            )
         return queryset.filter(
             Q(requester=user)
             | ~Q(
@@ -114,8 +122,8 @@ class RequisitionAccessMixin:
 class MyRequisitionAccessMixin(RequisitionAccessMixin):
     """Scope the workspace to its owner (DH-003).
 
-    A Department Head only ever sees and changes their own requests, drafts
-    included; administrators can see everything.
+    Reviewers see their own requests and submitted requests assigned to their
+    scope; administrators can see everything.
     """
 
     def get_queryset(self):
@@ -407,7 +415,7 @@ class RequisitionApprovalHistoryView(RequisitionAccessMixin, APIView):
             "Returns every stage of the approval workflow with where the "
             "request stands (completed, current, rejected, upcoming, not "
             "required or not reached) and the approval actions taken, from "
-            "the audit log. Department Heads may view their own "
+            "the audit log. Reviewers may view requests they can access "
             "requisitions; administrators may view all requisitions."
         ),
         operation_id="requisition_approval_history",
@@ -528,6 +536,8 @@ class RequisitionSubmitView(RequisitionAccessMixin, APIView):
 
 
 class RequisitionApproveView(RequisitionAccessMixin, APIView):
+    authentication_classes = [SessionAuthentication]
+    permission_classes = [IsAuthenticated]
     @extend_schema(
         tags=["REQUISITIONS"],
         summary="Approve a requisition",
@@ -597,6 +607,8 @@ class RequisitionApproveView(RequisitionAccessMixin, APIView):
 
 
 class RequisitionRejectView(RequisitionAccessMixin, APIView):
+    authentication_classes = [SessionAuthentication]
+    permission_classes = [IsAuthenticated]
     @extend_schema(
         tags=["REQUISITIONS"],
         summary="Reject a requisition",
@@ -666,13 +678,15 @@ class RequisitionRejectView(RequisitionAccessMixin, APIView):
 
 
 class RequisitionReturnView(RequisitionAccessMixin, APIView):
+    authentication_classes = [SessionAuthentication]
+    permission_classes = [IsAuthenticated]
     @extend_schema(
         tags=["REQUISITIONS"],
         summary="Return a requisition for revision",
         description=(
             "Sends a submitted requisition back to the requester so they can "
             "correct the information, quantities or costs it carries. Only "
-            "the Department Head of the requisition's own department may do "
+            "a Reviewer assigned to the request's scope may do "
             "this, and a reason is required. The requisition leaves the "
             "approval pool and the requester is notified with the reason; "
             "they can then edit it and submit it again."
@@ -700,12 +714,11 @@ class RequisitionReturnView(RequisitionAccessMixin, APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        if not is_department_head(current_user(request), requisition):
+        if not is_reviewer(current_user(request), requisition):
             return Response(
                 {
                     "detail": (
-                        "Only the Department Head of this requisition's "
-                        "department can return it for revision."
+                        "Only a Reviewer assigned to this request's scope can return it for revision."
                     )
                 },
                 status=status.HTTP_403_FORBIDDEN,
@@ -725,7 +738,7 @@ class RequisitionReturnView(RequisitionAccessMixin, APIView):
             request=request,
             instance=requisition,
             details=(
-                "Requisition returned for revision by the Department Head. "
+                "Requisition returned for revision by a Reviewer. "
                 f"Reason: {reason}"
             ),
             changes=diff(before, snapshot(requisition)),
@@ -978,7 +991,7 @@ class TechnicalSpecificationView(RequisitionAccessMixin, APIView):
         )
 
 
-# My requisitions (DH-002 / DH-003): a Department Head's own requests
+# My requisitions (DH-002 / DH-003): a Reviewer's own requests
 
 class MyRequisitionListCreateView(MyRequisitionAccessMixin, APIView):
     @extend_schema(
@@ -1186,24 +1199,26 @@ class MyRequisitionAttachmentDetailView(MyRequisitionAccessMixin, APIView):
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
-# Request review (DH-004): a Department Head reviews their department's requests
+# Request review (DH-004): Reviewers review requests assigned to their scopes
 
 def _can_review(user, requisition):
-    """The Department Head of the request's department, or an administrator."""
-    if user is None or requisition.department_id is None:
+    """An assigned Reviewer at the current stage, or an administrator."""
+    if user is None:
         return False
     if user.is_staff or user.is_superuser:
         return True
-    return is_department_head(user, requisition)
+    return is_reviewer(user, requisition)
 
 
 class RequisitionReviewListView(RequisitionAccessMixin, APIView):
+    authentication_classes = [SessionAuthentication]
+    permission_classes = [IsAuthenticated]
     @extend_schema(
         tags=["REQUISITIONS"],
         summary="List purchase requests available for review",
         description=(
             "Returns the submitted purchase requests of the departments the "
-            "authenticated Department Head leads, most recent first."
+            "authenticated Reviewers' assigned requests, most recent first."
         ),
         operation_id="requisition_review_list",
         request=None,
@@ -1218,16 +1233,16 @@ class RequisitionReviewListView(RequisitionAccessMixin, APIView):
     )
     def get(self, request):
         user = current_user(request)
-        requisitions = self.get_queryset().filter(
-            status=Requisition.Status.SUBMITTED, department__isnull=False
-        )
+        requisitions = self.get_queryset().filter(status=Requisition.Status.SUBMITTED)
         if user is None:
             requisitions = requisitions.none()
         elif not (user.is_staff or user.is_superuser):
-            # The head of the department, never their own request.
-            requisitions = requisitions.filter(department__head=user).exclude(
-                requester=user
-            )
+            first_level = get_first_level()
+            if first_level is None or not user.groups.filter(name__iexact="Reviewer").exists():
+                requisitions = requisitions.none()
+            else:
+                requisitions = requisitions.filter(current_level=first_level)
+                requisitions = requisitions.filter(reviewer_scope_query(user)).exclude(requester=user)
         search = request.query_params.get("search", "").strip()
         if search:
             requisitions = requisitions.filter(title__icontains=search)
@@ -1241,13 +1256,15 @@ class RequisitionReviewListView(RequisitionAccessMixin, APIView):
 
 
 class RequisitionReviewDetailView(RequisitionAccessMixin, APIView):
+    authentication_classes = [SessionAuthentication]
+    permission_classes = [IsAuthenticated]
     @extend_schema(
         tags=["REQUISITIONS"],
         summary="View the details of a purchase request for review",
         description=(
             "Returns the request information, items with estimated costs, "
-            "supporting documents and current status. Only the Department "
-            "Head of the request's department can open it."
+            "supporting documents and current status. Only a Reviewer assigned "
+            "to the request's scope can open it."
         ),
         operation_id="requisition_review_retrieve",
         request=None,
@@ -1263,8 +1280,7 @@ class RequisitionReviewDetailView(RequisitionAccessMixin, APIView):
             return Response(
                 {
                     "detail": (
-                        "Only the Department Head of this request's "
-                        "department can review it."
+                        "Only a Reviewer assigned to this request's scope can review it."
                     )
                 },
                 status=status.HTTP_403_FORBIDDEN,
@@ -1277,16 +1293,21 @@ class RequisitionReviewDetailView(RequisitionAccessMixin, APIView):
         return Response(
             RequisitionReviewDetailSerializer(
                 requisition,
-                context={"request": request, "can_approve": can_approve},
+                context={
+                    "request": request,
+                    "can_approve": can_approve,
+                    "is_reviewer": bool(user and user.groups.filter(name__iexact="Reviewer").exists()),
+                },
             ).data,
             status=status.HTTP_200_OK,
         )
 
 
-# Department budget (DH-008): a Department Head views their department's budget
+# Department budget (DH-008): Reviewers are explicitly denied budget access
 
 class DepartmentBudgetView(APIView):
-    permission_classes = [AllowAny]  # NOTE: Change to IsAuthenticated before wider deployment.
+    authentication_classes = [SessionAuthentication]
+    permission_classes = [IsAuthenticated]
 
     @extend_schema(
         tags=["BUDGETS"],
@@ -1295,7 +1316,7 @@ class DepartmentBudgetView(APIView):
             "Returns the department's allocated budget for a financial year "
             "(set by an administrator), what is pending, committed and spent "
             "by its purchase requests, the available balance and the "
-            "utilization. A Department Head sees their own department; an "
+            "utilization. Authorized budget viewers see their permitted department; an "
             "administrator names one with the department parameter. Without "
             "the financial_year parameter the current year is used."
         ),
@@ -1322,7 +1343,13 @@ class DepartmentBudgetView(APIView):
         user = current_user(request)
         if user is None:
             return Response(
-                {"detail": "Only a Department Head can view a department budget."},
+                {"detail": "Only an authorized budget viewer can view a department budget."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        if user.groups.filter(name__iexact="Reviewer").exists():
+            return Response(
+                {"detail": "Reviewers cannot access department budget information."},
                 status=status.HTTP_403_FORBIDDEN,
             )
 
@@ -1340,11 +1367,11 @@ class DepartmentBudgetView(APIView):
                 )
             department = get_object_or_404(Department, pk=int(department_id))
         else:
-            # A Department Head only ever sees their own department.
+            # Non-administrative budget access is confined to the assigned department.
             department = Department.objects.filter(head=user).first()
             if department is None:
                 return Response(
-                    {"detail": "Only a Department Head can view a department budget."},
+                    {"detail": "Only an authorized budget viewer can view a department budget."},
                     status=status.HTTP_403_FORBIDDEN,
                 )
 

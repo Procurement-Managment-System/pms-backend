@@ -79,3 +79,43 @@ class CostCenter(models.Model):
 
     def __str__(self):
         return f"{self.code} — {self.name}"
+
+
+class ReviewerAssignment(models.Model):
+    """Which requisitions a Reviewer may review, by organisation and request type."""
+
+    class RequestType(models.TextChoices):
+        ANY = "any", "Any type"
+        GOODS = "goods", "Goods"
+        SERVICES = "services", "Services"
+
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="reviewer_assignments",
+    )
+    title = models.CharField(max_length=120)
+    # IDs are supplied by the organisation/requisition lookup service. Those
+    # directory models are owned by that service and are not duplicated here.
+    school = models.PositiveBigIntegerField(null=True, blank=True)
+    section = models.PositiveBigIntegerField(null=True, blank=True)
+    department = models.ForeignKey(
+        Department,
+        null=True,
+        blank=True,
+        on_delete=models.CASCADE,
+        related_name="reviewer_assignments",
+    )
+    request_type = models.CharField(
+        max_length=12,
+        choices=RequestType.choices,
+        default=RequestType.ANY,
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["user_id", "title", "id"]
+
+    def __str__(self):
+        return f"{self.title} — {self.user}"

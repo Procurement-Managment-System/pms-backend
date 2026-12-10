@@ -8,7 +8,7 @@ shape model instances into the response fields the frontend receives.
 from django.contrib.auth import get_user_model
 from rest_framework import serializers
 
-from .models import Campus, CostCenter, Department
+from .models import Campus, CostCenter, Department, ReviewerAssignment
 
 User = get_user_model()
 
@@ -132,3 +132,36 @@ class CostCenterSerializer(serializers.ModelSerializer):
 
     def validate_code(self, value):
         return value.strip().upper()
+
+
+class ReviewerAssignmentSerializer(serializers.ModelSerializer):
+    user = serializers.PrimaryKeyRelatedField(queryset=User.objects.filter(is_active=True))
+    department_name = serializers.CharField(source="department.name", read_only=True, default=None)
+
+    class Meta:
+        model = ReviewerAssignment
+        fields = [
+            "id", "user", "title", "school", "section", "department",
+            "department_name", "request_type", "created_at", "updated_at",
+        ]
+        read_only_fields = ["id", "created_at", "updated_at"]
+
+    def validate_title(self, value):
+        title = value.strip()
+        if not title:
+            raise serializers.ValidationError("Enter the reviewer's assignment title.")
+        return title
+
+    def validate(self, attrs):
+        user = attrs.get("user", getattr(self.instance, "user", None))
+        school = attrs.get("school", getattr(self.instance, "school", None))
+        section = attrs.get("section", getattr(self.instance, "section", None))
+        department = attrs.get("department", getattr(self.instance, "department", None))
+        request_type = attrs.get(
+            "request_type", getattr(self.instance, "request_type", ReviewerAssignment.RequestType.ANY)
+        )
+        if user and not user.groups.filter(name__iexact="Reviewer").exists():
+            raise serializers.ValidationError({"user": "Assign the Reviewer role before adding reviewer scopes."})
+        if school is None and section is None and department is None and request_type == ReviewerAssignment.RequestType.ANY:
+            raise serializers.ValidationError("Choose at least one school, section, department, or request type scope.")
+        return attrs

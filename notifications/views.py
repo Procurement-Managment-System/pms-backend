@@ -3,6 +3,7 @@ from django.utils import timezone
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework import status
+from rest_framework.authentication import SessionAuthentication
 from rest_framework.generics import GenericAPIView
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
@@ -11,12 +12,19 @@ from audit.services import audited_create, audited_delete, audited_update
 from core.permissions import IsAdminOrReadOnly
 from core.temp_auth import current_user
 
-from .models import Notification, NotificationRule, NotificationTemplate
+from .models import Notification, NotificationEvent, NotificationRule, NotificationTemplate
 from .serializers import (
     NotificationRuleSerializer,
     NotificationSerializer,
     NotificationTemplateSerializer,
 )
+
+
+def _user_notifications(user):
+    queryset = Notification.objects.filter(recipient=user)
+    if user.groups.filter(name__iexact="Reviewer").exists():
+        queryset = queryset.exclude(event=NotificationEvent.BUDGET_EXHAUSTION)
+    return queryset
 
 
 # ---------------------------------------------------------------- templates
@@ -212,13 +220,14 @@ class NotificationListView(GenericAPIView):
     """A user's own notifications."""
 
     serializer_class = NotificationSerializer
-    permission_classes = [AllowAny]  # NOTE: Change to IsAuthenticated before wider deployment.
+    authentication_classes = [SessionAuthentication]
+    permission_classes = [IsAuthenticated]
 
     def get_queryset(self):
         user = current_user(self.request)
         if user is None:
             return Notification.objects.none()
-        queryset = Notification.objects.filter(recipient=user)
+        queryset = _user_notifications(user)
         unread = self.request.query_params.get("unread")
         if unread is not None and unread.lower() == "true":
             queryset = queryset.filter(is_read=False)
@@ -249,13 +258,14 @@ class NotificationListView(GenericAPIView):
 
 class NotificationDetailView(GenericAPIView):
     serializer_class = NotificationSerializer
-    permission_classes = [AllowAny]  # NOTE: Change to IsAuthenticated before wider deployment.
+    authentication_classes = [SessionAuthentication]
+    permission_classes = [IsAuthenticated]
 
     def get_queryset(self):
         user = current_user(self.request)
         if user is None:
             return Notification.objects.none()
-        return Notification.objects.filter(recipient=user)
+        return _user_notifications(user)
 
     @extend_schema(
         tags=["NOTIFICATIONS"],
@@ -269,13 +279,14 @@ class NotificationDetailView(GenericAPIView):
 
 class NotificationReadView(GenericAPIView):
     serializer_class = NotificationSerializer
-    permission_classes = [AllowAny]  # NOTE: Change to IsAuthenticated before wider deployment.
+    authentication_classes = [SessionAuthentication]
+    permission_classes = [IsAuthenticated]
 
     def get_queryset(self):
         user = current_user(self.request)
         if user is None:
             return Notification.objects.none()
-        return Notification.objects.filter(recipient=user)
+        return _user_notifications(user)
 
     @extend_schema(
         tags=["NOTIFICATIONS"],
@@ -294,7 +305,8 @@ class NotificationReadView(GenericAPIView):
 
 class NotificationReadAllView(GenericAPIView):
     serializer_class = NotificationSerializer
-    permission_classes = [AllowAny]  # NOTE: Change to IsAuthenticated before wider deployment.
+    authentication_classes = [SessionAuthentication]
+    permission_classes = [IsAuthenticated]
 
     @extend_schema(
         tags=["NOTIFICATIONS"],
@@ -306,7 +318,7 @@ class NotificationReadAllView(GenericAPIView):
         user = current_user(request)
         if user is None:
             return Response({"updated": 0}, status=status.HTTP_200_OK)
-        updated = Notification.objects.filter(
-            recipient=user, is_read=False
-        ).update(is_read=True, read_at=timezone.now())
+        updated = _user_notifications(user).filter(is_read=False).update(
+            is_read=True, read_at=timezone.now()
+        )
         return Response({"updated": updated}, status=status.HTTP_200_OK)

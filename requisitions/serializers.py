@@ -144,6 +144,8 @@ class RequisitionSerializer(serializers.ModelSerializer):
             "id",
             "requester",
             "title",
+            "school",
+            "section",
             "department",
             "department_name",
             "request_type",
@@ -176,7 +178,7 @@ class RequisitionSerializer(serializers.ModelSerializer):
             # Only the assigned delegate may change the specifications, via
             # the dedicated technical specification endpoint (REQ-06).
             "technical_specifications",
-            # Set by the Department Head when the request is returned for
+            # Set by the Reviewer when the request is returned for
             # revision (DH-006); the requester reads it, never writes it.
             "return_reason",
             "returned_at",
@@ -633,7 +635,7 @@ class RequestBudgetSerializer(serializers.Serializer):
 # Request review (DH-004)
 
 class RequisitionReviewItemSerializer(RequisitionItemSerializer):
-    """An item with its estimated cost, as the Department Head reviews it (DH-004)."""
+    """An item with its estimated cost, as a Reviewer reviews it (DH-004)."""
 
     line_total = serializers.SerializerMethodField()
 
@@ -649,7 +651,7 @@ class RequisitionReviewItemSerializer(RequisitionItemSerializer):
 
 
 class RequisitionReviewDetailSerializer(RequisitionSerializer):
-    """A purchase request as the Department Head reviews it (DH-004).
+    """A purchase request as a Reviewer reviews it (DH-004).
 
     Everything in RequisitionSerializer, plus estimated costs and the
     supporting documents. Read only.
@@ -670,6 +672,17 @@ class RequisitionReviewDetailSerializer(RequisitionSerializer):
             "approval_completes_workflow",
             "department_budget",
         ]
+
+    def get_fields(self):
+        fields = super().get_fields()
+        request = self.context.get("request")
+        user = getattr(request, "user", None)
+        if user and user.is_authenticated and user.groups.filter(
+            name__iexact="Reviewer"
+        ).exists():
+            # Do not calculate or return budget balances in a Reviewer response.
+            fields.pop("department_budget", None)
+        return fields
 
     @extend_schema_field(RequestBudgetSerializer(allow_null=True))
     def get_department_budget(self, obj):
@@ -705,3 +718,13 @@ class RequisitionReviewDetailSerializer(RequisitionSerializer):
             ),
             Decimal("0"),
         )
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        request = self.context.get("request")
+        user = getattr(request, "user", None)
+        if user and user.is_authenticated and user.groups.filter(name__iexact="Reviewer").exists():
+            # Request prices remain visible to Reviewers; department budget
+            # figures are not part of their approval information.
+            data.pop("department_budget", None)
+        return data

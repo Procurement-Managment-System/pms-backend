@@ -1,7 +1,7 @@
 """Documented report API with explicit request handling.
 
-Administrators use the system reports. A Department Head generates and
-downloads the department reports (DH-010) for their own department.
+Administrators use the system reports. Department report access is restricted
+to authorized report owners; Reviewers cannot access department or budget reports.
 """
 
 import csv
@@ -17,8 +17,10 @@ from django.utils.timezone import localtime
 from django.core.serializers.json import DjangoJSONEncoder
 from drf_spectacular.utils import OpenApiParameter, OpenApiTypes, extend_schema
 from rest_framework import serializers, status
+from rest_framework.authentication import SessionAuthentication
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.permissions import AllowAny
+from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -49,11 +51,15 @@ def _is_admin(user):
     return user is not None and (user.is_staff or user.is_superuser)
 
 
+def _is_reviewer(user):
+    return bool(user and user.is_authenticated and user.groups.filter(name__iexact="Reviewer").exists())
+
+
 def _administrators_only(request, report_type):
     """True when a signed-in user who is not an administrator asks for a system report.
 
-    The system reports stay with administrators; a Department Head only gets
-    the department reports. While authentication is off nobody is signed in,
+    The system reports stay with administrators; department report owners only
+    get reports they are authorized to access. While authentication is off nobody is signed in,
     so nothing is refused.
     """
     if report_type in DEPARTMENT_REPORT_TYPES:
@@ -64,7 +70,7 @@ def _administrators_only(request, report_type):
 def _visible_runs(request):
     """The saved reports the caller may open.
 
-    A department report belongs to the Department Head who generated it
+    A department report belongs to the user who generated it
     (administrators see them all). The system reports are for administrators.
     """
     runs = ReportRun.objects.select_related("generated_by")
@@ -72,6 +78,8 @@ def _visible_runs(request):
     if request.user.is_authenticated:
         if _is_admin(user):
             return runs
+        if _is_reviewer(user):
+            return runs.none()
         return runs.filter(report_type__in=DEPARTMENT_REPORT_TYPES, generated_by=user)
 
     # TEMPORARY: authentication is off, so the system reports stay visible to
@@ -89,7 +97,13 @@ def _resolve_department(user, requested_id):
     """Return ``(department, error_response)`` for a department report."""
     if user is None:
         return None, Response(
-            {"detail": "Only a Department Head can generate department reports."},
+            {"detail": "Only an authorized department report owner can generate department reports."},
+            status=status.HTTP_403_FORBIDDEN,
+        )
+
+    if _is_reviewer(user):
+        return None, Response(
+            {"detail": "Reviewers cannot access department reports."},
             status=status.HTTP_403_FORBIDDEN,
         )
 
@@ -109,10 +123,10 @@ def _resolve_department(user, requested_id):
             )
         return department, None
 
-    # A Department Head only ever gets their own department.
+    # A report owner only gets the department assigned to their account.
     if own is None:
         return None, Response(
-            {"detail": "Only a Department Head can generate department reports."},
+            {"detail": "Only an authorized department report owner can generate department reports."},
             status=status.HTTP_403_FORBIDDEN,
         )
     return own, None
@@ -138,7 +152,7 @@ class ReportTypeListView(APIView):
         description=(
             "Returns report choices, available filters, and supported export "
             "formats. Each report has an audience: administrator reports are "
-            "for administrators, department_head reports for Department Heads."
+            "for administrators, department reports for authorized report owners."
         ),
         responses=ReportTypeSerializer(many=True),
     )
@@ -155,14 +169,15 @@ class ReportTypeListView(APIView):
 class ReportListCreateView(APIView):
     """List generated reports or synchronously generate a new snapshot."""
 
-    permission_classes = [AllowAny]  # NOTE: Change to IsAuthenticated before wider deployment.
+    authentication_classes = [SessionAuthentication]
+    permission_classes = [IsAuthenticated]
 
     @extend_schema(
         tags=["Reports"],
         summary="List generated reports",
         operation_id="reports_list",
         description=(
-            "Administrators see every generated report. A Department Head sees "
+            "Administrators see every generated report. Report owners see only "
             "the department reports they generated."
         ),
         parameters=[OpenApiParameter("page", int, description="Page number.")],
@@ -183,7 +198,7 @@ class ReportListCreateView(APIView):
         description=(
             "Validates the selected report and filters, builds a bounded snapshot "
             "from existing project data, saves it for later export, and records the action. "
-            "Department reports are built for the Department Head's own department; "
+            "Department reports are built for the report owner's assigned department; "
             "an administrator names one with the department filter."
         ),
         request=ReportGenerateSerializer,
@@ -204,7 +219,7 @@ class ReportListCreateView(APIView):
         user = current_user(request)
 
         # 2. System reports are for administrators; department reports are
-        #    built for one department (the Department Head's own).
+        #    built for the report owner's assigned department.
         if _administrators_only(request, report_type):
             return Response(
                 {"detail": "Only administrators can generate this report."},
@@ -256,7 +271,8 @@ class ReportListCreateView(APIView):
 class ReportDetailView(APIView):
     """Return one previously generated report snapshot."""
 
-    permission_classes = [AllowAny]  # NOTE: Change to IsAuthenticated before wider deployment.
+    authentication_classes = [SessionAuthentication]
+    permission_classes = [IsAuthenticated]
 
     def get_report(self, request, pk):
         return get_object_or_404(_visible_runs(request), pk=pk)
@@ -276,7 +292,8 @@ class ReportDetailView(APIView):
 class ReportExportView(APIView):
     """Download a generated report as CSV or JSON."""
 
-    permission_classes = [AllowAny]  # NOTE: Change to IsAuthenticated before wider deployment.
+    authentication_classes = [SessionAuthentication]
+    permission_classes = [IsAuthenticated]
 
     @extend_schema(
         tags=["Reports"],

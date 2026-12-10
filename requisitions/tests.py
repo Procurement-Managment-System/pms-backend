@@ -22,7 +22,7 @@ from approvals.models import ApprovalLevel, ApprovalRule
 from audit.models import AuditLog
 from catalogue.models import CatalogueItem
 from configuration.models import BudgetAllocation, BudgetLine, FinancialYear
-from departments.models import CostCenter, Department
+from departments.models import CostCenter, Department, ReviewerAssignment
 from notifications.models import Notification, NotificationEvent
 
 from .models import (
@@ -1938,6 +1938,23 @@ class RequestReviewTests(RequisitionTestBase):
     def as_head(self):
         self.client.force_authenticate(self.head)
 
+    def test_reviewer_detail_omits_budget_but_keeps_request_prices(self):
+        level = ApprovalLevel.objects.create(name="Reviewer", order=1, role="Approver")
+        requisition = self.submitted(current_level=level)
+        reviewer_group, _ = Group.objects.get_or_create(name="Reviewer")
+        self.head.groups.add(reviewer_group)
+        ReviewerAssignment.objects.create(
+            user=self.head, title="Science reviewer", department=self.department
+        )
+        self.client.force_authenticate(self.head)
+
+        response = self.client.get(f"{REVIEW_BASE}{requisition.id}/")
+
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertNotIn("department_budget", response.data)
+        self.assertEqual(Decimal(str(response.data["items"][0]["estimated_unit_cost"])), Decimal("10.00"))
+        self.assertEqual(Decimal(str(response.data["items"][0]["line_total"])), Decimal("20.00"))
+
     # ---------------------------------------------------------------- list
     def test_head_sees_submitted_requests_of_their_department(self):
         mine = self.submitted()
@@ -3099,6 +3116,13 @@ class DepartmentBudgetTests(RequisitionTestBase):
     # -------------------------------------------------------- permissions
     def test_a_user_who_is_not_a_head_cannot_view_a_budget(self):
         self.client.force_authenticate(self.user)
+        response = self.budget()
+        self.assertEqual(response.status_code, 403)
+
+    def test_reviewer_cannot_call_the_department_budget_api(self):
+        reviewer_group, _ = Group.objects.get_or_create(name="Reviewer")
+        self.head.groups.add(reviewer_group)
+        self.client.force_authenticate(self.head)
         response = self.budget()
         self.assertEqual(response.status_code, 403)
 
