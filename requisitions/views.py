@@ -101,6 +101,7 @@ from .serializers import (
     FinanceDocumentVerificationSerializer,
     FinanceDocumentDecisionSerializer,
     PurchaseOrderSerializer,
+    PurchaseOrderUpdateSerializer,
     StoreManagerPurchaseOrderSerializer,
     SolicitationClarificationSerializer,
     SolicitationClarificationResponseSerializer,
@@ -3294,7 +3295,7 @@ class PurchaseOrderListView(generics.GenericAPIView):
 
     def get_permissions(self):
         if self.request.method != "GET":
-            return [CanAccessProcurement()]
+            return [CanAccessProcurement(), AuditorReadOnly()]
         return super().get_permissions()
 
     @extend_schema(
@@ -3313,7 +3314,7 @@ class PurchaseOrderListView(generics.GenericAPIView):
         ))
         if not CanAccessProcurement().has_permission(request, self):
             if request.user.groups.filter(name__iregex=r"^(cfo|chief financial officer)$").exists():
-                orders = orders.filter(Q(signing_state="PENDING_CFO") | Q(signing_state="SIGNED"))
+                orders = orders.filter(delivery_status=PurchaseOrder.DeliveryStatus.SENT)
             elif CanAccessFinance().has_permission(request, self):
                 orders = orders.filter(signing_state="SIGNED", delivery_status="SENT", distribution_recipient_ids__contains=[request.user.pk])
             elif IsStoreManager().has_permission(request, self):
@@ -3393,7 +3394,7 @@ class PurchaseOrderDetailView(generics.GenericAPIView):
 
     def get_permissions(self):
         if self.request.method != "GET":
-            return [CanAccessProcurement()]
+            return [CanAccessProcurement(), AuditorReadOnly()]
         return super().get_permissions()
 
     @extend_schema(
@@ -3410,7 +3411,7 @@ class PurchaseOrderDetailView(generics.GenericAPIView):
         )
         if not CanAccessProcurement().has_permission(request, self) and CanAccessFinance().has_permission(request, self):
             is_cfo = request.user.groups.filter(name__iregex=r"^(cfo|chief financial officer)$").exists()
-            if not ((is_cfo and order.signing_state in ("PENDING_CFO", "SIGNED")) or (order.signing_state == "SIGNED" and order.delivery_status == "SENT" and request.user.pk in order.distribution_recipient_ids)):
+            if not ((is_cfo and order.delivery_status == "SENT") or (order.signing_state == "SIGNED" and order.delivery_status == "SENT" and request.user.pk in order.distribution_recipient_ids)):
                 raise PermissionDenied("This purchase order has not been shared with you.")
         elif not CanAccessProcurement().has_permission(request, self) and IsStoreManager().has_permission(request, self):
             if order.delivery_status != "SENT" or (order.signing_state == "SIGNED" and request.user.pk not in order.distribution_recipient_ids):
@@ -3420,6 +3421,21 @@ class PurchaseOrderDetailView(generics.GenericAPIView):
         else:
             data = StoreManagerPurchaseOrderSerializer(order, context={"request": request}).data
         return Response(data, status=status.HTTP_200_OK)
+
+    @extend_schema(
+        tags=["PURCHASE ORDERS"],
+        summary="Edit a purchase order before goods are received",
+        request=PurchaseOrderUpdateSerializer,
+        responses={200: PurchaseOrderSerializer, 400: OpenApiTypes.OBJECT},
+    )
+    def patch(self, request, pk):
+        from .orders import edit_purchase_order
+        from .serializers import PurchaseOrderUpdateSerializer
+
+        serializer = PurchaseOrderUpdateSerializer(data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        order = edit_purchase_order(pk, serializer.validated_data, request)
+        return Response(PurchaseOrderSerializer(order, context={"request": request}).data)
 
 
 class RequisitionPurchaseOrderGenerateView(generics.GenericAPIView):
@@ -3448,11 +3464,11 @@ class PurchaseOrderTemplateView(generics.GenericAPIView):
 
     def get(self, request, pk):
         from django.http import HttpResponse
-        from .purchase_order_template import purchase_order_workbook
+        from .purchase_order_pdf import purchase_order_pdf
 
         order = get_object_or_404(PurchaseOrder, pk=pk)
-        response = HttpResponse(purchase_order_workbook(order), content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
-        response["Content-Disposition"] = f'attachment; filename="{order.reference}.xlsx"'
+        response = HttpResponse(purchase_order_pdf(order), content_type="application/pdf")
+        response["Content-Disposition"] = f'attachment; filename="{order.reference}.pdf"'
         return response
 
 

@@ -52,7 +52,19 @@ class PurchaseOrderSerializer(serializers.ModelSerializer):
             "last_error", "dispatched_at", "dispatched_by",
             "signing_state", "signed_by", "signed_at", "distribution_recipient_ids",
         ]
-        extra_kwargs = {"requisition": {"validators": []}, "quote": {"validators": []}}
+        extra_kwargs = {
+            "requisition": {"validators": []}, "quote": {"validators": []},
+            "delivery_address": {"required": False}, "terms": {"required": False},
+            "expected_delivery_date": {"required": False, "allow_null": True},
+        }
+
+
+class PurchaseOrderUpdateSerializer(serializers.Serializer):
+    supplier = serializers.PrimaryKeyRelatedField(queryset=Supplier.objects.all(), required=False)
+    line_prices = PurchaseOrderPriceSerializer(many=True, required=False)
+    delivery_address = serializers.CharField(required=False, allow_blank=False)
+    expected_delivery_date = serializers.DateField(required=False, allow_null=True)
+    terms = serializers.CharField(required=False, allow_blank=False)
 
 
 class StoreManagerPurchaseOrderSerializer(serializers.ModelSerializer):
