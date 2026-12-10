@@ -18,6 +18,11 @@ class CatalogueItem(models.Model):
         GOODS = "goods", "Goods"
         SERVICES = "services", "Services"
 
+    class ProcurementClass(models.TextChoices):
+        ACADEMIC = "academic", "Academic"
+        NON_ACADEMIC = "non_academic", "Non-academic"
+        SHOP_SERVICES = "shop_services", "Shop services"
+
     name = models.CharField(max_length=200)
     code = models.CharField(max_length=100, blank=True)
     review_status = models.CharField(
@@ -52,6 +57,12 @@ class CatalogueItem(models.Model):
     )
     categories = models.ManyToManyField(
         "CatalogueCategory", blank=True, related_name="catalogue_items"
+    )
+    procurement_class = models.CharField(max_length=24, choices=ProcurementClass.choices, blank=True)
+    classification_depends_on_use = models.BooleanField(default=False)
+    reviewer_category = models.ForeignKey(
+        "ReviewerCategory", null=True, blank=True, on_delete=models.PROTECT,
+        related_name="catalogue_items",
     )
     is_active = models.BooleanField(default=True)
     created_at = models.DateTimeField(auto_now_add=True)
