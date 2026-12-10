@@ -67,6 +67,7 @@ from requisitions.serializers import (
     AwardSerializer,
     PurchaseOrderDeliveryUpdateSerializer,
 )
+from requisitions.negotiations import SupplierQuoteNegotiationView
 
 
 class PurchaseOrderConflict(APIException):
@@ -286,7 +287,7 @@ class SupplierQuotationListView(generics.GenericAPIView):
         from requisitions.models import SupplierQuote
         quotes = SupplierQuote.objects.filter(
             invitation__supplier=request.supplier,
-        ).select_related("invitation__solicitation").prefetch_related("status_changes", "attachments").order_by("-submitted_at")
+        ).select_related("invitation__solicitation").prefetch_related("status_changes", "attachments", "lines", "negotiations__created_by").order_by("-submitted_at")
         return Response(SupplierQuotationSerializer(quotes, many=True).data)
 
 
@@ -298,7 +299,7 @@ class SupplierQuotationDetailView(generics.GenericAPIView):
     def get(self, request, pk):
         from requisitions.models import SupplierQuote
         try:
-            quote = SupplierQuote.objects.select_related("invitation__solicitation").prefetch_related("status_changes", "attachments").get(
+            quote = SupplierQuote.objects.select_related("invitation__solicitation").prefetch_related("status_changes", "attachments", "lines", "negotiations__created_by").get(
                 pk=pk,
                 invitation__supplier=request.supplier,
             )

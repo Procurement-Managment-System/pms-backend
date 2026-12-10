@@ -14,7 +14,7 @@ from audit.models import AuditLog
 from configuration.services import organisation_today
 from core.payment_evidence import validate_evidence_file
 from suppliers.models import Supplier
-from .models import Solicitation, SolicitationInvitation, SupplierQuote, SupplierQuoteLine, SupplierQuoteAttachment, SolicitationClarification, SupplierQuoteStatusChange, Award
+from .models import Solicitation, SolicitationInvitation, SupplierQuote, SupplierQuoteLine, SupplierQuoteAttachment, SolicitationClarification, SupplierQuoteStatusChange, SupplierQuoteNegotiation, Award
 from .models import PurchaseOrder
 from .budget import request_budget
 from .services import can_approve_requisition, get_approvers, is_budget_holder_level, next_level, payment_summary, exception_authorization_valid, excluded_approver_ids, within_approval_limit
@@ -240,11 +240,11 @@ class SupplierQuoteSerializer(serializers.ModelSerializer):
     class Meta:
         model = SupplierQuote
         fields = [
-            "id", "supplier_name", "amount", "currency", "response", "submitted_at",
+            "id", "supplier_name", "amount", "original_amount", "original_lines", "currency", "response", "submitted_at",
             "valid_until", "delivery_days", "delivery_date", "delivery_terms",
             "payment_terms", "notes", "status", "reference", "lines",
         ]
-        read_only_fields = ["id", "currency", "submitted_at", "status", "reference", "supplier_name"]
+        read_only_fields = ["id", "original_amount", "original_lines", "currency", "submitted_at", "status", "reference", "supplier_name"]
 
     def validate_amount(self, value):
         if value <= 0:
@@ -256,9 +256,13 @@ class SolicitationQuoteSerializer(SupplierQuoteSerializer):
     """A supplier response as Procurement reviews it, with its attachments."""
 
     attachments = SupplierQuoteAttachmentSerializer(many=True, read_only=True)
+    negotiations = serializers.SerializerMethodField()
+
+    def get_negotiations(self, obj):
+        return SupplierQuoteNegotiationSerializer(obj.negotiations.select_related("created_by"), many=True).data
 
     class Meta(SupplierQuoteSerializer.Meta):
-        fields = SupplierQuoteSerializer.Meta.fields + ["attachments"]
+        fields = SupplierQuoteSerializer.Meta.fields + ["attachments", "negotiations"]
         read_only_fields = SupplierQuoteSerializer.Meta.fields + ["attachments"]
 
 
@@ -269,17 +273,38 @@ class SupplierQuoteStatusChangeSerializer(serializers.ModelSerializer):
         read_only_fields = fields
 
 
+class SupplierQuoteNegotiationSerializer(serializers.ModelSerializer):
+    actor_name = serializers.SerializerMethodField()
+
+    class Meta:
+        model = SupplierQuoteNegotiation
+        fields = ["id", "actor", "action", "amount", "lines", "message", "actor_name", "created_at"]
+        read_only_fields = fields
+
+    def get_actor_name(self, obj):
+        return obj.created_by.get_full_name() if obj.created_by else ""
+
+
+class SupplierQuoteNegotiationInputSerializer(serializers.Serializer):
+    action = serializers.ChoiceField(choices=["OFFER", "ACCEPTED", "DECLINED"])
+    amount = serializers.DecimalField(max_digits=18, decimal_places=2, min_value=Decimal("0.01"), required=False)
+    lines = SupplierQuoteLineSerializer(many=True, required=False)
+    message = serializers.CharField(max_length=5000, allow_blank=True, required=False)
+
+
 class SupplierQuotationSerializer(serializers.ModelSerializer):
     solicitation_title = serializers.CharField(source="invitation.solicitation.title", read_only=True)
     status_history = SupplierQuoteStatusChangeSerializer(source="status_changes", many=True, read_only=True)
     attachments = SupplierPortalQuoteAttachmentSerializer(many=True, read_only=True)
+    lines = SupplierQuoteLineSerializer(many=True, read_only=True)
+    negotiations = SupplierQuoteNegotiationSerializer(many=True, read_only=True)
 
     class Meta:
         model = SupplierQuote
         fields = [
-            "id", "reference", "solicitation_title", "amount", "submitted_at",
+            "id", "reference", "solicitation_title", "amount", "original_amount", "original_lines", "submitted_at",
             "status", "status_history", "valid_until", "delivery_days", "delivery_date",
-            "delivery_terms", "payment_terms", "notes", "attachments",
+            "delivery_terms", "payment_terms", "notes", "attachments", "lines", "negotiations",
         ]
         read_only_fields = fields
 
