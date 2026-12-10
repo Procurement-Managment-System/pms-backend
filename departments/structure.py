@@ -130,6 +130,58 @@ class ReviewerCategorySerializer(serializers.ModelSerializer):
         return attrs
 
 
+class AuthApproverField(serializers.PrimaryKeyRelatedField):
+    default_error_messages = {
+        "does_not_exist": "Select staff with a verified PMS Approver grant in GreenHill Auth.",
+    }
+
+    def get_queryset(self):
+        return assignable_staff(APPROVE_PERMISSION)
+
+
+class SchoolApproversSerializer(serializers.ModelSerializer):
+    academic_approver = AuthApproverField(allow_null=True)
+    non_academic_approver = AuthApproverField(allow_null=True)
+
+    class Meta:
+        model = School
+        fields = ("id", "academic_approver", "non_academic_approver")
+
+
+class ShopApproversSerializer(serializers.ModelSerializer):
+    services_approver = AuthApproverField(allow_null=True)
+
+    class Meta:
+        model = Shop
+        fields = ("id", "services_approver")
+
+
+class OrganisationApproversView(APIView):
+    permission_classes = [IsStrictSystemAdmin]
+
+    @staticmethod
+    def get_serializer(kind, pk, *, lock=False, **kwargs):
+        if kind == "schools":
+            serializer = SchoolApproversSerializer
+            records = School.objects.filter(is_active=True, activation_pending=False)
+        elif kind == "shops":
+            serializer = ShopApproversSerializer
+            records = Shop.objects.all()
+        else:
+            raise NotFound()
+        if lock:
+            records = records.select_for_update()
+        return serializer(get_object_or_404(records, pk=pk), **kwargs)
+
+    def get(self, request, kind, pk):
+        return Response(self.get_serializer(kind, pk).data)
+
+    @transaction.atomic
+    def patch(self, request, kind, pk):
+        serializer = self.get_serializer(kind, pk, lock=True, data=request.data)
+        return OrganisationStructureView.save_record(request, serializer, AuditLog.Action.UPDATE)
+
+
 class OrganisationStructureView(APIView):
     permission_classes = [IsStrictSystemAdmin]
     serializers = {
