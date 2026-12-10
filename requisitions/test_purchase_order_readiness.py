@@ -17,6 +17,81 @@ from .tests import RequisitionTestBase, SolicitationSetup
 
 class PurchaseOrderReadinessTests(SolicitationSetup, RequisitionTestBase):
     @override_settings(EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend")
+    def test_cfo_signature_dispatches_awarded_purchase_order_to_supplier(self):
+        from django.core import mail
+        from users.models import User
+
+        solicitation = self.published()
+        solicitation.closing_at = timezone.now() - timedelta(days=1)
+        solicitation.published_at = timezone.now() - timedelta(days=2)
+        solicitation.save(update_fields=["closing_at", "published_at"])
+        invitation = solicitation.invitations.first()
+        item = self.requisition.items.get()
+        quote = SupplierQuote.objects.create(
+            invitation=invitation, amount="20.00", response="Accepted offer",
+            status=SupplierQuote.Status.AWARDED,
+        )
+        SupplierQuoteLine.objects.create(
+            quote=quote, line_key="item-1", quantity=item.quantity,
+            unit_price="10.00", line_total="20.00",
+        )
+        evaluation = BidEvaluation.objects.create(
+            requisition=self.requisition, evaluated_by=self.officer,
+            criteria="Price", score="90", recommendation="award",
+        )
+        award = Award.objects.create(
+            solicitation=solicitation, requisition=self.requisition, winning_quote=quote,
+            bid_evaluation=evaluation, awarded_by=self.officer, justification="Best offer",
+            reference="AWARD-CFO-FLOW", status=Award.Status.FINALIZED,
+            finalized_at=timezone.now(), finalized_by=self.officer,
+        )
+
+        self.client.force_authenticate(self.officer)
+        created = self.client.post(
+            reverse("requisition-purchase-order-generate", args=[self.requisition.pk]),
+            {"supplier": invitation.supplier_id, "quote": quote.pk,
+             "delivery_address": "School store", "terms": "As quoted"},
+            format="json",
+        )
+        self.assertEqual(created.status_code, 201, created.data)
+        order = PurchaseOrder.objects.get(pk=created.data["id"])
+        self.assertEqual(order.award_id, award.pk)
+
+        store = User.objects.create_user(username="award-flow-store", email="store@example.test")
+        store.groups.add(Group.objects.get_or_create(name="Store Manager")[0])
+        finance = User.objects.create_user(username="award-flow-finance", email="finance@example.test")
+        finance.groups.add(Group.objects.get_or_create(name="Finance")[0])
+        cfo_user = User.objects.create_user(username="award-flow-cfo", email="cfo@example.test")
+        cfo_user.groups.add(Group.objects.get_or_create(name="CFO")[0])
+
+        requested = self.client.post(
+            reverse("purchase-order-signing", args=[order.pk]), {"action": "request_cfo"}, format="json",
+        )
+        self.assertEqual(requested.status_code, 200, requested.data)
+        self.assertEqual(requested.data["signing_state"], "PENDING_CFO")
+        self.assertEqual(set(requested.data["distribution_recipient_ids"]), {store.pk, finance.pk})
+
+        self.client.force_authenticate(cfo_user)
+        image = BytesIO()
+        Image.new("RGB", (80, 30), "white").save(image, format="PNG")
+        signature = self.client.put(
+            reverse("purchase-order-signature"),
+            {"signature": SimpleUploadedFile("signature.png", image.getvalue(), content_type="image/png")},
+            format="multipart",
+        )
+        self.assertEqual(signature.status_code, 200, signature.data)
+        with patch("requisitions.orders.email_transport_configured", return_value=True), self.captureOnCommitCallbacks(execute=True):
+            signed = self.client.post(
+                reverse("purchase-order-signing", args=[order.pk]), {"action": "sign"}, format="json",
+            )
+        self.assertEqual(signed.status_code, 200, signed.data)
+        order.refresh_from_db()
+        self.assertEqual(order.signing_state, "SIGNED")
+        self.assertEqual(order.delivery_status, PurchaseOrder.DeliveryStatus.SENT)
+        supplier_email = next(message for message in mail.outbox if message.to == [order.supplier_email])
+        self.assertTrue(supplier_email.attachments)
+
+    @override_settings(EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend")
     def test_service_purchase_order_does_not_enter_goods_receiving(self):
         from stores.services import po_line_progress
 
@@ -197,6 +272,11 @@ class PurchaseOrderReadinessTests(SolicitationSetup, RequisitionTestBase):
         quote.status = SupplierQuote.Status.AWARDED
         quote.save(update_fields=["status"])
         self.assertEqual(readiness(), {
+            "award_id": award.pk,
+            "award_reference": award.reference,
+            "approved_by": award.finalized_by_id,
+            "approved_by_name": "CFO approval recorded",
+            "approved_at": award.finalized_at,
             "solicitation_id": solicitation.pk,
             "winning_quote_id": quote.pk,
             "supplier_id": invitation.supplier_id,
@@ -235,11 +315,20 @@ class PurchaseOrderReadinessTests(SolicitationSetup, RequisitionTestBase):
         order_id = response.data["id"]
         unsigned_dispatch = self.client.post(reverse("purchase-order-dispatch", args=[order_id]))
         self.assertEqual(unsigned_dispatch.status_code, 400)
+        from users.models import User
+        store = User.objects.create_user(username='store-test', email='store@example.test')
+        store.groups.add(Group.objects.get_or_create(name='Store Manager')[0])
+        finance = User.objects.create_user(username='finance-test', email='finance@example.test')
+        finance.groups.add(Group.objects.get_or_create(name='Finance')[0])
+        cfo_user = User.objects.create_user(username='cfo-copy-test', email='cfo@example.test')
+        cfo_user.groups.add(Group.objects.get_or_create(name='CFO')[0])
+        rejected_direct_sign = self.client.post(
+            reverse("purchase-order-signing", args=[order_id]), {"action": "sign"}, format="json",
+        )
+        self.assertEqual(rejected_direct_sign.status_code, 400, rejected_direct_sign.data)
         image = BytesIO()
         Image.new("RGB", (80, 30), "white").save(image, format="PNG")
         signature = SimpleUploadedFile("signature.png", image.getvalue(), content_type="image/png")
-        result = self.client.put(reverse("purchase-order-signature"), {"signature": signature}, format="multipart")
-        self.assertEqual(result.status_code, 200, result.data)
         changed = load_workbook(BytesIO(template.content))
         changed.active['D13'] = 100
         changed_file = BytesIO()
@@ -256,23 +345,28 @@ class PurchaseOrderReadinessTests(SolicitationSetup, RequisitionTestBase):
         self.assertEqual(uploaded.status_code, 200, uploaded.data)
         self.assertEqual(uploaded.data['lines'][0]['details'], 'Approved product specification')
         self.assertEqual(uploaded.data['terms'], 'Payment within 30 days')
-        signed = self.client.post(reverse("purchase-order-signing", args=[order_id]), {"action": "sign"}, format="json")
+        requested = self.client.post(
+            reverse("purchase-order-signing", args=[order_id]), {"action": "request_cfo"}, format="json",
+        )
+        self.assertEqual(requested.status_code, 200, requested.data)
+        self.client.force_authenticate(cfo_user)
+        result = self.client.put(reverse("purchase-order-signature"), {"signature": signature}, format="multipart")
+        self.assertEqual(result.status_code, 200, result.data)
+        with patch('requisitions.orders.email_transport_configured', return_value=True), self.captureOnCommitCallbacks(execute=True):
+            signed = self.client.post(reverse("purchase-order-signing", args=[order_id]), {"action": "sign"}, format="json")
         self.assertEqual(signed.status_code, 200, signed.data)
         self.assertEqual(signed.data["signing_state"], "SIGNED")
+        order = PurchaseOrder.objects.get(pk=order_id)
+        self.assertEqual(order.delivery_status, PurchaseOrder.DeliveryStatus.SENT)
         signed_document = self.client.get(reverse("purchase-order-document", args=[order_id]))
         self.assertEqual(len(load_workbook(BytesIO(signed_document.content)).active._images), 1)
+        self.client.force_authenticate(self.officer)
         self.assertEqual(self.client.put(reverse("purchase-order-document", args=[order_id]), {"document": SimpleUploadedFile("order.xlsx", template.content)}, format="multipart").status_code, 400)
-        from users.models import User
-        store = User.objects.create_user(username='store-test', email='store@example.test')
-        store.groups.add(Group.objects.get_or_create(name='Store Manager')[0])
-        finance = User.objects.create_user(username='finance-test', email='finance@example.test')
-        finance.groups.add(Group.objects.get_or_create(name='Finance')[0])
-        cfo_user = User.objects.create_user(username='cfo-copy-test', email='cfo@example.test')
-        cfo_user.groups.add(Group.objects.get_or_create(name='CFO')[0])
-        self.assertEqual(self.client.post(reverse("purchase-order-dispatch", args=[order_id]), {"recipients": [store.pk]}, format="json").status_code, 400)
-        with patch('requisitions.orders.email_transport_configured', return_value=True), self.captureOnCommitCallbacks(execute=True):
-            dispatched = self.client.post(reverse("purchase-order-dispatch", args=[order_id]), {"recipients": [store.pk, finance.pk]}, format="json")
-        self.assertEqual(dispatched.status_code, 200, dispatched.data)
+        duplicate_dispatch = self.client.post(
+            reverse("purchase-order-dispatch", args=[order_id]), {"recipients": [store.pk]}, format="json",
+        )
+        self.assertEqual(duplicate_dispatch.status_code, 200, duplicate_dispatch.data)
+        self.assertEqual(duplicate_dispatch.data["delivery_status"], PurchaseOrder.DeliveryStatus.SENT)
         from django.core import mail
         order_email = next(message for message in mail.outbox if message.attachments and message.attachments[0][0].endswith('.xlsx'))
         self.assertEqual(set(order_email.bcc), {'store@example.test', 'finance@example.test', 'cfo@example.test'})
