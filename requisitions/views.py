@@ -113,6 +113,7 @@ from .serializers import (
     PurchaseOrderDeliveryUpdateSerializer,
 )
 from .sourcing import ensure_responses_reviewable, save_solicitation, publish_solicitation, retry_invitations, supplier_invitation, submit_supplier_quote
+from .negotiations import ensure_quote_negotiations_resolved
 from .services import (
     record_single_source_purchase,
     approval_stages,
@@ -229,7 +230,7 @@ class SolicitationQuotesView(SolicitationAccessMixin, generics.ListAPIView):
         solicitation = get_object_or_404(Solicitation, pk=self.kwargs["pk"])
         ensure_responses_reviewable(solicitation)
         record_audit(action=AuditLog.Action.VIEW, module=MODULE, request=self.request, instance=solicitation, details="Supplier responses reviewed after closing.")
-        return SupplierQuote.objects.filter(invitation__solicitation=solicitation).select_related("invitation__supplier").prefetch_related("lines", "attachments")
+        return SupplierQuote.objects.filter(invitation__solicitation=solicitation).select_related("invitation__supplier").prefetch_related("lines", "attachments", "negotiations__created_by")
 
 
 class SupplierSolicitationView(APIView):
@@ -323,6 +324,7 @@ class BidEvaluationListCreateView(generics.ListCreateAPIView):
     )
 
     def perform_create(self, serializer):
+        ensure_quote_negotiations_resolved(serializer.validated_data["requisition"].pk)
         serializer.save(evaluated_by=self.request.user)
         record_audit(
             action=AuditLog.Action.CREATE, module=MODULE, request=self.request,
@@ -3057,6 +3059,7 @@ class SolicitationStartEvaluationView(generics.GenericAPIView):
             invitation__solicitation=solicitation,
             status=SupplierQuote.Status.SUBMITTED,
         )
+        ensure_quote_negotiations_resolved(solicitation.requisition_id)
         changed = 0
         for quote in quotes:
             transition_quote_status(quote, SupplierQuote.Status.UNDER_EVALUATION, request)

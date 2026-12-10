@@ -799,6 +799,8 @@ class SupplierQuote(models.Model):
 
     invitation = models.OneToOneField(SolicitationInvitation, on_delete=models.PROTECT, related_name="quote")
     amount = models.DecimalField(max_digits=18, decimal_places=2)
+    original_amount = models.DecimalField(max_digits=18, decimal_places=2, null=True, blank=True)
+    original_lines = models.JSONField(null=True, blank=True)
     currency = models.CharField(max_length=3, default="UGX", editable=False)
     response = models.TextField()
     submitted_at = models.DateTimeField(auto_now_add=True)
@@ -850,6 +852,35 @@ class SupplierQuoteLine(models.Model):
             models.UniqueConstraint(fields=["quote", "line_key"], name="supplier_quote_line_unique"),
             models.CheckConstraint(condition=Q(quantity__gt=0), name="supplier_quote_line_quantity_positive"),
             models.CheckConstraint(condition=Q(unit_price__gt=0), name="supplier_quote_line_price_positive"),
+        ]
+
+
+class SupplierQuoteNegotiation(models.Model):
+    """Auditable offer and response history for negotiating a submitted quotation."""
+
+    class Actor(models.TextChoices):
+        PROCUREMENT = "PROCUREMENT", "Procurement"
+        SUPPLIER = "SUPPLIER", "Supplier"
+
+    class Action(models.TextChoices):
+        OFFER = "OFFER", "Offer"
+        ACCEPTED = "ACCEPTED", "Accepted"
+        DECLINED = "DECLINED", "Declined"
+
+    quote = models.ForeignKey(SupplierQuote, on_delete=models.CASCADE, related_name="negotiations")
+    actor = models.CharField(max_length=16, choices=Actor.choices)
+    action = models.CharField(max_length=12, choices=Action.choices)
+    amount = models.DecimalField(max_digits=18, decimal_places=2, null=True, blank=True)
+    lines = models.JSONField(null=True, blank=True)
+    message = models.TextField(blank=True)
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL, related_name="supplier_quote_negotiations")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["created_at", "pk"]
+        constraints = [
+            models.CheckConstraint(condition=Q(amount__isnull=True) | Q(amount__gt=0), name="quote_negotiation_amount_positive"),
+            models.CheckConstraint(condition=~Q(message=""), name="quote_negotiation_message_required"),
         ]
 
 
