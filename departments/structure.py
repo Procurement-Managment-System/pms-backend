@@ -13,10 +13,15 @@ from audit.services import diff, record_audit, snapshot
 from catalogue.models import ReviewerCategory
 from configuration.models import ConfigurationChange
 from core.permissions import IsStrictSystemAdmin, is_auditor
+from core.record_codes import reserve_record_code
 from suppliers.models import SupplierAccount
 from shared_auth.grants import APPROVE_PERMISSION, REVIEW_PERMISSION, assignable_staff
 
-from .models import CostCenter, Department, DepartmentMembership, PhysicalCampus, ReviewerAssignment, School, Section, Shop
+from .models import CostCenter, Department, PhysicalCampus, ReviewerAssignment, School, Section, Shop
+
+
+def staff_name(user):
+    return (user.get_full_name() or user.get_username()) if user else None
 
 
 class PhysicalCampusSerializer(serializers.ModelSerializer):
@@ -26,6 +31,7 @@ class PhysicalCampusSerializer(serializers.ModelSerializer):
 
 
 class ShopSerializer(serializers.ModelSerializer):
+    services_approver_name = serializers.SerializerMethodField()
     reviewers = serializers.PrimaryKeyRelatedField(
         queryset=get_user_model().objects.filter(is_active=True)
         .exclude(groups__name__iexact="Supplier").exclude(groups__name__iexact="Store Manager")
@@ -40,14 +46,25 @@ class ShopSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Shop
-        fields = ("id", "name", "physical_campus", "reviewers")
+        fields = ("id", "name", "physical_campus", "reviewers", "services_approver_name")
+
+    def get_services_approver_name(self, shop):
+        return staff_name(shop.services_approver)
 
 
 class SchoolCampusSerializer(serializers.ModelSerializer):
+    academic_approver_name = serializers.SerializerMethodField()
+    non_academic_approver_name = serializers.SerializerMethodField()
     class Meta:
         model = School
-        fields = ("id", "name", "physical_campus", "school_type")
+        fields = ("id", "name", "physical_campus", "school_type", "academic_approver_name", "non_academic_approver_name")
         read_only_fields = ("name",)
+
+    def get_academic_approver_name(self, school):
+        return staff_name(school.academic_approver)
+
+    def get_non_academic_approver_name(self, school):
+        return staff_name(school.non_academic_approver)
 
 
 class SectionSerializer(serializers.ModelSerializer):
@@ -102,6 +119,7 @@ class ReviewerSerializer(serializers.ModelSerializer):
 
 
 class ReviewerCategorySerializer(serializers.ModelSerializer):
+    reviewer_names = serializers.SerializerMethodField()
     department = serializers.PrimaryKeyRelatedField(
         queryset=Department.objects.filter(is_active=True, activation_pending=False),
     )
@@ -111,7 +129,10 @@ class ReviewerCategorySerializer(serializers.ModelSerializer):
 
     class Meta:
         model = ReviewerCategory
-        fields = ("id", "name", "department", "reviewers")
+        fields = ("id", "name", "department", "reviewers", "reviewer_names")
+
+    def get_reviewer_names(self, category):
+        return {person.pk: staff_name(person) for person in category.reviewers.all()}
 
     def validate(self, attrs):
         department = attrs.get("department", getattr(self.instance, "department", None))
@@ -119,10 +140,14 @@ class ReviewerCategorySerializer(serializers.ModelSerializer):
         if reviewers is None and self.instance:
             reviewers = self.instance.reviewers.all()
         reviewer_ids = {reviewer.pk for reviewer in reviewers}
-        members = DepartmentMembership.objects.filter(department=department, is_active=True)
+        department = Department.objects.select_for_update().filter(
+            pk=department.pk, is_active=True, activation_pending=False,
+        ).first()
+        if department is None:
+            raise serializers.ValidationError({"department": "Choose an active shared department."})
         eligible = assignable_staff(REVIEW_PERMISSION).filter(
-            pk__in=members.values("user_id"),
-        ).filter(pk__in=reviewer_ids)
+            shared_review_departments=department, pk__in=reviewer_ids,
+        )
         if set(eligible.values_list("pk", flat=True)) != reviewer_ids:
             raise serializers.ValidationError({
                 "reviewers": "Select active department members with a verified PMS Reviewer grant in GreenHill Auth.",
@@ -137,6 +162,46 @@ class AuthApproverField(serializers.PrimaryKeyRelatedField):
 
     def get_queryset(self):
         return assignable_staff(APPROVE_PERMISSION)
+
+
+class AuthReviewerField(serializers.PrimaryKeyRelatedField):
+    default_error_messages = {
+        "does_not_exist": "Select staff with a verified PMS Reviewer grant in GreenHill Auth.",
+    }
+
+    def get_queryset(self):
+        return assignable_staff(REVIEW_PERMISSION)
+
+
+class SharedDepartmentSerializer(serializers.ModelSerializer):
+    head = AuthReviewerField(source="reviewer_head", allow_null=True, required=False)
+    reviewer_staff = AuthReviewerField(many=True, required=False)
+    head_name = serializers.SerializerMethodField()
+    reviewer_names = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Department
+        fields = ("id", "name", "code", "head", "head_name", "reviewer_staff", "reviewer_names")
+        read_only_fields = ("id", "code")
+
+    def get_head_name(self, department):
+        return staff_name(department.reviewer_head)
+
+    def get_reviewer_names(self, department):
+        return {person.pk: staff_name(person) for person in department.reviewer_staff.all()}
+
+    def validate_reviewer_staff(self, people):
+        if self.instance is None:
+            return people
+        assigned = set(ReviewerCategory.objects.filter(department=self.instance).exclude(
+            reviewers__isnull=True,
+        ).values_list("reviewers", flat=True))
+        if assigned.difference(person.pk for person in people):
+            raise serializers.ValidationError("Remove this reviewer from their category assignments first.")
+        return people
+
+    def create(self, validated_data):
+        return super().create({**validated_data, "code": reserve_record_code("department")})
 
 
 class SchoolApproversSerializer(serializers.ModelSerializer):
@@ -191,20 +256,27 @@ class OrganisationStructureView(APIView):
         "sections": SectionSerializer,
         "reviewers": ReviewerSerializer,
         "reviewer-categories": ReviewerCategorySerializer,
+        "shared-departments": SharedDepartmentSerializer,
     }
 
     def get(self, request, kind, pk=None):
-        if pk is None and kind in {"reviewer-candidates", "approver-candidates"}:
+        if pk is None and kind in {"reviewer-candidates", "approver-candidates", "department-reviewer-candidates"}:
             return self.assignment_candidates(request, kind)
         serializer = get_object_or_404_serializer(kind)
         if pk is not None:
             return Response(serializer(get_object_or_404(serializer.Meta.model, pk=pk)).data)
         records = serializer.Meta.model.objects.all()
         if kind == "schools":
-            records = records.filter(is_active=True, activation_pending=False)
+            records = records.filter(is_active=True, activation_pending=False).select_related(
+                "academic_approver", "non_academic_approver",
+            )
         elif kind == "sections":
             records = records.filter(school__is_active=True, school__activation_pending=False)
         elif kind == "shops":
+            records = records.select_related("services_approver").prefetch_related("reviewers")
+        elif kind == "shared-departments":
+            records = records.filter(is_active=True, activation_pending=False).select_related("reviewer_head").prefetch_related("reviewer_staff")
+        elif kind == "reviewer-categories":
             records = records.prefetch_related("reviewers")
         return Response(serializer(records, many=True).data)
 
@@ -214,11 +286,13 @@ class OrganisationStructureView(APIView):
             department_id = serializers.IntegerField(min_value=1).run_validation(
                 request.query_params.get("department"),
             )
-            memberships = DepartmentMembership.objects.filter(
-                is_active=True, department_id=department_id,
-                department__is_active=True, department__activation_pending=False,
-            ).values("user_id")
-            staff = assignable_staff(REVIEW_PERMISSION).filter(pk__in=memberships)
+            staff = assignable_staff(REVIEW_PERMISSION).filter(
+                shared_review_departments__pk=department_id,
+                shared_review_departments__is_active=True,
+                shared_review_departments__activation_pending=False,
+            )
+        elif kind == "department-reviewer-candidates":
+            staff = assignable_staff(REVIEW_PERMISSION)
         else:
             staff = assignable_staff(APPROVE_PERMISSION)
         return Response([
@@ -238,7 +312,10 @@ class OrganisationStructureView(APIView):
         if pk is None:
             raise MethodNotAllowed("PATCH")
         serializer = get_object_or_404_serializer(kind)
-        instance = get_object_or_404(serializer.Meta.model.objects.select_for_update(), pk=pk)
+        records = serializer.Meta.model.objects.select_for_update()
+        if kind == "shared-departments":
+            records = records.filter(is_active=True, activation_pending=False)
+        instance = get_object_or_404(records, pk=pk)
         return self.save_record(request, serializer(instance, data=request.data, partial=True), AuditLog.Action.UPDATE)
 
     @transaction.atomic
@@ -293,10 +370,14 @@ class OrganisationStructureView(APIView):
         before = snapshot(serializer.instance) if serializer.instance else {}
         if isinstance(serializer.instance, (Shop, ReviewerCategory)):
             before["reviewers"] = sorted(serializer.instance.reviewers.values_list("pk", flat=True))
+        if isinstance(serializer.instance, Department):
+            before["reviewer_staff"] = sorted(serializer.instance.reviewer_staff.values_list("pk", flat=True))
         instance = serializer.save()
         after = snapshot(instance)
         if isinstance(instance, (Shop, ReviewerCategory)):
             after["reviewers"] = sorted(instance.reviewers.values_list("pk", flat=True))
+        if isinstance(instance, Department):
+            after["reviewer_staff"] = sorted(instance.reviewer_staff.values_list("pk", flat=True))
         record_audit(action=action, module="departments", request=request, instance=instance,
                      changes=diff(before, after))
         code = status.HTTP_201_CREATED if action == AuditLog.Action.CREATE else status.HTTP_200_OK

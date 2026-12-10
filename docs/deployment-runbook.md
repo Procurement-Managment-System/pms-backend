@@ -78,8 +78,11 @@ role and permission settings. PMS reads the codes scoped to its OAuth client.
 Linked active staff appear in the assignment pickers after PMS verifies their
 grants during sign-in or session recheck. For category review they must also
 be active members of the selected shared department. Verified grants are used
-for assignment eligibility for up to 24 hours. This is a configuration-only
-pilot and does not grant request actions.
+for assignment eligibility for up to 24 hours. Configure reviewer staff under
+Organisations → Shared departments, then assign them under Catalogue →
+Reviewer categories. Existing category reviewers are carried over to their
+department's reviewer-staff list by the migration. These assignments are
+configuration records and do not grant request actions.
 
 | Variable | Meaning |
 | --- | --- |
