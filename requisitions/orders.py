@@ -13,7 +13,7 @@ from audit.models import AuditLog
 from audit.services import record_audit
 from configuration.services import format_kampala_datetime, organisation_today
 from core.email import email_transport_configured, procurement_email
-from core.permissions import CanAccessProcurement
+from core.permissions import CanAccessProcurement, is_cfo
 from notifications.services import notify_user, notify_users
 from suppliers.models import Supplier
 
@@ -21,8 +21,8 @@ from .models import Award, BidEvaluation, ConflictOfInterestDeclaration, Purchas
 from .services import requisition_total
 
 
-def _check_order_access(request, requisition):
-    if not CanAccessProcurement().has_permission(request, None):
+def _check_order_access(request, requisition, *, allow_cfo=False):
+    if not CanAccessProcurement().has_permission(request, None) and not (allow_cfo and is_cfo(request.user)):
         raise PermissionDenied("Procurement access is required.")
     if requisition.requester_id == request.user.pk:
         raise PermissionDenied("You cannot place an order for your own request.")
@@ -236,11 +236,16 @@ def purchase_order_copy_recipients(recipient_ids):
 
 
 @transaction.atomic
-def dispatch_purchase_order(order, request, recipient_ids):
+def dispatch_purchase_order(order, request, recipient_ids, *, cfo_signed=False):
     # Receipt verification may lock the same requisition to record delivery.
     order = PurchaseOrder.objects.select_for_update().get(pk=order.pk)
     requisition = Requisition.objects.select_for_update().get(pk=order.requisition_id)
-    _check_order_access(request, requisition)
+    cfo_authorized = bool(
+        cfo_signed and is_cfo(request.user)
+        and order.signing_state == "SIGNED"
+        and order.signed_by_id == request.user.pk
+    )
+    _check_order_access(request, requisition, allow_cfo=cfo_authorized)
     if order.delivery_status == PurchaseOrder.DeliveryStatus.SENT:
         return order
     if order.signing_state != "SIGNED" or not order.signed_document:
@@ -253,12 +258,15 @@ def dispatch_purchase_order(order, request, recipient_ids):
     order.distribution_recipient_ids = sorted({user.pk for user in recipients})
     order.save(update_fields=["distribution_recipient_ids"])
     record_audit(action=AuditLog.Action.OTHER, module="requisitions", request=request, instance=order, details="Purchase Order dispatch requested.")
-    transaction.on_commit(lambda: deliver_purchase_order(order.pk, request), robust=True)
+    transaction.on_commit(
+        lambda: deliver_purchase_order(order.pk, request, cfo_signed=cfo_authorized),
+        robust=True,
+    )
     return order
 
 
 @transaction.atomic
-def deliver_purchase_order(order_id, request):
+def deliver_purchase_order(order_id, request, *, cfo_signed=False):
     order = PurchaseOrder.objects.select_for_update(of=("self",)).select_related("requisition", "supplier").get(pk=order_id)
     if order.delivery_status == PurchaseOrder.DeliveryStatus.SENT:
         return
@@ -268,7 +276,12 @@ def deliver_purchase_order(order_id, request):
     try:
         if not delivery_configured:
             raise ValueError("Email delivery is not configured.")
-        _check_order_access(request, order.requisition)
+        cfo_authorized = bool(
+            cfo_signed and is_cfo(request.user)
+            and order.signing_state == "SIGNED"
+            and order.signed_by_id == request.user.pk
+        )
+        _check_order_access(request, order.requisition, allow_cfo=cfo_authorized)
         if order.supplier.status != Supplier.Status.ACTIVE:
             raise ValueError("The supplier is no longer active.")
         selected, cfos = purchase_order_copy_recipients(order.distribution_recipient_ids)
@@ -317,5 +330,14 @@ def deliver_purchase_order(order_id, request):
             related=order.requisition, deduplication_key=f"purchase-order-dispatched:{order.pk}",
         )
         notify_users(recipients.values(), event="general", title="Signed purchase order sent", message=f"{order.reference} has been sent to {order.supplier_name}.", related=order)
+    if cfo_signed:
+        notify_user(
+            order.generated_by,
+            title=("Purchase order sent to supplier" if order.delivery_status == PurchaseOrder.DeliveryStatus.SENT
+                   else "Purchase order supplier dispatch failed"),
+            message=(f"{order.reference} was sent to {order.supplier_name}." if order.delivery_status == PurchaseOrder.DeliveryStatus.SENT
+                     else f"{order.reference} could not be sent to {order.supplier_name}: {order.last_error}"),
+            related=order,
+        )
     order.save(update_fields=["delivery_attempts", "delivery_status", "last_error", "dispatched_at", "dispatched_by"])
     record_audit(action=AuditLog.Action.OTHER, module="requisitions", request=request, instance=order, details=f"Purchase Order supplier dispatch: {order.delivery_status}.")

@@ -880,6 +880,10 @@ class Award(models.Model):
     awarded_at = models.DateTimeField(auto_now_add=True)
     status = models.CharField(max_length=16, choices=Status.choices, default=Status.DRAFT)
     finalized_at = models.DateTimeField(null=True, blank=True)
+    finalized_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL,
+        related_name="awards_finalized",
+    )
     reference = models.CharField(max_length=32, unique=True)
 
 
