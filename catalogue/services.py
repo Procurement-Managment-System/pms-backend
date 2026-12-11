@@ -644,7 +644,7 @@ def submit_catalogue_suggestion(request, category, items, revision_of=None):
 
     from notifications.services import notify_user
     from notifications.models import NotificationEvent
-    for _, reviewer, _ in finance_reviewers:
+    for reviewer in finance_reviewers:
         notify_user(
             reviewer,
             event=NotificationEvent.APPROVAL_REQUEST,

@@ -363,7 +363,7 @@ class CatalogueSubmissionView(APIView):
 
 class CatalogueSuggestionView(APIView):
     """Requester endpoint for category and item proposals, separate from requisitions."""
-    permission_classes = [IsActiveUser, IsInternalUser]
+    permission_classes = [IsActiveUser, IsInternalUser, IsNotStoreManager]
     http_method_names = ["get", "post", "options"]
 
     def get(self, request):
