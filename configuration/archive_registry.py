@@ -2,11 +2,12 @@
 
 from dataclasses import dataclass
 from django.contrib.contenttypes.models import ContentType
+from django.core.files.storage import FileSystemStorage
 from django.db import transaction
 from django.utils import timezone
 from rest_framework.exceptions import NotFound, ValidationError
 
-from core.private_storage import archive_storage, private_document_storage
+from core.private_storage import archive_storage
 from .archive_documents import copy_verified, fingerprint
 from .models import ArchivedDocument, RetentionPolicy
 from .services import active_retention_policy, evaluate_record_retention, organisation_today
@@ -299,7 +300,7 @@ def archive_document(pk, user, reason=""):
     row = rows.get(entry.pk)
     if not row or not row["eligible"]:
         raise ValidationError({"detail": "This document cannot be archived: " + "; ".join(row["reasons"] if row else ["no longer eligible"]) + "."})
-    source, destination = private_document_storage(), archive_storage()
+    source, destination = FileSystemStorage(), archive_storage()
     name = getattr(candidate.obj, entry.field_name).name
     expected = copy_verified(source, destination, name)
     entry.record_type = candidate.record_type
@@ -318,7 +319,7 @@ def restore_document(pk, user):
     entry = _entry(pk)
     if not entry.archived_at:
         raise ValidationError({"detail": "This document is not archived."})
-    source, destination = archive_storage(), private_document_storage()
+    source, destination = archive_storage(), FileSystemStorage()
     expected = copy_verified(source, destination, entry.storage_name)
     entry.archived_at = None
     entry.archived_by = None

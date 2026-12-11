@@ -588,3 +588,29 @@ class BoardVote(models.Model):
             models.UniqueConstraint(fields=["ballot", "member"], name="unique_board_vote_per_member"),
             models.UniqueConstraint(fields=["ballot", "email"], name="unique_board_vote_per_email"),
         ]
+
+
+class BoardClarification(models.Model):
+    """A Board review question, scoped to one submission and approval stage."""
+    requisition = models.ForeignKey("requisitions.Requisition", on_delete=models.PROTECT)
+    level = models.ForeignKey("approvals.ApprovalLevel", on_delete=models.PROTECT)
+    submitted_at = models.DateTimeField()
+    member = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    question = models.TextField()
+    response = models.TextField(blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    resolved_at = models.DateTimeField(null=True, blank=True)
+    resolved_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT,
+                                    null=True, blank=True, related_name="resolved_board_questions")
+
+
+class BoardReviewDeadline(models.Model):
+    """CFO-managed deadline for all voters in a particular submission."""
+    requisition = models.ForeignKey("requisitions.Requisition", on_delete=models.PROTECT)
+    submitted_at = models.DateTimeField()
+    decision_due = models.DateField()
+    updated_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["requisition", "submitted_at"], name="unique_board_deadline_per_submission")]

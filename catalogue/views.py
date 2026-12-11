@@ -320,7 +320,12 @@ class CatalogueSubmissionView(APIView):
             extracted = extract_rows(upload)
             if rows is None:
                 rows = extracted
-        rows = normalize_rows(rows, skip_existing=skip_saved_items(upload), report=getattr(upload, 'catalogue_import_report', None))
+        rows = normalize_rows(
+            rows,
+            skip_existing=skip_saved_items(upload),
+            report=getattr(upload, 'catalogue_import_report', None),
+            require_routing=request.data.get("action") != "preview",
+        )
         if upload and not rows:
             return Response({'rows': [], 'status': 'No new items', 'source_name': upload.name,
                 'import_report': getattr(upload, 'catalogue_import_report', []) + ['No new items to send for approval.']})

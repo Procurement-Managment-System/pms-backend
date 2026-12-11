@@ -1,5 +1,6 @@
 import logging
 from datetime import timedelta
+from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 from uuid import UUID, uuid4
 
@@ -9,6 +10,7 @@ from django.contrib.auth.models import Group
 from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import transaction
+from django.db.models import Q
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from django.utils.crypto import constant_time_compare, salted_hmac
@@ -17,7 +19,7 @@ from django.views.decorators.csrf import csrf_protect, ensure_csrf_cookie
 from rest_framework import serializers
 from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
 from rest_framework.pagination import PageNumberPagination
-from rest_framework.permissions import BasePermission
+from rest_framework.permissions import BasePermission, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.throttling import AnonRateThrottle
 from rest_framework.views import APIView
@@ -28,14 +30,14 @@ from core.permissions import IsInternalUser, IsNotStoreManager, PROCUREMENT_ROLE
 from notifications.models import NotificationEvent
 from notifications.services import notify_users
 from requisitions.models import Requisition
-from requisitions.services import approval_level_for_user, exception_authorization_valid, excluded_approver_ids, requisition_total
+from requisitions.services import exception_authorization_valid, excluded_approver_ids, requisition_total
 from requisitions.views import RequisitionApproveView, RequisitionRejectView
 from users.auth_views import _session_data
 
 from .board_access import (
-    BOARD_ROLES, INVITED_ROLE, accepted_invitations, board_levels, is_board_level, is_invited_only,
+    BOARD_ROLES, INVITED_ROLE, accepted_invitations, board_levels, is_board_level, is_invited_only, requires_board_value,
 )
-from .models import BoardBallot, BoardInvitation
+from .models import BoardBallot, BoardInvitation, BoardVote, BoardClarification, BoardReviewDeadline
 
 User = get_user_model()
 logger = logging.getLogger(__name__)
@@ -46,19 +48,29 @@ def display_name(user):
 
 
 def board_members():
-    return User.objects.filter(is_active=True, groups__name__iregex=BOARD_ROLES).distinct()
+    return User.objects.filter(is_active=True, groups__name__iregex=BOARD_ROLES).exclude(
+        groups__name__in=[INVITED_ROLE, "Supplier", "Store Manager"],
+    ).exclude(email="").filter(Q(board_member__isnull=True) | Q(board_member__is_active=True)).distinct()
 
 
 def request_summary(requisition):
+    total = requisition_total(requisition)
     return {
         "id": requisition.pk,
         "reference": f"REQ-{requisition.pk:04d}",
         "title": requisition.title,
         "school": requisition.school.name if requisition.school_id else None,
         "department": requisition.department.name if requisition.department_id else None,
-        "total": format(requisition_total(requisition), ".2f"),
-        "required_date": None,
+        "total": format(total, ".2f"),
+        "required_date": requisition.required_date,
         "is_emergency": requisition.is_emergency,
+        "exceptional": bool(requisition.is_emergency or requisition.exception_authorized_at
+                            or requisition.budget_exception_requested_at
+                            or (requisition.workflow_route_id and requisition.workflow_route.is_exception_path)),
+        "review_reason": ("Emergency" if requisition.is_emergency else
+                          "Budget exception" if requisition.budget_exception_requested_at or requisition.exception_authorized_at else
+                          "Exception route" if requisition.workflow_route_id and requisition.workflow_route.is_exception_path else
+                          "High value" if requires_board_value(total) else "Board approval"),
     }
 
 
@@ -91,7 +103,15 @@ def eligible(requisition):
 def overview(requisition):
     levels = board_levels(requisition)
     invitations = requisition.board_invitations.select_related("invited_by").order_by("-invited_at")
+    ballot = BoardBallot.objects.filter(requisition=requisition, submitted_at=requisition.submitted_at).order_by("-pk").first()
+    voted_emails = set(ballot.votes.values_list("email", flat=True)) if ballot else set()
+    electorate = ballot.electorate if ballot else (electorate_for(requisition, levels[0]) if levels else [])
+    member_list = board_members().exclude(pk=requisition.requester_id).order_by("pk")
     return {
+        "decision_due": board_deadline(requisition),
+        "ballot": ballot_summary(ballot, electorate),
+        "clarifications": [clarification_data(question) for question in BoardClarification.objects.filter(
+            requisition=requisition, submitted_at=requisition.submitted_at).select_related("member").order_by("-created_at")],
         "requisition": request_summary(requisition),
         "eligible": eligible(requisition),
         "reasons": [
@@ -105,10 +125,11 @@ def overview(requisition):
         "board_stage": levels[0].name if levels else None,
         "members": [
             {"id": member.pk, "name": display_name(member), "email": member.email,
-             "role": "Member", "has_signed_in": member.last_login is not None}
-            for member in board_members().exclude(pk=requisition.requester_id).order_by("pk")
+             "role": "Member", "has_signed_in": member.last_login is not None,
+             "vote_recorded": member.email.lower() in voted_emails, "assigned": member.email.lower() in electorate}
+            for member in member_list
         ],
-        "invitations": [invitation_data(invitation) for invitation in invitations],
+        "invitations": [{**invitation_data(invitation), "vote_recorded": invitation.email.lower() in voted_emails} for invitation in invitations],
         "decisions": [
             {"decision": review.decision.lower(), "comment": review.comment,
              "reviewer": display_name(review.reviewer), "stage": review.level.name,
@@ -260,6 +281,8 @@ class BoardInvitationActionView(APIView):
             requisition = review_request(pk, lock=True)
             invitation = get_object_or_404(requisition.board_invitations.select_for_update(), pk=invitation_id)
             if action == "revoke":
+                if BoardBallot.objects.filter(requisition=requisition, submitted_at=requisition.submitted_at, closed_at__isnull=True).exists():
+                    raise ValidationError("The Board voter list is fixed once voting starts.")
                 if not invitation.revoked_at:
                     invitation.revoked_at = timezone.now()
                     invitation.save(update_fields=["revoked_at"])
@@ -374,24 +397,75 @@ class MyBoardInvitationsView(APIView):
         })
 
 
+def eligible_for_level(user, requisition, level):
+    if not user.is_authenticated or not user.is_active or user.pk == requisition.requester_id:
+        return False
+    if not IsInternalUser().has_permission(SimpleNamespace(user=user), None) or not IsNotStoreManager().has_permission(SimpleNamespace(user=user), None):
+        return False
+    rule, recipients = escalation_recipients(requisition, level)
+    return user.pk not in excluded_approver_ids(level, requisition) and not (
+        rule and rule.transfer_approval and recipients
+    )
+
+
 def board_decision_level(user, requisition):
-    if user.pk == requisition.requester_id or not exception_authorization_valid(requisition):
+    if not user.is_authenticated or not exception_authorization_valid(requisition):
         return None
-    if is_invited_only(user):
-        if not accepted_invitations(user).filter(requisition=requisition).exists():
-            return None
-        for level in board_levels(requisition):
-            rule, recipients = escalation_recipients(requisition, level)
-            if user.pk not in excluded_approver_ids(level, requisition) and not (
-                rule and rule.transfer_approval and recipients
+    if not (board_members().filter(pk=user.pk).exists() or (is_invited_only(user) and active_assignment(user, requisition))):
+        return None
+    for level in board_levels(requisition):
+        if eligible_for_level(user, requisition, level):
+            return level
+    return None
+
+
+def electorate_for(requisition, level):
+    """Freeze the eligible permanent members and valid invitees on the first vote."""
+    emails = {member.email.lower() for member in board_members()
+              if eligible_for_level(member, requisition, level)}
+    for invitation in requisition.board_invitations.filter(revoked_at__isnull=True):
+        if invitation.status not in {"PENDING", "ACCEPTED"}:
+            continue
+        if invitation.accepted_by_id and not eligible_for_level(invitation.accepted_by, requisition, level):
+            continue
+        if not invitation.accepted_by_id:
+            existing = User.objects.filter(email__iexact=invitation.email)
+            if existing.exists() and not all(
+                (is_invited_only(user) or board_members().filter(pk=user.pk).exists())
+                and eligible_for_level(user, requisition, level) for user in existing
             ):
-                return level
-        return None
-    level = approval_level_for_user(user, requisition)
-    return level if is_board_level(level) else None
+                continue
+        if User.objects.filter(pk=requisition.requester_id, email__iexact=invitation.email).exists():
+            continue
+        emails.add(invitation.email.lower())
+    return sorted(emails)
+
+
+def voter_email(user, requisition):
+    invitation = active_assignment(user, requisition)
+    return (invitation.email if invitation else user.email).lower()
+
+
+def board_deadline(requisition):
+    return BoardReviewDeadline.objects.filter(requisition=requisition, submitted_at=requisition.submitted_at).values_list("decision_due", flat=True).first()
+
+
+def ballot_summary(ballot, electorate=None):
+    electorate = ballot.electorate if ballot else (electorate or [])
+    superseded = bool(ballot and not ballot.closed_at and
+        (ballot.requisition.submitted_at != ballot.submitted_at or not any(level.pk == ballot.level_id for level in board_levels(ballot.requisition))))
+    return {
+        "assigned_count": len(electorate),
+        "votes_cast": ballot.votes.count() if ballot else 0,
+        "required_majority": len(electorate) // 2 + 1 if electorate else 0,
+        "closed": bool(ballot and ballot.closed_at) or superseded,
+        "outcome": "superseded" if superseded else (ballot.outcome if ballot else ""),
+    }
 
 
 class BoardReviewQueueView(APIView):
+    permission_classes = [IsAuthenticated, IsInternalUser, IsNotStoreManager]
+
     def get(self, request):
         queryset = Requisition.objects.filter(
             status=Requisition.Status.SUBMITTED, archived_at__isnull=True,
@@ -403,17 +477,48 @@ class BoardReviewQueueView(APIView):
         rows = []
         for requisition in queryset.order_by("-submitted_at", "-pk"):
             level = board_decision_level(request.user, requisition)
-            if level is not None and active_assignment(request.user, requisition):
-                ballot = find_ballot(requisition, level)
-                if ballot and ballot.votes.filter(member=request.user).exists():
-                    continue
-                rows.append({
-                    **request_summary(requisition), "status": requisition.status,
-                    "requester": display_name(requisition.requester), "submitted_at": requisition.submitted_at,
-                    "board_level": level.name, "requires_board_attention": True,
-                })
+            if level is None:
+                continue
+            ballot = find_ballot(requisition, level)
+            email = voter_email(request.user, requisition)
+            electorate = ballot.electorate if ballot else electorate_for(requisition, level)
+            if email not in electorate or (ballot and (ballot.closed_at or ballot.votes.filter(member=request.user).exists())):
+                continue
+            invitation = active_assignment(request.user, requisition)
+            rows.append({
+                **request_summary(requisition), "status": requisition.status,
+                "requester": display_name(requisition.requester), "submitted_at": requisition.submitted_at,
+                "board_level": level.name, "requires_board_attention": True,
+                "decision_due": board_deadline(requisition) or (invitation.decision_due if invitation else None),
+                "clarifications": [clarification_data(entry) for entry in BoardClarification.objects.filter(
+                    requisition=requisition, level=level, submitted_at=requisition.submitted_at, member=request.user
+                ).order_by("-created_at")],
+                **ballot_summary(ballot, electorate),
+            })
         paginator = PageNumberPagination()
         return paginator.get_paginated_response(paginator.paginate_queryset(rows, request, view=self))
+
+
+class BoardPersonalDecisionHistoryView(APIView):
+    permission_classes = [IsAuthenticated, IsInternalUser, IsNotStoreManager]
+
+    def get(self, request):
+        if not (is_invited_only(request.user) or board_members().filter(pk=request.user.pk).exists()):
+            raise PermissionDenied("Board access is required.")
+        votes = BoardVote.objects.filter(member=request.user, ballot__requisition__archived_at__isnull=True)
+        if is_invited_only(request.user):
+            votes = votes.filter(ballot__requisition_id__in=accepted_invitations(request.user).values("requisition_id"))
+        votes = votes.select_related("ballot__requisition", "ballot__level").order_by("-created_at")
+        paginator = PageNumberPagination()
+        page = paginator.paginate_queryset(votes, request, view=self)
+        return paginator.get_paginated_response([
+            {**request_summary(vote.ballot.requisition), **ballot_summary(vote.ballot),
+             "board_level": vote.ballot.level.name, "my_vote": vote.choice,
+             "submitted_at": vote.ballot.submitted_at, "status": vote.ballot.requisition.status,
+             "comment": vote.comment, "receipt": str(vote.receipt), "voted_at": vote.created_at,
+             "closed_at": vote.ballot.closed_at}
+            for vote in page
+        ])
 
 
 class BoardDecisionSerializer(serializers.Serializer):
@@ -432,6 +537,8 @@ def find_ballot(requisition, level):
 
 
 class BoardDecisionView(APIView):
+    permission_classes = [IsAuthenticated, IsInternalUser, IsNotStoreManager]
+
     @transaction.atomic
     def post(self, request, pk):
         form = BoardDecisionSerializer(data=request.data)
@@ -441,29 +548,27 @@ class BoardDecisionView(APIView):
         requisition = review_request(pk, lock=True)
         level = board_decision_level(request.user, requisition)
         invitation = active_assignment(request.user, requisition)
-        if level is None or invitation is None or requisition.submitted_at is None:
+        if level is None or requisition.submitted_at is None:
             raise PermissionDenied("You have no pending Board decision for this request.")
-        if decision == "rejected" and not comment:
+        if decision == "rejected" and not comment.strip():
             raise ValidationError({"comment": "Give a reason for voting No."})
-        if invitation.decision_due and timezone.localdate(timezone=ZoneInfo("Africa/Kampala")) > invitation.decision_due:
+        due = board_deadline(requisition) or (invitation.decision_due if invitation else None)
+        if due and timezone.localdate(timezone=ZoneInfo("Africa/Kampala")) > due:
             raise ValidationError("The Board decision deadline has passed.")
 
         ballot = find_ballot(requisition, level)
         if ballot is None:
-            electorate = sorted({
-                item.email.lower() for item in requisition.board_invitations.filter(revoked_at__isnull=True)
-                if item.status in {"PENDING", "ACCEPTED"}
-            })
+            electorate = electorate_for(requisition, level)
             if len(electorate) < 3:
-                raise ValidationError("Invite at least three eligible reviewers before Board voting starts.")
+                raise ValidationError("At least three eligible Board reviewers are required before voting starts.")
             ballot = BoardBallot.objects.create(
                 requisition=requisition, level=level, submitted_at=requisition.submitted_at, electorate=electorate,
             )
 
-        email = invitation.email.lower()
+        email = voter_email(request.user, requisition)
         if ballot.closed_at or email not in ballot.electorate:
             raise PermissionDenied("This Board ballot is closed or unavailable to you.")
-        if ballot.votes.filter(member=request.user).exists():
+        if ballot.votes.filter(email=email).exists() or ballot.votes.filter(member=request.user).exists():
             raise ValidationError("Your vote has already been recorded.")
         vote = ballot.votes.create(member=request.user, email=email, choice=decision, comment=comment)
         choices = list(ballot.votes.values_list("choice", flat=True))
@@ -501,5 +606,86 @@ class BoardDecisionView(APIView):
         return Response({
             "id": pk, "status": requisition.status, "decision": decision,
             "receipt": str(vote.receipt), "votes_cast": len(choices),
-            "closed": ballot.closed_at is not None,
+            **ballot_summary(ballot),
         })
+
+
+def clarification_data(question):
+    return {"id": question.pk, "question": question.question, "member": display_name(question.member),
+            "response": question.response, "created_at": question.created_at, "resolved_at": question.resolved_at}
+
+
+class BoardClarificationView(APIView):
+    permission_classes = [IsAuthenticated, IsInternalUser, IsNotStoreManager]
+
+    @transaction.atomic
+    def post(self, request, pk):
+        requisition = review_request(pk, lock=True)
+        level = board_decision_level(request.user, requisition)
+        if level is None or not requisition.submitted_at:
+            raise PermissionDenied("No pending Board review.")
+        ballot = find_ballot(requisition, level)
+        if ballot and (ballot.closed_at or voter_email(request.user, requisition) not in ballot.electorate
+                       or ballot.votes.filter(member=request.user).exists()):
+            raise PermissionDenied("Your Board review is no longer pending.")
+        form = serializers.CharField(max_length=4000, trim_whitespace=True)
+        question = form.run_validation(request.data.get("question", ""))
+        entry = BoardClarification.objects.create(requisition=requisition, level=level,
+            submitted_at=requisition.submitted_at, member=request.user, question=question)
+        notify_users(User.objects.filter(is_active=True, groups__name__iregex=r"^(cfo|chief financial officer)$").distinct(),
+            event=NotificationEvent.GENERAL, title="Board clarification requested",
+            message=f"Additional information requested for {requisition.title}.", related=requisition)
+        return Response(clarification_data(entry), status=201)
+
+
+class BoardClarificationResponseView(APIView):
+    permission_classes = [IsInternalUser, IsNotStoreManager, IsCFO]
+
+    @transaction.atomic
+    def post(self, request, pk, question_id):
+        requisition = review_request(pk, lock=True)
+        entry = get_object_or_404(BoardClarification, pk=question_id, requisition=requisition,
+                                  submitted_at=requisition.submitted_at, resolved_at__isnull=True)
+        entry.response = serializers.CharField(max_length=4000).run_validation(request.data.get("response", ""))
+        entry.resolved_at = timezone.now()
+        entry.resolved_by = request.user
+        entry.save(update_fields=["response", "resolved_at", "resolved_by"])
+        notify_users([entry.member], event=NotificationEvent.GENERAL, title="Board clarification answered",
+                     message=f"Additional information is available for {requisition.title}.", related=requisition)
+        return Response(overview(requisition))
+
+
+class BoardReminderView(APIView):
+    permission_classes = [IsInternalUser, IsNotStoreManager, IsCFO]
+
+    @transaction.atomic
+    def post(self, request, pk, member_id):
+        requisition = review_request(pk, lock=True)
+        levels = board_levels(requisition)
+        member = get_object_or_404(User, pk=member_id, is_active=True)
+        if not levels or not board_decision_level(member, requisition):
+            raise ValidationError("This member has no pending Board review.")
+        ballot = find_ballot(requisition, levels[0])
+        if ballot and (ballot.closed_at or voter_email(member, requisition) not in ballot.electorate
+                       or ballot.votes.filter(member=member).exists()):
+            raise ValidationError("This member has no pending Board review.")
+        notify_users([member], event=NotificationEvent.GENERAL, title="Board vote reminder",
+                     message=f"Your Board review of {requisition.title} is pending.", related=requisition,
+                     deduplication_key=f"board-reminder:{pk}:{requisition.submitted_at}:{member_id}:{timezone.localdate()}")
+        return Response(overview(requisition))
+
+
+class BoardDeadlineView(APIView):
+    permission_classes = [IsInternalUser, IsNotStoreManager, IsCFO]
+
+    @transaction.atomic
+    def post(self, request, pk):
+        requisition = review_request(pk, lock=True)
+        if not eligible(requisition) or not requisition.submitted_at:
+            raise ValidationError("This request has no pending or upcoming Board stage.")
+        due = serializers.DateField().run_validation(request.data.get("decision_due"))
+        if due < timezone.localdate(timezone=ZoneInfo("Africa/Kampala")):
+            raise ValidationError("Choose a current or future deadline.")
+        BoardReviewDeadline.objects.update_or_create(requisition=requisition, submitted_at=requisition.submitted_at,
+            defaults={"decision_due": due, "updated_by": request.user})
+        return Response(overview(requisition))

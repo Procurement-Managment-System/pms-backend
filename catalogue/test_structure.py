@@ -11,9 +11,10 @@ from departments.models import Department, DepartmentMembership, School
 from requisitions.models import Requisition, RequisitionItem
 from requisitions.services import submittable_errors
 from .availability import items_for, request_pairs, validate_availability
-from .models import CatalogueCategory, CatalogueItem, CategoryAvailability, ItemAvailability
+from .models import CatalogueCategory, CatalogueItem, CategoryAvailability, ItemAvailability, ReviewerCategory
 from .services import extract_rows, published_items
 from .usage import with_usage
+from .testing_helpers import route_test_rows
 
 
 class CatalogueStructureTests(APITestCase):
@@ -23,12 +24,16 @@ class CatalogueStructureTests(APITestCase):
         self.school = School.objects.create(name='Kibuli', code='KIB')
         self.other = School.objects.create(name='Buwaate', code='BUW')
         self.department = Department.objects.create(name='Science', code='SCI', campus='Kibuli')
+        self.reviewer_category = ReviewerCategory.objects.create(
+            name='Catalogue test category', department=self.department,
+        )
         self.department.campuses.add(self.school, self.other)
         DepartmentMembership.objects.create(user=self.user, department=self.department,
                                             school=self.school, is_primary=True)
         self.category = CatalogueCategory.objects.create(name='Lab supplies', code='CAT-0001', type='goods')
         self.item = CatalogueItem.objects.create(name='Beaker', code='ITM-0001', unit='Piece',
-                                                category=self.category.name, category_record=self.category)
+                                                category=self.category.name, category_record=self.category,
+                                                procurement_class='academic', reviewer_category=self.reviewer_category)
         self.item.categories.add(self.category)
         self.client.force_authenticate(self.user)
 
@@ -143,12 +148,12 @@ class CatalogueStructureTests(APITestCase):
         factory = APIRequestFactory()
         request = factory.post('/api/catalogue/submissions/')
         request.user = self.admin
-        submission = submit_catalogue(request, [
+        submission = submit_catalogue(request, route_test_rows([
             {'name': 'Measuring cylinder', 'category': self.category.name, 'type': 'goods', 'unit': 'Pcs',
              'availability': [{'school': self.school.pk, 'department': self.department.pk}]},
             {'name': '', 'category': 'School resources', 'type': 'goods',
              'availability': [{'school': self.school.pk, 'department': None}]},
-        ])
+        ], self.reviewer_category))
         self.assertFalse(CatalogueItem.objects.filter(name='Measuring cylinder').exists())
         request = factory.post('/api/catalogue/submissions/review/')
         request.user = finance

@@ -93,10 +93,31 @@ def _committee(solicitation_id, *, create=False):
     return committee, None
 
 
-def _quotes(committee):
-    return list(SupplierQuote.objects.filter(
+def _quote_queryset(committee):
+    return SupplierQuote.objects.filter(
         invitation__solicitation=committee.solicitation,
-    ).select_related("invitation__supplier").prefetch_related("lines").order_by("pk"))
+    )
+
+
+def _quotes(committee):
+    return list(_quote_queryset(committee).select_related("invitation__supplier").prefetch_related("lines").order_by("pk"))
+
+
+def _bidder_names(committee):
+    return [
+        {"id": supplier_id, "name": name}
+        for supplier_id, name in _quote_queryset(committee)
+        .order_by("invitation__supplier__name", "invitation__supplier_id")
+        .values_list("invitation__supplier_id", "invitation__supplier__name").distinct()
+    ]
+
+
+def _delivery_requirement(requisition):
+    return {
+        "id": requisition.pk,
+        "title": requisition.title,
+        "required_date": requisition.required_date.isoformat() if requisition.required_date else None,
+    }
 
 
 def _section_score(assignment, quote, section):
@@ -229,6 +250,11 @@ def _member_payload(assignment):
     solicitation = committee.solicitation
     decl = CommitteeDeclaration.objects.filter(assignment=assignment).first()
     can_view = bool(decl and decl.declared_at and decl.status == "none")
+    requisition = solicitation.requisition
+    requests = [requisition, *(
+        link.requisition for link in solicitation.request_links
+        .exclude(requisition_id=requisition.pk).select_related("requisition")
+    )]
     scores = [{"quote": s.quote_id, "criterion": s.criterion_id, "score": str(s.score), "comment": s.comment}
               for s in assignment.scores.all()]
     reco = getattr(assignment, "recommendation", None)
@@ -248,11 +274,13 @@ def _member_payload(assignment):
         "link_expires_at": assignment.link_expires_at.isoformat(), "deadline": committee.deadline.isoformat() if committee.deadline else None,
         "solicitation": {"reference": solicitation.reference, "title": solicitation.title or solicitation.requisition.title,
                          "kind": solicitation.kind, "closing_at": solicitation.closing_at.isoformat(), "instructions": solicitation.instructions},
-        "requisition": {"id": solicitation.requisition_id, "title": solicitation.requisition.title},
+        "requisition": _delivery_requirement(requisition),
+        "delivery_requirements": [_delivery_requirement(item) for item in requests],
         "technical_weight": str(committee.technical_weight), "commercial_weight": str(committee.commercial_weight),
         "criteria": [{"id": c.pk, "section": c.section, "name": c.name, "weight": str(c.weight), "guidance": c.guidance} for c in committee.criteria.all()],
         "declaration": ({"status": decl.status, "details": decl.details, "declared_at": decl.declared_at.isoformat() if decl.declared_at else None}
                         if decl else {"status": "none", "details": "", "declared_at": None}),
+        "bidders": _bidder_names(committee) if not decl or decl.declared_at is None else [],
         "quotes": quote_rows, "scores": scores,
         "recommendation": ({"decision": reco.decision, "quote": reco.quote_id, "justification": reco.justification} if reco else None),
         "submitted_at": assignment.submitted_at.isoformat() if assignment.submitted_at else None,
@@ -279,7 +307,7 @@ def _send_invite(assignment, request, *, resend=False):
     name = (getattr(assignment.member, "full_name", "") or "").strip() or "committee member"
     greeting = f"Dear {name},"
     instructions = (
-        "Open the link, state any conflict of interest, then score the bids.\n"
+        "Open the link, review the supplier list, state any conflict of interest, then score the bids.\n"
         "This link is personal. Please do not forward it.\n"
         "If you were not expecting this invitation, you can ignore this email or contact the procurement office."
     )

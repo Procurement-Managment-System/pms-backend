@@ -23,6 +23,12 @@ class Department(models.Model):
         blank=True,
         related_name="headed_department",
     )
+    reviewer_staff = models.ManyToManyField(
+        settings.AUTH_USER_MODEL, blank=True, related_name="shared_review_departments",
+    )
+    reviewer_head = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="+",
+    )
     is_active = models.BooleanField(default=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -52,6 +58,12 @@ class School(models.Model):
         blank=True,
         related_name="owned_campuses",
         db_column="head_of_school_id",
+    )
+    academic_approver = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="+",
+    )
+    non_academic_approver = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="+",
     )
     address = models.CharField(max_length=255, blank=True)
     phone = models.CharField(max_length=40, blank=True)
@@ -156,6 +168,9 @@ class PhysicalCampus(models.Model):
 
 
 class Shop(models.Model):
+    services_approver = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="+",
+    )
     reviewers = models.ManyToManyField(
         settings.AUTH_USER_MODEL, blank=True, related_name="reviewed_shops",
     )

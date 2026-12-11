@@ -70,6 +70,40 @@ class CanAccessProcurement(BasePermission):
         ).exists())
 
 
+class CanAccessProcurementOrCFOReadOnly(BasePermission):
+    """Procurement access, with CFO access limited to read-only review."""
+
+    message = "Procurement or CFO review access is required."
+
+    def has_permission(self, request, view):
+        if CanAccessProcurement().has_permission(request, view):
+            return True
+        user = request.user
+        return bool(
+            request.method in SAFE_METHODS
+            and is_cfo(user)
+            and IsInternalUser().has_permission(request, view)
+            and IsNotStoreManager().has_permission(request, view)
+        )
+
+
+class CanManageSupplierAwards(BasePermission):
+    """Allow procurement staff and CFOs to complete supplier award sign-off."""
+
+    message = "Procurement or CFO award access is required."
+
+    def has_permission(self, request, view):
+        if CanAccessProcurement().has_permission(request, view):
+            return True
+        user = request.user
+        return bool(
+            is_cfo(user)
+            and IsInternalUser().has_permission(request, view)
+            and IsNotStoreManager().has_permission(request, view)
+            and not is_auditor(user)
+        )
+
+
 class IsActiveUser(BasePermission):
     message = "An active authenticated account is required."
 

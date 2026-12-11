@@ -1,10 +1,16 @@
 import json
+from urllib.parse import urlencode
+
+from django.conf import settings
 
 from django.contrib.auth import authenticate, get_user_model, login, logout
 from django.http import JsonResponse
 from django.middleware.csrf import get_token
+from django.views.decorators.cache import never_cache
 from django.views.decorators.csrf import csrf_protect, ensure_csrf_cookie
 from django.views.decorators.http import require_GET, require_POST
+
+from shared_auth.sessions import SSO_SESSION_KEY, is_supplier_password_user
 
 from .login_throttle import THROTTLED_MESSAGE, check_login_attempt
 
@@ -48,6 +54,8 @@ def _session_data(request):
 
     return {
         "authenticated": authenticated,
+        "ssoEnabled": settings.PMS_SSO_ENABLED,
+        "authMethod": "greenhill" if authenticated and SSO_SESSION_KEY in request.session else None,
         "user": _user_data(request.user) if authenticated else None,
         "csrfToken": get_token(request),
     }
@@ -63,12 +71,14 @@ def _json_body(request):
 
 
 @require_GET
+@never_cache
 @ensure_csrf_cookie
 def session_view(request):
     return JsonResponse(_session_data(request))
 
 
 @require_POST
+@never_cache
 @csrf_protect
 def login_view(request):
     data = _json_body(request)
@@ -129,7 +139,7 @@ def login_view(request):
         password=password,
     )
 
-    if user is None:
+    if user is None or (settings.PMS_SSO_ENABLED and not is_supplier_password_user(user)):
         return JsonResponse(
             {"detail": "Invalid username/email or password."},
             status=401,
@@ -141,8 +151,14 @@ def login_view(request):
 
 
 @require_POST
+@never_cache
 @csrf_protect
 def logout_view(request):
+    sso_session = SSO_SESSION_KEY in request.session
     logout(request)
 
-    return JsonResponse(_session_data(request))
+    data = _session_data(request)
+    if sso_session:
+        query = urlencode({"next": settings.FRONTEND_URL})
+        data["redirectTo"] = f"{settings.OIDC_LOGOUT_URL}?{query}"
+    return JsonResponse(data)

@@ -4,6 +4,7 @@ from django.urls import reverse
 from rest_framework.test import APITestCase
 
 from .models import CatalogueItem, CatalogueCategory
+from .testing_helpers import create_test_reviewer_category, route_test_rows
 
 
 class CategoryMembershipTests(APITestCase):
@@ -11,12 +12,18 @@ class CategoryMembershipTests(APITestCase):
         self.admin = get_user_model().objects.create_user('membership-admin', is_staff=True)
         self.finance = get_user_model().objects.create_user('membership-finance')
         self.finance.groups.add(Group.objects.get_or_create(name='Finance')[0])
-        self.rows = [{'name': 'Shared pens', 'category': 'Office',
-                      'categories': ['Office', 'Classroom'], 'type': 'goods', 'unit': 'Each'}]
+        self.reviewer_category = create_test_reviewer_category()
+        self.rows = route_test_rows([{'name': 'Shared pens', 'category': 'Office',
+                      'categories': ['Office', 'Classroom'], 'type': 'goods', 'unit': 'Each'}],
+                                    self.reviewer_category)
 
     def submit(self, rows=None):
         self.client.force_authenticate(self.admin)
-        response = self.client.post(reverse('catalogue-submissions'), {'rows': rows or self.rows}, format='json')
+        response = self.client.post(
+            reverse('catalogue-submissions'),
+            {'rows': route_test_rows(rows or self.rows, self.reviewer_category)},
+            format='json',
+        )
         self.assertEqual(response.status_code, 201, response.data)
         return response.data
 

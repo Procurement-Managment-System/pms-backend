@@ -366,6 +366,8 @@ class SupplierApiNoLeakTests(APITestCase):
             "auth-session",
             "auth-login",
             "auth-logout",
+            "greenhill-sso-login",  # Public browser redirect to GreenHill Auth.
+            "greenhill-sso-callback",  # Requires a verified staff authorization code.
             "notification-list",
             "notification-read-all",
             "notification-detail",
@@ -391,6 +393,7 @@ class SupplierApiNoLeakTests(APITestCase):
             "supplier-rfq-quote-attachments",  # Active suppliers may attach files to their own quote.
             "supplier-quotation-list",  # Active suppliers may list their own quotations.
             "supplier-quotation-detail",  # Active suppliers may view their own quotation.
+            "supplier-quotation-negotiations",  # Active suppliers may negotiate only their own quotation.
             "supplier-quotation-attachment-download",  # Active suppliers may download attachments of their own quotation.
             "supplier-award-list",  # Active suppliers may see their finalized awards and outcomes.
             "supplier-award-detail",  # Active suppliers may see only their own award outcome.
@@ -567,6 +570,8 @@ class StoreManagerRouteTests(APITestCase):
             "requisition-attachment-download": ({"get", "options"}, "Store Managers may download files of only their own requests; others 404."),
             "auth-login": ({"post"}, "Login is available to all users."),
             "auth-logout": ({"post"}, "Users may end their own session."),
+            "greenhill-sso-login": ({"get"}, "Staff sign-in starts with a browser redirect."),
+            "greenhill-sso-callback": ({"get"}, "Callback requires a verified staff authorization code."),
             "notification-list": (
                 {"get", "options"},
                 "Notifications are scoped to their recipient.",
@@ -683,16 +688,17 @@ class StoreManagerRouteTests(APITestCase):
         }
         request_factory = APIRequestFactory()
 
-        def walk(patterns, prefix=""):
+        def walk(patterns, prefix="", namespaces=()):
             for pattern in patterns:
                 path = prefix + str(pattern.pattern)
                 if isinstance(pattern, URLResolver):
-                    yield from walk(pattern.url_patterns, path)
+                    nested = (*namespaces, pattern.namespace) if pattern.namespace else namespaces
+                    yield from walk(pattern.url_patterns, path, nested)
                 elif isinstance(pattern, URLPattern) and "api/" in path:
-                    yield pattern, path
+                    yield pattern, path, namespaces
 
         checked = 0
-        for pattern, path in walk(get_resolver().url_patterns):
+        for pattern, path, namespaces in walk(get_resolver().url_patterns):
             callback = pattern.callback
             view_class = getattr(callback, "cls", None)
             allowed = allowlisted.get(pattern.name)
@@ -735,7 +741,7 @@ class StoreManagerRouteTests(APITestCase):
                 if view_class is None:
                     response = self.client.generic(
                         method.upper(),
-                        reverse(pattern.name, kwargs=path_kwargs),
+                        reverse(":".join((*namespaces, pattern.name)), kwargs=path_kwargs),
                         data=b"{}" if method in {"post", "put", "patch", "delete"} else None,
                         content_type="application/json",
                     )
