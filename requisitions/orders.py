@@ -357,6 +357,14 @@ def dispatch_purchase_order(order, request, recipient_ids, *, cfo_signed=False):
     _check_order_access(request, requisition, allow_cfo=cfo_authorized)
     if order.delivery_status == PurchaseOrder.DeliveryStatus.SENT:
         return order
+    if order.award_id and (
+        order.signing_state != "SIGNED"
+        or not order.signed_by_id
+        or not is_cfo(order.signed_by)
+    ):
+        raise ValidationError({
+            "signing_state": "Award-backed purchase orders must be signed by a CFO before dispatch.",
+        })
     if not isinstance(recipient_ids, list) or any(not isinstance(value, int) or isinstance(value, bool) for value in recipient_ids):
         raise ValidationError({"recipients": "Choose valid internal copy recipients."})
     recipients, _ = purchase_order_copy_recipients(recipient_ids)

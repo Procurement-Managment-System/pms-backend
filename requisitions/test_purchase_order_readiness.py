@@ -317,6 +317,7 @@ class PurchaseOrderReadinessTests(SolicitationSetup, RequisitionTestBase):
         order_id = response.data["id"]
         unsigned_dispatch = self.client.post(reverse("purchase-order-dispatch", args=[order_id]))
         self.assertEqual(unsigned_dispatch.status_code, 400)
+        self.assertIn("signing_state", unsigned_dispatch.data)
         from users.models import User
         store = User.objects.create_user(username='store-test', email='store@example.test')
         store.groups.add(Group.objects.get_or_create(name='Store Manager')[0])
