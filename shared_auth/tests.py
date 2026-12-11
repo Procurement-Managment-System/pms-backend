@@ -41,6 +41,7 @@ TOKEN = "test-access-token"
     OIDC_REDIRECT_URI=REDIRECT_URI,
     OIDC_LOGOUT_URL=LOGOUT,
     FRONTEND_URL=FRONTEND,
+    OIDC_POST_LOGOUT_REDIRECT_URI=FRONTEND + "signed-out",
 )
 class StaffSingleSignOnTests(TestCase):
     @classmethod
@@ -177,7 +178,7 @@ class StaffSingleSignOnTests(TestCase):
         result = self.client.post("/api/auth/logout/", HTTP_X_CSRFTOKEN=data["csrfToken"])
         redirect = urlsplit(result.json()["redirectTo"])
         self.assertEqual(redirect.path, "/auth/logout-redirect/")
-        self.assertEqual(parse_qs(redirect.query)["next"], [FRONTEND])
+        self.assertEqual(parse_qs(redirect.query)["next"], [FRONTEND + "signed-out"])
         self.assertFalse(Session.objects.filter(session_key=session_key).exists())
         self.assertFalse(self.session().json()["authenticated"])
 
