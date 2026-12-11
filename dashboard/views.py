@@ -403,4 +403,8 @@ class DepartmentDashboardView(APIView):
             limit=query.validated_data["limit"],
             request=request,
         )
-        return Response(DepartmentDashboardSerializer(payload).data)
+        return Response(
+            DepartmentDashboardSerializer(
+                payload, context={"request": request}
+            ).data
+        )

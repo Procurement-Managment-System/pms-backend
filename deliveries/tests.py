@@ -4,6 +4,7 @@ from decimal import Decimal
 from core.testing import requires_auth
 
 from django.contrib.auth import get_user_model
+from django.contrib.auth.models import Group
 from django.urls import reverse
 from rest_framework import status
 from rest_framework.test import APITestCase
@@ -11,7 +12,7 @@ from rest_framework.test import APITestCase
 from approvals.models import ApprovalLevel
 from audit.models import AuditLog
 from catalogue.models import CatalogueItem
-from departments.models import Department
+from departments.models import Department, ReviewerAssignment
 from notifications.models import Notification, NotificationEvent
 from requisitions.models import Requisition, RequisitionItem
 
@@ -44,7 +45,7 @@ class DeliveryTestBase(APITestCase):
         )
 
         ApprovalLevel.objects.all().delete()
-        ApprovalLevel.objects.create(name="Head", order=1, role="Approver")
+        ApprovalLevel.objects.create(name="Reviewer", order=1, role="Approver")
 
     def make_requisition(self, requisition_status=Requisition.Status.DRAFT, requester=None):
         requisition = Requisition.objects.create(
@@ -353,6 +354,14 @@ class VerifyDeliveryTests(DeliveryTestBase):
 
 class FullWorkflowTests(DeliveryTestBase):
     """End to end: submit, approve, receive, deliver, verify."""
+
+    def setUp(self):
+        super().setUp()
+        reviewer_group, _ = Group.objects.get_or_create(name="Reviewer")
+        self.head.groups.add(reviewer_group)
+        ReviewerAssignment.objects.create(
+            user=self.head, title="Stores reviewer", department=self.department
+        )
 
     def test_submission_to_verification_flow(self):
         requisition = self.make_requisition()

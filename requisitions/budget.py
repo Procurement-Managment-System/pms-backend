@@ -1,4 +1,4 @@
-"""Department budget figures for Budget Holders (DH-008).
+"""Department budget figures for a Department Head (DH-008).
 
 The budgets themselves are not stored here: an administrator configures them
 as budget allocations (one per cost centre and financial year, in the
@@ -157,4 +157,39 @@ def department_budget(department, year):
             }
             for allocation in allocations
         ],
+    }
+
+
+def request_budget(requisition):
+    """What a purchase request means for its department's budget (DH-008 AC 2).
+
+    A request that is still waiting is not part of the committed figure yet,
+    so its total is taken off the available balance here. One that is already
+    approved (or further on) is counted, so the balance is left as it is.
+    """
+    department = requisition.department
+    if department is None:
+        return None
+
+    day = (
+        timezone.localdate(requisition.submitted_at)
+        if requisition.submitted_at
+        else date.today()
+    )
+    summary = department_budget(department, financial_year_on(day))
+    total = requisition_total(requisition)
+    already_counted = requisition.status in COMMITTED_STATUSES + SPENT_STATUSES
+    after = summary["available"] if already_counted else summary["available"] - total
+
+    return {
+        "financial_year": summary["financial_year"],
+        "has_budget": summary["has_budget"],
+        "allocated": summary["allocated"],
+        "pending": summary["pending"],
+        "committed": summary["committed"],
+        "spent": summary["spent"],
+        "available": summary["available"],
+        "request_total": total,
+        "available_after_request": after,
+        "exceeds_available": summary["has_budget"] and after < 0,
     }

@@ -1,6 +1,5 @@
 """Tests for the requisitions app: the shared workflow, emergency escalation
-(REQ-05), a Department Head's own requests (DH-002 / DH-003) and the request
-review (DH-004)."""
+(REQ-05), a requester's own requisitions and Reviewer request review."""
 import shutil
 import tempfile
 from datetime import timedelta
@@ -49,6 +48,14 @@ def make_user(name):
     field = User.USERNAME_FIELD
     value = f"{name}@example.com" if field == "email" else name
     return User.objects.create_user(**{field: value}, password="pass12345")
+
+
+def assign_reviewer(user, department, title="Assigned reviewer"):
+    reviewer_group, _ = Group.objects.get_or_create(name="Reviewer")
+    user.groups.add(reviewer_group)
+    return ReviewerAssignment.objects.create(
+        user=user, title=title, department=department
+    )
 
 
 def pdf(name="quote.pdf", content=b"%PDF-1.4 test document"):
@@ -616,9 +623,8 @@ class ApproverRoutingTests(RequisitionTestBase):
         super().setUp()
         # Remove any seeded levels so the level below are the only ones.
         ApprovalLevel.objects.all().delete()
-        ApprovalLevel.objects.create(
-            name="Budget Holder", order=1, role="Budget Holder"
-        )
+        ApprovalLevel.objects.create(name="Reviewer", order=1, role="Approver")
+        assign_reviewer(self.head, self.department)
         self.admin = make_user("admin")
         self.admin.is_staff = True
         self.admin.save()
@@ -628,22 +634,21 @@ class ApproverRoutingTests(RequisitionTestBase):
             recipient=user, event="approval_request"
         )
 
-    def test_department_head_is_notified(self):
+    def test_assigned_reviewer_is_notified(self):
         mine = self.make_requisition()
         self.client.post(f"{BASE}{mine.id}/submit/")
         self.assertEqual(self.approval_requests_for(self.head).count(), 1)
         self.assertEqual(self.approval_requests_for(self.admin).count(), 0)
 
-    def test_head_cannot_approve_own_requisition(self):
+    def test_reviewer_cannot_approve_own_requisition(self):
         self.client.force_authenticate(self.head)
         mine = self.make_requisition(user=self.head)
         self.client.post(f"{BASE}{mine.id}/submit/")
         self.assertEqual(self.approval_requests_for(self.head).count(), 0)
         self.assertEqual(self.approval_requests_for(self.admin).count(), 1)
 
-    def test_no_head_falls_back_to_admin(self):
-        self.department.head = None
-        self.department.save()
+    def test_no_assigned_reviewer_falls_back_to_admin(self):
+        ReviewerAssignment.objects.filter(user=self.head).delete()
         mine = self.make_requisition()
         self.client.post(f"{BASE}{mine.id}/submit/")
         self.assertEqual(self.approval_requests_for(self.admin).count(), 1)
@@ -898,8 +903,9 @@ class ApprovalDecisionTests(RequisitionTestBase):
         super().setUp()
         ApprovalLevel.objects.all().delete()
         self.level_one = ApprovalLevel.objects.create(
-            name="Department Head", order=1, role="Approver"
+            name="Reviewer", order=1, role="Approver"
         )
+        assign_reviewer(self.head, self.department)
         self.level_two = ApprovalLevel.objects.create(
             name="Finance", order=2, role="Finance"
         )
@@ -1129,14 +1135,14 @@ class ApprovalDecisionTests(RequisitionTestBase):
         response = self.history(requisition)
         self.assertEqual(
             self.states(response),
-            [("Department Head", "current"), ("Finance", "upcoming")],
+            [("Reviewer", "current"), ("Finance", "upcoming")],
         )
         first = response.data["stages"][0]
         self.assertEqual(first["order"], 1)
         self.assertEqual(first["role"], "Approver")
         self.assertIsNone(first["approver"])
         self.assertIsNone(first["acted_at"])
-        self.assertEqual(response.data["current_stage"], "Department Head")
+        self.assertEqual(response.data["current_stage"], "Reviewer")
 
     def test_stages_move_on_after_an_approval(self):
         requisition = self.submit()
@@ -1144,7 +1150,7 @@ class ApprovalDecisionTests(RequisitionTestBase):
         response = self.history(requisition)
         self.assertEqual(
             self.states(response),
-            [("Department Head", "completed"), ("Finance", "current")],
+            [("Reviewer", "completed"), ("Finance", "current")],
         )
         first = response.data["stages"][0]
         self.assertEqual(first["approver_id"], self.head.pk)
@@ -1158,7 +1164,7 @@ class ApprovalDecisionTests(RequisitionTestBase):
         response = self.history(requisition)
         self.assertEqual(
             self.states(response),
-            [("Department Head", "completed"), ("Finance", "completed")],
+            [("Reviewer", "completed"), ("Finance", "completed")],
         )
         self.assertIsNone(response.data["current_stage"])
 
@@ -1169,7 +1175,7 @@ class ApprovalDecisionTests(RequisitionTestBase):
         response = self.history(requisition)
         self.assertEqual(
             self.states(response),
-            [("Department Head", "completed"), ("Finance", "not_required")],
+            [("Reviewer", "completed"), ("Finance", "not_required")],
         )
 
     def test_a_rejection_is_shown_on_its_stage_with_the_reason(self):
@@ -1178,7 +1184,7 @@ class ApprovalDecisionTests(RequisitionTestBase):
         response = self.history(requisition)
         self.assertEqual(
             self.states(response),
-            [("Department Head", "rejected"), ("Finance", "not_reached")],
+            [("Reviewer", "rejected"), ("Finance", "not_reached")],
         )
         first = response.data["stages"][0]
         self.assertEqual(first["comment"], "No funding code.")
@@ -1186,8 +1192,6 @@ class ApprovalDecisionTests(RequisitionTestBase):
 
     def test_a_resubmitted_request_starts_the_stages_over(self):
         requisition = self.submit()
-        self.approve(requisition, self.head)
-
         self.client.force_authenticate(self.head)
         returned = self.client.post(
             f"{BASE}{requisition.pk}/return/",
@@ -1203,17 +1207,18 @@ class ApprovalDecisionTests(RequisitionTestBase):
         response = self.history(requisition)
         self.assertEqual(
             self.states(response),
-            [("Department Head", "current"), ("Finance", "upcoming")],
+            [("Reviewer", "current"), ("Finance", "upcoming")],
         )
-        # The earlier decision stays in the history of the request.
-        self.assertEqual(len(response.data["history"]), 2)
+        # The return remains in the request history after resubmission.
+        self.assertEqual(len(response.data["history"]), 1)
+        self.assertEqual(response.data["history"][0]["action"], AuditLog.Action.RETURN)
 
     def test_a_request_that_was_never_submitted_has_only_upcoming_stages(self):
         draft = self.make_requisition()
         response = self.history(draft)
         self.assertEqual(
             self.states(response),
-            [("Department Head", "upcoming"), ("Finance", "upcoming")],
+            [("Reviewer", "upcoming"), ("Finance", "upcoming")],
         )
 
     def test_inactive_stages_are_left_out(self):
@@ -1221,14 +1226,14 @@ class ApprovalDecisionTests(RequisitionTestBase):
         self.level_two.save()
         requisition = self.submit()
         response = self.history(requisition)
-        self.assertEqual(self.states(response), [("Department Head", "current")])
+        self.assertEqual(self.states(response), [("Reviewer", "current")])
 
     def test_approval_history_keeps_its_entries_next_to_the_stages(self):
         requisition = self.submit()
         self.approve(requisition, self.head)
         response = self.history(requisition)
         self.assertEqual(len(response.data["history"]), 1)
-        self.assertEqual(response.data["history"][0]["stage"], "Department Head")
+        self.assertEqual(response.data["history"][0]["stage"], "Reviewer")
 
     def test_non_approver_cannot_approve(self):
         requisition = self.submit()
@@ -1382,9 +1387,9 @@ class ApprovalDecisionTests(RequisitionTestBase):
         self.reject(requisition, self.head, reason="No funding code.")
 
         approve = self.approve(requisition, self.head)
-        self.assertEqual(approve.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(approve.status_code, status.HTTP_404_NOT_FOUND)
         again = self.reject(requisition, self.head, reason="Once more.")
-        self.assertEqual(again.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(again.status_code, status.HTTP_404_NOT_FOUND)
 
         requisition.refresh_from_db()
         self.assertEqual(requisition.status, Requisition.Status.REJECTED)
@@ -1456,8 +1461,9 @@ class ReturnForRevisionTests(RequisitionTestBase):
         super().setUp()
         ApprovalLevel.objects.all().delete()
         self.level_one = ApprovalLevel.objects.create(
-            name="Department Head", order=1, role="Approver"
+            name="Reviewer", order=1, role="Approver"
         )
+        assign_reviewer(self.head, self.department)
         self.admin = make_user("admin")
         self.admin.is_staff = True
         self.admin.save()
@@ -1465,6 +1471,7 @@ class ReturnForRevisionTests(RequisitionTestBase):
         self.other_department = Department.objects.create(
             name="Mathematics", code="MAT", head=make_user("otherhead")
         )
+        assign_reviewer(self.other_department.head, self.other_department)
 
     def submit(self, requisition=None, as_user=None):
         requisition = requisition or self.make_requisition()
@@ -1498,7 +1505,7 @@ class ReturnForRevisionTests(RequisitionTestBase):
         self.assertIn("reason", response.data)
 
     # -------------------------------------------------------- permissions
-    def test_department_head_can_return_a_requisition(self):
+    def test_assigned_reviewer_can_return_a_requisition(self):
         requisition = self.submit()
         response = self.return_for_revision(
             requisition, self.head, reason="Correct the quantities."
@@ -1512,14 +1519,14 @@ class ReturnForRevisionTests(RequisitionTestBase):
         )
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
 
-    def test_head_of_another_department_cannot_return_a_requisition(self):
+    def test_reviewer_of_another_department_cannot_return_a_requisition(self):
         requisition = self.submit()
         response = self.return_for_revision(
             requisition, self.other_department.head, reason="Nope."
         )
-        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
 
-    def test_head_cannot_return_their_own_requisition(self):
+    def test_reviewer_cannot_return_their_own_requisition(self):
         requisition = self.submit(
             self.make_requisition(user=self.head), as_user=self.head
         )
@@ -1529,8 +1536,7 @@ class ReturnForRevisionTests(RequisitionTestBase):
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
 
     def test_administrator_cannot_return_a_requisition(self):
-        # Only the Department Head of the requisition's own department may
-        # send a request back for revision (DH-006).
+        # Only a Reviewer assigned to the requisition's scope may return it.
         requisition = self.submit()
         response = self.return_for_revision(
             requisition, self.admin, reason="Nope."
@@ -1822,8 +1828,9 @@ class StatusTrackingTests(RequisitionTestBase):
         super().setUp()
         ApprovalLevel.objects.all().delete()
         self.level_one = ApprovalLevel.objects.create(
-            name="Department Head", order=1, role="Approver"
+            name="Reviewer", order=1, role="Approver"
         )
+        assign_reviewer(self.head, self.department)
         self.level_two = ApprovalLevel.objects.create(
             name="Finance", order=2, role="Finance"
         )
@@ -1850,7 +1857,7 @@ class StatusTrackingTests(RequisitionTestBase):
         response = self.track(requisition)
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.data["status"], "SUBMITTED")
-        self.assertEqual(response.data["current_level_name"], "Department Head")
+        self.assertEqual(response.data["current_level_name"], "Reviewer")
         self.assertFalse(response.data["needs_changes"])
         self.assertEqual(response.data["reviews"], [])
 
@@ -1864,7 +1871,7 @@ class StatusTrackingTests(RequisitionTestBase):
         latest = response.data["latest_review"]
         self.assertEqual(latest["decision"], "rejected")
         self.assertEqual(latest["comment"], "Quotes missing.")
-        self.assertEqual(latest["level_name"], "Department Head")
+        self.assertEqual(latest["level_name"], "Reviewer")
         self.assertEqual(latest["reviewer"], self.head.id)
 
     def test_a_rejected_request_keeps_its_review_history(self):
@@ -1888,7 +1895,7 @@ class StatusTrackingTests(RequisitionTestBase):
 
         response = self.track(requisition)
         self.assertEqual(response.data["reviews"][0]["decision"], "approved")
-        self.assertEqual(response.data["reviews"][0]["level_name"], "Department Head")
+        self.assertEqual(response.data["reviews"][0]["level_name"], "Reviewer")
         self.assertEqual(response.data["current_level_name"], "Finance")
 
     def test_rejection_is_stored_as_a_review(self):
@@ -1905,13 +1912,16 @@ class StatusTrackingTests(RequisitionTestBase):
 
 
 # --------------------------------------------------------------------------
-# Request review (DH-004): a Department Head reviews their department's requests
+# Request review: assigned Reviewers see requests within their scope
 # --------------------------------------------------------------------------
 @override_settings(MEDIA_ROOT=MEDIA_TMP)
 class RequestReviewTests(RequisitionTestBase):
     def setUp(self):
         super().setUp()
         ApprovalLevel.objects.all().delete()
+        self.level = ApprovalLevel.objects.create(name="Reviewer", order=1, role="Approver")
+        self.next_level = ApprovalLevel.objects.create(name="Finance", order=2, role="Finance")
+        assign_reviewer(self.head, self.department, title="Science reviewer")
         self.admin = make_user("admin")
         self.admin.is_staff = True
         self.admin.save()
@@ -1920,6 +1930,7 @@ class RequestReviewTests(RequisitionTestBase):
         self.other_department = Department.objects.create(
             name="Mathematics", code="MAT", head=self.other_head
         )
+        assign_reviewer(self.other_head, self.other_department, title="Math reviewer")
 
     @classmethod
     def tearDownClass(cls):
@@ -1930,25 +1941,18 @@ class RequestReviewTests(RequisitionTestBase):
         requisition = self.make_requisition(user=user)
         requisition.status = Requisition.Status.SUBMITTED
         requisition.submitted_at = timezone.now()
+        requisition.current_level = self.level
         for field, value in overrides.items():
             setattr(requisition, field, value)
         requisition.save()
         return requisition
 
-    def as_head(self):
+    def as_reviewer(self):
         self.client.force_authenticate(self.head)
 
     def test_reviewer_detail_omits_budget_but_keeps_request_prices(self):
-        level = ApprovalLevel.objects.create(
-            name="Reviewer", order=1, role="Approver"
-        )
-        requisition = self.submitted(current_level=level)
-        reviewer_group, _ = Group.objects.get_or_create(name="Reviewer")
-        self.head.groups.add(reviewer_group)
-        ReviewerAssignment.objects.create(
-            user=self.head, title="Science reviewer", department=self.department
-        )
-        self.client.force_authenticate(self.head)
+        requisition = self.submitted()
+        self.as_reviewer()
 
         response = self.client.get(f"{REVIEW_BASE}{requisition.id}/")
 
@@ -1958,44 +1962,44 @@ class RequestReviewTests(RequisitionTestBase):
         self.assertEqual(Decimal(str(response.data["items"][0]["line_total"])), Decimal("20.00"))
 
     # ---------------------------------------------------------------- list
-    def test_head_sees_submitted_requests_of_their_department(self):
+    def test_reviewer_sees_submitted_requests_in_their_scope(self):
         mine = self.submitted()
-        self.as_head()
+        self.as_reviewer()
         response = self.client.get(REVIEW_BASE)
         self.assertEqual(response.status_code, 200)
         self.assertEqual([r["id"] for r in response.data["results"]], [mine.id])
 
     def test_drafts_are_not_listed_for_review(self):
         self.make_requisition()
-        self.as_head()
+        self.as_reviewer()
         response = self.client.get(REVIEW_BASE)
         self.assertEqual(response.data["count"], 0)
 
     def test_returned_requests_are_not_listed_for_review(self):
         self.submitted(status=Requisition.Status.RETURNED_FOR_REVISION)
-        self.as_head()
+        self.as_reviewer()
         response = self.client.get(REVIEW_BASE)
         self.assertEqual(response.data["count"], 0)
 
     def test_rejected_requests_are_not_listed_for_review(self):
         self.submitted(status=Requisition.Status.REJECTED)
-        self.as_head()
+        self.as_reviewer()
         response = self.client.get(REVIEW_BASE)
         self.assertEqual(response.data["count"], 0)
 
     def test_requests_of_other_departments_are_not_listed(self):
         self.submitted(department=self.other_department)
-        self.as_head()
+        self.as_reviewer()
         response = self.client.get(REVIEW_BASE)
         self.assertEqual(response.data["count"], 0)
 
-    def test_heads_own_requests_are_not_listed_for_review(self):
+    def test_reviewers_own_requests_are_not_listed_for_review(self):
         self.submitted(user=self.head)
-        self.as_head()
+        self.as_reviewer()
         response = self.client.get(REVIEW_BASE)
         self.assertEqual(response.data["count"], 0)
 
-    def test_a_user_who_is_not_a_head_sees_an_empty_list(self):
+    def test_unassigned_user_sees_an_empty_review_list(self):
         self.submitted()
         self.client.force_authenticate(self.other_user)
         response = self.client.get(REVIEW_BASE)
@@ -2005,14 +2009,14 @@ class RequestReviewTests(RequisitionTestBase):
     def test_list_searches_by_title(self):
         chairs = self.submitted(title="Office chairs")
         self.submitted(title="Cleaning contract")
-        self.as_head()
+        self.as_reviewer()
         response = self.client.get(f"{REVIEW_BASE}?search=chair")
         self.assertEqual([r["id"] for r in response.data["results"]], [chairs.id])
 
     def test_list_is_paginated(self):
         for _ in range(3):
             self.submitted()
-        self.as_head()
+        self.as_reviewer()
         response = self.client.get(f"{REVIEW_BASE}?page_size=2")
         self.assertEqual(response.data["count"], 3)
         self.assertEqual(len(response.data["results"]), 2)
@@ -2030,7 +2034,7 @@ class RequestReviewTests(RequisitionTestBase):
     # -------------------------------------------------------------- detail
     def test_detail_shows_information_costs_and_status(self):
         requisition = self.submitted()
-        self.as_head()
+        self.as_reviewer()
         response = self.client.get(f"{REVIEW_BASE}{requisition.id}/")
         self.assertEqual(response.status_code, 200, response.data)
         self.assertEqual(response.data["title"], "Test request")
@@ -2054,7 +2058,7 @@ class RequestReviewTests(RequisitionTestBase):
             quantity=3,
             estimated_unit_cost=Decimal("5.50"),
         )
-        self.as_head()
+        self.as_reviewer()
         response = self.client.get(f"{REVIEW_BASE}{requisition.id}/")
         self.assertEqual(
             Decimal(str(response.data["estimated_total"])), Decimal("36.50")
@@ -2063,7 +2067,7 @@ class RequestReviewTests(RequisitionTestBase):
     def test_detail_without_items_has_no_total(self):
         requisition = self.submitted()
         requisition.items.all().delete()
-        self.as_head()
+        self.as_reviewer()
         response = self.client.get(f"{REVIEW_BASE}{requisition.id}/")
         self.assertEqual(response.status_code, 200)
         self.assertIsNone(response.data["estimated_total"])
@@ -2077,7 +2081,7 @@ class RequestReviewTests(RequisitionTestBase):
             original_name="quotation.pdf",
             uploaded_by=self.user,
         )
-        self.as_head()
+        self.as_reviewer()
         response = self.client.get(f"{REVIEW_BASE}{requisition.id}/")
         self.assertEqual(len(response.data["attachments"]), 1)
         attachment = response.data["attachments"][0]
@@ -2087,40 +2091,37 @@ class RequestReviewTests(RequisitionTestBase):
 
     def test_detail_without_attachments_returns_an_empty_list(self):
         requisition = self.submitted()
-        self.as_head()
+        self.as_reviewer()
         response = self.client.get(f"{REVIEW_BASE}{requisition.id}/")
         self.assertEqual(response.data["attachments"], [])
 
-    def test_detail_tells_the_head_they_can_approve(self):
-        level = ApprovalLevel.objects.create(name="Department Head", order=1, role="Approver")
-        requisition = self.submitted(current_level=level)
-        self.as_head()
+    def test_detail_tells_the_reviewer_they_can_approve(self):
+        requisition = self.submitted(current_level=self.level)
+        self.as_reviewer()
         response = self.client.get(f"{REVIEW_BASE}{requisition.id}/")
         self.assertTrue(response.data["can_approve"])
 
     def test_detail_says_no_when_the_request_is_not_at_my_level(self):
-        requisition = self.submitted()
-        self.as_head()
+        requisition = self.submitted(current_level=self.next_level)
+        self.as_reviewer()
         response = self.client.get(f"{REVIEW_BASE}{requisition.id}/")
-        self.assertFalse(response.data["can_approve"])
+        self.assertEqual(response.status_code, 403)
 
     def test_detail_says_no_when_the_request_is_not_submitted(self):
-        level = ApprovalLevel.objects.create(name="Department Head", order=1, role="Approver")
-        requisition = self.submitted(current_level=level, status=Requisition.Status.APPROVED)
-        self.as_head()
+        requisition = self.submitted(current_level=self.level, status=Requisition.Status.APPROVED)
+        self.as_reviewer()
         response = self.client.get(f"{REVIEW_BASE}{requisition.id}/")
-        self.assertFalse(response.data["can_approve"])
+        self.assertEqual(response.status_code, 404)
 
     def test_detail_shows_when_approval_completes_the_workflow(self):
-        level = ApprovalLevel.objects.create(name="Department Head", order=1, role="Approver")
-        requisition = self.submitted(current_level=level)
-        self.as_head()
+        requisition = self.submitted(current_level=self.level)
+        self.as_reviewer()
 
         without_rule = self.client.get(f"{REVIEW_BASE}{requisition.id}/")
         self.assertFalse(without_rule.data["approval_completes_workflow"])
 
         ApprovalRule.objects.create(
-            name="Head band", level=level, min_amount=0, max_amount=Decimal("100.00")
+            name="Reviewer band", level=self.level, min_amount=0, max_amount=Decimal("100.00")
         )
         with_rule = self.client.get(f"{REVIEW_BASE}{requisition.id}/")
         self.assertTrue(with_rule.data["approval_completes_workflow"])
@@ -2135,21 +2136,21 @@ class RequestReviewTests(RequisitionTestBase):
         response = self.client.get(f"{REVIEW_BASE}{requisition.id}/")
         self.assertEqual(response.status_code, 200)
 
-    def test_non_head_cannot_open_the_review(self):
+    def test_unassigned_user_cannot_open_the_review(self):
         requisition = self.submitted()
         self.client.force_authenticate(self.other_user)
         response = self.client.get(f"{REVIEW_BASE}{requisition.id}/")
         self.assertEqual(response.status_code, 403)
 
-    def test_head_of_another_department_cannot_open_the_review(self):
+    def test_reviewer_of_another_department_cannot_open_the_review(self):
         requisition = self.submitted()
         self.client.force_authenticate(self.other_head)
         response = self.client.get(f"{REVIEW_BASE}{requisition.id}/")
-        self.assertEqual(response.status_code, 403)
+        self.assertEqual(response.status_code, 404)
 
-    def test_head_cannot_review_their_own_request(self):
+    def test_reviewer_cannot_review_their_own_request(self):
         requisition = self.submitted(user=self.head)
-        self.as_head()
+        self.as_reviewer()
         response = self.client.get(f"{REVIEW_BASE}{requisition.id}/")
         self.assertEqual(response.status_code, 403)
 
@@ -2161,19 +2162,19 @@ class RequestReviewTests(RequisitionTestBase):
         self.assertEqual(response.status_code, 403)
 
     def test_unknown_request_is_not_found(self):
-        self.as_head()
+        self.as_reviewer()
         response = self.client.get(f"{REVIEW_BASE}999999/")
         self.assertEqual(response.status_code, 404)
 
     def test_someone_elses_draft_is_not_found(self):
         draft = self.make_requisition(user=self.other_user)
-        self.as_head()
+        self.as_reviewer()
         response = self.client.get(f"{REVIEW_BASE}{draft.id}/")
         self.assertEqual(response.status_code, 404)
 
     def test_review_does_not_change_the_request(self):
         requisition = self.submitted()
-        self.as_head()
+        self.as_reviewer()
         self.client.get(f"{REVIEW_BASE}{requisition.id}/")
         requisition.refresh_from_db()
         self.assertEqual(requisition.status, Requisition.Status.SUBMITTED)
@@ -2182,7 +2183,7 @@ class RequestReviewTests(RequisitionTestBase):
 
 
 # --------------------------------------------------------------------------
-# My requisitions (DH-002 / DH-003): a Department Head's own requests
+# My requisitions: each requester views their own requests
 # --------------------------------------------------------------------------
 class MyRequisitionTestBase(APITestCase):
     def setUp(self):
@@ -2867,14 +2868,14 @@ class MyUrlTests(MyRequisitionTestBase):
 
 
 # --------------------------------------------------------------------------
-# Department budget (DH-008): a Department Head views their department's budget
+# Department budget: non-Reviewer department heads retain authorized access
 # --------------------------------------------------------------------------
 def money(value):
     return Decimal(str(value))
 
 
 class DepartmentBudgetTests(RequisitionTestBase):
-    """Only Budget Holders can view budget allocations and balances."""
+    """Existing non-Reviewer budget viewers retain their department access."""
 
     def setUp(self):
         super().setUp()
@@ -2925,13 +2926,9 @@ class DepartmentBudgetTests(RequisitionTestBase):
         self.other_department = Department.objects.create(
             name="Mathematics", code="MAT", head=self.other_head
         )
-        budget_holder_group, _ = Group.objects.get_or_create(name="Budget Holder")
-        self.budget_holder = make_user("budgetholder")
-        self.budget_holder.groups.add(budget_holder_group)
-        self.client.force_authenticate(self.budget_holder)
+        self.client.force_authenticate(self.head)
 
     def budget(self, **params):
-        params.setdefault("department", self.department.pk)
         return self.client.get(BUDGET_BASE, params)
 
     def request_in(
@@ -2959,7 +2956,7 @@ class DepartmentBudgetTests(RequisitionTestBase):
         return requisition
 
     # ---------------------------------------------------------------- AC 1
-    def test_budget_holder_sees_the_selected_department_budget(self):
+    def test_non_reviewer_department_head_sees_the_allocated_budget(self):
         response = self.budget()
         self.assertEqual(response.status_code, 200, response.data)
         self.assertEqual(response.data["department"]["name"], "Science")
@@ -3057,8 +3054,9 @@ class DepartmentBudgetTests(RequisitionTestBase):
         self.assertEqual(money(response.data["allocated"]), Decimal("2500.00"))
         self.assertEqual(money(response.data["available"]), Decimal("2400.00"))
 
-    def test_budget_holder_can_view_a_department_without_a_budget(self):
-        response = self.budget(department=self.other_department.pk)
+    def test_a_department_without_a_budget_reports_it(self):
+        self.client.force_authenticate(self.other_head)
+        response = self.budget()
         self.assertEqual(response.status_code, 200)
         self.assertFalse(response.data["has_budget"])
         self.assertEqual(money(response.data["allocated"]), Decimal("0"))
@@ -3118,7 +3116,7 @@ class DepartmentBudgetTests(RequisitionTestBase):
         self.assertEqual(response.status_code, 400)
 
     # -------------------------------------------------------- permissions
-    def test_a_user_without_budget_holder_role_cannot_view_a_budget(self):
+    def test_a_user_who_is_not_a_head_cannot_view_a_budget(self):
         self.client.force_authenticate(self.user)
         response = self.budget()
         self.assertEqual(response.status_code, 403)
@@ -3130,25 +3128,29 @@ class DepartmentBudgetTests(RequisitionTestBase):
         response = self.budget()
         self.assertEqual(response.status_code, 403)
 
-    def test_budget_holder_can_select_another_department(self):
+    def test_a_head_cannot_view_another_departments_budget(self):
         response = self.budget(department=self.other_department.pk)
-        self.assertEqual(response.status_code, 200, response.data)
-        self.assertEqual(response.data["department"]["name"], "Mathematics")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["department"]["name"], "Science")
 
-    def test_budget_holder_must_name_the_department(self):
-        response = self.client.get(BUDGET_BASE)
-        self.assertEqual(response.status_code, 400)
-
-    def test_administrator_without_budget_holder_role_is_denied(self):
+    def test_an_administrator_must_name_the_department(self):
         self.client.force_authenticate(self.admin)
         response = self.budget()
-        self.assertEqual(response.status_code, 403)
+        self.assertEqual(response.status_code, 400)
 
-    def test_budget_holder_gets_not_found_for_an_unknown_department(self):
+    def test_an_administrator_can_view_any_department(self):
+        self.client.force_authenticate(self.admin)
+        response = self.budget(department=self.department.pk)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(money(response.data["allocated"]), Decimal("1500.00"))
+
+    def test_an_administrator_gets_not_found_for_an_unknown_department(self):
+        self.client.force_authenticate(self.admin)
         response = self.budget(department=99999)
         self.assertEqual(response.status_code, 404)
 
-    def test_budget_holder_cannot_use_an_invalid_department(self):
+    def test_an_administrator_cannot_use_an_invalid_department(self):
+        self.client.force_authenticate(self.admin)
         response = self.budget(department="abc")
         self.assertEqual(response.status_code, 400)
 
@@ -3157,39 +3159,6 @@ class DepartmentBudgetTests(RequisitionTestBase):
         self.budget()
         self.assertFalse(Notification.objects.exists())
         self.assertFalse(AuditLog.objects.exists())
-
-    # ---------------------------------------------------------------- AC 2
-    def submitted_request(self, request_status=Requisition.Status.SUBMITTED):
-        requisition = self.make_requisition()  # 2 x 10.00 = 20.00
-        requisition.status = request_status
-        requisition.submitted_at = timezone.now()
-        requisition.save()
-        return requisition
-
-    def test_reviewer_detail_hides_budget_but_keeps_request_prices(self):
-        level = ApprovalLevel.objects.create(
-            name="Reviewer", order=1, role="Approver"
-        )
-        requisition = self.submitted_request()
-        requisition.current_level = level
-        requisition.save(update_fields=["current_level"])
-        reviewer_group, _ = Group.objects.get_or_create(name="Reviewer")
-        self.head.groups.add(reviewer_group)
-        ReviewerAssignment.objects.create(
-            user=self.head, title="Science reviewer", department=self.department
-        )
-        self.client.force_authenticate(self.head)
-
-        response = self.client.get(f"{REVIEW_BASE}{requisition.id}/")
-
-        self.assertEqual(response.status_code, 200, response.data)
-        self.assertNotIn("department_budget", response.data)
-        self.assertEqual(
-            money(response.data["items"][0]["estimated_unit_cost"]), Decimal("10.00")
-        )
-        self.assertEqual(
-            money(response.data["items"][0]["line_total"]), Decimal("20.00")
-        )
 
 
 # Non-catalogue items: a line that has no catalogue entry
@@ -3335,6 +3304,8 @@ class NonCatalogueItemTests(RequisitionTestBase):
         self.assertEqual(requisition_total(requisition), Decimal("70.00"))
 
     def test_the_review_shows_a_non_catalogue_item(self):
+        level = ApprovalLevel.objects.create(name="Reviewer", order=1, role="Approver")
+        assign_reviewer(self.head, self.department)
         requisition = self.make_requisition(with_items=False)
         RequisitionItem.objects.create(
             requisition=requisition,
@@ -3346,6 +3317,7 @@ class NonCatalogueItemTests(RequisitionTestBase):
         )
         requisition.status = Requisition.Status.SUBMITTED
         requisition.submitted_at = timezone.now()
+        requisition.current_level = level
         requisition.save()
 
         self.client.force_authenticate(self.head)

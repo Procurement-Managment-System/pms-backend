@@ -312,3 +312,13 @@ class DepartmentDashboardSerializer(serializers.Serializer):
     pending_approvals = DepartmentRequestSerializer(many=True)
     budget = DepartmentBudgetSerializer()
     recent_activity = DepartmentActivitySerializer(many=True)
+
+    def get_fields(self):
+        fields = super().get_fields()
+        request = self.context.get("request")
+        user = getattr(request, "user", None)
+        if user and user.is_authenticated and user.groups.filter(
+            name__iexact="Reviewer"
+        ).exists():
+            fields.pop("budget", None)
+        return fields

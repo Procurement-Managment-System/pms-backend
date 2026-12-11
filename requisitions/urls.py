@@ -60,7 +60,7 @@ urlpatterns = [
         RequisitionReviewDetailView.as_view(),
         name="requisition-review-detail",
     ),
-    # Full department budget figures are restricted to Budget Holders.
+    # Department budget (DH-008): Reviewer access is denied.
     path(
         "budget/", 
          DepartmentBudgetView.as_view(), 

@@ -17,7 +17,7 @@ from rest_framework import status
 from rest_framework.test import APITestCase
 
 from audit.models import AuditLog
-from departments.models import Campus, CostCenter, Department
+from departments.models import Campus, CostCenter, Department, ReviewerAssignment
 from notifications.models import Notification
 
 User = get_user_model()
@@ -138,6 +138,7 @@ class AdminDashboardTests(APITestCase):
             username="dashboard-admin", password="pass12345", is_staff=True
         )
         role = Group.objects.create(name="Procurement Officer")
+        reviewer_role, _ = Group.objects.get_or_create(name="Reviewer")
         Department.objects.create(name="Finance", code="FIN", campus="Main Campus")
         Notification.objects.create(
             recipient=admin, title="Welcome", message="Your account is ready."
@@ -147,7 +148,13 @@ class AdminDashboardTests(APITestCase):
         response = self.client.get(FRONTEND_URL)
 
         self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
-        self.assertEqual(response.data["roles"], [{"id": str(role.id), "name": role.name}])
+        self.assertCountEqual(
+            response.data["roles"],
+            [
+                {"id": str(role.id), "name": role.name},
+                {"id": str(reviewer_role.id), "name": reviewer_role.name},
+            ],
+        )
         self.assertEqual(response.data["workspaces"], [{"id": "Main Campus", "name": "Main Campus"}])
         self.assertIn("Welcome: Your account is ready.", [row["message"] for row in response.data["notifications"]])
 
@@ -349,7 +356,7 @@ class DepartmentDashboardTests(APITestCase):
         self.admin = users.create_user(username="admin", is_staff=True)
         self.department = Department.objects.create(name="IT", code="IT", head=self.head)
         self.other_department = Department.objects.create(name="HR", code="HR", head=self.other)
-        self.first = ApprovalLevel.objects.create(name="Head", order=1, role="Approver")
+        self.first = ApprovalLevel.objects.create(name="Reviewer", order=1, role="Approver")
         self.finance = ApprovalLevel.objects.create(name="Finance", order=2, role="Finance")
         self.client.force_authenticate(self.head)
 
@@ -395,6 +402,15 @@ class DepartmentDashboardTests(APITestCase):
         self.assertEqual(response.data["budget"]["managed_by"], "budget_holder")
         self.assertEqual(response.data["budget"]["status"], "awaiting_budget_holder")
 
+    def test_reviewer_does_not_receive_department_budget_summary(self):
+        reviewer_group, _ = Group.objects.get_or_create(name="Reviewer")
+        self.head.groups.add(reviewer_group)
+
+        response = self.client.get(DEPARTMENT_URL)
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
+        self.assertNotIn("budget", response.data)
+
     def test_dashboard_does_not_accept_budget_writes(self):
         for method in (self.client.post, self.client.put, self.client.patch, self.client.delete):
             response = method(DEPARTMENT_URL, {"allocated": "50000.00"}, format="json")
@@ -434,7 +450,12 @@ class DepartmentDashboardTests(APITestCase):
         self.assertTrue(AuditLog.objects.filter(actor=self.head, module="dashboard", action="view",
             object_type="departments.Department", object_id=str(self.department.pk)).exists())
 
-    def test_submission_notifies_head_and_advancement_notifies_finance(self):
+    def test_submission_notifies_reviewer_and_advancement_notifies_finance(self):
+        reviewer_group, _ = Group.objects.get_or_create(name="Reviewer")
+        self.head.groups.add(reviewer_group)
+        ReviewerAssignment.objects.create(
+            user=self.head, title="IT reviewer", department=self.department
+        )
         finance_user = get_user_model().objects.create_user(username="finance")
         finance_user.groups.add(Group.objects.create(name="Finance"))
         requisition = self.make_request()
