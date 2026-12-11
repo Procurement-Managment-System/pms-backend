@@ -11,6 +11,7 @@ from django.core.files.storage import FileSystemStorage
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.urls import reverse
 from django.utils import timezone
+from django.utils.dateparse import parse_datetime
 from rest_framework.test import APITestCase
 
 from audit.models import AuditLog
@@ -258,3 +259,72 @@ class P1QuoteAttachmentDownloadTests(P1HeaderAssertions, APITestCase):
         mine = next(row for row in rows if row["id"] == self.quote.pk)
         self.assertEqual(mine["attachments"][0]["download_url"], self.staff_url(self.quote, self.attachment.pk))
         self.assertNotIn(self.attachment.file.name, str(rows))
+
+
+class SupplierQuotationNegotiationPersistenceTests(APITestCase):
+    def setUp(self):
+        self.procurement = user_in("quotation-history-procurement", "Procurement Officer")
+        self.supplier, self.supplier_user = supplier_user("quotation-history-supplier")
+        requisition = Requisition.objects.create(
+            requester=self.procurement,
+            title="Quotation history request",
+            status=Requisition.Status.APPROVED,
+            request_type=Requisition.RequestType.GOODS,
+        )
+        now = timezone.now()
+        self.solicitation = Solicitation.objects.create(
+            requisition=requisition,
+            kind="RFQ",
+            title="Quotation history RFQ",
+            instructions="Submit a quotation.",
+            closing_at=now - timedelta(hours=1),
+            status=Solicitation.Status.PUBLISHED,
+            published_at=now - timedelta(days=2),
+            published_by=self.procurement,
+            created_by=self.procurement,
+        )
+        invitation = SolicitationInvitation.objects.create(
+            solicitation=self.solicitation,
+            supplier=self.supplier,
+            email=self.supplier.email,
+            delivery_status=SolicitationInvitation.DeliveryStatus.SENT,
+        )
+        self.quote = SupplierQuote.objects.create(
+            invitation=invitation,
+            amount="100.00",
+            response="Quotation offer.",
+            reference="QUO-HISTORY-001",
+        )
+        self.client.force_authenticate(self.supplier_user)
+
+    def test_supplier_quotation_returns_rfq_schedule_and_persisted_negotiation_history(self):
+        detail_url = reverse("supplier-quotation-detail", args=[self.quote.pk])
+        response = self.client.get(detail_url)
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data["solicitation_reference"], self.solicitation.reference)
+        self.assertEqual(parse_datetime(response.data["solicitation_closing_at"]), self.solicitation.closing_at)
+        self.assertIsNone(response.data["solicitation_opening_at"])
+        self.assertEqual(response.data["solicitation_effective_status"], "CLOSED")
+        self.assertTrue(response.data["solicitation_responses_open"])
+        self.assertEqual(response.data["negotiations"], [])
+
+        negotiation_url = reverse("supplier-quotation-negotiations", kwargs={"pk": self.quote.pk})
+        offer = self.client.post(
+            negotiation_url,
+            {"action": "OFFER", "amount": "90.00", "message": "Revised price offer."},
+            format="json",
+        )
+        self.assertEqual(offer.status_code, 201, offer.data)
+
+        reopened = self.client.get(detail_url)
+        self.assertEqual(reopened.status_code, 200, reopened.data)
+        self.assertEqual(len(reopened.data["negotiations"]), 1)
+        self.assertEqual(reopened.data["negotiations"][0]["amount"], "90.00")
+        self.assertEqual(reopened.data["negotiations"][0]["message"], "Revised price offer.")
+
+        self.client.force_authenticate(self.procurement)
+        procurement_history_url = reverse("quote-negotiations", kwargs={"pk": self.quote.pk})
+        procurement_history = self.client.get(procurement_history_url)
+        self.assertEqual(procurement_history.status_code, 200, procurement_history.data)
+        self.assertEqual(procurement_history.data[0]["amount"], "90.00")
+        self.assertEqual(procurement_history.data[0]["actor"], "SUPPLIER")

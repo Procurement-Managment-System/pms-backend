@@ -294,6 +294,11 @@ class SupplierQuoteNegotiationInputSerializer(serializers.Serializer):
 
 class SupplierQuotationSerializer(serializers.ModelSerializer):
     solicitation_title = serializers.CharField(source="invitation.solicitation.title", read_only=True)
+    solicitation_reference = serializers.CharField(source="invitation.solicitation.reference", read_only=True)
+    solicitation_closing_at = serializers.DateTimeField(source="invitation.solicitation.closing_at", read_only=True)
+    solicitation_opening_at = serializers.DateTimeField(source="invitation.solicitation.opening_at", read_only=True, allow_null=True)
+    solicitation_effective_status = serializers.CharField(source="invitation.solicitation.effective_status", read_only=True)
+    solicitation_responses_open = serializers.SerializerMethodField()
     status_history = SupplierQuoteStatusChangeSerializer(source="status_changes", many=True, read_only=True)
     attachments = SupplierPortalQuoteAttachmentSerializer(many=True, read_only=True)
     lines = SupplierQuoteLineSerializer(many=True, read_only=True)
@@ -302,11 +307,18 @@ class SupplierQuotationSerializer(serializers.ModelSerializer):
     class Meta:
         model = SupplierQuote
         fields = [
-            "id", "reference", "solicitation_title", "amount", "original_amount", "original_lines", "submitted_at",
+            "id", "reference", "solicitation_title", "solicitation_reference", "solicitation_closing_at",
+            "solicitation_opening_at", "solicitation_effective_status", "solicitation_responses_open", "amount", "original_amount", "original_lines", "submitted_at",
             "status", "status_history", "valid_until", "delivery_days", "delivery_date",
             "delivery_terms", "payment_terms", "notes", "attachments", "lines", "negotiations",
         ]
         read_only_fields = fields
+
+    def get_solicitation_responses_open(self, obj):
+        solicitation = obj.invitation.solicitation
+        return solicitation.effective_status == "CLOSED" and (
+            solicitation.opening_at is None or solicitation.opening_at <= timezone.now()
+        )
 
 
 class AwardCreateSerializer(serializers.Serializer):
