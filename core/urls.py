@@ -87,7 +87,7 @@ urlpatterns = [
     path("admin/", admin.site.urls),
     # API docs
     path("api/schema/", SpectacularAPIView.as_view(**DOCS_ACCESS), name="schema"),
-    path("api/docs/", SpectacularSwaggerView.as_view(url_name="schema",), name="api-docs"),
+    path("api/docs/", SpectacularSwaggerView.as_view(url_name="schema", **DOCS_ACCESS), name="api-docs"),
     path("api/redoc/", SpectacularRedocView.as_view(url_name="schema", **DOCS_ACCESS), name="redoc"),
     path("", SpectacularSwaggerView.as_view(url_name="schema", **DOCS_ACCESS), name="swagger-ui"),
     path("api/", include("configuration.urls")),

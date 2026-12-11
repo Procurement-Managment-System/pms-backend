@@ -3,6 +3,7 @@ import re
 
 from django.db import transaction
 from django.db.models import Exists, F, OuterRef, Prefetch, Q
+from django.contrib.auth import get_user_model
 from django.shortcuts import get_object_or_404
 from django.http import FileResponse
 from drf_spectacular.types import OpenApiTypes
@@ -48,6 +49,7 @@ from core.permissions import (
     CanAccessProcurementOrCFOReadOnly,
     CanManageSupplierAwards,
     FINANCE_ROLE_PATTERN,
+    PROCUREMENT_ROLE_PATTERN,
     IsInternalUser,
     IsNotAuditor,
     IsNotStoreManager,
@@ -58,7 +60,7 @@ from core.permissions import (
     is_auditor,
 )
 from departments.models import Department, DepartmentMembership
-from notifications.services import notify_user
+from notifications.services import notify_user, notify_users
 
 from .budget import available_financial_years, default_financial_year, department_budget, holder_department_budget, request_budget, validate_finance_budget
 from .budget_holder_scope import holder_visible_requests, limited_to_holder_scope, requests_in_holder_scope
@@ -111,6 +113,7 @@ from .serializers import (
     PurchaseOrderDeliveryUpdateSerializer,
 )
 from .sourcing import ensure_responses_reviewable, save_solicitation, publish_solicitation, retry_invitations, supplier_invitation, submit_supplier_quote
+from .negotiations import ensure_quote_negotiations_resolved
 from .services import (
     record_single_source_purchase,
     approval_stages,
@@ -227,7 +230,7 @@ class SolicitationQuotesView(SolicitationAccessMixin, generics.ListAPIView):
         solicitation = get_object_or_404(Solicitation, pk=self.kwargs["pk"])
         ensure_responses_reviewable(solicitation)
         record_audit(action=AuditLog.Action.VIEW, module=MODULE, request=self.request, instance=solicitation, details="Supplier responses reviewed after closing.")
-        return SupplierQuote.objects.filter(invitation__solicitation=solicitation).select_related("invitation__supplier").prefetch_related("lines", "attachments")
+        return SupplierQuote.objects.filter(invitation__solicitation=solicitation).select_related("invitation__supplier").prefetch_related("lines", "attachments", "negotiations__created_by")
 
 
 class SupplierSolicitationView(APIView):
@@ -321,6 +324,7 @@ class BidEvaluationListCreateView(generics.ListCreateAPIView):
     )
 
     def perform_create(self, serializer):
+        ensure_quote_negotiations_resolved(serializer.validated_data["requisition"].pk)
         serializer.save(evaluated_by=self.request.user)
         record_audit(
             action=AuditLog.Action.CREATE, module=MODULE, request=self.request,
@@ -3055,6 +3059,7 @@ class SolicitationStartEvaluationView(generics.GenericAPIView):
             invitation__solicitation=solicitation,
             status=SupplierQuote.Status.SUBMITTED,
         )
+        ensure_quote_negotiations_resolved(solicitation.requisition_id)
         changed = 0
         for quote in quotes:
             transition_quote_status(quote, SupplierQuote.Status.UNDER_EVALUATION, request)
@@ -3154,7 +3159,8 @@ class SolicitationAwardFinalizeView(generics.GenericAPIView):
                 raise AwardConflict("Award has already been finalized.")
             award.status = Award.Status.FINALIZED
             award.finalized_at = timezone.now()
-            award.save(update_fields=["status", "finalized_at"])
+            award.finalized_by = request.user
+            award.save(update_fields=["status", "finalized_at", "finalized_by"])
             transition_quote_status(award.winning_quote, SupplierQuote.Status.AWARDED, request)
             winning_user_ids = set(
                 award.winning_quote.invitation.supplier.accounts.values_list("user_id", flat=True)
@@ -3186,6 +3192,20 @@ class SolicitationAwardFinalizeView(generics.GenericAPIView):
                 related=award,
                 deduplication_key=f"award-winner:{award.pk}",
             )
+        procurement_users = get_user_model().objects.filter(
+            is_active=True, groups__name__iregex=PROCUREMENT_ROLE_PATTERN,
+        ).distinct()
+        notify_users(
+            procurement_users,
+            event="general",
+            title="Supplier award approved; purchase order ready",
+            message=(
+                f"Award {award.reference} for {award.winning_quote.invitation.supplier.name} "
+                f"was approved by {request.user.get_full_name() or request.user.get_username()}. "
+                "Create the purchase order for this requisition."
+            ),
+            related=award,
+        )
         return Response(AwardSerializer(award).data)
 
 

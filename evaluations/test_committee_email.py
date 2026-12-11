@@ -1,5 +1,5 @@
 """Committee invitation and reminder emails: delivery status and wording."""
-from datetime import timedelta
+from datetime import date, timedelta
 from unittest.mock import patch
 
 from django.core import mail
@@ -8,7 +8,7 @@ from django.utils import timezone
 
 from configuration.services import format_kampala_datetime
 from notifications.models import Notification, NotificationEvent
-from requisitions.models import Solicitation
+from requisitions.models import Solicitation, SolicitationRequisition, SupplierQuote
 from requisitions.tests import RequisitionTestBase, SolicitationSetup
 
 from . import committee_api
@@ -41,6 +41,37 @@ class CommitteeEmailTests(SolicitationSetup, RequisitionTestBase):
         return self.client.post(f"{self.base}assignments/", {
             "full_name": "Grace Member", "email": "grace.member@example.test",
         }, format="json")
+
+    def test_member_sees_bidder_names_and_request_dates_before_declaration(self):
+        self.requisition.required_date = date(2027, 1, 18)
+        self.requisition.save(update_fields=["required_date"])
+        second_request = self.make_requisition()
+        second_request.required_date = date(2027, 1, 23)
+        second_request.save(update_fields=["required_date"])
+        SolicitationRequisition.objects.create(solicitation=self.solicitation, requisition=second_request)
+        invitation = self.solicitation.invitations.first()
+        SupplierQuote.objects.create(
+            invitation=invitation, amount=120000, response="Detailed offer",
+            delivery_days=7, delivery_date=date(2027, 1, 16),
+        )
+        self.assertEqual(self.invite().status_code, 201)
+        token = mail.outbox[0].body.split("/committee-evaluation/")[1].split()[0]
+        url = f"/api/evaluations/committee/{token}/"
+        self.client.force_authenticate(user=None)
+
+        preview = self.client.get(url)
+        self.assertEqual(preview.status_code, 200, preview.data)
+        self.assertEqual(preview.data["bidders"], [{"id": invitation.supplier_id, "name": invitation.supplier.name}])
+        self.assertEqual(preview.data["quotes"], [])
+        self.assertEqual(preview.data["requisition"]["required_date"], "2027-01-18")
+        self.assertEqual([row["required_date"] for row in preview.data["delivery_requirements"]], [
+            "2027-01-18", "2027-01-23",
+        ])
+
+        declared = self.client.post(f"{url}declaration/", {"status": "none"}, format="json")
+        self.assertEqual(declared.status_code, 200, declared.data)
+        self.assertEqual(declared.data["quotes"][0]["delivery_days"], 7)
+        self.assertEqual(declared.data["quotes"][0]["delivery_date"], "2027-01-16")
 
     def failure_notices(self):
         return Notification.objects.filter(
@@ -159,7 +190,7 @@ class CommitteeEmailTests(SolicitationSetup, RequisitionTestBase):
         self.assertIn(old_text, body)
         self.assertTrue(body.startswith("Dear Grace Member,\n"))
         for line in [
-            "Open the link, state any conflict of interest, then score the bids.",
+            "Open the link, review the supplier list, state any conflict of interest, then score the bids.",
             "This link is personal. Please do not forward it.",
             "If you were not expecting this invitation, you can ignore this email or contact the procurement office.",
         ]:

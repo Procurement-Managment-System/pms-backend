@@ -14,7 +14,7 @@ from audit.models import AuditLog
 from configuration.services import organisation_today
 from core.payment_evidence import validate_evidence_file
 from suppliers.models import Supplier
-from .models import Solicitation, SolicitationInvitation, SupplierQuote, SupplierQuoteLine, SupplierQuoteAttachment, SolicitationClarification, SupplierQuoteStatusChange, Award
+from .models import Solicitation, SolicitationInvitation, SupplierQuote, SupplierQuoteLine, SupplierQuoteAttachment, SolicitationClarification, SupplierQuoteStatusChange, SupplierQuoteNegotiation, Award
 from .models import PurchaseOrder
 from .budget import request_budget
 from .services import can_approve_requisition, get_approvers, is_budget_holder_level, next_level, payment_summary, exception_authorization_valid, excluded_approver_ids, within_approval_limit
@@ -33,6 +33,7 @@ class PurchaseOrderSerializer(serializers.ModelSerializer):
     reference = serializers.CharField(read_only=True)
     status = serializers.CharField(read_only=True)
     delivery_status = serializers.CharField(read_only=True)
+    requires_cfo_signature = serializers.SerializerMethodField()
     latest_delivery_update = serializers.DictField(read_only=True)
     line_prices = PurchaseOrderPriceSerializer(many=True, required=False, write_only=True)
 
@@ -43,7 +44,7 @@ class PurchaseOrderSerializer(serializers.ModelSerializer):
             "supplier_address", "requisition_title", "department_name", "lines", "line_prices", "total", "currency",
             "delivery_address", "expected_delivery_date", "terms", "generated_by", "generated_at",
             "delivery_status", "delivery_attempts", "last_error", "dispatched_at", "dispatched_by",
-            "signing_state", "signed_by", "signed_at", "distribution_recipient_ids",
+            "signing_state", "signed_by", "signed_at", "distribution_recipient_ids", "requires_cfo_signature",
             "latest_delivery_update",
         ]
         read_only_fields = [
@@ -53,6 +54,9 @@ class PurchaseOrderSerializer(serializers.ModelSerializer):
             "signing_state", "signed_by", "signed_at", "distribution_recipient_ids",
         ]
         extra_kwargs = {"requisition": {"validators": []}, "quote": {"validators": []}}
+
+    def get_requires_cfo_signature(self, obj):
+        return bool(obj.award_id)
 
 
 class StoreManagerPurchaseOrderSerializer(serializers.ModelSerializer):
@@ -236,11 +240,11 @@ class SupplierQuoteSerializer(serializers.ModelSerializer):
     class Meta:
         model = SupplierQuote
         fields = [
-            "id", "supplier_name", "amount", "currency", "response", "submitted_at",
+            "id", "supplier_name", "amount", "original_amount", "original_lines", "currency", "response", "submitted_at",
             "valid_until", "delivery_days", "delivery_date", "delivery_terms",
             "payment_terms", "notes", "status", "reference", "lines",
         ]
-        read_only_fields = ["id", "currency", "submitted_at", "status", "reference", "supplier_name"]
+        read_only_fields = ["id", "original_amount", "original_lines", "currency", "submitted_at", "status", "reference", "supplier_name"]
 
     def validate_amount(self, value):
         if value <= 0:
@@ -252,9 +256,13 @@ class SolicitationQuoteSerializer(SupplierQuoteSerializer):
     """A supplier response as Procurement reviews it, with its attachments."""
 
     attachments = SupplierQuoteAttachmentSerializer(many=True, read_only=True)
+    negotiations = serializers.SerializerMethodField()
+
+    def get_negotiations(self, obj):
+        return SupplierQuoteNegotiationSerializer(obj.negotiations.select_related("created_by"), many=True).data
 
     class Meta(SupplierQuoteSerializer.Meta):
-        fields = SupplierQuoteSerializer.Meta.fields + ["attachments"]
+        fields = SupplierQuoteSerializer.Meta.fields + ["attachments", "negotiations"]
         read_only_fields = SupplierQuoteSerializer.Meta.fields + ["attachments"]
 
 
@@ -265,19 +273,52 @@ class SupplierQuoteStatusChangeSerializer(serializers.ModelSerializer):
         read_only_fields = fields
 
 
+class SupplierQuoteNegotiationSerializer(serializers.ModelSerializer):
+    actor_name = serializers.SerializerMethodField()
+
+    class Meta:
+        model = SupplierQuoteNegotiation
+        fields = ["id", "actor", "action", "amount", "lines", "message", "actor_name", "created_at"]
+        read_only_fields = fields
+
+    def get_actor_name(self, obj):
+        return obj.created_by.get_full_name() if obj.created_by else ""
+
+
+class SupplierQuoteNegotiationInputSerializer(serializers.Serializer):
+    action = serializers.ChoiceField(choices=["OFFER", "ACCEPTED", "DECLINED"])
+    amount = serializers.DecimalField(max_digits=18, decimal_places=2, min_value=Decimal("0.01"), required=False)
+    lines = SupplierQuoteLineSerializer(many=True, required=False)
+    message = serializers.CharField(max_length=5000, allow_blank=True, required=False)
+
+
 class SupplierQuotationSerializer(serializers.ModelSerializer):
     solicitation_title = serializers.CharField(source="invitation.solicitation.title", read_only=True)
+    solicitation_reference = serializers.CharField(source="invitation.solicitation.reference", read_only=True)
+    solicitation_closing_at = serializers.DateTimeField(source="invitation.solicitation.closing_at", read_only=True)
+    solicitation_opening_at = serializers.DateTimeField(source="invitation.solicitation.opening_at", read_only=True, allow_null=True)
+    solicitation_effective_status = serializers.CharField(source="invitation.solicitation.effective_status", read_only=True)
+    solicitation_responses_open = serializers.SerializerMethodField()
     status_history = SupplierQuoteStatusChangeSerializer(source="status_changes", many=True, read_only=True)
     attachments = SupplierPortalQuoteAttachmentSerializer(many=True, read_only=True)
+    lines = SupplierQuoteLineSerializer(many=True, read_only=True)
+    negotiations = SupplierQuoteNegotiationSerializer(many=True, read_only=True)
 
     class Meta:
         model = SupplierQuote
         fields = [
-            "id", "reference", "solicitation_title", "amount", "submitted_at",
+            "id", "reference", "solicitation_title", "solicitation_reference", "solicitation_closing_at",
+            "solicitation_opening_at", "solicitation_effective_status", "solicitation_responses_open", "amount", "original_amount", "original_lines", "submitted_at",
             "status", "status_history", "valid_until", "delivery_days", "delivery_date",
-            "delivery_terms", "payment_terms", "notes", "attachments",
+            "delivery_terms", "payment_terms", "notes", "attachments", "lines", "negotiations",
         ]
         read_only_fields = fields
+
+    def get_solicitation_responses_open(self, obj):
+        solicitation = obj.invitation.solicitation
+        return solicitation.effective_status == "CLOSED" and (
+            solicitation.opening_at is None or solicitation.opening_at <= timezone.now()
+        )
 
 
 class AwardCreateSerializer(serializers.Serializer):
@@ -294,13 +335,14 @@ class AwardSerializer(serializers.ModelSerializer):
     source = serializers.CharField(source="bid_evaluation.source", read_only=True, allow_null=True)
     member_count = serializers.IntegerField(source="bid_evaluation.member_count", read_only=True, allow_null=True)
     winning_quote_reference = serializers.CharField(source="winning_quote.reference", read_only=True)
+    finalized_by_name = serializers.CharField(source="finalized_by.get_full_name", read_only=True, allow_null=True)
 
     class Meta:
         model = Award
         fields = [
             "id", "reference", "solicitation", "requisition", "winning_quote",
             "winning_quote_reference", "bid_evaluation", "source", "member_count", "justification",
-            "awarded_by", "awarded_at", "status", "finalized_at",
+            "awarded_by", "awarded_at", "status", "finalized_at", "finalized_by", "finalized_by_name",
         ]
         read_only_fields = fields
 
@@ -675,6 +717,14 @@ class RequisitionSerializer(serializers.ModelSerializer):
         award_prices = awarded_line_prices(obj, document, award.winning_quote, all_items)
         prices = {item.pk: award_prices[item.pk] for item in items if item.pk in award_prices}
         details = {
+            "award_id": award.pk,
+            "award_reference": award.reference,
+            "approved_by": award.finalized_by_id,
+            "approved_by_name": (
+                award.finalized_by.get_full_name() or award.finalized_by.get_username()
+                if award.finalized_by_id else "CFO approval recorded"
+            ),
+            "approved_at": award.finalized_at,
             "solicitation_id": document.pk,
             "winning_quote_id": award.winning_quote_id,
             "supplier_id": award.winning_quote.invitation.supplier_id,

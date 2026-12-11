@@ -1,3 +1,5 @@
+import json
+
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group
 from django.core.files.uploadedfile import SimpleUploadedFile
@@ -5,6 +7,8 @@ from django.urls import reverse
 from rest_framework.test import APITestCase
 
 from .models import CatalogueCategory, CatalogueItem, CatalogueSubmission
+from .services import extract_rows
+from .testing_helpers import create_test_reviewer_category, route_test_rows
 
 
 class ImportAndCategoryDeletionTests(APITestCase):
@@ -13,18 +17,32 @@ class ImportAndCategoryDeletionTests(APITestCase):
         self.admin = users.create_user('category-admin', is_staff=True)
         self.finance = users.create_user('category-finance')
         self.finance.groups.add(Group.objects.get_or_create(name='Finance')[0])
+        self.reviewer_category = create_test_reviewer_category()
         self.office = CatalogueCategory.objects.create(name='Office', code='CAT-O', type='goods')
         self.classroom = CatalogueCategory.objects.create(name='Classroom', code='CAT-C', type='goods')
         self.item = CatalogueItem.objects.create(name='Paper', code='ITM-0099', description='Saved description',
-            category='Office', category_record=self.office)
+            category='Office', category_record=self.office, unit='Each',
+            procurement_class='academic', reviewer_category=self.reviewer_category)
         self.item.categories.add(self.office)
         self.url = reverse('frontend-category-detail', args=[self.office.pk])
         self.client.force_authenticate(self.admin)
 
     def upload(self, contents):
         upload = SimpleUploadedFile('catalogue.csv', contents.encode(), content_type='text/csv')
-        result = self.client.post(reverse('catalogue-submissions'), {'file': upload}, format='multipart')
-        self.assertEqual(result.status_code, 201, result.data)
+        return self.upload_file(upload)
+
+    def upload_file(self, upload):
+        rows = route_test_rows(extract_rows(upload), self.reviewer_category)
+        upload.seek(0)
+        result = self.client.post(
+            reverse('catalogue-submissions'),
+            {'file': upload, 'rows': json.dumps(rows)},
+            format='multipart',
+        )
+        if result.status_code == 200:
+            self.assertEqual(result.data.get('status'), 'No new items', result.data)
+        else:
+            self.assertEqual(result.status_code, 201, result.data)
         return result
 
     def approve(self, result):
@@ -50,7 +68,7 @@ class ImportAndCategoryDeletionTests(APITestCase):
         self.item.is_active = False
         self.item.save()
         upload = SimpleUploadedFile('catalogue.csv', b'Category,Item\nOffice,Paper\n', content_type='text/csv')
-        result = self.client.post(reverse('catalogue-submissions'), {'file': upload}, format='multipart')
+        result = self.upload_file(upload)
         self.assertEqual(result.status_code, 200, result.data)
         self.assertEqual(result.data['status'], 'No new items')
         self.assertEqual(result.data['rows'], [])
@@ -180,6 +198,6 @@ class ImportAndCategoryDeletionTests(APITestCase):
         stream = BytesIO()
         workbook.save(stream)
         upload = SimpleUploadedFile('catalogue.xlsx', stream.getvalue())
-        result = self.client.post(reverse('catalogue-submissions'), {'file': upload}, format='multipart')
+        result = self.upload_file(upload)
         self.assertEqual(result.status_code, 201, result.data)
         self.assertEqual([row['name'] for row in result.data['rows']], ['Chalk'])

@@ -52,6 +52,7 @@ from evaluations.committee_api import (
 )
 
 from .attachment_downloads import RequisitionAttachmentDownloadView, SolicitationQuoteAttachmentDownloadView
+from .negotiations import ProcurementQuoteNegotiationView
 
 urlpatterns = [
     path("quotation-files/items/", QuotationCandidatesView.as_view(), name="quotation-file-items"),
@@ -85,6 +86,7 @@ urlpatterns = [
     path("solicitations/<int:pk>/publish/", SolicitationPublishView.as_view(), name="solicitation-publish"),
     path("solicitations/<int:pk>/retry-invitations/", SolicitationRetryView.as_view(), name="solicitation-retry"),
     path("solicitations/<int:pk>/quotes/", SolicitationQuotesView.as_view(), name="solicitation-quotes"),
+    path("quotes/<int:pk>/negotiations/", ProcurementQuoteNegotiationView.as_view(), name="quote-negotiations"),
     path("solicitations/<int:pk>/quotes/<int:quote_id>/attachments/<int:attachment_id>/download/", SolicitationQuoteAttachmentDownloadView.as_view(), name="solicitation-quote-attachment-download"),
     path("supplier-invitations/<uuid:token>/", SupplierSolicitationView.as_view(), name="supplier-solicitation"),
     path("single-source/", SingleSourcePurchaseListCreateView.as_view(), name="single-source-list"),

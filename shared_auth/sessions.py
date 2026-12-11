@@ -8,6 +8,7 @@ from django.utils.cache import add_never_cache_headers
 from django.utils.deprecation import MiddlewareMixin
 
 from .models import AuthIdentity
+from .grants import remember_assignment_grants
 from .oauth import oauth
 
 SSO_SESSION_KEY = "greenhill_sso"
@@ -77,6 +78,7 @@ class GreenHillSessionMiddleware(MiddlewareMixin):
                 allow_redirects=False,
             )
             if response.status_code in (401, 403):
+                remember_assignment_grants(issuer=sso["issuer"], subject=sso["subject"], claims={})
                 logout(request)
                 return None
             if response.status_code != 200:
@@ -88,8 +90,10 @@ class GreenHillSessionMiddleware(MiddlewareMixin):
             return self._unavailable()
 
         if claims.get("sub") != sso["subject"] or not has_pms_access(claims):
+            remember_assignment_grants(issuer=sso["issuer"], subject=sso["subject"], claims={})
             logout(request)
         else:
+            remember_assignment_grants(issuer=sso["issuer"], subject=sso["subject"], claims=claims)
             request.session[SSO_SESSION_KEY] = {**sso, "checked_at": now}
         return None
 

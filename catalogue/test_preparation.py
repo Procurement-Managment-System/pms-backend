@@ -15,6 +15,7 @@ from .availability import items_for
 from .models import CatalogueCategory, CatalogueItem, ItemAvailability
 from .services import normalize_rows, extract_rows
 from .workbook_import import read_workbook
+from .testing_helpers import create_test_reviewer_category, route_test_rows
 
 
 class CataloguePreparationTests(TestCase):
@@ -145,7 +146,12 @@ class CataloguePreparationTests(TestCase):
         finance = get_user_model().objects.create_user(username='source-finance')
         finance.groups.add(Group.objects.create(name='Finance'))
         category = CatalogueCategory.objects.create(name='Payroll', code='CAT-OLD', type='goods')
-        salary = CatalogueItem.objects.create(name='Basic Salaries', code='OLD-1', unit='Each', category=category.name, category_record=category)
+        reviewer_category = create_test_reviewer_category()
+        salary = CatalogueItem.objects.create(
+            name='Basic Salaries', code='OLD-1', unit='Each', category=category.name,
+            category_record=category, procurement_class='non_academic',
+            reviewer_category=reviewer_category,
+        )
         salary.categories.add(category)
         book = Workbook()
         book.active.append(['Category', 'Item', 'School types', 'Unit'])
@@ -158,7 +164,7 @@ class CataloguePreparationTests(TestCase):
         factory = APIRequestFactory()
         request = factory.post('/api/catalogue/submissions/')
         request.user = admin
-        submission = submit_catalogue(request, rows, upload)
+        submission = submit_catalogue(request, route_test_rows(rows, reviewer_category), upload)
         salary.refresh_from_db()
         self.assertTrue(salary.is_active)
         request = factory.post('/api/catalogue/submissions/review/')

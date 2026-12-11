@@ -44,6 +44,7 @@ class CatalogueItemSerializer(AutomaticCodeMixin, AvailabilityMixin, serializers
     request_count = serializers.IntegerField(read_only=True, default=0)
     requested_quantity = serializers.IntegerField(read_only=True, default=0)
     usage = serializers.SerializerMethodField()
+    reviewer_category_name = serializers.CharField(source="reviewer_category.name", read_only=True, allow_null=True)
 
     def get_usage(self, obj):
         from .usage import HIGH_USAGE_REQUESTS
@@ -89,6 +90,10 @@ class CatalogueItemSerializer(AutomaticCodeMixin, AvailabilityMixin, serializers
             "usage",
             "type",
             "type_display",
+            "procurement_class",
+            "classification_depends_on_use",
+            "reviewer_category",
+            "reviewer_category_name",
             "category",
             "categories",
             "is_active",
@@ -160,6 +165,10 @@ class FrontendCatalogueItemSerializer(CatalogueItemSerializer):
             "request_count",
             "requested_quantity",
             "usage",
+            "procurement_class",
+            "classification_depends_on_use",
+            "reviewer_category",
+            "reviewer_category_name",
             "category",
             "categories",
             "type",
