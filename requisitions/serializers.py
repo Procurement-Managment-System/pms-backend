@@ -59,6 +59,9 @@ class PurchaseOrderSerializer(serializers.ModelSerializer):
             "expected_delivery_date": {"required": False, "allow_null": True},
         }
 
+    def get_requires_cfo_signature(self, obj):
+        return bool(obj.award_id)
+
 
 class PurchaseOrderUpdateSerializer(serializers.Serializer):
     supplier = serializers.PrimaryKeyRelatedField(queryset=Supplier.objects.all(), required=False)
@@ -66,10 +69,6 @@ class PurchaseOrderUpdateSerializer(serializers.Serializer):
     delivery_address = serializers.CharField(required=False, allow_blank=False)
     expected_delivery_date = serializers.DateField(required=False, allow_null=True)
     terms = serializers.CharField(required=False, allow_blank=False)
-
-    def get_requires_cfo_signature(self, obj):
-        return bool(obj.award_id)
-
 
 class StoreManagerPurchaseOrderSerializer(serializers.ModelSerializer):
     reference = serializers.CharField(read_only=True)
