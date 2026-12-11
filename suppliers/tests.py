@@ -1307,7 +1307,7 @@ class SupplierPurchaseOrderAcceptanceTests(APITestCase):
                 callback()
             order.refresh_from_db()
             self.assertEqual(order.delivery_status, PurchaseOrder.DeliveryStatus.FAILED)
-            self.assertIn("Choose active store manager and finance users", order.last_error)
+            self.assertIn("Choose active store or finance users", order.last_error)
             self.store_manager.groups.add(store_role)
 
         with override_settings(EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend"):
@@ -1323,9 +1323,9 @@ class SupplierPurchaseOrderAcceptanceTests(APITestCase):
         self.assertEqual(len(messages), 1)
         self.assertEqual(messages[0].to, [self.supplier.email])
         self.assertEqual(set(messages[0].bcc), {
-            "sup009-store@example.test", "sup009-finance@example.test", "sup009-cfo@example.test",
+            "sup009-store@example.test", "sup009-finance@example.test",
         })
-        self.assertEqual(messages[0].attachments[0][0], f"{order.reference}.xlsx")
+        self.assertEqual(messages[0].attachments[0][0], f"{order.reference}.pdf")
         self.assertEqual(order.last_error, "")
 
 

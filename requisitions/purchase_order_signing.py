@@ -32,10 +32,13 @@ def cfo(user):
 
 def can_read(user, order, request):
     return (CanAccessProcurement().has_permission(request, None)
-            or (cfo(user) and order.signing_state in ('PENDING_CFO', 'SIGNED'))
-            or ((CanAccessFinance().has_permission(request, None) or IsStoreManager().has_permission(request, None))
+            or (cfo(user) and order.delivery_status == 'SENT')
+            or (CanAccessFinance().has_permission(request, None)
                 and order.signing_state == 'SIGNED' and order.delivery_status == 'SENT'
-                and user.pk in order.distribution_recipient_ids))
+                and user.pk in order.distribution_recipient_ids)
+            or (IsStoreManager().has_permission(request, None)
+                and order.delivery_status == 'SENT'
+                and (order.signing_state == 'UNSIGNED' or user.pk in order.distribution_recipient_ids)))
 
 
 def notify_roles(roles, title, message, order):
@@ -90,9 +93,9 @@ class PurchaseOrderDocumentView(APIView):
         order = get_object_or_404(PurchaseOrder, pk=pk)
         if not can_read(request.user, order, request):
             raise PermissionDenied()
-        content = order.signed_document or order.uploaded_document or purchase_order_workbook(order)
-        response = HttpResponse(bytes(content), content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
-        response['Content-Disposition'] = f'attachment; filename="{order.reference}.xlsx"'
+        from .purchase_order_pdf import purchase_order_pdf
+        response = HttpResponse(purchase_order_pdf(order), content_type='application/pdf')
+        response['Content-Disposition'] = f'attachment; filename="{order.reference}.pdf"'
         return response
 
     def put(self, request, pk):

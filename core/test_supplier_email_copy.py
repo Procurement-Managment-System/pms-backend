@@ -26,7 +26,7 @@ class SupplierEmailCopyTests(TestCase):
         ])
         self.assertEqual(mail.outbox[0].attachments, [])
 
-    def test_order_includes_delivery_amount_portal_and_signed_excel(self):
+    def test_order_includes_delivery_amount_portal_and_pdf(self):
         order = SimpleNamespace(
             pk=1, reference="PO-SAMPLE", supplier=SimpleNamespace(status="ACTIVE"),
             supplier_email="supplier@example.test", supplier_name="Supplier",
@@ -59,8 +59,10 @@ class SupplierEmailCopyTests(TestCase):
             "Questions about this order: reply to this email.",
             "To acknowledge or dispute this order, sign in to the supplier portal: https://portal.example.test",
         ])
-        excel = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-        # Every order email attaches the signed Excel purchase order.
-        self.assertEqual(mail.outbox[0].attachments, [("PO-SAMPLE.xlsx", b"Signed order bytes", excel)])
+        # Dispatch attaches the system-rendered PDF, not the editable workbook.
+        for message in mail.outbox:
+            attachment = message.attachments[0]
+            self.assertEqual(attachment.filename, "PO-SAMPLE.pdf")
+            self.assertEqual(attachment.mimetype, "application/pdf")
+            self.assertTrue(attachment.content.startswith(b"%PDF-1.4"))
         self.assertIn("Expected delivery: As agreed", mail.outbox[1].body)
-        self.assertEqual(mail.outbox[1].attachments, [("PO-SAMPLE.xlsx", b"Signed order bytes", excel)])

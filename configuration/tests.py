@@ -317,7 +317,7 @@ class DocumentTemplateTests(APITestCase):
         self.assertEqual(self.generate().status_code, 403)
 
     @override_settings(EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend")
-    def test_purchase_order_email_attaches_signed_excel_not_word_template(self):
+    def test_purchase_order_email_attaches_pdf_not_word_template(self):
         from django.core import mail
         from rest_framework.test import APIRequestFactory
         from requisitions.orders import deliver_purchase_order
@@ -342,7 +342,9 @@ class DocumentTemplateTests(APITestCase):
         self.order.refresh_from_db()
         self.assertEqual(self.order.delivery_status, "SENT")
         self.assertEqual(len(mail.outbox), 1)
-        self.assertTrue(mail.outbox[0].attachments[0].filename.endswith(".xlsx"))
+        attachment = mail.outbox[0].attachments[0]
+        self.assertTrue(attachment.filename.endswith(".pdf"))
+        self.assertEqual(attachment.mimetype, "application/pdf")
 
     def test_contract_document_uses_order_without_inventing_contract_data(self):
         self.saved(self.upload(self.word("{{reference}} {{terms}}"), kind="contract"))
