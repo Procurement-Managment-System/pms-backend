@@ -507,7 +507,7 @@ class ProcurementConfigurationAPITests(APITestCase):
     def test_seed_command_is_idempotent(self):
         call_command("seed_procurement_config", verbosity=0)
         call_command("seed_procurement_config", verbosity=0)
-        self.assertEqual(ApprovalLevel.objects.count(), 5)
+        self.assertEqual(ApprovalLevel.objects.count(), 6)
         self.assertEqual(ProcurementRule.objects.count(), 4)
         self.assertEqual(SystemSetting.objects.count(), 21)
         self.assertCountEqual(
@@ -529,11 +529,18 @@ class ProcurementConfigurationAPITests(APITestCase):
         goods = next(
             route for route in response.data["results"] if route["code"] == "GOODS"
         )
-        self.assertEqual(len(goods["stages"]), 3)
+        self.assertEqual(len(goods["stages"]), 4)
         self.assertEqual(goods["stages"][0]["order"], 1)
-        self.assertEqual([stage["is_parallel"] for stage in goods["stages"]], [True, True, False])
+        self.assertEqual(
+            [stage["approval_level_name"] for stage in goods["stages"]],
+            ["Reviewer", "Approver", "Finance", "Procurement"],
+        )
+        self.assertFalse(any(stage["is_parallel"] for stage in goods["stages"]))
         services = next(route for route in response.data["results"] if route["code"] == "SERVICES")
-        self.assertEqual([stage["is_parallel"] for stage in services["stages"]], [True, True, False, False])
+        self.assertEqual(
+            [stage["approval_level_name"] for stage in services["stages"]],
+            ["Reviewer", "Approver", "Finance", "Evaluation Committee", "Procurement Manager"],
+        )
         emergency = next(route for route in response.data["results"] if route["code"] == "EMERGENCY")
         self.assertFalse(any(stage["is_parallel"] for stage in emergency["stages"]))
 

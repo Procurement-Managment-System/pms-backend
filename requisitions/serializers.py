@@ -17,7 +17,7 @@ from suppliers.models import Supplier
 from .models import Solicitation, SolicitationInvitation, SupplierQuote, SupplierQuoteLine, SupplierQuoteAttachment, SolicitationClarification, SupplierQuoteStatusChange, SupplierQuoteNegotiation, Award
 from .models import PurchaseOrder
 from .budget import request_budget
-from .services import can_approve_requisition, get_approvers, is_budget_holder_level, next_level, payment_summary, exception_authorization_valid, excluded_approver_ids, within_approval_limit
+from .services import can_approve_requisition, get_approvers, is_budget_holder_level, is_department_head_level, next_level, payment_summary, exception_authorization_valid, excluded_approver_ids, within_approval_limit
 from .services import approval_stages, current_approval_levels, pending_approval_levels
 from .models import FinanceBudgetValidation, Requisition, RequisitionItem, RequisitionPayment, SingleSourcePurchase, SpecificationDelegation, RequisitionReview, RequisitionAttachment, BidEvaluation, ConflictOfInterestDeclaration, ExternalApprovalLink
 
@@ -1780,6 +1780,10 @@ class RequisitionReviewDetailSerializer(RequisitionSerializer):
         if obj.status != Requisition.Status.SUBMITTED:
             return False
         if obj.current_level is None:
+            return False
+        if is_department_head_level(obj.current_level):
+            # Reviewers check completeness and route onward; approval limits
+            # belong to the Approver stage, never the Reviewer stage.
             return False
         if obj.workflow_route_id or is_budget_holder_level(obj.current_level):
             if len(current_approval_levels(obj)) > 1 and len(pending_approval_levels(obj)) > 1:
