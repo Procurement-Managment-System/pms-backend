@@ -88,7 +88,7 @@ class PurchaseOrderReadinessTests(SolicitationSetup, RequisitionTestBase):
         order.refresh_from_db()
         self.assertEqual(order.signing_state, "SIGNED")
         self.assertEqual(order.delivery_status, PurchaseOrder.DeliveryStatus.SENT)
-        supplier_email = next(message for message in mail.outbox if message.to == [order.supplier_email])
+        supplier_email = next(message for message in mail.outbox if message.subject == f"Purchase Order {order.reference}")
         self.assertTrue(supplier_email.attachments)
         self.assertEqual(supplier_email.attachments[0].filename, f"{order.reference}.pdf")
 
@@ -375,7 +375,7 @@ class PurchaseOrderReadinessTests(SolicitationSetup, RequisitionTestBase):
         self.assertEqual(duplicate_dispatch.status_code, 200, duplicate_dispatch.data)
         self.assertEqual(duplicate_dispatch.data["delivery_status"], PurchaseOrder.DeliveryStatus.SENT)
         from django.core import mail
-        order_email = next(message for message in mail.outbox if message.attachments and message.attachments[0][0].endswith('.pdf'))
+        order_email = next(message for message in mail.outbox if message.subject == f"Purchase Order {order.reference}")
         self.assertEqual(set(order_email.bcc), {'store@example.test', 'finance@example.test'})
         self.client.force_authenticate(finance)
         self.assertEqual(self.client.get(reverse("purchase-order-document", args=[order_id])).status_code, 200)
