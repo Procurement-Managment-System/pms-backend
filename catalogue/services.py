@@ -552,6 +552,118 @@ def normalize_rows(rows, *, skip_existing=False, report=None, require_routing=Fa
 
 
 @transaction.atomic
+def submit_catalogue_suggestion(request, category, items, revision_of=None):
+    """Save a requester proposal without publishing it or treating it as a requisition."""
+    from approvals.routing import covered_reviewers
+
+    user = request.user
+    if not user.is_authenticated or not user.is_active:
+        raise PermissionDenied("An active staff account is required to suggest catalogue items.")
+    category = str(category or "").strip()
+    if not category or len(category) > 100:
+        raise ValidationError({"category": "Enter a category name up to 100 characters."})
+    if not isinstance(items, list) or not 1 <= len(items) <= 100:
+        raise ValidationError({"items": "Add between 1 and 100 items to this suggestion."})
+    if any(not isinstance(item, dict) for item in items):
+        raise ValidationError({"items": "Each suggested item must be an item record."})
+    if any(
+        not str(item.get("name", "")).strip()
+        or not str(item.get("unit", "")).strip()
+        for item in items
+    ):
+        raise ValidationError({"items": "Every suggested item needs a name and unit of measure."})
+
+    item_types = {
+        {"good": "goods", "service": "services"}.get(
+            str(item.get("type", "goods")).strip().lower(),
+            str(item.get("type", "goods")).strip().lower(),
+        )
+        for item in items
+    }
+    if len(item_types) != 1 or not item_types.issubset({"goods", "services"}):
+        raise ValidationError({"items": "Items in one category must all be Goods or all be Services."})
+
+    rows = [{
+        "category": category,
+        "name": item.get("name", ""),
+        "description": item.get("description", ""),
+        "unit": item.get("unit", ""),
+        "type": item.get("type", "goods"),
+        "procurement_class": "",
+        "classification_depends_on_use": False,
+        "reviewer_category": None,
+        "school_types": [],
+    } for item in items]
+    names = [str(row["name"] or "").strip().casefold() for row in rows]
+    if len(names) != len(set(names)):
+        raise ValidationError({"items": "Remove duplicate item names from this suggestion."})
+    pending_names = {
+        str(row.get("name", "")).strip().casefold()
+        for batch in CatalogueSubmission.objects.filter(status="Pending").values_list("rows", flat=True)
+        for row in batch
+        if row.get("name")
+    }
+    if any(name in pending_names for name in names):
+        raise ValidationError({"items": "An item with that name is already awaiting Finance review."})
+    normalized = normalize_rows(rows, require_routing=False)
+
+    finance_reviewers = covered_reviewers(
+        finance_users(), area="catalogue", excluded=[user.pk],
+    )
+    if not finance_reviewers:
+        raise ValidationError({
+            "detail": "No independent Finance reviewer is assigned to catalogue submissions yet.",
+        })
+
+    if revision_of is not None:
+        revision_of = CatalogueSubmission.objects.select_for_update().get(pk=revision_of.pk)
+        if (
+            revision_of.submission_type != CatalogueSubmission.SubmissionType.REQUESTER_SUGGESTION
+            or revision_of.status != "Returned"
+            or revision_of.submitted_by_id != user.pk
+        ):
+            raise PermissionDenied("Only the original requester can revise a returned suggestion.")
+        if revision_of.revisions.filter(status="Pending").exists():
+            raise ValidationError({"detail": "A revision is already awaiting Finance review."})
+
+    submission = CatalogueSubmission.objects.create(
+        submitted_by=user,
+        rows=normalized,
+        source_name=f"Suggestion: {category}"[:255],
+        revision_of=revision_of,
+        submission_type=CatalogueSubmission.SubmissionType.REQUESTER_SUGGESTION,
+    )
+    generated = iter(reserve_record_codes(
+        "item", sum(bool(row["name"]) for row in normalized), for_proposal=True,
+    ))
+    for row in normalized:
+        if row["name"] and not row["code"]:
+            row["code"] = next(generated)
+    submission.rows = normalized
+    submission.save(update_fields=["rows"])
+
+    from notifications.services import notify_user
+    from notifications.models import NotificationEvent
+    for _, reviewer, _ in finance_reviewers:
+        notify_user(
+            reviewer,
+            event=NotificationEvent.APPROVAL_REQUEST,
+            title="Catalogue suggestion awaiting Finance",
+            message=f"{user.get_full_name() or user.get_username()} suggested {len(normalized)} items for {category}.",
+            related=submission,
+        )
+    from audit.services import record_audit
+    record_audit(
+        action="create",
+        module="catalogue",
+        request=request,
+        instance=submission,
+        details=f"Requester suggested {len(normalized)} catalogue items for {category}.",
+    )
+    return submission
+
+
+@transaction.atomic
 def submit_catalogue(request, rows, upload=None, revision_of=None):
     user = request.user
     if (
@@ -673,7 +785,7 @@ def submit_catalogue(request, rows, upload=None, revision_of=None):
 
 
 @transaction.atomic
-def review_catalogue(request, pk, decision, note):
+def review_catalogue(request, pk, decision, note, submitted_rows=None):
     submission = CatalogueSubmission.objects.select_for_update().get(pk=pk)
     if request.user.pk not in [actor.pk for _, actor, _ in catalogue_cover(submission)]:
         raise PermissionDenied(
@@ -681,6 +793,27 @@ def review_catalogue(request, pk, decision, note):
         )
     if submission.status != "Pending":
         raise ValidationError({"detail": "This catalogue has already been reviewed."})
+    if submitted_rows is not None:
+        if submission.submission_type != CatalogueSubmission.SubmissionType.REQUESTER_SUGGESTION:
+            raise ValidationError({"rows": "Only requester suggestions can be routed during Finance review."})
+        if not isinstance(submitted_rows, list) or len(submitted_rows) != len(submission.rows):
+            raise ValidationError({"rows": "Keep every suggested item in the Finance review."})
+        editable_routing = (
+            "procurement_class", "classification_depends_on_use", "reviewer_category",
+            "reviewer_category_label",
+        )
+        merged_rows = []
+        for index, (original, supplied) in enumerate(zip(submission.rows, submitted_rows), 1):
+            if not isinstance(supplied, dict) or any(
+                supplied.get(key) != original.get(key)
+                for key in ("category", "name", "description", "unit", "type", "code")
+            ):
+                raise ValidationError({"rows": f"Item {index} details cannot be changed during routing."})
+            merged_rows.append({
+                **original,
+                **{key: supplied[key] for key in editable_routing if key in supplied},
+            })
+        submission.rows = normalize_rows(merged_rows, require_routing=False)
     from approvals.routing import record_cover
     record_cover(request, submission, catalogue_cover(submission))
     if (
@@ -718,7 +851,25 @@ def review_catalogue(request, pk, decision, note):
                             "detail": "A saved item changed after this submission. Reject it and submit the updated catalogue again."
                         }
                     )
-        rows = normalize_rows(submission.rows)
+        rows = normalize_rows(
+            submission.rows,
+            require_routing=(submission.submission_type == CatalogueSubmission.SubmissionType.REQUESTER_SUGGESTION),
+        )
+        if submission.submission_type == CatalogueSubmission.SubmissionType.REQUESTER_SUGGESTION:
+            reviewer_category_ids = {row.get("reviewer_category") for row in rows}
+            if None in reviewer_category_ids or len(reviewer_category_ids) != 1:
+                raise ValidationError({"rows": "Assign one reviewer category to the suggested category before approval."})
+            if any(not row.get("procurement_class") and not row.get("classification_depends_on_use") for row in rows):
+                raise ValidationError({"rows": "Classify every item before approval."})
+            from .models import ReviewerCategory
+            active_reviewer_categories = set(ReviewerCategory.objects.filter(
+                pk__in=[row["reviewer_category"] for row in rows],
+                department__is_active=True,
+                department__activation_pending=False,
+            ).values_list("pk", flat=True))
+            if any(row["reviewer_category"] not in active_reviewer_categories for row in rows):
+                raise ValidationError({"rows": "Choose an active reviewer category for every item."})
+            submission.rows = rows
         if any(row.get('item_id') and row['item_id'] not in targets for row in rows):
             raise ValidationError({'detail': 'An item was added after this upload. Return it for an updated review.'})
         names = {name.lower() for row in rows for name in row.get('categories', [row['category']])}
@@ -837,7 +988,7 @@ def review_catalogue(request, pk, decision, note):
     submission.review_note = note.strip()
     submission.reviewed_at = timezone.now()
     submission.save(
-        update_fields=["status", "reviewed_by", "review_note", "reviewed_at"]
+        update_fields=["status", "reviewed_by", "review_note", "reviewed_at", "rows"]
     )
     from notifications.models import Notification
 
