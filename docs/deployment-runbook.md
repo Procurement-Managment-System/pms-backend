@@ -7,9 +7,9 @@ This runbook is for the people who release and operate the PMS backend. Every st
 - **Continuous integration** (`.github/workflows/ci.yml`). Every push and pull request to `dev` or `main` installs `requirements.txt`, then runs `manage.py check`, the full test suite against a PostgreSQL 17 service, and a merge-marker scan.
 - **Deployment** happens only on a push to `main`, after the tests pass:
   1. rsync uploads the checkout to `/srv/backend/` on the server (secrets `SERVER_HOST`, `SERVER_USER`, `SSH_PRIVATE_KEY`). The exclude list keeps secrets, caches and uploads out.
-  2. Over SSH, the workflow runs `bash docker/deploy.sh` from `/srv/backend`. The script checks the archive mount before running Compose and pruning unused images. The server needs Python 3 and `mountpoint` for this check.
+  2. Over SSH, the workflow runs `bash docker/deploy.sh` from `/srv/backend`. The script checks the archive mount when archiving is enabled, then runs Compose and prunes unused images. The server needs Python 3 and uses `mountpoint` for enabled archive storage.
 - **Production compose** (`docker-compose.prod.yml`) has these services:
-  - `backend` builds the `Dockerfile`, reads `/srv/backend/.env`, stores private uploads on the named volume `payment_evidence` at `/app/private_media`, and mounts the host archive disk at `ARCHIVE_STORAGE_HOST_PATH` (default `/mnt/pms-archive`) as `/app/archive_media`. The host archive mount must exist before deploy; it must be a separate durable filesystem to free primary disk capacity. It exposes port 8000 only on the external Docker network `pms_net`, where Caddy reaches it as `pms-backend`. **The Caddy configuration is not in this repository (not verified).**
+  - `backend` builds the `Dockerfile`, reads `/srv/backend/.env`, stores private uploads on the named volume `payment_evidence` at `/app/private_media`, and mounts the host archive disk at `ARCHIVE_STORAGE_HOST_PATH` (default `/mnt/pms-archive`) as `/app/archive_media`. With archiving enabled, this must be a separate durable filesystem mounted before deployment. It exposes port 8000 only on the external Docker network `pms_net`, where Caddy reaches it as `pms-backend`. **The Caddy configuration is not in this repository (not verified).**
   - `finance-notifications` runs `process_finance_notifications --watch`.
   - `scheduler` is optional. It starts only with the `scheduler` profile (section 5).
 - **Container start** (`docker/start.sh`, the `Dockerfile` CMD):
@@ -25,6 +25,14 @@ This runbook is for the people who release and operate the PMS backend. Every st
 On the deployment server, create the mount point and mount the durable archive filesystem there. Configure the mount to persist across reboots. The default mount point is `/mnt/pms-archive`. If the server uses a different mount point, set `ARCHIVE_STORAGE_HOST_PATH` in `/srv/backend/.env`.
 
 Verify the disk with `mountpoint /mnt/pms-archive` (substitute the configured path if needed) before rerunning the deployment. The deploy script uses the source path resolved by Compose and exits before recreating containers if that path is missing or unmounted.
+
+For a deployment that has never stored documents on an archive disk, set
+`PMS_ARCHIVE_ENABLED=False` in `/srv/backend/.env` and deploy using
+`bash docker/deploy.sh`. The script applies the Compose override that removes the
+archive bind mount and clears `ARCHIVE_STORAGE_ROOT`. Document uploads continue to
+use the existing private Docker volume. Keep archiving enabled on deployments
+with files on an archive disk so those files remain accessible. This override
+requires Docker Compose 2.24.4 or later.
 
 ## 2. Environment variables
 
@@ -127,6 +135,7 @@ revalidation, PMS asks the user to retry.
 | Variable | Meaning |
 | --- | --- |
 | `PRIVATE_MEDIA_ROOT` | Folder for private uploads. Back it up, and never serve it publicly. |
+| `PMS_ARCHIVE_ENABLED` | Defaults to `True`. Set to `False` to deploy without an archive disk using `docker/deploy.sh`. |
 | `ARCHIVE_STORAGE_HOST_PATH` | Existing host mount for a separate, durable archive disk. Production Compose binds this at `/app/archive_media`; missing paths fail deployment instead of silently creating a same-disk directory. |
 | `CFO_BOOTSTRAP_USERNAME`, `CFO_BOOTSTRAP_EMAIL`, `CFO_BOOTSTRAP_NAME`, `CFO_BOOTSTRAP_PASSWORD` | Create the first CFO account once. An existing account is never changed. |
 | `SAGE_ENABLED`, `SAGE_CLIENT_CLASS` | Stores goods received note (GRN) synchronisation to Sage. |
