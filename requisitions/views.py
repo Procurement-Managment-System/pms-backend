@@ -3486,11 +3486,15 @@ class PurchaseOrderTemplateView(generics.GenericAPIView):
 
     def get(self, request, pk):
         from django.http import HttpResponse
-        from .purchase_order_pdf import purchase_order_pdf
+        from .purchase_order_template import purchase_order_workbook
 
         order = get_object_or_404(PurchaseOrder, pk=pk)
-        response = HttpResponse(purchase_order_pdf(order), content_type="application/pdf")
-        response["Content-Disposition"] = f'attachment; filename="{order.reference}.pdf"'
+        document = order.uploaded_document or purchase_order_workbook(order)
+        response = HttpResponse(
+            document,
+            content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )
+        response["Content-Disposition"] = f'attachment; filename="{order.reference}.xlsx"'
         return response
 
 

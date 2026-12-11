@@ -304,6 +304,8 @@ class PurchaseOrderReadinessTests(SolicitationSetup, RequisitionTestBase):
         self.assertEqual(PurchaseOrder.objects.get(pk=response.data["id"]).award_id, award.pk)
         template = self.client.get(reverse("purchase-order-template", args=[response.data["id"]]))
         self.assertEqual(template.status_code, 200)
+        self.assertEqual(template["Content-Type"], "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+        self.assertTrue(template["Content-Disposition"].endswith(f'{response.data["reference"]}.xlsx"'))
         sheet = load_workbook(BytesIO(template.content)).active
         self.assertEqual(sheet["C12"].value, "SPECIFICATION")
         self.assertEqual(sheet["B13"].value, self.requisition.items.first().display_name)
