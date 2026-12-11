@@ -262,6 +262,23 @@ def normalize_rows(rows, *, skip_existing=False, report=None, require_routing=Fa
         ).prefetch_related('categories', 'category_record', 'availability')
     )
     by_id = {item.pk: item for item in existing_items}
+    reviewer_category_ids = set()
+    for row in rows:
+        reviewer_category_id = row.get('reviewer_category')
+        if reviewer_category_id in (None, '') and type(row.get('item_id')) is int:
+            target = by_id.get(row['item_id'])
+            reviewer_category_id = target.reviewer_category_id if target else None
+        if isinstance(reviewer_category_id, int) and not isinstance(reviewer_category_id, bool):
+            reviewer_category_ids.add(reviewer_category_id)
+    if reviewer_category_ids:
+        from .models import ReviewerCategory
+
+        valid_reviewer_category_ids = set(
+            ReviewerCategory.objects.filter(pk__in=reviewer_category_ids)
+            .values_list('pk', flat=True)
+        )
+    else:
+        valid_reviewer_category_ids = set()
     pending_names, pending_codes = set(), set()
     if skip_existing:
         for batch in CatalogueSubmission.objects.filter(status='Pending').values_list('rows', flat=True):
@@ -349,12 +366,11 @@ def normalize_rows(rows, *, skip_existing=False, report=None, require_routing=Fa
         if not isinstance(depends_on_use, bool):
             raise ValidationError({"rows": f"Row {index}: invalid use-dependent classification flag."})
         clean['classification_depends_on_use'] = depends_on_use
-        from .models import ReviewerCategory
         reviewer_category_id = row.get('reviewer_category', clean.get('reviewer_category'))
         if reviewer_category_id in (None, ''):
             clean['reviewer_category'] = None
         elif (not isinstance(reviewer_category_id, int) or isinstance(reviewer_category_id, bool)
-              or not ReviewerCategory.objects.filter(pk=reviewer_category_id).exists()):
+              or reviewer_category_id not in valid_reviewer_category_ids):
             raise ValidationError({"rows": f"Row {index}: choose a valid reviewer category."})
         else:
             clean['reviewer_category'] = reviewer_category_id
