@@ -72,6 +72,8 @@ def _record_negotiation(*, quote, actor, user, data, request):
         ]
         quote.save(update_fields=["original_amount", "original_lines"])
     if action == SupplierQuoteNegotiation.Action.OFFER:
+        if actor == SupplierQuoteNegotiation.Actor.SUPPLIER and not pending:
+            raise ValidationError("The Procurement Officer must start the negotiation. You can respond to or counter their offer.")
         if quote.negotiations.filter(action=SupplierQuoteNegotiation.Action.ACCEPTED).exists():
             raise ValidationError("The negotiated price has been accepted; continue to evaluation.")
         if pending and pending.actor == actor:
