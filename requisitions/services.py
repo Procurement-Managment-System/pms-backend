@@ -427,6 +427,8 @@ def approval_limit_reason(level, total):
 
 
 def approval_level_for_user(user, requisition):
+    if requisition.routing_mode == 'catalogue':
+        return None
     """Resolve the caller's pending branch using the established role routing."""
     if (
         user is None or not user.is_active or not user.is_authenticated
@@ -968,6 +970,8 @@ def authorize_exception_route(requisition, *, route_id, reason, request):
 
 
 def approve_requisition(requisition, deciding_level=None, *, reviewer=None):
+    if requisition.routing_mode == 'catalogue':
+        raise ValidationError('Use category review and approval-group decisions for this request.')
     """Record an approval decision.
 
     The requisition advances to the next approval level when one exists, and
@@ -1041,6 +1045,8 @@ def approve_requisition(requisition, deciding_level=None, *, reviewer=None):
 
 
 def reject_requisition(requisition, reason):
+    if requisition.routing_mode == 'catalogue':
+        raise ValidationError('Use the approval-group decision endpoint for this request.')
     """Reject a requisition for good (DH-007).
 
     A rejected request does not proceed: it leaves the approval pool, is locked
@@ -1097,6 +1103,8 @@ def is_department_head(user, requisition):
 
 
 def return_requisition(requisition, reason):
+    if requisition.routing_mode == 'catalogue':
+        raise ValidationError('Use the approval-group decision endpoint for this request.')
     """Shared return transition for Department Heads and assigned Budget Holders.
 
     The requisition leaves the approval pool and waits for the requester to
@@ -1449,6 +1457,9 @@ def confirm_completed_payment(data, *, request):
                 raise NotFound("The referenced requisition does not exist.")
             if requisition.requester_id == request.user.pk:
                 raise PermissionDenied("You cannot confirm payment of your own procurement request.")
+            if requisition.fulfilment_group_id:
+                from .catalogue_workflow import validate_fulfilment
+                validate_fulfilment(requisition)
             existing = RequisitionPayment.objects.filter(
                 transaction_reference__iexact=data["transaction_reference"],
             ).select_related("requisition").first()

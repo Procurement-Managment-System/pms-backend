@@ -564,6 +564,8 @@ class StoreManagerRouteTests(APITestCase):
             "my-requisition-submit": ({"post", "options"}, "Requesters may submit only their own drafts."),
             "my-requisition-attachments": ({"get", "post", "options"}, "Requesters may attach files to their own drafts."),
             "my-requisition-attachment-detail": ({"delete", "options"}, "Requesters may remove files from their own drafts."),
+            "catalogue-routing-preview": ({"get", "options"}, "Store Managers may preview only their own catalogue draft; other requests 404."),
+            "my-catalogue-routing-preview": ({"get", "options"}, "Owner-only catalogue previews are available to every requester."),
             "requisition-tracking": ({"get", "options"}, "Store Managers may track only their own requests; others 404."),
             "requisition-approval-history": ({"get", "options"}, "Store Managers may read history of only their own requests; others 404."),
             "requisition-attachment-file": ({"get", "options"}, "Store Managers may open files of only their own requests; others 404."),

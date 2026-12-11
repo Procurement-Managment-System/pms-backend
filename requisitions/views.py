@@ -448,10 +448,16 @@ class RequisitionAccessMixin:
             return queryset.none()
         if user.is_staff or user.is_superuser:
             return queryset
+        from .catalogue_workflow_api import can_read
+        catalogue_ids = [item.pk for item in queryset.filter(routing_mode='catalogue') if can_read(item, user)]
+        original_queryset = queryset
+        def include_catalogue(legacy):
+            return original_queryset.filter(Q(pk__in=legacy.values('pk')) | Q(pk__in=catalogue_ids))
+        queryset = queryset.exclude(routing_mode='catalogue')
         if is_auditor(user):
             # Auditors see every request that has left the requester's draft,
             # including one returned for revision.
-            return queryset.exclude(status=Requisition.Status.DRAFT)
+            return include_catalogue(queryset.exclude(status=Requisition.Status.DRAFT))
         # A CFO should not receive every submitted request through the shared
         # endpoint before their configured approval stage is reached.
         if (user.groups.filter(name__iregex=r'^(cfo|chief financial officer)$').exists()
@@ -459,7 +465,7 @@ class RequisitionAccessMixin:
             pending = queryset.filter(status=Requisition.Status.SUBMITTED).exclude(requester=user)
             eligible = [item.pk for item in pending if approval_level_for_user(user, item) is not None]
             reviewed = RequisitionReview.objects.filter(reviewer=user).values('requisition_id')
-            return queryset.filter(Q(requester=user) | Q(pk__in=eligible) | Q(pk__in=reviewed))
+            return include_catalogue(queryset.filter(Q(requester=user) | Q(pk__in=eligible) | Q(pk__in=reviewed)))
         queryset = queryset.filter(
             Q(requester=user)
             | ~Q(
@@ -472,17 +478,23 @@ class RequisitionAccessMixin:
         if limited_to_holder_scope(self.request, self):
             # Reads and decisions alike: another school's request does not exist here.
             queryset = holder_visible_requests(queryset, user)
-        return queryset
+        return include_catalogue(queryset)
 
     def get_object(self, pk):
         return get_object_or_404(self.get_queryset(), pk=pk)
 
     def get_locked_object(self, pk):
         """Decision endpoints call this inside their transaction."""
-        return get_object_or_404(
+        locked = get_object_or_404(
             self.get_queryset().select_related(None).prefetch_related(None).select_for_update(),
             pk=pk,
         )
+        # Recheck visibility after waiting for the lock: a competing return may
+        # have made the row private after a scope subquery was evaluated.
+        if not self.get_queryset().filter(pk=pk).exists():
+            from django.http import Http404
+            raise Http404
+        return locked
 
 
 class MyRequisitionAccessMixin(RequisitionAccessMixin):
@@ -508,6 +520,8 @@ class MyRequisitionAccessMixin(RequisitionAccessMixin):
 
 
 def _can_decide(user, requisition):
+    if requisition.routing_mode == 'catalogue':
+        return False
     """Whether ``user`` may approve or reject this requisition.
 
     Approvers and administrators may decide, but never on their own request.
@@ -529,6 +543,8 @@ def _can_decide(user, requisition):
 
 
 def _can_return(user, requisition):
+    if requisition.routing_mode == 'catalogue':
+        return False
     """Whether ``user`` may return this requisition for revision."""
     if requisition.status != Requisition.Status.SUBMITTED:
         return False
@@ -716,6 +732,15 @@ def _create_requisition(view, request):
     """Save a draft requisition, audit it and tell the requester (DH-002)."""
 
     requester = request.user
+    if request.data.get('routing_mode') == 'catalogue':
+        serializer = RequisitionSerializer(data=request.data, context={'request': request})
+        serializer.is_valid(raise_exception=True)
+        from .catalogue_workflow import destination_allowed
+        data = serializer.validated_data
+        if (data.get('school') or data.get('shop')) and not destination_allowed(requester, data.get('school'), data.get('shop'), data.get('section')):
+            raise PermissionDenied('Choose a school, shop and section assigned to you.')
+        audited_create(serializer, request, MODULE, notify=False, requester=requester)
+        return Response(serializer.data, status=201)
     departments = _requester_departments(requester)
     if not departments.exists():
         raise PermissionDenied("Ask your administrator to assign your school and department.")
@@ -742,10 +767,24 @@ def _retrieve_requisition(view, request, pk):
     )
 
 
+@transaction.atomic
 def _update_requisition(view, request, pk):
     """Update a draft or a returned requisition; submitted ones are locked (DH-003)."""
 
-    requisition = view.get_object(pk)
+    requisition = view.get_locked_object(pk)
+    if requisition.routing_mode == 'catalogue':
+        if requisition.requester_id != request.user.pk or requisition.status != 'DRAFT':
+            raise PermissionDenied('Only your catalogue draft can be edited here. Correct returned groups through their group endpoint.')
+        serializer = RequisitionSerializer(requisition, data=request.data, partial=True, context={'request': request})
+        serializer.is_valid(raise_exception=True)
+        from .catalogue_workflow import destination_allowed
+        data = serializer.validated_data
+        school, shop = data.get('school', requisition.school), data.get('shop', requisition.shop)
+        section = data.get('section', requisition.section)
+        if (school or shop) and not destination_allowed(request.user, school, shop, section):
+            raise PermissionDenied('Choose an assigned school, shop and section.')
+        audited_update(serializer, request, MODULE, notify=False)
+        return Response(serializer.data)
     if not is_editable(requisition):
         raise ValidationError(
             {"detail": "Only draft or returned requisitions can be edited."}
@@ -770,6 +809,10 @@ def _submit_requisition(view, request, pk):
     """Submit a complete draft and hand it to the approval workflow (DH-002)."""
 
     requisition = view.get_object(pk)
+    if requisition.routing_mode == 'catalogue':
+        from .catalogue_workflow import submit
+        requisition = submit(requisition, request.user)
+        return Response(RequisitionSerializer(requisition, context={'request': request}).data)
 
     if not is_editable(requisition):
         return Response(

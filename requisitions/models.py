@@ -7,6 +7,10 @@ from django.core.files.storage import FileSystemStorage
 from django.db import models
 from django.db.models import Q
 from django.db.models.functions import Lower
+from .catalogue_workflow_models import (
+    OrganisationBudget, OrganisationBudgetPrice, CatalogueApprovalGroup,
+    CatalogueReviewTask, CatalogueEscalation, CatalogueWorkflowDecision,
+)
 
 
 class Requisition(models.Model):
@@ -22,6 +26,7 @@ class Requisition(models.Model):
         # DH-007: a rejected request does not proceed; it is closed for good.
         REJECTED = "REJECTED", "Rejected"
         APPROVED = "APPROVED", "Approved"
+        COMPLETED = "COMPLETED", "Completed"
         RECEIVED = "RECEIVED", "Received"
         DELIVERED = "DELIVERED", "Delivered"
         VERIFIED = "VERIFIED", "Verified"
@@ -33,6 +38,10 @@ class Requisition(models.Model):
         PAID = "PAID", "Paid"
 
     shop = models.ForeignKey("departments.Shop", null=True, blank=True, on_delete=models.PROTECT)
+    routing_mode = models.CharField(max_length=16, default="legacy", choices=[("legacy", "Legacy"), ("catalogue", "Catalogue")])
+    catalogue_revision = models.PositiveIntegerField(default=0)
+    catalogue_parent = models.ForeignKey("self", null=True, blank=True, on_delete=models.PROTECT, related_name="fulfilment_requests")
+    fulfilment_group = models.OneToOneField("CatalogueApprovalGroup", null=True, blank=True, on_delete=models.PROTECT, related_name="fulfilment_request")
     section = models.ForeignKey("departments.Section", null=True, blank=True, on_delete=models.PROTECT)
     requester = models.ForeignKey(
         settings.AUTH_USER_MODEL,
@@ -197,6 +206,13 @@ class RequisitionItem(models.Model):
         max_length=20, choices=Requisition.RequestType.choices[:2],
         blank=True,
     )
+    purpose = models.TextField(blank=True)
+    requested_classification = models.CharField(max_length=24, blank=True, choices=[("academic", "Academic"), ("non_academic", "Non-academic"), ("shop_services", "Shop services")])
+    procurement_class = models.CharField(max_length=24, blank=True, editable=False)
+    reviewer_category = models.ForeignKey("catalogue.ReviewerCategory", null=True, blank=True, on_delete=models.PROTECT, related_name="request_lines")
+    reviewer_department = models.ForeignKey("departments.Department", null=True, blank=True, on_delete=models.PROTECT, related_name="review_lines")
+    approval_group = models.ForeignKey("CatalogueApprovalGroup", null=True, blank=True, on_delete=models.PROTECT, related_name="lines")
+    review_task = models.ForeignKey("CatalogueReviewTask", null=True, blank=True, on_delete=models.PROTECT, related_name="lines")
     # Used instead of a catalogue item for a non-catalogue request.
     custom_name = models.CharField(max_length=255, blank=True)
     custom_details = models.TextField(blank=True)

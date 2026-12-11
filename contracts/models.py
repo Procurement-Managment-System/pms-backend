@@ -32,7 +32,7 @@ class Contract(models.Model):
     service_lines = models.JSONField(default=list, blank=True)
     title = models.CharField(max_length=200)
     supplier = models.ForeignKey("suppliers.Supplier", on_delete=models.PROTECT)
-    department = models.ForeignKey("departments.Department", on_delete=models.PROTECT)
+    department = models.ForeignKey("departments.Department", null=True, blank=True, on_delete=models.PROTECT)
     kind = models.CharField(
         max_length=16,
         choices=[("GOODS", "Goods"), ("SERVICES", "Services"), ("WORKS", "Works")],

@@ -281,6 +281,38 @@ def holder_department_budget(department, year, holder):
 
 @transaction.atomic
 def reserve_budget(requisition, *, holder=None):
+    if not requisition.school_id and not requisition.shop_id:
+        from .models import OrganisationBudget
+        day = organisation_date(requisition.submitted_at) if requisition.submitted_at else organisation_today()
+        if OrganisationBudget.objects.filter(approved=True, financial_year__is_closed=False,
+                financial_year__start_date__lte=day, financial_year__end_date__gte=day).exists():
+            raise ValidationError({'budget': 'Assign the school or shop before reserving funds alongside organisation budgets.'})
+    if requisition.fulfilment_group_id:
+        from .catalogue_workflow import budget_figures
+        from .models import OrganisationBudget, CatalogueApprovalGroup
+        group = CatalogueApprovalGroup.objects.get(pk=requisition.fulfilment_group_id)
+        budget = OrganisationBudget.objects.select_for_update().get(pk=group.budget_id)
+        if group.status != 'APPROVED' or not budget.approved or budget.financial_year.is_closed:
+            raise ValidationError({'budget': 'This group no longer has an approved open budget.'})
+        if approval_request_total(requisition) > group.reserved_amount:
+            raise ValidationError({'budget': 'Procurement prices exceed the approved group reservation.'})
+        return {'financial_year': budget.financial_year, 'available_amount': Decimal(budget_figures(budget)['available'])}
+    if requisition.school_id or requisition.shop_id:
+        from .models import OrganisationBudget
+        from .catalogue_workflow import budget_figures
+        from departments.models import School, Shop
+        # Serialize old reservations with activation of a new organisation budget.
+        target = requisition.shop if requisition.shop_id else requisition.school
+        (Shop if requisition.shop_id else School).objects.select_for_update().get(pk=target.pk)
+        day = organisation_date(requisition.submitted_at) if requisition.submitted_at else organisation_today()
+        pool = OrganisationBudget.objects.select_for_update().filter(
+            school_id=None if requisition.shop_id else requisition.school_id,
+            shop_id=requisition.shop_id, approved=True, financial_year__is_closed=False,
+            financial_year__start_date__lte=day, financial_year__end_date__gte=day).first()
+        if pool:
+            own = requisition.budget_reserved_amount or ZERO
+            if approval_request_total(requisition) > Decimal(budget_figures(pool)['available']) + own:
+                raise ValidationError({'budget': 'The school/shop pool cannot cover this reservation alongside catalogue requests.'})
     """Reserve a department budget inside the locked Finance transaction.
 
     Locking the department serializes approvals of different requests against
