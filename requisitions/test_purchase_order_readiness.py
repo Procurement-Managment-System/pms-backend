@@ -90,6 +90,7 @@ class PurchaseOrderReadinessTests(SolicitationSetup, RequisitionTestBase):
         self.assertEqual(order.delivery_status, PurchaseOrder.DeliveryStatus.SENT)
         supplier_email = next(message for message in mail.outbox if message.to == [order.supplier_email])
         self.assertTrue(supplier_email.attachments)
+        self.assertEqual(supplier_email.attachments[0].filename, f"{order.reference}.pdf")
 
     @override_settings(EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend")
     def test_service_purchase_order_does_not_enter_goods_receiving(self):
@@ -361,8 +362,11 @@ class PurchaseOrderReadinessTests(SolicitationSetup, RequisitionTestBase):
         self.assertEqual(signed.data["signing_state"], "SIGNED")
         order = PurchaseOrder.objects.get(pk=order_id)
         self.assertEqual(order.delivery_status, PurchaseOrder.DeliveryStatus.SENT)
+        signed_workbook = load_workbook(BytesIO(order.signed_document))
+        self.assertEqual(len(signed_workbook.active._images), 1)
         signed_document = self.client.get(reverse("purchase-order-document", args=[order_id]))
-        self.assertEqual(len(load_workbook(BytesIO(signed_document.content)).active._images), 1)
+        self.assertEqual(signed_document["Content-Type"], "application/pdf")
+        self.assertTrue(signed_document.content.startswith(b"%PDF-1.4"))
         self.client.force_authenticate(self.officer)
         self.assertEqual(self.client.put(reverse("purchase-order-document", args=[order_id]), {"document": SimpleUploadedFile("order.xlsx", template.content)}, format="multipart").status_code, 400)
         duplicate_dispatch = self.client.post(
@@ -371,8 +375,8 @@ class PurchaseOrderReadinessTests(SolicitationSetup, RequisitionTestBase):
         self.assertEqual(duplicate_dispatch.status_code, 200, duplicate_dispatch.data)
         self.assertEqual(duplicate_dispatch.data["delivery_status"], PurchaseOrder.DeliveryStatus.SENT)
         from django.core import mail
-        order_email = next(message for message in mail.outbox if message.attachments and message.attachments[0][0].endswith('.xlsx'))
-        self.assertEqual(set(order_email.bcc), {'store@example.test', 'finance@example.test', 'cfo@example.test'})
+        order_email = next(message for message in mail.outbox if message.attachments and message.attachments[0][0].endswith('.pdf'))
+        self.assertEqual(set(order_email.bcc), {'store@example.test', 'finance@example.test'})
         self.client.force_authenticate(finance)
         self.assertEqual(self.client.get(reverse("purchase-order-document", args=[order_id])).status_code, 200)
         other_finance = User.objects.create_user(username='other-finance-test', email='other@example.test')

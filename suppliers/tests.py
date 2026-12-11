@@ -1323,9 +1323,9 @@ class SupplierPurchaseOrderAcceptanceTests(APITestCase):
         self.assertEqual(len(messages), 1)
         self.assertEqual(messages[0].to, [self.supplier.email])
         self.assertEqual(set(messages[0].bcc), {
-            "sup009-store@example.test", "sup009-finance@example.test", "sup009-cfo@example.test",
+            "sup009-store@example.test", "sup009-finance@example.test",
         })
-        self.assertEqual(messages[0].attachments[0][0], f"{order.reference}.xlsx")
+        self.assertEqual(messages[0].attachments[0][0], f"{order.reference}.pdf")
         self.assertEqual(order.last_error, "")
 
 
