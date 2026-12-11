@@ -309,6 +309,23 @@ class SupplierQuotationNegotiationPersistenceTests(APITestCase):
         self.assertEqual(response.data["negotiations"], [])
 
         negotiation_url = reverse("supplier-quotation-negotiations", kwargs={"pk": self.quote.pk})
+        procurement_negotiation_url = reverse("quote-negotiations", kwargs={"pk": self.quote.pk})
+        supplier_initiation = self.client.post(
+            negotiation_url,
+            {"action": "OFFER", "amount": "90.00", "message": "Revised price offer."},
+            format="json",
+        )
+        self.assertEqual(supplier_initiation.status_code, 400, supplier_initiation.data)
+
+        self.client.force_authenticate(self.procurement)
+        procurement_offer = self.client.post(
+            procurement_negotiation_url,
+            {"action": "OFFER", "amount": "95.00", "message": "Can you improve this price?"},
+            format="json",
+        )
+        self.assertEqual(procurement_offer.status_code, 201, procurement_offer.data)
+
+        self.client.force_authenticate(self.supplier_user)
         offer = self.client.post(
             negotiation_url,
             {"action": "OFFER", "amount": "90.00", "message": "Revised price offer."},
@@ -318,13 +335,14 @@ class SupplierQuotationNegotiationPersistenceTests(APITestCase):
 
         reopened = self.client.get(detail_url)
         self.assertEqual(reopened.status_code, 200, reopened.data)
-        self.assertEqual(len(reopened.data["negotiations"]), 1)
-        self.assertEqual(reopened.data["negotiations"][0]["amount"], "90.00")
-        self.assertEqual(reopened.data["negotiations"][0]["message"], "Revised price offer.")
+        self.assertEqual(len(reopened.data["negotiations"]), 2)
+        self.assertEqual(reopened.data["negotiations"][0]["actor"], "PROCUREMENT")
+        self.assertEqual(reopened.data["negotiations"][1]["amount"], "90.00")
+        self.assertEqual(reopened.data["negotiations"][1]["message"], "Revised price offer.")
 
         self.client.force_authenticate(self.procurement)
-        procurement_history_url = reverse("quote-negotiations", kwargs={"pk": self.quote.pk})
-        procurement_history = self.client.get(procurement_history_url)
+        procurement_history = self.client.get(procurement_negotiation_url)
         self.assertEqual(procurement_history.status_code, 200, procurement_history.data)
-        self.assertEqual(procurement_history.data[0]["amount"], "90.00")
-        self.assertEqual(procurement_history.data[0]["actor"], "SUPPLIER")
+        self.assertEqual(procurement_history.data[0]["actor"], "PROCUREMENT")
+        self.assertEqual(procurement_history.data[1]["amount"], "90.00")
+        self.assertEqual(procurement_history.data[1]["actor"], "SUPPLIER")
