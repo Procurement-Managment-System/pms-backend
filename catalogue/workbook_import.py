@@ -17,7 +17,11 @@ def read_workbook(upload):
     rows = []
     aliases = {'category name': 'category', 'item': 'name', 'item name': 'name',
                'item type': 'type', 'item code': 'code',
-               'unit measure': 'unit', 'unit of measure': 'unit', 'uom': 'unit'}
+               'unit measure': 'unit', 'unit of measure': 'unit', 'uom': 'unit',
+               'procurement classification': 'procurement_class',
+               'classification depends on use': 'classification_depends_on_use',
+               'depends on use': 'classification_depends_on_use',
+               'reviewer category': 'reviewer_category'}
     clean = lambda value: re.sub(r'\s+', ' ', str(value or '')).strip()
     try:
         if not upload.size or upload.size > 10 * 1024 * 1024:

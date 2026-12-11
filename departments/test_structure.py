@@ -246,6 +246,7 @@ class OrganisationScopeTests(TestCase):
             self.assertEqual(len(response.data["assignments"]), 4)
         self.assertCountEqual(organisation_pairs(self.requester), [
             (self.school.pk, self.department.pk), (self.other_school.pk, self.department.pk),
+            (self.other_school.pk, None),
         ])
 
         request = factory.get("/api/requisition-lookups/requester/")
@@ -277,7 +278,7 @@ class OrganisationScopeTests(TestCase):
         other_shop.reviewers.add(self.head)
         holder_one = get_user_model().objects.create_user("shop-holder-one")
         holder_two = get_user_model().objects.create_user("shop-holder-two")
-        role = Group.objects.get(name=SHOP_BUDGET_HOLDER_ROLE)
+        role, _ = Group.objects.get_or_create(name=SHOP_BUDGET_HOLDER_ROLE)
         holder_one.groups.add(role)
         holder_two.groups.add(role)
         review_level = ApprovalLevel.objects.create(name="Review", role="Reviewer", order=10)

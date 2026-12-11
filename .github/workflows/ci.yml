@@ -86,4 +86,4 @@ jobs:
           SERVER_USER: ${{ secrets.SERVER_USER }}
         run: |
           ssh "$SERVER_USER@$SERVER_HOST" \
-            "cd /srv/backend && docker compose -f docker-compose.prod.yml up -d --build && docker image prune -f"
+            "cd /srv/backend && bash docker/deploy.sh"

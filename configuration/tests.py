@@ -317,7 +317,7 @@ class DocumentTemplateTests(APITestCase):
         self.assertEqual(self.generate().status_code, 403)
 
     @override_settings(EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend")
-    def test_purchase_order_email_attaches_signed_excel_not_word_template(self):
+    def test_purchase_order_email_attaches_pdf_not_word_template(self):
         from django.core import mail
         from rest_framework.test import APIRequestFactory
         from requisitions.orders import deliver_purchase_order
@@ -342,7 +342,9 @@ class DocumentTemplateTests(APITestCase):
         self.order.refresh_from_db()
         self.assertEqual(self.order.delivery_status, "SENT")
         self.assertEqual(len(mail.outbox), 1)
-        self.assertTrue(mail.outbox[0].attachments[0].filename.endswith(".xlsx"))
+        attachment = mail.outbox[0].attachments[0]
+        self.assertTrue(attachment.filename.endswith(".pdf"))
+        self.assertEqual(attachment.mimetype, "application/pdf")
 
     def test_contract_document_uses_order_without_inventing_contract_data(self):
         self.saved(self.upload(self.word("{{reference}} {{terms}}"), kind="contract"))
@@ -507,7 +509,7 @@ class ProcurementConfigurationAPITests(APITestCase):
     def test_seed_command_is_idempotent(self):
         call_command("seed_procurement_config", verbosity=0)
         call_command("seed_procurement_config", verbosity=0)
-        self.assertEqual(ApprovalLevel.objects.count(), 5)
+        self.assertEqual(ApprovalLevel.objects.count(), 6)
         self.assertEqual(ProcurementRule.objects.count(), 4)
         self.assertEqual(SystemSetting.objects.count(), 21)
         self.assertCountEqual(
@@ -529,11 +531,18 @@ class ProcurementConfigurationAPITests(APITestCase):
         goods = next(
             route for route in response.data["results"] if route["code"] == "GOODS"
         )
-        self.assertEqual(len(goods["stages"]), 3)
+        self.assertEqual(len(goods["stages"]), 4)
         self.assertEqual(goods["stages"][0]["order"], 1)
-        self.assertEqual([stage["is_parallel"] for stage in goods["stages"]], [True, True, False])
+        self.assertEqual(
+            [stage["approval_level_name"] for stage in goods["stages"]],
+            ["Reviewer", "Approver", "Finance", "Procurement"],
+        )
+        self.assertFalse(any(stage["is_parallel"] for stage in goods["stages"]))
         services = next(route for route in response.data["results"] if route["code"] == "SERVICES")
-        self.assertEqual([stage["is_parallel"] for stage in services["stages"]], [True, True, False, False])
+        self.assertEqual(
+            [stage["approval_level_name"] for stage in services["stages"]],
+            ["Reviewer", "Approver", "Finance", "Evaluation Committee", "Procurement Manager"],
+        )
         emergency = next(route for route in response.data["results"] if route["code"] == "EMERGENCY")
         self.assertFalse(any(stage["is_parallel"] for stage in emergency["stages"]))
 

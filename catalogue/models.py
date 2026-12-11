@@ -18,6 +18,11 @@ class CatalogueItem(models.Model):
         GOODS = "goods", "Goods"
         SERVICES = "services", "Services"
 
+    class ProcurementClass(models.TextChoices):
+        ACADEMIC = "academic", "Academic"
+        NON_ACADEMIC = "non_academic", "Non-academic"
+        SHOP_SERVICES = "shop_services", "Shop services"
+
     name = models.CharField(max_length=200)
     code = models.CharField(max_length=100, blank=True)
     review_status = models.CharField(
@@ -53,6 +58,13 @@ class CatalogueItem(models.Model):
     categories = models.ManyToManyField(
         "CatalogueCategory", blank=True, related_name="catalogue_items"
     )
+    procurement_class = models.CharField(max_length=24, choices=ProcurementClass.choices, blank=True)
+    classification_depends_on_use = models.BooleanField(default=False)
+    reviewer_category = models.ForeignKey(
+        "ReviewerCategory", null=True, blank=True, on_delete=models.PROTECT,
+        related_name="catalogue_items",
+    )
+    reviewer_category_label = models.CharField(max_length=100, blank=True)
     is_active = models.BooleanField(default=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -71,6 +83,22 @@ class CatalogueCategory(models.Model):
     type = models.CharField(max_length=20, choices=CatalogueItem.ItemType.choices)
     is_active = models.BooleanField(default=True)
     description = models.TextField(blank=True)
+
+    class Meta:
+        ordering = ["name", "pk"]
+
+    def __str__(self):
+        return self.name
+
+
+class ReviewerCategory(models.Model):
+    name = models.CharField(max_length=100, unique=True)
+    department = models.ForeignKey("departments.Department", on_delete=models.PROTECT)
+    # Legacy relationship retained for compatibility. Active reviewers are
+    # inherited from Department.reviewer_staff through the System Admin API.
+    reviewers = models.ManyToManyField(
+        settings.AUTH_USER_MODEL, blank=True, related_name="catalogue_reviewer_categories",
+    )
 
     class Meta:
         ordering = ["name", "pk"]

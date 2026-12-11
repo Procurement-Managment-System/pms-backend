@@ -51,11 +51,12 @@ INVOICE_SETTINGS = (
 )
 
 APPROVAL_LEVELS = [
-    ("Budget Holder", 1, "Budget Holder"),
-    ("Finance", 2, "Finance"),
-    ("Procurement", 3, "Procurement Officer"),
-    ("Evaluation Committee", 4, "Evaluation Committee"),
-    ("Procurement Manager", 5, "Procurement Manager"),
+    ("Reviewer", 1, "Reviewer"),
+    ("Approver", 2, "Approver"),
+    ("Finance", 3, "Finance"),
+    ("Procurement", 4, "Procurement Officer"),
+    ("Evaluation Committee", 5, "Evaluation Committee"),
+    ("Procurement Manager", 6, "Procurement Manager"),
 ]
 
 PROCUREMENT_RULES = [
@@ -105,8 +106,9 @@ WORKFLOW_ROUTES = [
         "requisition_type": "goods",
         "is_emergency_path": False,
         "stages": [
-            ("Budget Holder Review", "Budget Holder", True),
-            ("Finance Validation", "Finance", True),
+            ("Reviewer Review", "Reviewer", False),
+            ("Approver Review", "Approver", False),
+            ("Finance Validation", "Finance", False),
             ("Procurement Processing", "Procurement", False),
         ],
     },
@@ -116,8 +118,9 @@ WORKFLOW_ROUTES = [
         "requisition_type": "services",
         "is_emergency_path": False,
         "stages": [
-            ("Budget Holder Review", "Budget Holder", True),
-            ("Finance Validation", "Finance", True),
+            ("Reviewer Review", "Reviewer", False),
+            ("Approver Review", "Approver", False),
+            ("Finance Validation", "Finance", False),
             ("Evaluation Committee", "Evaluation Committee", False),
             ("Procurement Manager Approval", "Procurement Manager", False),
         ],
@@ -128,6 +131,8 @@ WORKFLOW_ROUTES = [
         "requisition_type": "any",
         "is_emergency_path": True,
         "stages": [
+            ("Reviewer Review", "Reviewer", False),
+            ("Approver Review", "Approver", False),
             ("Finance Validation", "Finance", False),
             ("Procurement Manager Approval", "Procurement Manager", False),
         ],
@@ -135,7 +140,7 @@ WORKFLOW_ROUTES = [
 ]
 
 ESCALATIONS = [
-    ("Budget Holder SLA", "Budget Holder", 48, "Finance"),
+    ("Approver SLA", "Approver", 48, "Finance"),
     ("Finance SLA", "Finance", 72, "Procurement Manager"),
 ]
 
@@ -297,7 +302,7 @@ class Command(BaseCommand):
             )
         # Approval matrix rows for the three main levels.
         matrix = [
-            ("Up to Micro Threshold", "Budget Holder", "0.00", "1000000.00"),
+            ("Up to Micro Threshold", "Approver", "0.00", "1000000.00"),
             ("Finance Approval", "Finance", "1000000.00", "10000000.00"),
             ("Procurement Manager Approval", "Procurement Manager", "10000000.00", None),
         ]

@@ -41,7 +41,9 @@ def published_items():
         | Q(categories__isnull=True, category_record__is_active=True)
     )
     # Keep the outer query free of DISTINCT so callers can lock an item safely.
-    return CatalogueItem.objects.filter(pk__in=eligible.values('pk')).prefetch_related('categories', 'availability')
+    return CatalogueItem.objects.filter(pk__in=eligible.values('pk')).select_related(
+        'reviewer_category'
+    ).prefetch_related('categories', 'availability')
 
 
 def categories_with_item_counts(items=None):
@@ -131,6 +133,23 @@ def prepare_import_rows(rows, upload):
             row['school_types'] = [value.strip().lower() for value in row['school types'].split(',') if value.strip()]
         if isinstance(row.get('categories'), str):
             row['categories'] = [clean_name(value) for value in row['categories'].split('|') if clean_name(value)]
+        procurement_class = row.get('procurement_class')
+        if isinstance(procurement_class, str):
+            normalized_class = re.sub(r'[\s-]+', '_', procurement_class.strip().casefold())
+            row['procurement_class'] = {
+                'academic': 'academic',
+                'non_academic': 'non_academic',
+                'shop_services': 'shop_services',
+            }.get(normalized_class, procurement_class.strip())
+        depends_on_use = row.get('classification_depends_on_use')
+        if isinstance(depends_on_use, str):
+            normalized_flag = depends_on_use.strip().casefold()
+            if normalized_flag in {'true', 'yes', 'y', '1', 'depends on use', 'use-dependent'}:
+                row['classification_depends_on_use'] = True
+            elif normalized_flag in {'false', 'no', 'n', '0', ''}:
+                row['classification_depends_on_use'] = False
+            else:
+                raise ValidationError({'file': f'Invalid use-dependent flag: {depends_on_use}.'})
     if getattr(upload, 'catalogue_update_existing', False):
         from .identity import name_key
         from core.procurement_policy import is_payroll
@@ -217,7 +236,7 @@ def extract_rows(upload):
     )
 
 
-def normalize_rows(rows, *, skip_existing=False, report=None):
+def normalize_rows(rows, *, skip_existing=False, report=None, require_routing=False):
     from .identity import clean_name
     from core.procurement_policy import is_payroll
     if not isinstance(rows, list) or not (0 if skip_existing else 1) <= len(rows) <= 2000:
@@ -260,6 +279,55 @@ def normalize_rows(rows, *, skip_existing=False, report=None):
         ).prefetch_related('categories', 'category_record', 'availability')
     )
     by_id = {item.pk: item for item in existing_items}
+    reviewer_category_names = {
+        str(row.get('reviewer_category')).strip().casefold()
+        for row in rows
+        if isinstance(row.get('reviewer_category'), str)
+        and str(row.get('reviewer_category')).strip()
+        and not str(row.get('reviewer_category')).strip().isdecimal()
+    }
+    reviewer_category_by_name = {}
+    if reviewer_category_names:
+        from .models import ReviewerCategory
+
+        reviewer_category_by_name = {
+            name.casefold(): pk
+            for name, pk in ReviewerCategory.objects.annotate(
+                lower_name=Lower('name')
+            ).filter(lower_name__in=reviewer_category_names).values_list('name', 'pk')
+        }
+    reviewer_category_ids = set()
+    for index, row in enumerate(rows, 1):
+        reviewer_category_id = row.get('reviewer_category')
+        reviewer_category_label = str(row.get('reviewer_category_label') or '').strip()
+        if isinstance(reviewer_category_id, str) and reviewer_category_id.strip():
+            value = reviewer_category_id.strip()
+            if value.isdecimal():
+                reviewer_category_id = int(value)
+            else:
+                reviewer_category_id = reviewer_category_by_name.get(value.casefold())
+                if reviewer_category_id is None:
+                    reviewer_category_label = value
+                else:
+                    reviewer_category_label = ''
+            row['reviewer_category'] = reviewer_category_id
+        if 'reviewer_category' not in row and type(row.get('item_id')) is int:
+            target = by_id.get(row['item_id'])
+            reviewer_category_id = target.reviewer_category_id if target else None
+            if target:
+                reviewer_category_label = target.reviewer_category_label
+        row['reviewer_category_label'] = reviewer_category_label
+        if isinstance(reviewer_category_id, int) and not isinstance(reviewer_category_id, bool):
+            reviewer_category_ids.add(reviewer_category_id)
+    if reviewer_category_ids:
+        from .models import ReviewerCategory
+
+        valid_reviewer_category_ids = set(
+            ReviewerCategory.objects.filter(pk__in=reviewer_category_ids)
+            .values_list('pk', flat=True)
+        )
+    else:
+        valid_reviewer_category_ids = set()
     pending_names, pending_codes = set(), set()
     if skip_existing:
         for batch in CatalogueSubmission.objects.filter(status='Pending').values_list('rows', flat=True):
@@ -291,7 +359,7 @@ def normalize_rows(rows, *, skip_existing=False, report=None):
             raise ValidationError({"rows": f"Row {index}: expected a table row."})
         clean = {
             key: str(row.get(key, "") or "").strip()
-            for key in ("category", "name", "description", "code", "type", "unit")
+            for key in ("category", "name", "description", "code", "type", "unit", "procurement_class")
         }
         from .units import normalize_unit
         clean['unit'] = normalize_unit(clean['unit'])
@@ -334,6 +402,37 @@ def normalize_rows(rows, *, skip_existing=False, report=None):
             clean["code"] = clean["code"] or target.code
             if 'unit' not in row:
                 clean['unit'] = target.unit
+            if 'procurement_class' not in row:
+                clean['procurement_class'] = target.procurement_class
+            if 'classification_depends_on_use' not in row:
+                clean['classification_depends_on_use'] = target.classification_depends_on_use
+            if 'reviewer_category' not in row:
+                clean['reviewer_category'] = target.reviewer_category_id
+                clean['reviewer_category_label'] = target.reviewer_category_label
+        depends_on_use = row.get(
+            'classification_depends_on_use',
+            clean.get('classification_depends_on_use', False),
+        )
+        if not isinstance(depends_on_use, bool):
+            raise ValidationError({"rows": f"Row {index}: invalid use-dependent classification flag."})
+        clean['classification_depends_on_use'] = depends_on_use
+        reviewer_category_id = row.get('reviewer_category', clean.get('reviewer_category'))
+        reviewer_category_label = str(row.get('reviewer_category_label') or '').strip()
+        if len(reviewer_category_label) > 100:
+            raise ValidationError({"rows": f"Row {index}: reviewer category label exceeds 100 characters."})
+        if reviewer_category_id in (None, ''):
+            clean['reviewer_category'] = None
+            clean['reviewer_category_label'] = reviewer_category_label
+        elif (not isinstance(reviewer_category_id, int) or isinstance(reviewer_category_id, bool)
+              or reviewer_category_id not in valid_reviewer_category_ids):
+            raise ValidationError({"rows": f"Row {index}: choose a valid reviewer category."})
+        else:
+            clean['reviewer_category'] = reviewer_category_id
+            clean['reviewer_category_label'] = ''
+        if clean['procurement_class'] not in {'', *[choice for choice, _ in CatalogueItem.ProcurementClass.choices]}:
+            raise ValidationError({"rows": f"Row {index}: choose a valid procurement classification."})
+        if clean['classification_depends_on_use']:
+            clean['procurement_class'] = ''
         from .availability import availability_data, validate_availability, availability_from_columns
         scope_key = json.dumps([row.get('availability'), row.get('school'), row.get('department')], sort_keys=True)
         if scope_key not in availability_cache:
@@ -349,6 +448,8 @@ def normalize_rows(rows, *, skip_existing=False, report=None):
         )
         if clean['name'] and not clean['unit']:
             raise ValidationError({'rows': f'Row {index}: provide a unit of measure for the item.'})
+        if require_routing and clean['name'] and not clean['procurement_class'] and not clean['classification_depends_on_use']:
+            raise ValidationError({'rows': f'Row {index}: choose a procurement classification or mark it as use-dependent.'})
         if (
             not clean["category"]
             or len(clean["category"]) > 100
@@ -402,6 +503,11 @@ def normalize_rows(rows, *, skip_existing=False, report=None):
                 previous['availability'] = []
             if previous['type'] != clean['type'] or (previous['code'] and clean['code'] and previous['code'].casefold() != clean['code'].casefold()):
                 raise ValidationError({'rows': f'Row {index}: repeated item has a different type or code.'})
+            if (previous.get('procurement_class') != clean.get('procurement_class')
+                    or previous.get('classification_depends_on_use') != clean.get('classification_depends_on_use')
+                    or previous.get('reviewer_category') != clean.get('reviewer_category')
+                    or previous.get('reviewer_category_label') != clean.get('reviewer_category_label')):
+                raise ValidationError({'rows': f'Row {index}: repeated item has conflicting routing configuration.'})
             previous['categories'] = list(dict.fromkeys(previous.get('categories', [previous['category']]) + linked_categories))
             if not previous['code'] and clean['code']:
                 if clean['code'].casefold() in seen_codes:
@@ -436,6 +542,12 @@ def normalize_rows(rows, *, skip_existing=False, report=None):
         message = f'Skipped {skipped} existing item(s). Existing items were left unchanged.'
         if message not in report:
             report.append(message)
+    if report is not None:
+        unmapped_count = sum(bool(row.get('reviewer_category_label')) for row in result)
+        if unmapped_count:
+            message = f'{unmapped_count} item(s) have reviewer category labels that are not configured yet. They can be mapped later.'
+            if message not in report:
+                report.append(message)
     return result
 
 
@@ -458,7 +570,7 @@ def submit_catalogue(request, rows, upload=None, revision_of=None):
                 "detail": "Assign an active Finance reviewer other than yourself before sending this catalogue."
             }
         )
-    normalized = normalize_rows(rows, skip_existing=skip_saved_items(upload), report=getattr(upload, 'catalogue_import_report', None))
+    normalized = normalize_rows(rows, skip_existing=skip_saved_items(upload), report=getattr(upload, 'catalogue_import_report', None), require_routing=True)
     if not normalized:
         return None
     if revision_of is not None:
@@ -472,7 +584,7 @@ def submit_catalogue(request, rows, upload=None, revision_of=None):
 
     RecordCodeSequence.objects.get_or_create(prefix="ITM")
     RecordCodeSequence.objects.select_for_update().get(prefix="ITM")
-    normalized = normalize_rows(normalized, skip_existing=skip_saved_items(upload), report=getattr(upload, 'catalogue_import_report', None))
+    normalized = normalize_rows(normalized, skip_existing=skip_saved_items(upload), report=getattr(upload, 'catalogue_import_report', None), require_routing=True)
     if not normalized:
         return None
     pending = list(
@@ -669,6 +781,10 @@ def review_catalogue(request, pk, decision, note):
                     category_record=category,
                     review_status="Approved",
                     is_active=row.get("is_active", True),
+                    procurement_class=row.get('procurement_class', ''),
+                    classification_depends_on_use=row.get('classification_depends_on_use', False),
+                    reviewer_category_id=row.get('reviewer_category'),
+                    reviewer_category_label=row.get('reviewer_category_label', ''),
                 )
                 if row.get("item_id"):
                     item = targets[row["item_id"]]
@@ -695,6 +811,10 @@ def review_catalogue(request, pk, decision, note):
                     "category_record",
                     "review_status",
                     "is_active",
+                    "procurement_class",
+                    "classification_depends_on_use",
+                    "reviewer_category",
+                    "reviewer_category_label",
                     "updated_at",
                 ],
                 batch_size=500,

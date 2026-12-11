@@ -7,6 +7,10 @@ from django.core.files.storage import FileSystemStorage
 from django.db import models
 from django.db.models import Q
 from django.db.models.functions import Lower
+from .catalogue_workflow_models import (
+    OrganisationBudget, OrganisationBudgetPrice, CatalogueApprovalGroup,
+    CatalogueReviewTask, CatalogueEscalation, CatalogueWorkflowDecision,
+)
 
 
 class Requisition(models.Model):
@@ -22,6 +26,7 @@ class Requisition(models.Model):
         # DH-007: a rejected request does not proceed; it is closed for good.
         REJECTED = "REJECTED", "Rejected"
         APPROVED = "APPROVED", "Approved"
+        COMPLETED = "COMPLETED", "Completed"
         RECEIVED = "RECEIVED", "Received"
         DELIVERED = "DELIVERED", "Delivered"
         VERIFIED = "VERIFIED", "Verified"
@@ -33,6 +38,10 @@ class Requisition(models.Model):
         PAID = "PAID", "Paid"
 
     shop = models.ForeignKey("departments.Shop", null=True, blank=True, on_delete=models.PROTECT)
+    routing_mode = models.CharField(max_length=16, default="legacy", choices=[("legacy", "Legacy"), ("catalogue", "Catalogue")])
+    catalogue_revision = models.PositiveIntegerField(default=0)
+    catalogue_parent = models.ForeignKey("self", null=True, blank=True, on_delete=models.PROTECT, related_name="fulfilment_requests")
+    fulfilment_group = models.OneToOneField("CatalogueApprovalGroup", null=True, blank=True, on_delete=models.PROTECT, related_name="fulfilment_request")
     section = models.ForeignKey("departments.Section", null=True, blank=True, on_delete=models.PROTECT)
     requester = models.ForeignKey(
         settings.AUTH_USER_MODEL,
@@ -197,6 +206,13 @@ class RequisitionItem(models.Model):
         max_length=20, choices=Requisition.RequestType.choices[:2],
         blank=True,
     )
+    purpose = models.TextField(blank=True)
+    requested_classification = models.CharField(max_length=24, blank=True, choices=[("academic", "Academic"), ("non_academic", "Non-academic"), ("shop_services", "Shop services")])
+    procurement_class = models.CharField(max_length=24, blank=True, editable=False)
+    reviewer_category = models.ForeignKey("catalogue.ReviewerCategory", null=True, blank=True, on_delete=models.PROTECT, related_name="request_lines")
+    reviewer_department = models.ForeignKey("departments.Department", null=True, blank=True, on_delete=models.PROTECT, related_name="review_lines")
+    approval_group = models.ForeignKey("CatalogueApprovalGroup", null=True, blank=True, on_delete=models.PROTECT, related_name="lines")
+    review_task = models.ForeignKey("CatalogueReviewTask", null=True, blank=True, on_delete=models.PROTECT, related_name="lines")
     # Used instead of a catalogue item for a non-catalogue request.
     custom_name = models.CharField(max_length=255, blank=True)
     custom_details = models.TextField(blank=True)
@@ -799,6 +815,8 @@ class SupplierQuote(models.Model):
 
     invitation = models.OneToOneField(SolicitationInvitation, on_delete=models.PROTECT, related_name="quote")
     amount = models.DecimalField(max_digits=18, decimal_places=2)
+    original_amount = models.DecimalField(max_digits=18, decimal_places=2, null=True, blank=True)
+    original_lines = models.JSONField(null=True, blank=True)
     currency = models.CharField(max_length=3, default="UGX", editable=False)
     response = models.TextField()
     submitted_at = models.DateTimeField(auto_now_add=True)
@@ -853,6 +871,35 @@ class SupplierQuoteLine(models.Model):
         ]
 
 
+class SupplierQuoteNegotiation(models.Model):
+    """Auditable offer and response history for negotiating a submitted quotation."""
+
+    class Actor(models.TextChoices):
+        PROCUREMENT = "PROCUREMENT", "Procurement"
+        SUPPLIER = "SUPPLIER", "Supplier"
+
+    class Action(models.TextChoices):
+        OFFER = "OFFER", "Offer"
+        ACCEPTED = "ACCEPTED", "Accepted"
+        DECLINED = "DECLINED", "Declined"
+
+    quote = models.ForeignKey(SupplierQuote, on_delete=models.CASCADE, related_name="negotiations")
+    actor = models.CharField(max_length=16, choices=Actor.choices)
+    action = models.CharField(max_length=12, choices=Action.choices)
+    amount = models.DecimalField(max_digits=18, decimal_places=2, null=True, blank=True)
+    lines = models.JSONField(null=True, blank=True)
+    message = models.TextField(blank=True)
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL, related_name="supplier_quote_negotiations")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["created_at", "pk"]
+        constraints = [
+            models.CheckConstraint(condition=Q(amount__isnull=True) | Q(amount__gt=0), name="quote_negotiation_amount_positive"),
+            models.CheckConstraint(condition=~Q(message=""), name="quote_negotiation_message_required"),
+        ]
+
+
 def supplier_quote_attachment_storage():
     return FileSystemStorage(location=settings.PRIVATE_MEDIA_ROOT)
 
@@ -892,6 +939,10 @@ class Award(models.Model):
     awarded_at = models.DateTimeField(auto_now_add=True)
     status = models.CharField(max_length=16, choices=Status.choices, default=Status.DRAFT)
     finalized_at = models.DateTimeField(null=True, blank=True)
+    finalized_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL,
+        related_name="awards_finalized",
+    )
     reference = models.CharField(max_length=32, unique=True)
 
 

@@ -41,6 +41,7 @@ print(json.dumps({
     "CSRF_TRUSTED_ORIGINS": s.CSRF_TRUSTED_ORIGINS, "CORS_ALLOWED_ORIGINS": s.CORS_ALLOWED_ORIGINS,
     "CORS_ALLOW_CREDENTIALS": s.CORS_ALLOW_CREDENTIALS, "CACHES": s.CACHES,
     "LOGIN_THROTTLE_RATE": s.LOGIN_THROTTLE_RATE, "EMAIL_BACKEND": s.EMAIL_BACKEND,
+    "PMS_SSO_ENABLED": s.PMS_SSO_ENABLED,
     "ROOT_LEVEL": s.LOGGING["root"]["level"],
     "DJANGO_LEVEL": s.LOGGING["loggers"]["django"]["level"],
     "HANDLERS": sorted(s.LOGGING["handlers"]),
@@ -48,15 +49,18 @@ print(json.dumps({
 """
 
 
-def load_settings(**overrides):
+def load_settings(*, testing=False, **overrides):
     environment = {key: value for key, value in os.environ.items() if key not in VARIABLES}
     environment.update({
         "DJANGO_SETTINGS_MODULE": "core.settings", "DATABASE_URL": "", "SECRET_KEY": "p4-settings-probe",
         "ALLOWED_HOSTS": "localhost", "CORS_ALLOWED_ORIGINS": "https://app.example.test", "CSRF_TRUSTED_ORIGINS": "",
     })
     environment.update(overrides)
+    args = [sys.executable, "-c", PROBE]
+    if testing:
+        args.append("test")
     result = subprocess.run(
-        [sys.executable, "-c", PROBE], cwd=BASE_DIR, env=environment, capture_output=True, text=True, timeout=120,
+        args, cwd=BASE_DIR, env=environment, capture_output=True, text=True, timeout=120,
     )
     if result.returncode:
         raise AssertionError(result.stderr[-2000:])
@@ -64,6 +68,13 @@ def load_settings(**overrides):
 
 
 class P4SettingsDefaultTests(SimpleTestCase):
+    def test_test_command_ignores_the_runtime_sso_flag(self):
+        values = load_settings(
+            testing=True, DEBUG="True", PMS_SSO_ENABLED="True",
+            OIDC_CLIENT_ID="", OIDC_CLIENT_SECRET="",
+        )
+        self.assertIs(values["PMS_SSO_ENABLED"], False)
+
     def test_p4_production_defaults_are_unchanged(self):
         values = load_settings(DEBUG="False")
         self.assertIs(values["SESSION_COOKIE_SECURE"], True)

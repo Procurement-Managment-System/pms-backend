@@ -12,6 +12,7 @@ from django.views.decorators.http import require_GET
 from joserfc.errors import JoseError
 
 from .models import AuthIdentity
+from .grants import remember_assignment_grants
 from .oauth import oauth
 from .sessions import SSO_SESSION_KEY, has_pms_access
 
@@ -78,6 +79,10 @@ def callback_view(request):
     if identity is None:
         return _login_error("account_not_linked")
 
+    # Read the same client-scoped permissions at sign-in and on session recheck.
+    # Some providers return only identity claims in the ID token.
+    if "permissions" in claims:
+        remember_assignment_grants(issuer=identity.issuer, subject=subject, claims=claims)
     login(request, identity.user, backend="django.contrib.auth.backends.ModelBackend")
     request.session[SSO_SESSION_KEY] = {
         "issuer": settings.OIDC_ISSUER,

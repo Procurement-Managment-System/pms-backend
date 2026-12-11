@@ -32,10 +32,13 @@ def cfo(user):
 
 def can_read(user, order, request):
     return (CanAccessProcurement().has_permission(request, None)
-            or (cfo(user) and order.signing_state in ('PENDING_CFO', 'SIGNED'))
-            or ((CanAccessFinance().has_permission(request, None) or IsStoreManager().has_permission(request, None))
+            or (cfo(user) and order.delivery_status == 'SENT')
+            or (CanAccessFinance().has_permission(request, None)
                 and order.signing_state == 'SIGNED' and order.delivery_status == 'SENT'
-                and user.pk in order.distribution_recipient_ids))
+                and user.pk in order.distribution_recipient_ids)
+            or (IsStoreManager().has_permission(request, None)
+                and order.delivery_status == 'SENT'
+                and (order.signing_state == 'UNSIGNED' or user.pk in order.distribution_recipient_ids)))
 
 
 def notify_roles(roles, title, message, order):
@@ -90,9 +93,9 @@ class PurchaseOrderDocumentView(APIView):
         order = get_object_or_404(PurchaseOrder, pk=pk)
         if not can_read(request.user, order, request):
             raise PermissionDenied()
-        content = order.signed_document or order.uploaded_document or purchase_order_workbook(order)
-        response = HttpResponse(bytes(content), content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
-        response['Content-Disposition'] = f'attachment; filename="{order.reference}.xlsx"'
+        from .purchase_order_pdf import purchase_order_pdf
+        response = HttpResponse(purchase_order_pdf(order), content_type='application/pdf')
+        response['Content-Disposition'] = f'attachment; filename="{order.reference}.pdf"'
         return response
 
     def put(self, request, pk):
@@ -189,10 +192,29 @@ class PurchaseOrderSigningView(APIView):
                 raise ValidationError('This order cannot be sent for signing.')
             if not get_user_model().objects.filter(is_active=True, groups__name__iregex=r'^(cfo|chief financial officer)$').exists():
                 raise ValidationError('No active CFO account is available to sign this order.')
+            if order.award_id:
+                from .orders import purchase_order_copy_recipients
+
+                recipient_ids = list(
+                    get_user_model().objects.filter(
+                        is_active=True,
+                        groups__name__iregex=r'^(store manager|finance|finance officer)$',
+                    ).exclude(email='').values_list('pk', flat=True).distinct()
+                )
+                # Award-backed orders are dispatched automatically after the CFO signs.
+                # Validate and save the Store and Finance copies before sending the PO
+                # into the CFO queue, so a signed order is always dispatchable.
+                purchase_order_copy_recipients(recipient_ids)
+                order.distribution_recipient_ids = recipient_ids
             order.signing_state = 'PENDING_CFO'
-            order.save(update_fields=['signing_state'])
+            update_fields = ['signing_state']
+            if order.award_id:
+                update_fields.append('distribution_recipient_ids')
+            order.save(update_fields=update_fields)
             notify_roles(r'^(cfo|chief financial officer)$', 'Purchase order requires your signature', f'{order.reference} is awaiting your signature.', order)
         elif action == 'sign':
+            if order.award_id and procurement and order.signing_state == 'UNSIGNED':
+                raise ValidationError('Award-backed purchase orders must be sent to the CFO before signing.')
             if not ((procurement and order.signing_state == 'UNSIGNED') or (cfo(request.user) and order.signing_state == 'PENDING_CFO')):
                 raise PermissionDenied('This order is not awaiting your signature.')
             signature = StaffSignature.objects.filter(user=request.user).first()
@@ -214,7 +236,14 @@ class PurchaseOrderSigningView(APIView):
             order.signed_by = request.user
             order.signed_at = timezone.now()
             order.save(update_fields=['signed_document', 'signing_state', 'signed_by', 'signed_at'])
-            notify_user(order.generated_by, title='Purchase order signed', message=f'{order.reference} has been signed and is ready for distribution.', related=order)
+            if order.award_id and cfo(request.user):
+                from .orders import dispatch_purchase_order
+
+                dispatch_purchase_order(
+                    order, request, order.distribution_recipient_ids, cfo_signed=True,
+                )
+            else:
+                notify_user(order.generated_by, title='Purchase order signed', message=f'{order.reference} has been signed and is ready for distribution.', related=order)
             notify_roles(r'^(cfo|chief financial officer)$', 'Purchase order signed', f'{order.reference} has been signed.', order)
         else:
             raise ValidationError({'action': 'Choose request_cfo or sign.'})

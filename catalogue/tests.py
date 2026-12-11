@@ -1,3 +1,5 @@
+import json
+
 from core.testing import requires_auth
 
 from django.contrib.auth import get_user_model
@@ -7,6 +9,8 @@ from rest_framework import status
 from rest_framework.test import APITestCase
 
 from .models import CatalogueItem
+from .services import extract_rows, normalize_rows
+from .testing_helpers import create_test_reviewer_category, route_test_rows
 
 User = get_user_model()
 
@@ -123,7 +127,11 @@ class CataloguePublicationTests(APITestCase):
         self.assertEqual(previews[0][-1]['code'], '')
         self.assertFalse(CatalogueSubmission.objects.exists())
         self.assertEqual(list(RecordCodeSequence.objects.values_list('prefix', 'value')), before)
-        response = self.client.post(self.url, {'rows': previews[0]}, format='json')
+        response = self.client.post(
+            self.url,
+            {'rows': route_test_rows(previews[0], self.reviewer_category)},
+            format='json',
+        )
         self.assertEqual(response.status_code, 201, response.data)
         self.assertEqual([row['code'] for row in response.data['rows']], [row['code'] for row in previews[0]])
 
@@ -136,11 +144,12 @@ class CataloguePublicationTests(APITestCase):
         )
         self.finance.groups.add(Group.objects.get_or_create(name="Finance")[0])
         self.reader = User.objects.create_user(username="import-reader")
+        self.reviewer_category = create_test_reviewer_category()
         self.client.force_authenticate(self.admin)
         self.url = reverse("catalogue-submissions")
-        self.rows = [
+        self.rows = route_test_rows([
             {"category": "Office supplies", "name": "Blue pens", "type": "goods", "unit": "Each"}
-        ]
+        ], self.reviewer_category)
 
     def test_django_admin_cannot_bypass_finance_publication(self):
         from django.contrib import admin
@@ -153,7 +162,11 @@ class CataloguePublicationTests(APITestCase):
         self.assertFalse(catalogue_admin.has_delete_permission(request))
 
     def submit(self):
-        response = self.client.post(self.url, {"rows": self.rows}, format="json")
+        response = self.client.post(
+            self.url,
+            {"rows": route_test_rows(self.rows, self.reviewer_category)},
+            format="json",
+        )
         self.assertEqual(response.status_code, 201, response.data)
         return response.data
 
@@ -176,6 +189,44 @@ class CataloguePublicationTests(APITestCase):
         self.assertEqual(
             self.client.get(reverse("catalogue-item-list")).data["count"], 1
         )
+
+    def test_unconfigured_reviewer_label_is_saved_and_can_be_mapped_later(self):
+        from .models import ReviewerCategory
+
+        row = {
+            "category": "Office supplies",
+            "name": "Blue pens",
+            "type": "goods",
+            "unit": "Each",
+            "procurement_class": "academic",
+            "reviewer_category": "Art and craft",
+        }
+        response = self.client.post(self.url, {"rows": [row]}, format="json")
+        self.assertEqual(response.status_code, 201, response.data)
+        submitted_row = response.data["rows"][0]
+        self.assertIsNone(submitted_row["reviewer_category"])
+        self.assertEqual(submitted_row["reviewer_category_label"], "Art and craft")
+
+        self.client.force_authenticate(self.finance)
+        approved = self.client.post(
+            reverse("catalogue-review", args=[response.data["id"]]),
+            {"decision": "approve"},
+        )
+        self.assertEqual(approved.status_code, 200, approved.data)
+        item = CatalogueItem.objects.get(name="Blue pens")
+        self.assertIsNone(item.reviewer_category_id)
+        self.assertEqual(item.reviewer_category_label, "Art and craft")
+
+        reviewer_category = ReviewerCategory.objects.create(
+            name="Art and craft", department=self.reviewer_category.department,
+        )
+        remapped = normalize_rows([{
+            **row,
+            "item_id": item.pk,
+            "code": item.code,
+        }], require_routing=True)
+        self.assertEqual(remapped[0]["reviewer_category"], reviewer_category.pk)
+        self.assertEqual(remapped[0]["reviewer_category_label"], "")
 
     def test_admin_and_submitter_cannot_approve(self):
         submission = self.submit()
@@ -464,8 +515,13 @@ class CataloguePublicationTests(APITestCase):
             "storage",
             FileSystemStorage(location=directory),
         ):
+            upload = SimpleUploadedFile("items.csv", content)
+            rows = route_test_rows(extract_rows(upload), self.reviewer_category)
+            upload.seek(0)
             response = self.client.post(
-                self.url, {"file": SimpleUploadedFile("items.csv", content)}
+                self.url,
+                {"file": upload, "rows": json.dumps(rows)},
+                format="multipart",
             )
             self.assertEqual(response.status_code, 201, response.data)
             submission = CatalogueSubmission.objects.get()

@@ -14,10 +14,10 @@ from audit.models import AuditLog
 from configuration.services import organisation_today
 from core.payment_evidence import validate_evidence_file
 from suppliers.models import Supplier
-from .models import Solicitation, SolicitationInvitation, SupplierQuote, SupplierQuoteLine, SupplierQuoteAttachment, SolicitationClarification, SupplierQuoteStatusChange, Award
+from .models import Solicitation, SolicitationInvitation, SupplierQuote, SupplierQuoteLine, SupplierQuoteAttachment, SolicitationClarification, SupplierQuoteStatusChange, SupplierQuoteNegotiation, Award
 from .models import PurchaseOrder
 from .budget import request_budget
-from .services import can_approve_requisition, get_approvers, is_budget_holder_level, next_level, payment_summary, exception_authorization_valid, excluded_approver_ids, within_approval_limit
+from .services import can_approve_requisition, get_approvers, is_budget_holder_level, is_department_head_level, next_level, payment_summary, exception_authorization_valid, excluded_approver_ids, within_approval_limit
 from .services import approval_stages, current_approval_levels, pending_approval_levels
 from .models import FinanceBudgetValidation, Requisition, RequisitionItem, RequisitionPayment, SingleSourcePurchase, SpecificationDelegation, RequisitionReview, RequisitionAttachment, BidEvaluation, ConflictOfInterestDeclaration, ExternalApprovalLink
 
@@ -33,6 +33,7 @@ class PurchaseOrderSerializer(serializers.ModelSerializer):
     reference = serializers.CharField(read_only=True)
     status = serializers.CharField(read_only=True)
     delivery_status = serializers.CharField(read_only=True)
+    requires_cfo_signature = serializers.SerializerMethodField()
     latest_delivery_update = serializers.DictField(read_only=True)
     line_prices = PurchaseOrderPriceSerializer(many=True, required=False, write_only=True)
 
@@ -43,7 +44,7 @@ class PurchaseOrderSerializer(serializers.ModelSerializer):
             "supplier_address", "requisition_title", "department_name", "lines", "line_prices", "total", "currency",
             "delivery_address", "expected_delivery_date", "terms", "generated_by", "generated_at",
             "delivery_status", "delivery_attempts", "last_error", "dispatched_at", "dispatched_by",
-            "signing_state", "signed_by", "signed_at", "distribution_recipient_ids",
+            "signing_state", "signed_by", "signed_at", "distribution_recipient_ids", "requires_cfo_signature",
             "latest_delivery_update",
         ]
         read_only_fields = [
@@ -52,8 +53,22 @@ class PurchaseOrderSerializer(serializers.ModelSerializer):
             "last_error", "dispatched_at", "dispatched_by",
             "signing_state", "signed_by", "signed_at", "distribution_recipient_ids",
         ]
-        extra_kwargs = {"requisition": {"validators": []}, "quote": {"validators": []}}
+        extra_kwargs = {
+            "requisition": {"validators": []}, "quote": {"validators": []},
+            "delivery_address": {"required": False}, "terms": {"required": False},
+            "expected_delivery_date": {"required": False, "allow_null": True},
+        }
 
+    def get_requires_cfo_signature(self, obj):
+        return bool(obj.award_id)
+
+
+class PurchaseOrderUpdateSerializer(serializers.Serializer):
+    supplier = serializers.PrimaryKeyRelatedField(queryset=Supplier.objects.all(), required=False)
+    line_prices = PurchaseOrderPriceSerializer(many=True, required=False)
+    delivery_address = serializers.CharField(required=False, allow_blank=False)
+    expected_delivery_date = serializers.DateField(required=False, allow_null=True)
+    terms = serializers.CharField(required=False, allow_blank=False)
 
 class StoreManagerPurchaseOrderSerializer(serializers.ModelSerializer):
     reference = serializers.CharField(read_only=True)
@@ -236,11 +251,11 @@ class SupplierQuoteSerializer(serializers.ModelSerializer):
     class Meta:
         model = SupplierQuote
         fields = [
-            "id", "supplier_name", "amount", "currency", "response", "submitted_at",
+            "id", "supplier_name", "amount", "original_amount", "original_lines", "currency", "response", "submitted_at",
             "valid_until", "delivery_days", "delivery_date", "delivery_terms",
             "payment_terms", "notes", "status", "reference", "lines",
         ]
-        read_only_fields = ["id", "currency", "submitted_at", "status", "reference", "supplier_name"]
+        read_only_fields = ["id", "original_amount", "original_lines", "currency", "submitted_at", "status", "reference", "supplier_name"]
 
     def validate_amount(self, value):
         if value <= 0:
@@ -252,9 +267,13 @@ class SolicitationQuoteSerializer(SupplierQuoteSerializer):
     """A supplier response as Procurement reviews it, with its attachments."""
 
     attachments = SupplierQuoteAttachmentSerializer(many=True, read_only=True)
+    negotiations = serializers.SerializerMethodField()
+
+    def get_negotiations(self, obj):
+        return SupplierQuoteNegotiationSerializer(obj.negotiations.select_related("created_by"), many=True).data
 
     class Meta(SupplierQuoteSerializer.Meta):
-        fields = SupplierQuoteSerializer.Meta.fields + ["attachments"]
+        fields = SupplierQuoteSerializer.Meta.fields + ["attachments", "negotiations"]
         read_only_fields = SupplierQuoteSerializer.Meta.fields + ["attachments"]
 
 
@@ -265,19 +284,52 @@ class SupplierQuoteStatusChangeSerializer(serializers.ModelSerializer):
         read_only_fields = fields
 
 
+class SupplierQuoteNegotiationSerializer(serializers.ModelSerializer):
+    actor_name = serializers.SerializerMethodField()
+
+    class Meta:
+        model = SupplierQuoteNegotiation
+        fields = ["id", "actor", "action", "amount", "lines", "message", "actor_name", "created_at"]
+        read_only_fields = fields
+
+    def get_actor_name(self, obj):
+        return obj.created_by.get_full_name() if obj.created_by else ""
+
+
+class SupplierQuoteNegotiationInputSerializer(serializers.Serializer):
+    action = serializers.ChoiceField(choices=["OFFER", "ACCEPTED", "DECLINED"])
+    amount = serializers.DecimalField(max_digits=18, decimal_places=2, min_value=Decimal("0.01"), required=False)
+    lines = SupplierQuoteLineSerializer(many=True, required=False)
+    message = serializers.CharField(max_length=5000, allow_blank=True, required=False)
+
+
 class SupplierQuotationSerializer(serializers.ModelSerializer):
     solicitation_title = serializers.CharField(source="invitation.solicitation.title", read_only=True)
+    solicitation_reference = serializers.CharField(source="invitation.solicitation.reference", read_only=True)
+    solicitation_closing_at = serializers.DateTimeField(source="invitation.solicitation.closing_at", read_only=True)
+    solicitation_opening_at = serializers.DateTimeField(source="invitation.solicitation.opening_at", read_only=True, allow_null=True)
+    solicitation_effective_status = serializers.CharField(source="invitation.solicitation.effective_status", read_only=True)
+    solicitation_responses_open = serializers.SerializerMethodField()
     status_history = SupplierQuoteStatusChangeSerializer(source="status_changes", many=True, read_only=True)
     attachments = SupplierPortalQuoteAttachmentSerializer(many=True, read_only=True)
+    lines = SupplierQuoteLineSerializer(many=True, read_only=True)
+    negotiations = SupplierQuoteNegotiationSerializer(many=True, read_only=True)
 
     class Meta:
         model = SupplierQuote
         fields = [
-            "id", "reference", "solicitation_title", "amount", "submitted_at",
+            "id", "reference", "solicitation_title", "solicitation_reference", "solicitation_closing_at",
+            "solicitation_opening_at", "solicitation_effective_status", "solicitation_responses_open", "amount", "original_amount", "original_lines", "submitted_at",
             "status", "status_history", "valid_until", "delivery_days", "delivery_date",
-            "delivery_terms", "payment_terms", "notes", "attachments",
+            "delivery_terms", "payment_terms", "notes", "attachments", "lines", "negotiations",
         ]
         read_only_fields = fields
+
+    def get_solicitation_responses_open(self, obj):
+        solicitation = obj.invitation.solicitation
+        return solicitation.effective_status == "CLOSED" and (
+            solicitation.opening_at is None or solicitation.opening_at <= timezone.now()
+        )
 
 
 class AwardCreateSerializer(serializers.Serializer):
@@ -294,13 +346,14 @@ class AwardSerializer(serializers.ModelSerializer):
     source = serializers.CharField(source="bid_evaluation.source", read_only=True, allow_null=True)
     member_count = serializers.IntegerField(source="bid_evaluation.member_count", read_only=True, allow_null=True)
     winning_quote_reference = serializers.CharField(source="winning_quote.reference", read_only=True)
+    finalized_by_name = serializers.CharField(source="finalized_by.get_full_name", read_only=True, allow_null=True)
 
     class Meta:
         model = Award
         fields = [
             "id", "reference", "solicitation", "requisition", "winning_quote",
             "winning_quote_reference", "bid_evaluation", "source", "member_count", "justification",
-            "awarded_by", "awarded_at", "status", "finalized_at",
+            "awarded_by", "awarded_at", "status", "finalized_at", "finalized_by", "finalized_by_name",
         ]
         read_only_fields = fields
 
@@ -449,6 +502,7 @@ class PendingApproverSerializer(serializers.Serializer):
 
 
 class RequisitionItemSerializer(serializers.ModelSerializer):
+    purpose = serializers.CharField(required=False, allow_blank=True, max_length=10000)
     catalogue_item_name = serializers.CharField(
         source="catalogue_item.name", read_only=True, default=None
     )
@@ -472,6 +526,8 @@ class RequisitionItemSerializer(serializers.ModelSerializer):
             "catalogue_item",
             "catalogue_item_name",
             "item_type",
+            "purpose", "requested_classification", "procurement_class",
+            "reviewer_category", "reviewer_department", "approval_group", "review_task",
             "item_name",
             "custom_name",
             "custom_details",
@@ -481,6 +537,7 @@ class RequisitionItemSerializer(serializers.ModelSerializer):
             "notes",
         ]
         extra_kwargs = {"notes": {"allow_null": True}}
+        read_only_fields = ["procurement_class", "reviewer_category", "reviewer_department", "approval_group", "review_task"]
 
     @extend_schema_field(OpenApiTypes.STR)
     def get_item_name(self, obj):
@@ -601,7 +658,8 @@ class RequisitionSerializer(serializers.ModelSerializer):
 
     @extend_schema_field({"type": "array", "items": {"$ref": "#/components/schemas/RequisitionAttachment"}})
     def get_attachments(self, obj):
-        return RequisitionAttachmentSerializer(obj.attachments.all(), many=True, context=self.context).data
+        attachments = obj.catalogue_parent.attachments.all() if obj.catalogue_parent_id else obj.attachments.all()
+        return RequisitionAttachmentSerializer(attachments, many=True, context=self.context).data
 
     def _sourcing_document(self, obj):
         from .orders import purchase_order_solicitation
@@ -675,6 +733,14 @@ class RequisitionSerializer(serializers.ModelSerializer):
         award_prices = awarded_line_prices(obj, document, award.winning_quote, all_items)
         prices = {item.pk: award_prices[item.pk] for item in items if item.pk in award_prices}
         details = {
+            "award_id": award.pk,
+            "award_reference": award.reference,
+            "approved_by": award.finalized_by_id,
+            "approved_by_name": (
+                award.finalized_by.get_full_name() or award.finalized_by.get_username()
+                if award.finalized_by_id else "CFO approval recorded"
+            ),
+            "approved_at": award.finalized_at,
             "solicitation_id": document.pk,
             "winning_quote_id": award.winning_quote_id,
             "supplier_id": award.winning_quote.invitation.supplier_id,
@@ -697,6 +763,13 @@ class RequisitionSerializer(serializers.ModelSerializer):
     cost_centre = serializers.SerializerMethodField()
     budget_line_name = serializers.SerializerMethodField()
     category = serializers.SerializerMethodField()
+    catalogue_workflow = serializers.SerializerMethodField()
+
+    def get_catalogue_workflow(self, obj):
+        if obj.routing_mode != 'catalogue':
+            return None
+        from .catalogue_workflow_api import workflow_data
+        return workflow_data(obj, getattr(self.context.get('request'), 'user', None))
 
     @extend_schema_field(OpenApiTypes.STR)
     def get_requester_name(self, obj):
@@ -765,6 +838,7 @@ class RequisitionSerializer(serializers.ModelSerializer):
             "cost_centre",
             "budget_line_name",
             "category",
+            "school", "routing_mode", "catalogue_revision", "catalogue_parent", "catalogue_workflow",
             "title",
             "justification",
             "department",
@@ -816,6 +890,7 @@ class RequisitionSerializer(serializers.ModelSerializer):
         read_only_fields = [
             "id",
             "requester",
+            "catalogue_revision", "catalogue_parent",
             "status",
             "current_level",
             "workflow_route",
@@ -873,6 +948,13 @@ class RequisitionSerializer(serializers.ModelSerializer):
 
     def validate(self, attrs):
         # Emergency requests must explain why.
+        mode = attrs.get('routing_mode', getattr(self.instance, 'routing_mode', 'legacy'))
+        if self.instance and mode != self.instance.routing_mode:
+            raise serializers.ValidationError({'routing_mode': 'Create a new request to change its workflow version.'})
+        if mode == 'catalogue' and attrs.get('department') is not None:
+            raise serializers.ValidationError({'department': 'Catalogue requests belong to a school or shop, not a requester department.'})
+        if mode == 'catalogue':
+            attrs['department'] = None
         school = attrs.get('school', getattr(self.instance, 'school', None))
         department = attrs.get('department', getattr(self.instance, 'department', None))
         if school and department:
@@ -925,7 +1007,7 @@ class RequisitionSerializer(serializers.ModelSerializer):
         from catalogue.services import published_items
         item_ids = [entry['catalogue_item'].pk for entry in items if entry.get('catalogue_item')]
         allowed_ids = set(items_for(published_items().filter(pk__in=item_ids), request_pairs(department, school)).values_list('pk', flat=True)) if item_ids else set()
-        if any(pk not in allowed_ids for pk in item_ids):
+        if mode != 'catalogue' and any(pk not in allowed_ids for pk in item_ids):
             raise serializers.ValidationError({'items': 'An item is not available for your school and department.'})
         if items or "items" in attrs or "request_type" in attrs:
             from .services import requisition_item_type_error
@@ -1730,6 +1812,10 @@ class RequisitionReviewDetailSerializer(RequisitionSerializer):
         if obj.status != Requisition.Status.SUBMITTED:
             return False
         if obj.current_level is None:
+            return False
+        if is_department_head_level(obj.current_level):
+            # Reviewers check completeness and route onward; approval limits
+            # belong to the Approver stage, never the Reviewer stage.
             return False
         if obj.workflow_route_id or is_budget_holder_level(obj.current_level):
             if len(current_approval_levels(obj)) > 1 and len(pending_approval_levels(obj)) > 1:
