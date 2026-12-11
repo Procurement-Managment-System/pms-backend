@@ -10,6 +10,7 @@ import re
 import shutil
 import tempfile
 from datetime import timedelta
+from io import BytesIO
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
@@ -19,6 +20,7 @@ from django.core.files.storage import FileSystemStorage
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.urls import reverse
 from django.utils import timezone
+from PIL import Image
 from rest_framework.test import APITestCase
 
 from approvals.models import ApprovalLevel
@@ -209,22 +211,33 @@ class P8LifecycleTests(BudgetHolderApprovalSetup, TemporaryMediaMixin, APITestCa
         }, format="json")
         self.assertEqual(generated.status_code, 201, generated.data)
         order = PurchaseOrder.objects.get(requisition=request)
-        # An order is sent only once it is signed (signing has its own tests in
-        # requisitions.test_purchase_order_readiness), with Store Manager and
-        # Finance copies and an active CFO with an email address.
-        PurchaseOrder.objects.filter(pk=order.pk).update(signing_state="SIGNED", signed_document=b"Signed order")
+        # Award-backed orders require a real CFO signature before dispatch.
         for user, address in ((self.store, "p8-store@example.test"), (self.invoice_recorder, "p8-finance@example.test")):
             user.email = address
             user.save(update_fields=["email"])
         cfo = role("p8-cfo", "CFO")
         cfo.email = "p8-cfo@example.test"
         cfo.save(update_fields=["email"])
+        requested = self.as_user(self.procurement).post(
+            reverse("purchase-order-signing", args=[order.pk]), {"action": "request_cfo"}, format="json",
+        )
+        self.assertEqual(requested.status_code, 200, requested.data)
+        image = BytesIO()
+        Image.new("RGB", (80, 30), "white").save(image, format="PNG")
+        signature = self.as_user(cfo).put(
+            reverse("purchase-order-signature"),
+            {"signature": SimpleUploadedFile("p8-signature.png", image.getvalue(), content_type="image/png")},
+            format="multipart",
+        )
+        self.assertEqual(signature.status_code, 200, signature.data)
         outbox = len(mail.outbox)
         with self.captureOnCommitCallbacks(execute=True):
-            dispatched = client.post(reverse("purchase-order-dispatch", args=[order.pk]),
-                                     {"recipients": [self.store.pk, self.invoice_recorder.pk]}, format="json")
-        self.assertEqual(dispatched.status_code, 200, dispatched.data)
+            signed = self.client.post(
+                reverse("purchase-order-signing", args=[order.pk]), {"action": "sign"}, format="json",
+            )
+        self.assertEqual(signed.status_code, 200, signed.data)
         order.refresh_from_db()
+        self.assertEqual(order.signing_state, "SIGNED")
         self.assertEqual(order.status, "DISPATCHED")
         self.assertGreater(len(mail.outbox), outbox)
         self.assert_audited(order)
