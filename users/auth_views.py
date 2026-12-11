@@ -159,6 +159,6 @@ def logout_view(request):
 
     data = _session_data(request)
     if sso_session:
-        query = urlencode({"next": settings.FRONTEND_URL})
+        query = urlencode({"next": settings.OIDC_POST_LOGOUT_REDIRECT_URI})
         data["redirectTo"] = f"{settings.OIDC_LOGOUT_URL}?{query}"
     return JsonResponse(data)
