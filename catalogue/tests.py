@@ -9,7 +9,7 @@ from rest_framework import status
 from rest_framework.test import APITestCase
 
 from .models import CatalogueItem
-from .services import extract_rows
+from .services import extract_rows, normalize_rows
 from .testing_helpers import create_test_reviewer_category, route_test_rows
 
 User = get_user_model()
@@ -189,6 +189,44 @@ class CataloguePublicationTests(APITestCase):
         self.assertEqual(
             self.client.get(reverse("catalogue-item-list")).data["count"], 1
         )
+
+    def test_unconfigured_reviewer_label_is_saved_and_can_be_mapped_later(self):
+        from .models import ReviewerCategory
+
+        row = {
+            "category": "Office supplies",
+            "name": "Blue pens",
+            "type": "goods",
+            "unit": "Each",
+            "procurement_class": "academic",
+            "reviewer_category": "Art and craft",
+        }
+        response = self.client.post(self.url, {"rows": [row]}, format="json")
+        self.assertEqual(response.status_code, 201, response.data)
+        submitted_row = response.data["rows"][0]
+        self.assertIsNone(submitted_row["reviewer_category"])
+        self.assertEqual(submitted_row["reviewer_category_label"], "Art and craft")
+
+        self.client.force_authenticate(self.finance)
+        approved = self.client.post(
+            reverse("catalogue-review", args=[response.data["id"]]),
+            {"decision": "approve"},
+        )
+        self.assertEqual(approved.status_code, 200, approved.data)
+        item = CatalogueItem.objects.get(name="Blue pens")
+        self.assertIsNone(item.reviewer_category_id)
+        self.assertEqual(item.reviewer_category_label, "Art and craft")
+
+        reviewer_category = ReviewerCategory.objects.create(
+            name="Art and craft", department=self.reviewer_category.department,
+        )
+        remapped = normalize_rows([{
+            **row,
+            "item_id": item.pk,
+            "code": item.code,
+        }], require_routing=True)
+        self.assertEqual(remapped[0]["reviewer_category"], reviewer_category.pk)
+        self.assertEqual(remapped[0]["reviewer_category_label"], "")
 
     def test_admin_and_submitter_cannot_approve(self):
         submission = self.submit()

@@ -64,6 +64,7 @@ class CatalogueItem(models.Model):
         "ReviewerCategory", null=True, blank=True, on_delete=models.PROTECT,
         related_name="catalogue_items",
     )
+    reviewer_category_label = models.CharField(max_length=100, blank=True)
     is_active = models.BooleanField(default=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -93,6 +94,8 @@ class CatalogueCategory(models.Model):
 class ReviewerCategory(models.Model):
     name = models.CharField(max_length=100, unique=True)
     department = models.ForeignKey("departments.Department", on_delete=models.PROTECT)
+    # Legacy relationship retained for compatibility. Active reviewers are
+    # inherited from Department.reviewer_staff through the System Admin API.
     reviewers = models.ManyToManyField(
         settings.AUTH_USER_MODEL, blank=True, related_name="catalogue_reviewer_categories",
     )

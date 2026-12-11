@@ -44,15 +44,18 @@ class SharedDepartmentSetupTests(TestCase):
 
         candidates = call("get", "reviewer-candidates", data={"department": department.pk})
         self.assertEqual(candidates.data, [{"id": reviewer.pk, "name": "reviewer"}])
-        invalid_category = call("post", "reviewer-categories", data={
-            "name": "IT and software", "department": department.pk, "reviewers": [outside_reviewer.pk],
-        })
-        self.assertEqual(invalid_category.status_code, 400)
         category = call("post", "reviewer-categories", data={
-            "name": "IT and software", "department": department.pk, "reviewers": [reviewer.pk],
+            "name": "IT and software", "department": department.pk,
         })
         self.assertEqual(category.status_code, 201, category.data)
         self.assertEqual(category.data["reviewer_names"], {reviewer.pk: "reviewer"})
+        self.assertEqual(category.data["reviewers"], [reviewer.pk])
         removed = call("patch", "shared-departments", pk=department.pk, data={"reviewer_staff": []})
-        self.assertEqual(removed.status_code, 400)
-        self.assertTrue(ReviewerCategory.objects.get(pk=category.data["id"]).reviewers.filter(pk=reviewer.pk).exists())
+        self.assertEqual(removed.status_code, 200, removed.data)
+        refreshed = call("get", "reviewer-categories")
+        self.assertEqual(refreshed.data[0]["reviewers"], [])
+        self.assertEqual(ReviewerCategory.objects.get(pk=category.data["id"]).reviewers.count(), 0)
+        added = call("patch", "shared-departments", pk=department.pk, data={"reviewer_staff": [outside_reviewer.pk]})
+        self.assertEqual(added.status_code, 200, added.data)
+        refreshed = call("get", "reviewer-categories")
+        self.assertEqual(refreshed.data[0]["reviewers"], [outside_reviewer.pk])
