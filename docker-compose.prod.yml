@@ -1,7 +1,7 @@
 # Production compose for pms-backend on the Droplet.
 # Your existing docker-compose.yml stays for local development.
 # Run on the server with:
-#   docker compose -f docker-compose.prod.yml up -d --build
+#   bash docker/deploy.sh
 name: pms-backend
 
 services:
