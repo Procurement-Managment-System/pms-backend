@@ -255,11 +255,11 @@ def pending_approval_levels(requisition):
     return [level for level in current_approval_levels(requisition) if level.pk not in decided]
 
 
-BUDGET_HOLDER_ROLE_PATTERN = r"^budget[ _-]holder$"
+BUDGET_HOLDER_ROLE_PATTERN = r"^(?:budget[ _-]holder|approver)$"
 
 
 def is_budget_holder_role(role):
-    return bool(role and role.lower().replace("_", " ").replace("-", " ").strip() == "budget holder")
+    return bool(role and role.lower().replace("_", " ").replace("-", " ").strip() in {"budget holder", "approver"})
 
 
 def is_budget_holder_level(level):
@@ -536,7 +536,7 @@ def base_approvers(level, requisition):
     ):
         # Unconfigured legacy departments retain the established head fallback.
         return list(User.objects.filter(
-            Q(groups__name=level.role, owned_cost_centers__department_id=requisition.department_id,
+            Q(groups__name__iregex=BUDGET_HOLDER_ROLE_PATTERN, owned_cost_centers__department_id=requisition.department_id,
               owned_cost_centers__is_active=True, owned_cost_centers__department__is_active=True)
             | Q(owned_campuses=requisition.school_id, owned_campuses__is_active=True,
                 owned_campuses__activation_pending=False),
@@ -578,22 +578,23 @@ def alert_approvers(level, requisition, *, overdue=False):
         notify_board_attention(requisition, level)
 
     label = "Emergency requisition" if requisition.is_emergency else "Requisition"
+    department_name = requisition.department.name if requisition.department_id else "the requesting school"
     if is_budget_holder_level(level):
-        title = "Budget action required"
+        title = "Approver action required"
         message = (
-            f"{label} '{requisition.title}' from {requisition.department.name} "
-            "requires your department-wide budget review. Review the request "
+            f"{label} '{requisition.title}' from {department_name} "
+            "requires your school's approval. Review the request "
             "and approve, reject, or return it."
         )
     else:
         title = "Approval request"
         message = (
             f"{label} '{requisition.title}' from "
-            f"{requisition.department.name} is waiting for approval."
+            f"{department_name} is waiting for approval."
         )
     if overdue:
         title = "Approval overdue"
-        message = f"'{requisition.title}' from {requisition.department.name} is overdue for '{level.name}'."
+        message = f"'{requisition.title}' from {department_name} is overdue for '{level.name}'."
     elif requisition.is_emergency:
         title = f"EMERGENCY requisition: {requisition.title}"
     event = NotificationEvent.APPROVAL_OVERDUE if overdue else NotificationEvent.APPROVAL_REQUEST
@@ -689,6 +690,12 @@ def next_level(current, requisition=None):
                     index = max(i for i, item in enumerate(stages) if item.is_parallel)
                 return stages[index + 1].approval_level if index + 1 < len(stages) else None
         raise ValidationError({"workflow_route": "The current approval level is not part of this request's route."})
+    # A Board decision is terminal when an explicit route is not attached.
+    # Otherwise newly seeded default levels (Reviewer, Approver, Finance, ...)
+    # can be mistaken for subsequent stages of a standalone Board ballot.
+    from evaluations.board_access import is_board_level
+    if is_board_level(current):
+        return None
     return (
         ApprovalLevel.objects.filter(is_active=True, order__gt=current.order)
         .order_by("order")
@@ -983,13 +990,6 @@ def approve_requisition(requisition, deciding_level=None, *, reviewer=None):
     if requisition.budget_exception_requested_at:
         raise ValidationError("This request is awaiting exception review.")
     previous_level = deciding_level or requisition.current_level
-    if is_department_head_level(previous_level):
-        from .budget import request_budget
-
-        block = department_head_budget_block(request_budget(requisition))
-        if block:
-            field, message = block
-            raise ValidationError({field: message})
     parallel = len(current_approval_levels(requisition)) > 1
     # Configured routes require every stage; matrix bands apply to legacy chains.
     if (
