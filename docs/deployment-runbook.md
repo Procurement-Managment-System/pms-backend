@@ -7,7 +7,7 @@ This runbook is for the people who release and operate the PMS backend. Every st
 - **Continuous integration** (`.github/workflows/ci.yml`). Every push and pull request to `dev` or `main` installs `requirements.txt`, then runs `manage.py check`, the full test suite against a PostgreSQL 17 service, and a merge-marker scan.
 - **Deployment** happens only on a push to `main`, after the tests pass:
   1. rsync uploads the checkout to `/srv/backend/` on the server (secrets `SERVER_HOST`, `SERVER_USER`, `SSH_PRIVATE_KEY`). The exclude list keeps secrets, caches and uploads out.
-  2. Over SSH, the workflow runs `docker compose -f docker-compose.prod.yml up -d --build` and then `docker image prune -f`.
+  2. Over SSH, the workflow runs `bash docker/deploy.sh` from `/srv/backend`. The script checks the archive mount before running Compose and pruning unused images. The server needs Python 3 and `mountpoint` for this check.
 - **Production compose** (`docker-compose.prod.yml`) has these services:
   - `backend` builds the `Dockerfile`, reads `/srv/backend/.env`, stores private uploads on the named volume `payment_evidence` at `/app/private_media`, and mounts the host archive disk at `ARCHIVE_STORAGE_HOST_PATH` (default `/mnt/pms-archive`) as `/app/archive_media`. The host archive mount must exist before deploy; it must be a separate durable filesystem to free primary disk capacity. It exposes port 8000 only on the external Docker network `pms_net`, where Caddy reaches it as `pms-backend`. **The Caddy configuration is not in this repository (not verified).**
   - `finance-notifications` runs `process_finance_notifications --watch`.
@@ -19,6 +19,12 @@ This runbook is for the people who release and operate the PMS backend. Every st
   4. Gunicorn with three workers on `${PORT:-8000}`
 - **Database:** `DATABASE_URL` when set (connections kept for 600 s; server-side cursors disabled for pooled connections), otherwise `DB_*`. The Dockerfile comment and `RENDER_EXTERNAL_HOSTNAME` refer to Render, and the database is described as Neon in the task brief. **Which provider is live is not verified.**
 - **Local development** (`docker-compose.yml`): PostgreSQL 17 and `migrate && runserver` with the source bind-mounted.
+
+### Provision the archive disk
+
+On the deployment server, create the mount point and mount the durable archive filesystem there. Configure the mount to persist across reboots. The default mount point is `/mnt/pms-archive`. If the server uses a different mount point, set `ARCHIVE_STORAGE_HOST_PATH` in `/srv/backend/.env`.
+
+Verify the disk with `mountpoint /mnt/pms-archive` (substitute the configured path if needed) before rerunning the deployment. The deploy script uses the source path resolved by Compose and exits before recreating containers if that path is missing or unmounted.
 
 ## 2. Environment variables
 
