@@ -12,6 +12,7 @@ from django.contrib.sessions.models import Session
 from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.test import Client, TestCase, override_settings
+from django.utils import timezone
 from joserfc import jwt
 from joserfc.jwk import RSAKey
 from requests import Response
@@ -19,6 +20,7 @@ from requests import Response
 from suppliers.models import Supplier, SupplierAccount
 
 from .models import AuthIdentity
+from .grants import PROCUREMENT_MANAGER_PERMISSION, REQUEST_PERMISSION
 from .oauth import register_greenhill
 from .sessions import SSO_SESSION_KEY
 
@@ -66,9 +68,22 @@ class StaffSingleSignOnTests(TestCase):
         self.start_patch(patch("shared_auth.views.oauth", registry))
         self.start_patch(patch("shared_auth.sessions.oauth", registry))
         self.start_patch(patch("requests.sessions.Session.send", side_effect=self.provider))
-        self.token_claims = {"authorized_systems": ["PMS"], "sub": SUBJECT}
+        self.permission_claim = {
+            CLIENT_ID: [REQUEST_PERMISSION, PROCUREMENT_MANAGER_PERMISSION],
+        }
+        self.token_claims = {
+            "authorized_systems": ["PMS"],
+            "permissions": self.permission_claim,
+            "roles": ["Procurement Officer"],
+            "sub": SUBJECT,
+        }
         self.userinfo_status = 200
-        self.userinfo = {"authorized_systems": ["PMS"], "sub": SUBJECT}
+        self.userinfo = {
+            "authorized_systems": ["PMS"],
+            "permissions": self.permission_claim,
+            "roles": ["Procurement Officer"],
+            "sub": SUBJECT,
+        }
         self.token_requests = 0
         self.include_id_token = True
 
@@ -168,7 +183,14 @@ class StaffSingleSignOnTests(TestCase):
         session = self.session()
         data = session.json()
         self.assertEqual(data["user"]["id"], str(self.staff.pk))
-        self.assertEqual(data["user"]["roles"], ["Procurement Officer"])
+        self.assertEqual(
+            data["user"]["roles"],
+            ["General User", "Procurement Officer"],
+        )
+        self.assertEqual(
+            data["user"]["permissions"],
+            sorted([REQUEST_PERMISSION, PROCUREMENT_MANAGER_PERMISSION]),
+        )
         self.assertTrue(data["ssoEnabled"])
         self.assertEqual(data["authMethod"], "greenhill")
         self.assertNotIn(TOKEN, session.content.decode())
@@ -218,6 +240,20 @@ class StaffSingleSignOnTests(TestCase):
         self.token_claims["authorized_systems"] = ["EID"]
         self.begin()
         self.assertIn("ssoError=access_denied", self.callback()["Location"])
+
+    def test_token_without_pms_permission_list_is_rejected_and_clears_cached_roles(self):
+        self.staff.groups.add(Group.objects.get_or_create(name="Budget Holder")[0])
+        identity = self.staff.auth_identity
+        identity.permission_codes = [REQUEST_PERMISSION, PROCUREMENT_MANAGER_PERMISSION]
+        identity.grants_checked_at = timezone.now()
+        identity.save(update_fields=["permission_codes", "grants_checked_at"])
+        self.token_claims.pop("permissions")
+        self.begin()
+
+        self.assertIn("ssoError=access_denied", self.callback()["Location"])
+        self.staff.refresh_from_db()
+        self.assertEqual(set(self.staff.groups.values_list("name", flat=True)), {"Budget Holder"})
+        self.assertEqual(self.staff.auth_identity.permission_codes, [])
 
     def test_disabling_sso_hides_login_and_ends_an_sso_session(self):
         self.sign_in()

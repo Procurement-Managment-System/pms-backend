@@ -78,17 +78,16 @@ enforces its local roles and workflow assignments.
    app ends when the flag is enabled. External suppliers use the supplier
    sign-in form. The existing Django administration account policy is separate.
 
-For category assignment, configure the Procurement permission codes
-`requisition.review` and `requisition.approve` through GreenHill Auth's existing
-role and permission settings. PMS reads the codes scoped to its OAuth client.
-Linked active staff appear in the assignment pickers after PMS verifies their
-grants during sign-in or session recheck. For category review they must also
-be active members of the selected shared department. Verified grants are used
-for assignment eligibility for up to 24 hours. Configure reviewer staff under
-Organisations → Shared departments, then assign them under Catalogue →
-Reviewer categories. Existing category reviewers are carried over to their
-department's reviewer-staff list by the migration. These assignments are
-configuration records and do not grant request actions.
+Register and assign the PMS-scoped Auth codes and staff role grants in
+[`greenhill-auth-staff-permissions.md`](greenhill-auth-staff-permissions.md)
+before enabling staff SSO. PMS refreshes its compatibility role groups from
+those grants at sign-in and on session recheck. Linked active staff appear in
+reviewer/approver assignment pickers after PMS verifies the relevant grant.
+For category review they must also be active members of the selected shared
+department. Verified review and approval grants are used for assignment
+eligibility for up to 24 hours. Configure reviewer staff under Organisations
+→ Shared departments, then assign them under Catalogue → Reviewer categories.
+Those PMS assignments scope work; they do not grant Auth roles or actions.
 
 | Variable | Meaning |
 | --- | --- |

@@ -8,6 +8,44 @@ from .models import AuthIdentity
 
 REVIEW_PERMISSION = "requisition.review"
 APPROVE_PERMISSION = "requisition.approve"
+REQUEST_PERMISSION = "pms.request.create"
+SYSTEM_ADMIN_PERMISSION = "pms.system.admin"
+FINANCE_PERMISSION = "pms.finance.access"
+PROCUREMENT_MANAGER_PERMISSION = "pms.procurement.manage"
+CFO_PERMISSION = "pms.cfo.approve"
+CONTRACT_PERMISSION = "pms.contract.manage"
+STORE_PERMISSION = "pms.store.manage"
+AUDIT_PERMISSION = "pms.audit.read"
+
+# These groups remain a compatibility cache for existing PMS services and
+# queryset filters. GreenHill Auth permissions are the source; the groups are
+# refreshed at sign-in and whenever the shared Auth session is rechecked.
+AUTH_MANAGED_ROLE_PERMISSIONS = {
+    "General User": frozenset({REQUEST_PERMISSION}),
+    "Reviewer": frozenset({REQUEST_PERMISSION, REVIEW_PERMISSION}),
+    "Approver": frozenset({REQUEST_PERMISSION, APPROVE_PERMISSION}),
+    "Chief Financial Officer": frozenset({REQUEST_PERMISSION, FINANCE_PERMISSION, CFO_PERMISSION}),
+    "Contract Officer": frozenset({REQUEST_PERMISSION, CONTRACT_PERMISSION}),
+    "Finance": frozenset({REQUEST_PERMISSION, FINANCE_PERMISSION}),
+    "Procurement Officer": frozenset({REQUEST_PERMISSION, PROCUREMENT_MANAGER_PERMISSION}),
+    "Store Manager": frozenset({REQUEST_PERMISSION, STORE_PERMISSION}),
+    "System Administrator": frozenset({
+        REQUEST_PERMISSION, SYSTEM_ADMIN_PERMISSION, FINANCE_PERMISSION,
+        PROCUREMENT_MANAGER_PERMISSION,
+    }),
+    "Internal Auditor": frozenset({AUDIT_PERMISSION}),
+}
+AUTH_MANAGED_ROLE_NAMES = frozenset(AUTH_MANAGED_ROLE_PERMISSIONS) | frozenset({
+    # Remove legacy aliases on SSO refresh so a renamed local group cannot
+    # outlive the corresponding Auth grant.
+    "Finance Officer",
+    "CFO",
+    "Procurement",
+    "Procurement Manager",
+    "Contracts Officer",
+    "Contract Manager",
+    "Auditor",
+})
 ASSIGNMENT_GRANT_MAX_AGE = timedelta(hours=24)
 
 
@@ -21,13 +59,101 @@ def assignment_permissions(claims):
     return {code for code in codes if isinstance(code, str)}
 
 
+def has_permission_claim(claims):
+    """Whether Auth returned the permission list for this PMS OAuth client."""
+    permissions = claims.get("permissions")
+    return bool(
+        settings.OIDC_CLIENT_ID
+        and isinstance(permissions, dict)
+        and isinstance(permissions.get(settings.OIDC_CLIENT_ID), list)
+    )
+
+
+def has_role_claim(claims):
+    """Whether Auth returned the role list PMS uses for workspace selection."""
+    return isinstance(claims.get("roles"), list)
+
+
+def roles_for_permissions(codes, auth_roles):
+    """Validate Auth role names against their required PMS permission codes."""
+    codes = set(codes)
+    if not isinstance(auth_roles, list):
+        auth_roles = []
+    return {
+        role for role in auth_roles
+        if isinstance(role, str)
+        and role in AUTH_MANAGED_ROLE_PERMISSIONS
+        and AUTH_MANAGED_ROLE_PERMISSIONS[role].issubset(codes)
+    }
+
+
+def permission_codes_for_user(user, *, require_fresh=True):
+    """Return the current PMS grant snapshot for a linked Auth user."""
+    if not user or not getattr(user, "is_authenticated", False) or not user.pk:
+        return frozenset()
+    identity = getattr(user, "auth_identity", None)
+    if identity is None or identity.issuer != settings.OIDC_ISSUER:
+        return frozenset()
+    if require_fresh and (
+        identity.grants_checked_at is None
+        or identity.grants_checked_at < timezone.now() - ASSIGNMENT_GRANT_MAX_AGE
+    ):
+        return frozenset()
+    return frozenset(code for code in identity.permission_codes if isinstance(code, str))
+
+
+def has_pms_permission(user, permission):
+    return permission in permission_codes_for_user(user)
+
+
+def sync_auth_roles(user, codes, auth_roles):
+    """Mirror Auth-managed roles locally for legacy role-scoped PMS services.
+
+    Other PMS-managed groups (for example Department Head or Budget Holder)
+    are retained. Supplier identities are never linked to GreenHill staff SSO.
+    """
+    from django.contrib.auth.models import Group
+
+    granted_roles = roles_for_permissions(codes, auth_roles)
+    if REQUEST_PERMISSION in set(codes):
+        # All staff with request-create access can also use the requester
+        # workspace, even when their Auth account has a specialist role.
+        granted_roles.add("General User")
+    existing = set(user.groups.values_list("name", flat=True))
+    retained = existing - AUTH_MANAGED_ROLE_NAMES
+    groups = [Group.objects.get_or_create(name=name)[0] for name in retained | granted_roles]
+    user.groups.set(groups)
+
+    # `is_staff` is used by legacy admin checks. Make it mirror the explicit
+    # Auth administrator grant so it cannot preserve a stale local privilege.
+    should_be_staff = SYSTEM_ADMIN_PERMISSION in set(codes)
+    updates = []
+    if user.is_staff != should_be_staff:
+        user.is_staff = should_be_staff
+        updates.append("is_staff")
+    # A locally configured superuser flag bypasses many endpoint checks. SSO
+    # accounts use the Auth System Administrator permission instead.
+    if user.is_superuser:
+        user.is_superuser = False
+        updates.append("is_superuser")
+    if updates:
+        user.save(update_fields=updates)
+
+
 def remember_assignment_grants(*, issuer, subject, claims):
     codes = assignment_permissions(claims)
-    AuthIdentity.objects.filter(issuer=issuer, subject=subject).update(
+    identity = AuthIdentity.objects.select_related("user").filter(
+        issuer=issuer, subject=subject,
+    ).first()
+    if identity is None:
+        return
+    AuthIdentity.objects.filter(pk=identity.pk).update(
+        permission_codes=sorted(codes),
         can_review_requests=REVIEW_PERMISSION in codes,
         can_approve_requests=APPROVE_PERMISSION in codes,
         grants_checked_at=timezone.now(),
     )
+    sync_auth_roles(identity.user, codes, claims.get("roles", []))
 
 
 def assignable_staff(permission):
