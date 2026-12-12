@@ -11,6 +11,7 @@ from django.views.decorators.csrf import csrf_protect, ensure_csrf_cookie
 from django.views.decorators.http import require_GET, require_POST
 
 from shared_auth.sessions import SSO_SESSION_KEY, is_supplier_password_user
+from shared_auth.grants import permission_codes_for_user
 
 from .login_throttle import THROTTLED_MESSAGE, check_login_attempt
 
@@ -18,7 +19,7 @@ from .login_throttle import THROTTLED_MESSAGE, check_login_attempt
 User = get_user_model()
 
 
-def _user_data(user):
+def _user_data(user, *, from_sso=False):
     data = {
         "id": str(user.pk),
         "email": user.email,
@@ -26,6 +27,7 @@ def _user_data(user):
         "roles": list(
             user.groups.order_by("name").values_list("name", flat=True)
         ),
+        "permissions": sorted(permission_codes_for_user(user)) if from_sso else [],
     }
     from requisitions.services import is_shop_budget_holder
 
@@ -56,7 +58,10 @@ def _session_data(request):
         "authenticated": authenticated,
         "ssoEnabled": settings.PMS_SSO_ENABLED,
         "authMethod": "greenhill" if authenticated and SSO_SESSION_KEY in request.session else None,
-        "user": _user_data(request.user) if authenticated else None,
+        "user": _user_data(
+            request.user,
+            from_sso=SSO_SESSION_KEY in request.session,
+        ) if authenticated else None,
         "csrfToken": get_token(request),
     }
 

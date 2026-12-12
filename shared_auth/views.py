@@ -12,7 +12,7 @@ from django.views.decorators.http import require_GET
 from joserfc.errors import JoseError
 
 from .models import AuthIdentity
-from .grants import remember_assignment_grants
+from .grants import has_permission_claim, has_role_claim, remember_assignment_grants
 from .oauth import oauth
 from .sessions import SSO_SESSION_KEY, has_pms_access
 
@@ -68,7 +68,14 @@ def callback_view(request):
         or not access_token
     ):
         return _login_error("verification_failed")
-    if not has_pms_access(claims):
+    if (
+        not has_pms_access(claims)
+        or not has_permission_claim(claims)
+        or not has_role_claim(claims)
+    ):
+        # A signed but incomplete/removed PMS grant must not leave old local
+        # compatibility roles or reviewer/approver eligibility behind.
+        remember_assignment_grants(issuer=settings.OIDC_ISSUER, subject=subject, claims={})
         return _login_error("access_denied")
 
     identity = (
@@ -81,8 +88,7 @@ def callback_view(request):
 
     # Read the same client-scoped permissions at sign-in and on session recheck.
     # Some providers return only identity claims in the ID token.
-    if "permissions" in claims:
-        remember_assignment_grants(issuer=identity.issuer, subject=subject, claims=claims)
+    remember_assignment_grants(issuer=identity.issuer, subject=subject, claims=claims)
     login(request, identity.user, backend="django.contrib.auth.backends.ModelBackend")
     request.session[SSO_SESSION_KEY] = {
         "issuer": settings.OIDC_ISSUER,

@@ -1,0 +1,78 @@
+# GreenHill Auth staff permissions for PMS
+
+GreenHill Auth is the source of truth for staff access to PMS. PMS keeps linked
+local accounts and organisation assignments, but refreshes the staff role
+groups from the Auth role and permission claims at sign-in and during session
+revalidation. Auth must return the staff `roles` list and the PMS-client-scoped
+`permissions` list. Those groups are a compatibility cache for older PMS
+endpoints, not an independent way to grant staff access.
+
+## Permission codes to register in GreenHill Auth
+
+These are PMS application permissions. Register them against the PMS client,
+then grant the codes to the roles below. Existing `requisition.review` and
+`requisition.approve` codes remain in use.
+
+| Code | PMS capability |
+| --- | --- |
+| `pms.request.create` | Create and track a staff requisition |
+| `requisition.review` | Be assigned as a catalogue/request reviewer |
+| `requisition.approve` | Be assigned as a school or shop approver |
+| `pms.finance.access` | Open Finance workspaces and finance endpoints |
+| `pms.cfo.approve` | CFO-only approval and award actions |
+| `pms.procurement.manage` | Open and manage Procurement workspaces |
+| `pms.contract.manage` | Contract officer actions |
+| `pms.store.manage` | Store Manager workspace and actions |
+| `pms.system.admin` | System Admin configuration and administration |
+| `pms.audit.read` | Auditor read-only oversight |
+
+## Role grants
+
+Grant every code in a row to that Auth role. PMS creates or refreshes only
+these managed staff groups from the returned codes. School, shop and shared
+department memberships, budget-holder assignments and reviewer/approver
+scope remain PMS configuration data.
+
+| Auth staff role | PMS permission codes |
+| --- | --- |
+| General User | `pms.request.create` |
+| Reviewer | `pms.request.create`, `requisition.review` |
+| Approver | `pms.request.create`, `requisition.approve` |
+| Chief Financial Officer | `pms.request.create`, `pms.finance.access`, `pms.cfo.approve` |
+| Finance | `pms.request.create`, `pms.finance.access` |
+| Procurement Officer | `pms.request.create`, `pms.procurement.manage` |
+| Contract Officer | `pms.request.create`, `pms.contract.manage` |
+| Store Manager | `pms.request.create`, `pms.store.manage` |
+| System Administrator | `pms.request.create`, `pms.system.admin`, `pms.finance.access`, `pms.procurement.manage` |
+| Internal Auditor | `pms.audit.read` |
+
+If Internal Auditor is not yet an Auth role, create the internal role and assign
+it to staff through Auth. Do not use the external Board Member or Evaluation
+Committee Member roles for staff login. Suppliers, Board members and Evaluation
+Committee members continue using PMS's existing password or invitation/token
+flows; this bridge does not link or change those accounts.
+
+## Rollout order
+
+1. Register the codes and role grants above in GreenHill Auth for the PMS
+   client. Keep all existing Auth roles and permissions while migrating.
+2. Apply PMS migrations and deploy the PMS code while staff SSO is still
+   disabled.
+3. Link each staff account to its verified Auth subject. Confirm the intended
+   Auth role and its PMS codes for each linked user.
+4. Enable `PMS_SSO_ENABLED` in staging. Verify requester, reviewer, approver,
+   Finance, Procurement, Store Manager, administrator and auditor access with
+   representative accounts. Also verify the supplier sign-in and public
+   invitation/token flows remain available.
+5. Only after those checks pass, enable the flag in production. Do not remove
+   the old local role data until the cutover is confirmed and the rollback
+   window has passed.
+
+The callback refuses staff sign-in when Auth omits either the role list or the
+PMS-client permission list. A role is mirrored only when its required
+permission codes are present. The requester workspace is available whenever
+`pms.request.create` is granted. Missing codes produce no protected PMS
+workspace role. Revoked or expired grants
+are removed from the compatibility groups on the next Auth session recheck.
+PMS fails closed for staff when Auth cannot be verified. This is why Auth
+configuration and linked-account checks must precede turning SSO on.
