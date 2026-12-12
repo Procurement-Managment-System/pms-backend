@@ -43,6 +43,9 @@ class RequisitionLookupView(APIView):
 
     def get(self, request, kind):
         if kind == "requester":
+            if request.query_params.get('workflow') == 'catalogue':
+                from .catalogue_requester import requester_destinations
+                return Response(requester_destinations(request.user))
             from .user_assignments import requester_memberships, valid_requester_membership
 
             memberships = list(requester_memberships(request.user).order_by("-is_primary", "pk"))

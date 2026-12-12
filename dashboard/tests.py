@@ -406,7 +406,7 @@ class DepartmentDashboardTests(APITestCase):
             name="IT", code="IT", campus="Kibuli", head=self.head
         )
         self.other_department = Department.objects.create(name="HR", code="HR", head=self.other)
-        self.first = ApprovalLevel.objects.create(name="Head", order=1, role="Approver")
+        self.first = ApprovalLevel.objects.create(name="Reviewer", order=1, role="Reviewer")
         self.finance = ApprovalLevel.objects.create(name="Finance", order=2, role="Finance")
         self.client.force_authenticate(self.head)
 

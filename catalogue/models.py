@@ -64,6 +64,7 @@ class CatalogueItem(models.Model):
         "ReviewerCategory", null=True, blank=True, on_delete=models.PROTECT,
         related_name="catalogue_items",
     )
+    reviewer_category_label = models.CharField(max_length=100, blank=True)
     is_active = models.BooleanField(default=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -93,6 +94,8 @@ class CatalogueCategory(models.Model):
 class ReviewerCategory(models.Model):
     name = models.CharField(max_length=100, unique=True)
     department = models.ForeignKey("departments.Department", on_delete=models.PROTECT)
+    # Legacy relationship retained for compatibility. Active reviewers are
+    # inherited from Department.reviewer_staff through the System Admin API.
     reviewers = models.ManyToManyField(
         settings.AUTH_USER_MODEL, blank=True, related_name="catalogue_reviewer_categories",
     )
@@ -133,6 +136,10 @@ class CategoryAvailability(CatalogueAvailability):
 class CatalogueSubmission(models.Model):
     """A complete catalogue proposal, published atomically after Finance review."""
 
+    class SubmissionType(models.TextChoices):
+        CATALOGUE_CHANGE = "catalogue_change", "Catalogue change"
+        REQUESTER_SUGGESTION = "requester_suggestion", "Requester suggestion"
+
     submitted_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.PROTECT,
@@ -149,6 +156,11 @@ class CatalogueSubmission(models.Model):
         max_length=16,
         choices=[(s, s) for s in ("Pending", "Approved", "Rejected", "Returned")],
         default="Pending",
+    )
+    submission_type = models.CharField(
+        max_length=32,
+        choices=SubmissionType.choices,
+        default=SubmissionType.CATALOGUE_CHANGE,
     )
     rows = models.JSONField(default=list)
     revision_of = models.ForeignKey('self', null=True, blank=True, on_delete=models.PROTECT, related_name='revisions')

@@ -59,18 +59,16 @@ class MembershipInput(AssignmentInput):
         department = attrs.get("department")
         campus = attrs.get("physical_campus")
         shop = attrs.get("shop")
-        if shop and not (school and department):
-            raise serializers.ValidationError({"shop": "A shop assignment needs a school and department for its budget."})
-        if shop and shop.physical_campus_id and shop.physical_campus_id != school.physical_campus_id:
+        if shop and school and shop.physical_campus_id and shop.physical_campus_id != school.physical_campus_id:
             raise serializers.ValidationError({"shop": "Choose a shop at the selected school's campus."})
-        if not any((campus, school, department, section)):
+        if not any((campus, school, department, section, shop)):
             raise serializers.ValidationError("Choose an organisation assignment.")
         if section and (not school or section.school_id != school.pk):
             raise serializers.ValidationError({"section": "Choose a section in the selected school."})
         if school and campus and school.physical_campus_id != campus.pk:
             raise serializers.ValidationError({"school": "Choose a school at the selected campus."})
-        if attrs["is_primary"] and not (school and department):
-            raise serializers.ValidationError({"is_primary": "The default requisition assignment needs a school and department."})
+        if attrs["is_primary"] and not (school or shop):
+            raise serializers.ValidationError({"is_primary": "The default requisition assignment needs a school or shop."})
         if school and department:
             super().validate(attrs)
         if school:

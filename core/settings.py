@@ -328,7 +328,8 @@ FRONTEND_URL = config(
     default='http://127.0.0.1:5173',
 )
 
-PMS_SSO_ENABLED = config('PMS_SSO_ENABLED', default=False, cast=bool)
+# SSO tests opt in explicitly. Other tests use local test users and sessions.
+PMS_SSO_ENABLED = not TESTING and config('PMS_SSO_ENABLED', default=False, cast=bool)
 OIDC_ISSUER = config('OIDC_ISSUER', default='').strip()
 OIDC_CLIENT_ID = config('OIDC_CLIENT_ID', default='')
 OIDC_CLIENT_SECRET = config('OIDC_CLIENT_SECRET', default='')

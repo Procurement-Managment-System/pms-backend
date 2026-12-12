@@ -39,6 +39,8 @@ def solicitation_requests(solicitation):
 
 
 def _check_procurement(request, requisition, prepared_quotation=None):
+    from .catalogue_workflow import validate_fulfilment
+    validate_fulfilment(requisition)
     if not CanAccessProcurement().has_permission(request, None):
         raise PermissionDenied("Procurement access is required.")
     if requisition.requester_id == request.user.pk:

@@ -94,6 +94,7 @@ class CatalogueItemSerializer(AutomaticCodeMixin, AvailabilityMixin, serializers
             "classification_depends_on_use",
             "reviewer_category",
             "reviewer_category_name",
+            "reviewer_category_label",
             "category",
             "categories",
             "is_active",
@@ -101,6 +102,12 @@ class CatalogueItemSerializer(AutomaticCodeMixin, AvailabilityMixin, serializers
             "updated_at",
         ]
         read_only_fields = ["id", "created_at", "updated_at"]
+
+    def validate(self, attrs):
+        attrs = super().validate(attrs)
+        if "reviewer_category" in attrs and attrs["reviewer_category"] is not None:
+            attrs["reviewer_category_label"] = ""
+        return attrs
 
     def validate_name(self, value):
         from .identity import clean_name
@@ -169,6 +176,7 @@ class FrontendCatalogueItemSerializer(CatalogueItemSerializer):
             "classification_depends_on_use",
             "reviewer_category",
             "reviewer_category_name",
+            "reviewer_category_label",
             "category",
             "categories",
             "type",

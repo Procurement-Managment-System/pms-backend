@@ -23,6 +23,8 @@ from .services import requisition_total
 
 
 def _check_order_access(request, requisition, *, allow_cfo=False):
+    from .catalogue_workflow import validate_fulfilment
+    validate_fulfilment(requisition)
     if not CanAccessProcurement().has_permission(request, None) and not (allow_cfo and is_cfo(request.user)):
         raise PermissionDenied("Procurement access is required.")
     if requisition.requester_id == request.user.pk:
@@ -171,6 +173,8 @@ def generate_purchase_order(data, request):
             "quantity": item.quantity, "unit": item.unit,
             "item_type": item.item_type or requisition.request_type, "unit_price": str(price), "total": str(line_total),
         })
+    from .catalogue_workflow import validate_fulfilment
+    validate_fulfilment(requisition, total, 'goods' if any(item.item_type == 'goods' for item in items) else 'services')
     approved = requisition.budget_reserved_amount or requisition_total(requisition)
     service_commitment = 0
     if requisition.request_type == Requisition.RequestType.MIXED:

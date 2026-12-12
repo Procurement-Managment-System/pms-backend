@@ -333,7 +333,7 @@ def service_contract_draft_data(requisition, data):
         [item for item in items if item.item_type == Requisition.RequestType.SERVICES]
         if requisition.request_type == Requisition.RequestType.MIXED else items
     )
-    if not service_items or not requisition.department_id:
+    if not service_items or (not requisition.department_id and not requisition.fulfilment_group_id):
         raise ValidationError({"requisition": "Service lines and a department are required."})
     solicitation = purchase_order_solicitation(requisition)
     if solicitation:
@@ -356,6 +356,8 @@ def service_contract_draft_data(requisition, data):
         supplier_id = decision.supplier_id
         value = sum(item.estimated_unit_cost * item.quantity for item in service_items)
 
+    from requisitions.catalogue_workflow import validate_fulfilment
+    validate_fulfilment(requisition, value, 'services')
     return {
         "title": data.get("title", requisition.title),
         "description": data.get("description", requisition.title),

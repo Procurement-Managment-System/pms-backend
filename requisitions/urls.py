@@ -1,4 +1,8 @@
 from django.urls import path
+from .catalogue_workflow_api import (
+    RoutingPreviewView, WorkflowQueueView, WorkflowTaskView, WorkflowGroupView,
+    WorkflowEscalationView, OrganisationBudgetView, OrganisationBudgetApprovalView, OrganisationBudgetDetailView,
+)
 from .quotation_files import QuotationCandidatesView, QuotationFilesView, QuotationFileDetailView, QuotationFileDownloadView
 from .budget_exceptions import RequestBudgetExceptionView, BudgetExceptionQueueView
 from .sourcing_downloads import SolicitationDownloadView, SupplierDocumentDownloadView, SupplierAttachmentDownloadView, SolicitationBatchView, SolicitationBatchPublishView, SolicitationOptionsView
@@ -55,6 +59,15 @@ from .attachment_downloads import RequisitionAttachmentDownloadView, Solicitatio
 from .negotiations import ProcurementQuoteNegotiationView
 
 urlpatterns = [
+    path('catalogue-workflow/', WorkflowQueueView.as_view(), name='catalogue-workflow-queue'),
+    path('catalogue-review-tasks/<int:pk>/<str:action>/', WorkflowTaskView.as_view(), name='catalogue-review-task'),
+    path('catalogue-approval-groups/<int:pk>/<str:action>/', WorkflowGroupView.as_view(), name='catalogue-approval-group'),
+    path('catalogue-escalations/<int:pk>/decision/', WorkflowEscalationView.as_view(), name='catalogue-escalation-decision'),
+    path('organisation-budgets/', OrganisationBudgetView.as_view(), name='organisation-budget-list'),
+    path('organisation-budgets/<int:pk>/approve/', OrganisationBudgetApprovalView.as_view(), name='organisation-budget-approve'),
+    path('organisation-budgets/<int:pk>/', OrganisationBudgetDetailView.as_view(), name='organisation-budget-detail'),
+    path('<int:pk>/routing-preview/', RoutingPreviewView.as_view(), name='catalogue-routing-preview'),
+    path('my/<int:pk>/routing-preview/', RoutingPreviewView.as_view(), name='my-catalogue-routing-preview'),
     path("quotation-files/items/", QuotationCandidatesView.as_view(), name="quotation-file-items"),
     path("quotation-files/", QuotationFilesView.as_view(), name="quotation-files"),
     path("quotation-files/<int:pk>/", QuotationFileDetailView.as_view(), name="quotation-file-detail"),

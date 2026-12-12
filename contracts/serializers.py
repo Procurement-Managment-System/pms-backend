@@ -38,7 +38,7 @@ class ContractSerializer(serializers.ModelSerializer):
     reference = serializers.CharField(read_only=True)
     display_status = serializers.CharField(read_only=True)
     supplier_name = serializers.CharField(source="supplier.name", read_only=True)
-    department_name = serializers.CharField(source="department.name", read_only=True)
+    department_name = serializers.CharField(source="department.name", read_only=True, default=None)
     added_by = serializers.SerializerMethodField()
 
     class Meta:
@@ -92,6 +92,9 @@ class ContractSerializer(serializers.ModelSerializer):
                 {"currency": "Contracts are currently recorded in UGX."}
             )
         requisition = attrs.get("requisition", getattr(self.instance, "requisition", None))
+        department = attrs.get('department', getattr(self.instance, 'department', None))
+        if department is None and not (requisition and requisition.fulfilment_group_id):
+            raise serializers.ValidationError({'department': 'Select the responsible department.'})
         if self.instance and "requisition" in attrs and requisition != self.instance.requisition:
             raise serializers.ValidationError({"requisition": "The linked requisition cannot be changed."})
         if requisition:
@@ -100,6 +103,8 @@ class ContractSerializer(serializers.ModelSerializer):
 
 
     def validate_service_requisition(self, attrs, requisition):
+        from requisitions.catalogue_workflow import validate_fulfilment
+        validate_fulfilment(requisition, attrs.get('value', getattr(self.instance, 'value', None)), 'services')
         from requisitions.models import PurchaseOrder, Requisition, SingleSourcePurchase
         from requisitions.orders import (
             _check_order_access, awarded_line_prices, finalized_purchase_order_award,

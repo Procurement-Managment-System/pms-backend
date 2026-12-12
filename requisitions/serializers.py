@@ -17,7 +17,7 @@ from suppliers.models import Supplier
 from .models import Solicitation, SolicitationInvitation, SupplierQuote, SupplierQuoteLine, SupplierQuoteAttachment, SolicitationClarification, SupplierQuoteStatusChange, SupplierQuoteNegotiation, Award
 from .models import PurchaseOrder
 from .budget import request_budget
-from .services import can_approve_requisition, get_approvers, is_budget_holder_level, next_level, payment_summary, exception_authorization_valid, excluded_approver_ids, within_approval_limit
+from .services import can_approve_requisition, get_approvers, is_budget_holder_level, is_department_head_level, next_level, payment_summary, exception_authorization_valid, excluded_approver_ids, within_approval_limit
 from .services import approval_stages, current_approval_levels, pending_approval_levels
 from .models import FinanceBudgetValidation, Requisition, RequisitionItem, RequisitionPayment, SingleSourcePurchase, SpecificationDelegation, RequisitionReview, RequisitionAttachment, BidEvaluation, ConflictOfInterestDeclaration, ExternalApprovalLink
 
@@ -502,6 +502,7 @@ class PendingApproverSerializer(serializers.Serializer):
 
 
 class RequisitionItemSerializer(serializers.ModelSerializer):
+    purpose = serializers.CharField(required=False, allow_blank=True, max_length=10000)
     catalogue_item_name = serializers.CharField(
         source="catalogue_item.name", read_only=True, default=None
     )
@@ -525,6 +526,8 @@ class RequisitionItemSerializer(serializers.ModelSerializer):
             "catalogue_item",
             "catalogue_item_name",
             "item_type",
+            "purpose", "requested_classification", "procurement_class",
+            "reviewer_category", "reviewer_department", "approval_group", "review_task",
             "item_name",
             "custom_name",
             "custom_details",
@@ -534,6 +537,7 @@ class RequisitionItemSerializer(serializers.ModelSerializer):
             "notes",
         ]
         extra_kwargs = {"notes": {"allow_null": True}}
+        read_only_fields = ["procurement_class", "reviewer_category", "reviewer_department", "approval_group", "review_task"]
 
     @extend_schema_field(OpenApiTypes.STR)
     def get_item_name(self, obj):
@@ -654,7 +658,8 @@ class RequisitionSerializer(serializers.ModelSerializer):
 
     @extend_schema_field({"type": "array", "items": {"$ref": "#/components/schemas/RequisitionAttachment"}})
     def get_attachments(self, obj):
-        return RequisitionAttachmentSerializer(obj.attachments.all(), many=True, context=self.context).data
+        attachments = obj.catalogue_parent.attachments.all() if obj.catalogue_parent_id else obj.attachments.all()
+        return RequisitionAttachmentSerializer(attachments, many=True, context=self.context).data
 
     def _sourcing_document(self, obj):
         from .orders import purchase_order_solicitation
@@ -758,6 +763,13 @@ class RequisitionSerializer(serializers.ModelSerializer):
     cost_centre = serializers.SerializerMethodField()
     budget_line_name = serializers.SerializerMethodField()
     category = serializers.SerializerMethodField()
+    catalogue_workflow = serializers.SerializerMethodField()
+
+    def get_catalogue_workflow(self, obj):
+        if obj.routing_mode != 'catalogue':
+            return None
+        from .catalogue_workflow_api import workflow_data
+        return workflow_data(obj, getattr(self.context.get('request'), 'user', None))
 
     @extend_schema_field(OpenApiTypes.STR)
     def get_requester_name(self, obj):
@@ -826,6 +838,7 @@ class RequisitionSerializer(serializers.ModelSerializer):
             "cost_centre",
             "budget_line_name",
             "category",
+            "school", "routing_mode", "catalogue_revision", "catalogue_parent", "catalogue_workflow",
             "title",
             "justification",
             "department",
@@ -877,6 +890,7 @@ class RequisitionSerializer(serializers.ModelSerializer):
         read_only_fields = [
             "id",
             "requester",
+            "catalogue_revision", "catalogue_parent",
             "status",
             "current_level",
             "workflow_route",
@@ -934,6 +948,13 @@ class RequisitionSerializer(serializers.ModelSerializer):
 
     def validate(self, attrs):
         # Emergency requests must explain why.
+        mode = attrs.get('routing_mode', getattr(self.instance, 'routing_mode', 'legacy'))
+        if self.instance and mode != self.instance.routing_mode:
+            raise serializers.ValidationError({'routing_mode': 'Create a new request to change its workflow version.'})
+        if mode == 'catalogue' and attrs.get('department') is not None:
+            raise serializers.ValidationError({'department': 'Catalogue requests belong to a school or shop, not a requester department.'})
+        if mode == 'catalogue':
+            attrs['department'] = None
         school = attrs.get('school', getattr(self.instance, 'school', None))
         department = attrs.get('department', getattr(self.instance, 'department', None))
         if school and department:
@@ -986,7 +1007,7 @@ class RequisitionSerializer(serializers.ModelSerializer):
         from catalogue.services import published_items
         item_ids = [entry['catalogue_item'].pk for entry in items if entry.get('catalogue_item')]
         allowed_ids = set(items_for(published_items().filter(pk__in=item_ids), request_pairs(department, school)).values_list('pk', flat=True)) if item_ids else set()
-        if any(pk not in allowed_ids for pk in item_ids):
+        if mode != 'catalogue' and any(pk not in allowed_ids for pk in item_ids):
             raise serializers.ValidationError({'items': 'An item is not available for your school and department.'})
         if items or "items" in attrs or "request_type" in attrs:
             from .services import requisition_item_type_error
@@ -1791,6 +1812,10 @@ class RequisitionReviewDetailSerializer(RequisitionSerializer):
         if obj.status != Requisition.Status.SUBMITTED:
             return False
         if obj.current_level is None:
+            return False
+        if is_department_head_level(obj.current_level):
+            # Reviewers check completeness and route onward; approval limits
+            # belong to the Approver stage, never the Reviewer stage.
             return False
         if obj.workflow_route_id or is_budget_holder_level(obj.current_level):
             if len(current_approval_levels(obj)) > 1 and len(pending_approval_levels(obj)) > 1:

@@ -53,10 +53,20 @@ def organisation_pairs(user):
     if not user or not user.is_authenticated or not user.is_active:
         return []
     from departments.user_assignments import requester_memberships, valid_requester_membership
+    from departments.models import DepartmentMembership
 
     memberships = list(requester_memberships(user))
-    if memberships:
-        return sorted({(item.school_id, item.department_id) for item in memberships if valid_requester_membership(item)})
+    school_memberships = list(DepartmentMembership.objects.filter(user=user, is_active=True,
+        department__isnull=True, shop__isnull=True).select_related('school', 'section', 'physical_campus'))
+    if memberships or school_memberships:
+        pairs = {(item.school_id, item.department_id) for item in memberships if valid_requester_membership(item)}
+        for item in school_memberships:
+            if item.school_id and not item.department_id and item.school.is_active and not item.school.activation_pending:
+                if not item.section_id or item.section.school_id == item.school_id:
+                    pairs.add((item.school_id, None))
+            elif item.physical_campus_id and not item.school_id:
+                pairs.update((school.pk, None) for school in item.physical_campus.schools.filter(is_active=True, activation_pending=False))
+        return sorted(pairs, key=lambda pair: (pair[0], pair[1] or 0))
     pairs = set()
     departments = Department.objects.filter(is_active=True, activation_pending=False).filter(
         Q(head=user) | Q(memberships__user=user, memberships__is_active=True, memberships__physical_campus__isnull=True)
@@ -68,7 +78,7 @@ def organisation_pairs(user):
             schools = School.objects.filter(name=department.campus, is_active=True, activation_pending=False)
         pairs.update((school.pk, department.pk) for school in schools)
     pairs.update((school.pk, None) for school in School.objects.filter(
-        owner=user, is_active=True, activation_pending=False))
+        Q(owner=user) | Q(academic_approver=user) | Q(non_academic_approver=user), is_active=True, activation_pending=False))
     return sorted(pairs, key=lambda pair: (pair[0], pair[1] or 0))
 
 

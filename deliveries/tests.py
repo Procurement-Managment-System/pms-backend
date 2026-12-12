@@ -44,7 +44,7 @@ class DeliveryTestBase(APITestCase):
         )
 
         ApprovalLevel.objects.all().delete()
-        ApprovalLevel.objects.create(name="Head", order=1, role="Approver")
+        ApprovalLevel.objects.create(name="Reviewer", order=1, role="Reviewer")
 
     def make_requisition(self, requisition_status=Requisition.Status.DRAFT, requester=None):
         requisition = Requisition.objects.create(
