@@ -13,7 +13,7 @@ def section_ancestors(section, school_id):
 
 def reviewer_assignments_for_request(requisition):
     ancestors = section_ancestors(requisition.section, requisition.school_id)
-    return ReviewerAssignment.objects.filter(user__is_active=True).filter(
+    return ReviewerAssignment.objects.filter(user__is_active=True, is_active=True).filter(
         Q(department__isnull=True) | Q(department_id=requisition.department_id),
         Q(school__isnull=True) | Q(school_id=requisition.school_id),
         Q(section__isnull=True) | Q(section_id__in=ancestors),

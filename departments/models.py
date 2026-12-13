@@ -115,6 +115,10 @@ Campus = School
 
 
 class DepartmentMembership(models.Model):
+    class AssignmentSource(models.TextChoices):
+        PMS = "pms", "PMS administrator"
+        AUTH = "auth", "GreenHill Auth"
+
     shop = models.ForeignKey("Shop", null=True, blank=True, on_delete=models.PROTECT)
     physical_campus = models.ForeignKey(
         "PhysicalCampus", null=True, blank=True, on_delete=models.PROTECT,
@@ -138,6 +142,9 @@ class DepartmentMembership(models.Model):
     )
 
     is_active = models.BooleanField(default=True)
+    assignment_source = models.CharField(
+        max_length=8, choices=AssignmentSource.choices, default=AssignmentSource.PMS,
+    )
 
     created_at = models.DateTimeField(auto_now_add=True)
 
@@ -199,11 +206,19 @@ class Section(models.Model):
 
 
 class ReviewerAssignment(models.Model):
+    class AssignmentSource(models.TextChoices):
+        PMS = "pms", "PMS administrator"
+        AUTH = "auth", "GreenHill Auth"
+
     user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="reviewer_assignments")
     title = models.CharField(max_length=120)
     school = models.ForeignKey("School", null=True, blank=True, on_delete=models.PROTECT)
     section = models.ForeignKey(Section, null=True, blank=True, on_delete=models.PROTECT)
     department = models.ForeignKey(Department, null=True, blank=True, on_delete=models.PROTECT)
+    assignment_source = models.CharField(
+        max_length=8, choices=AssignmentSource.choices, default=AssignmentSource.PMS,
+    )
+    is_active = models.BooleanField(default=True)
 
     class Meta:
         constraints = [
