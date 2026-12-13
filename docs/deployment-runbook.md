@@ -79,8 +79,12 @@ enforces its local roles and workflow assignments.
    `python manage.py link_greenhill_identity <pms-user-id> <verified-auth-subject>`.
    Obtain the subject from the Auth administrator or the verified identity for
    this client and check the account mapping before running the command.
-   Repeating the same link is safe. New staff need an active PMS user and the
-   required PMS roles before linking.
+   Repeating the same link is safe. For new staff, assign a supported PMS role
+   in GreenHill Auth. On first sign-in, PMS creates a passwordless account and
+   stores the identity link. Roles for these accounts follow Auth on sign-in and
+   session revalidation. The PMS role group must already exist. An email that
+   matches an existing PMS account requires an explicit link to preserve local
+   records. Manually linked accounts continue using their local PMS groups.
 4. Set `PMS_SSO_ENABLED=True` in staging and redeploy the PMS backend and
    frontend. Leave `PMS_OPEN_ACCESS=False`. Staff password access to the PMS
    app ends when the flag is enabled. External suppliers use the supplier

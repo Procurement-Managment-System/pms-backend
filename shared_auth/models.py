@@ -10,6 +10,8 @@ class AuthIdentity(models.Model):
     )
     issuer = models.URLField()
     subject = models.CharField(max_length=255)
+    permission_codes = models.JSONField(default=list, blank=True)
+    manages_roles = models.BooleanField(default=False)
     can_review_requests = models.BooleanField(default=False)
     can_approve_requests = models.BooleanField(default=False)
     grants_checked_at = models.DateTimeField(null=True, blank=True)

@@ -11,9 +11,9 @@ from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_GET
 from joserfc.errors import JoseError
 
-from .models import AuthIdentity
 from .grants import remember_assignment_grants
 from .oauth import oauth
+from .provisioning import identity_for_sign_in, sync_managed_roles
 from .sessions import SSO_SESSION_KEY, has_pms_access
 
 logger = logging.getLogger(__name__)
@@ -43,7 +43,7 @@ def login_view(request):
 @require_GET
 @never_cache
 def callback_view(request):
-    """Exchange the code and open a session on the existing linked PMS account."""
+    """Exchange the code and open a session for the verified PMS account."""
     _require_sso()
 
     try:
@@ -71,18 +71,18 @@ def callback_view(request):
     if not has_pms_access(claims):
         return _login_error("access_denied")
 
-    identity = (
-        AuthIdentity.objects.select_related("user")
-        .filter(issuer=settings.OIDC_ISSUER, subject=subject, user__is_active=True)
-        .first()
-    )
+    identity = identity_for_sign_in(subject, claims)
     if identity is None:
         return _login_error("account_not_linked")
+    if not sync_managed_roles(identity, claims):
+        return _login_error("access_denied")
 
     # Read the same client-scoped permissions at sign-in and on session recheck.
     # Some providers return only identity claims in the ID token.
     if "permissions" in claims:
         remember_assignment_grants(issuer=identity.issuer, subject=subject, claims=claims)
+    if identity.manages_roles:
+        identity.user.refresh_from_db(fields=["is_staff"])
     login(request, identity.user, backend="django.contrib.auth.backends.ModelBackend")
     request.session[SSO_SESSION_KEY] = {
         "issuer": settings.OIDC_ISSUER,

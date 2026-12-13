@@ -10,6 +10,7 @@ from django.utils.deprecation import MiddlewareMixin
 from .models import AuthIdentity
 from .grants import remember_assignment_grants
 from .oauth import oauth
+from .provisioning import sync_managed_roles
 
 SSO_SESSION_KEY = "greenhill_sso"
 RECHECK_SECONDS = 60
@@ -54,14 +55,13 @@ class GreenHillSessionMiddleware(MiddlewareMixin):
                 logout(request)
             return None
 
-        if (
-            not settings.PMS_SSO_ENABLED
-            or not request.user.is_authenticated
-            or sso["issuer"] != settings.OIDC_ISSUER
-            or not AuthIdentity.objects.filter(
-                user=request.user, issuer=sso["issuer"], subject=sso["subject"],
-            ).exists()
-        ):
+        if not settings.PMS_SSO_ENABLED or not request.user.is_authenticated or sso["issuer"] != settings.OIDC_ISSUER:
+            logout(request)
+            return None
+        identity = AuthIdentity.objects.filter(
+            user=request.user, issuer=sso["issuer"], subject=sso["subject"],
+        ).first()
+        if identity is None:
             logout(request)
             return None
 
@@ -78,6 +78,7 @@ class GreenHillSessionMiddleware(MiddlewareMixin):
                 allow_redirects=False,
             )
             if response.status_code in (401, 403):
+                sync_managed_roles(identity, {})
                 remember_assignment_grants(issuer=sso["issuer"], subject=sso["subject"], claims={})
                 logout(request)
                 return None
@@ -90,9 +91,15 @@ class GreenHillSessionMiddleware(MiddlewareMixin):
             return self._unavailable()
 
         if claims.get("sub") != sso["subject"] or not has_pms_access(claims):
+            sync_managed_roles(identity, {})
+            remember_assignment_grants(issuer=sso["issuer"], subject=sso["subject"], claims={})
+            logout(request)
+        elif not sync_managed_roles(identity, claims):
             remember_assignment_grants(issuer=sso["issuer"], subject=sso["subject"], claims={})
             logout(request)
         else:
+            if identity.manages_roles:
+                request.user.refresh_from_db(fields=["is_staff"])
             remember_assignment_grants(issuer=sso["issuer"], subject=sso["subject"], claims=claims)
             request.session[SSO_SESSION_KEY] = {**sso, "checked_at": now}
         return None
