@@ -22,6 +22,10 @@ from .grants import (
 )
 from .provisioning import resolve_or_provision_identity
 from .oauth import oauth
+from .organisation_assignments import (
+    clear_auth_organisation_assignments,
+    sync_auth_organisation_assignments,
+)
 from .sessions import SSO_SESSION_KEY, fetch_greenhill_userinfo, has_pms_access
 
 logger = logging.getLogger(__name__)
@@ -110,6 +114,11 @@ def callback_view(request):
         # compatibility roles or reviewer/approver eligibility behind.
         remember_assignment_grants(issuer=settings.OIDC_ISSUER, subject=subject, claims={})
         logger.warning("GreenHill callback claims did not include a complete PMS grant")
+        linked = AuthIdentity.objects.filter(
+            issuer=settings.OIDC_ISSUER, subject=subject,
+        ).select_related("user").first()
+        if linked:
+            clear_auth_organisation_assignments(linked.user)
         return _login_error("access_denied")
 
     already_linked = AuthIdentity.objects.filter(
@@ -132,6 +141,7 @@ def callback_view(request):
     # Read the same client-scoped permissions at sign-in and on session recheck.
     # Some providers return only identity claims in the ID token.
     remember_assignment_grants(issuer=identity.issuer, subject=subject, claims=claims)
+    sync_auth_organisation_assignments(identity.user, claims)
     login(request, identity.user, backend="django.contrib.auth.backends.ModelBackend")
     request.session[SSO_SESSION_KEY] = {
         "issuer": settings.OIDC_ISSUER,

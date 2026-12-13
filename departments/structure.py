@@ -94,7 +94,11 @@ class SectionSerializer(serializers.ModelSerializer):
 class ReviewerSerializer(serializers.ModelSerializer):
     class Meta:
         model = ReviewerAssignment
-        fields = ("id", "user", "title", "school", "section", "department")
+        fields = (
+            "id", "user", "title", "school", "section", "department",
+            "assignment_source", "is_active",
+        )
+        read_only_fields = ("assignment_source", "is_active")
 
     def validate(self, attrs):
         def value(field):
@@ -264,6 +268,8 @@ class OrganisationStructureView(APIView):
             records = records.select_related("services_approver").prefetch_related("reviewers")
         elif kind == "shared-departments":
             records = records.filter(is_active=True, activation_pending=False).select_related("reviewer_head").prefetch_related("reviewer_staff")
+        elif kind == "reviewers":
+            records = records.filter(is_active=True)
         elif kind == "reviewer-categories":
             records = records.select_related("department").prefetch_related("department__reviewer_staff")
         return Response(serializer(records, many=True).data)
@@ -304,6 +310,14 @@ class OrganisationStructureView(APIView):
         if kind == "shared-departments":
             records = records.filter(is_active=True, activation_pending=False)
         instance = get_object_or_404(records, pk=pk)
+        if (
+            kind == "reviewers"
+            and instance.assignment_source == ReviewerAssignment.AssignmentSource.AUTH
+        ):
+            return Response(
+                {"detail": "This reviewer scope is managed by GreenHill Auth."},
+                status=status.HTTP_409_CONFLICT,
+            )
         return self.save_record(request, serializer(instance, data=request.data, partial=True), AuditLog.Action.UPDATE)
 
     @transaction.atomic
@@ -313,8 +327,19 @@ class OrganisationStructureView(APIView):
         if kind == "schools":
             return self.delete_school(request, pk)
         instance = get_object_or_404(ReviewerAssignment.objects.select_for_update(), pk=pk)
-        record_audit(action=AuditLog.Action.DELETE, module="departments", request=request, instance=instance)
-        instance.delete()
+        if instance.assignment_source == ReviewerAssignment.AssignmentSource.AUTH:
+            return Response(
+                {"detail": "This reviewer scope is managed by GreenHill Auth."},
+                status=status.HTTP_409_CONFLICT,
+            )
+        before = snapshot(instance)
+        instance.is_active = False
+        instance.save(update_fields=["is_active"])
+        record_audit(
+            action=AuditLog.Action.UPDATE, module="departments", request=request,
+            instance=instance, details="Deactivated reviewer assignment.",
+            changes=diff(before, snapshot(instance)),
+        )
         return Response(status=status.HTTP_204_NO_CONTENT)
 
     @staticmethod

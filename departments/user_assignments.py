@@ -113,17 +113,30 @@ def membership_data(membership):
         "section": membership.section_id,
         "section_name": membership.section.name if membership.section_id else "",
         "is_primary": membership.is_primary,
+        "assignment_source": membership.assignment_source,
         "shop": membership.shop_id,
         "shop_name": membership.shop.name if membership.shop_id else "",
     }
 
 
 def save_memberships(request, user, assignments):
-    existing = {
+    all_existing = {
         tuple(getattr(membership, f"{field}_id") for field in MEMBERSHIP_FIELDS): membership
-        for membership in DepartmentMembership.objects.select_for_update().filter(user=user).order_by('pk')
+        for membership in DepartmentMembership.objects.select_for_update().filter(
+            user=user, is_active=True,
+        ).order_by('pk')
     }
+    auth_existing = {
+        key: membership for key, membership in all_existing.items()
+        if membership.assignment_source == DepartmentMembership.AssignmentSource.AUTH
+    }
+    existing = {key: membership for key, membership in all_existing.items() if key not in auth_existing}
     desired = {membership_key(entry): entry for entry in assignments}
+    saved = []
+    for key, membership in auth_existing.items():
+        # The PMS editor must not remove or convert a placement owned by Auth.
+        desired.pop(key, None)
+        saved.append(membership)
     for key, membership in existing.items():
         remains = desired.get(key)
         if membership.is_active and (remains is None or (membership.is_primary and not remains["is_primary"])):
@@ -134,7 +147,6 @@ def save_memberships(request, user, assignments):
             record_audit(action=AuditLog.Action.UPDATE, module="departments", request=request,
                          instance=membership, details="Updated staff organisation assignments.",
                          changes=diff(before, snapshot(membership)))
-    saved = []
     for key, entry in desired.items():
         membership = existing.get(key)
         if membership is None:

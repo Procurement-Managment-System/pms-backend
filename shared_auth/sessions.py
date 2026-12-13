@@ -10,6 +10,10 @@ from django.utils.deprecation import MiddlewareMixin
 from .models import AuthIdentity
 from .grants import has_permission_claim, has_role_claim, remember_assignment_grants
 from .oauth import oauth
+from .organisation_assignments import (
+    clear_auth_organisation_assignments,
+    sync_auth_organisation_assignments,
+)
 
 SSO_SESSION_KEY = "greenhill_sso"
 RECHECK_SECONDS = 60
@@ -83,6 +87,7 @@ class GreenHillSessionMiddleware(MiddlewareMixin):
             response = fetch_greenhill_userinfo(sso["access_token"], oauth)
             if response.status_code in (401, 403):
                 remember_assignment_grants(issuer=sso["issuer"], subject=sso["subject"], claims={})
+                clear_auth_organisation_assignments(request.user)
                 logout(request)
                 return None
             if response.status_code != 200:
@@ -101,9 +106,11 @@ class GreenHillSessionMiddleware(MiddlewareMixin):
             or claims.get("email_verified") is not True
         ):
             remember_assignment_grants(issuer=sso["issuer"], subject=sso["subject"], claims={})
+            clear_auth_organisation_assignments(request.user)
             logout(request)
         else:
             remember_assignment_grants(issuer=sso["issuer"], subject=sso["subject"], claims=claims)
+            sync_auth_organisation_assignments(request.user, claims)
             request.session[SSO_SESSION_KEY] = {**sso, "checked_at": now}
         return None
 
