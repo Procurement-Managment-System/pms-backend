@@ -50,11 +50,16 @@ def callback_view(request):
     try:
         token = oauth.greenhill.authorize_access_token(request)
     except OAuthError as error:
+        reason = error.error if error.error in {
+            "access_denied", "invalid_client", "invalid_grant", "mismatching_state",
+        } else "other"
+        logger.warning("GreenHill callback rejected OAuth response (%s)", reason)
         return _login_error("access_denied" if error.error == "access_denied" else "verification_failed")
-    except JoseError:
+    except JoseError as error:
+        logger.warning("GreenHill callback rejected ID token (%s)", type(error).__name__)
         return _login_error("verification_failed")
-    except Exception:
-        logger.warning("Could not complete GreenHill authorization")
+    except Exception as error:
+        logger.warning("GreenHill authorization exchange failed (%s)", type(error).__name__)
         return _login_error("unavailable")
 
     claims = token.get("userinfo") or {}
@@ -68,6 +73,7 @@ def callback_view(request):
         or not isinstance(access_token, str)
         or not access_token
     ):
+        logger.warning("GreenHill callback returned incomplete or unexpected token claims")
         return _login_error("verification_failed")
     if "authorized_systems" not in claims:
         try:
@@ -75,11 +81,14 @@ def callback_view(request):
             if response.status_code in (401, 403):
                 return _login_error("access_denied")
             if response.status_code != 200:
+                logger.warning("GreenHill UserInfo returned HTTP %s", response.status_code)
                 return _login_error("unavailable")
             userinfo = response.json()
-        except (requests.RequestException, KeyError, ValueError):
+        except (requests.RequestException, KeyError, ValueError) as error:
+            logger.warning("GreenHill UserInfo request failed (%s)", type(error).__name__)
             return _login_error("unavailable")
         if not isinstance(userinfo, dict) or userinfo.get("sub") != subject:
+            logger.warning("GreenHill UserInfo did not match the verified subject")
             return _login_error("verification_failed")
         claims = {**claims, **userinfo}
 
