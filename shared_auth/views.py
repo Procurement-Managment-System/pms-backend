@@ -2,6 +2,7 @@ import logging
 from time import time
 from urllib.parse import urlencode
 
+import requests
 from authlib.integrations.base_client.errors import OAuthError
 from django.conf import settings
 from django.contrib.auth import login
@@ -14,7 +15,7 @@ from joserfc.errors import JoseError
 from .grants import remember_assignment_grants
 from .oauth import oauth
 from .provisioning import identity_for_sign_in, sync_managed_roles
-from .sessions import SSO_SESSION_KEY, has_pms_access
+from .sessions import SSO_SESSION_KEY, fetch_greenhill_userinfo, has_pms_access
 
 logger = logging.getLogger(__name__)
 
@@ -68,6 +69,20 @@ def callback_view(request):
         or not access_token
     ):
         return _login_error("verification_failed")
+    if "authorized_systems" not in claims:
+        try:
+            response = fetch_greenhill_userinfo(access_token, oauth)
+            if response.status_code in (401, 403):
+                return _login_error("access_denied")
+            if response.status_code != 200:
+                return _login_error("unavailable")
+            userinfo = response.json()
+        except (requests.RequestException, KeyError, ValueError):
+            return _login_error("unavailable")
+        if not isinstance(userinfo, dict) or userinfo.get("sub") != subject:
+            return _login_error("verification_failed")
+        claims = {**claims, **userinfo}
+
     if not has_pms_access(claims):
         return _login_error("access_denied")
 
