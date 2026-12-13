@@ -19,8 +19,8 @@ ROLE_GROUPS = {
     "pms.finance_officer": "Finance",
     "pms.procurement_officer": "Procurement Officer",
     "pms.procurement_manager": "Procurement Officer",
-    "pms.chief_financial_officer": "CFO",
-    "pms.cfo": "CFO",
+    "pms.chief_financial_officer": "Chief Financial Officer",
+    "pms.cfo": "Chief Financial Officer",
     "pms.contract_officer": "Contract Officer",
     "pms.store_manager": "Store Manager",
     "pms.board_member": "Board Member",
@@ -36,7 +36,12 @@ def _role_groups(claims):
         ROLE_GROUPS[role]
         for role in roles if isinstance(role, str) and role in ROLE_GROUPS
     }
-    return list(Group.objects.filter(name__in=names))
+    groups = list(Group.objects.filter(name__in=names))
+    if "Chief Financial Officer" in names and not any(
+        group.name == "Chief Financial Officer" for group in groups
+    ):
+        groups.extend(Group.objects.filter(name="CFO"))
+    return groups
 
 
 def _set_roles(user, groups):

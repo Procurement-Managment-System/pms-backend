@@ -228,6 +228,17 @@ class StaffSingleSignOnTests(TestCase):
         self.assertEqual(self.session().json()["user"]["id"], str(user.pk))
         self.assertEqual(get_user_model().objects.filter(email=user.email).count(), 1)
 
+    def test_first_login_maps_cfo_to_the_pms_group(self):
+        group, _ = Group.objects.get_or_create(name="Chief Financial Officer")
+        self.token_claims.update(
+            sub="new-cfo", email="new-cfo@example.test",
+            roles=["pms.chief_financial_officer"],
+        )
+        self.sign_in()
+
+        identity = AuthIdentity.objects.get(issuer=ISSUER, subject="new-cfo")
+        self.assertEqual(list(identity.user.groups.all()), [group])
+
     def test_first_login_does_not_attach_to_an_existing_email(self):
         self.token_claims.update(
             sub="different-subject", email=self.staff.email.upper(), roles=["pms.general_user"],
