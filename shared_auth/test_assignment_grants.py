@@ -48,6 +48,18 @@ class AssignmentGrantsTests(SimpleTestCase):
             {REQUEST_PERMISSION, APPROVE_PERMISSION},
         )
 
+    def test_live_auth_permission_codes_restore_workspace_roles(self):
+        for role, permissions, expected in (
+            ("pms.system_administrator", [
+                "pmsrequestcreate", "pmssystemadmin", "pmsfinanceaccess", "pmsprocurementmanage",
+            ], "System Administrator"),
+            ("pms.reviewer", ["pmsrequestcreate", "requisitionreview"], "Reviewer"),
+            ("pms.approver", ["pmsrequestcreate", "requisitionapprove"], "Approver"),
+        ):
+            with self.subTest(role=role):
+                codes = assignment_permissions({"permissions": {"pms": permissions}})
+                self.assertEqual(roles_for_permissions(codes, [role]), {expected})
+
     def test_missing_pms_permission_list_is_not_a_grant(self):
         claims = {"permissions": {"another-client": [REVIEW_PERMISSION]}}
         self.assertEqual(assignment_permissions(claims), set())
