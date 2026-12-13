@@ -18,8 +18,8 @@ STORE_PERMISSION = "pms.store.manage"
 AUDIT_PERMISSION = "pms.audit.read"
 
 # GreenHill Auth derives claim codes from the human-readable names in its
-# catalogue. Dots are therefore returned as underscores, and PMS role names
-# are sent as system-qualified codes (for example ``pms.approver``).
+# catalogue. Some deployments strip punctuation while others use underscores.
+# PMS role names are sent as system-qualified codes (for example ``pms.approver``).
 AUTH_PERMISSION_CODE_ALIASES = {
     "pms_request_create": REQUEST_PERMISSION,
     "requisition_review": REVIEW_PERMISSION,
@@ -32,6 +32,10 @@ AUTH_PERMISSION_CODE_ALIASES = {
     "pms_store_manage": STORE_PERMISSION,
     "pms_audit_read": AUDIT_PERMISSION,
 }
+AUTH_PERMISSION_CODE_ALIASES.update({
+    alias.replace("_", ""): permission
+    for alias, permission in AUTH_PERMISSION_CODE_ALIASES.items()
+})
 AUTH_ROLE_CODE_ALIASES = {
     "pms.general_user": "General User",
     "pms.reviewer": "Reviewer",
