@@ -94,6 +94,7 @@ class GreenHillSessionMiddleware(MiddlewareMixin):
             or not has_pms_access(claims)
             or not has_permission_claim(claims)
             or not has_role_claim(claims)
+            or claims.get("email_verified") is not True
         ):
             remember_assignment_grants(issuer=sso["issuer"], subject=sso["subject"], claims={})
             logout(request)

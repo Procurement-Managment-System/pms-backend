@@ -36,8 +36,8 @@ scope remain PMS configuration data.
 | Auth staff role | PMS permission codes |
 | --- | --- |
 | General User | `pms.request.create` |
-| Reviewer | `pms.request.create`, `requisition.review` |
-| Approver | `pms.request.create`, `requisition.approve` |
+| Reviewer (`pms.reviewer`) | `pms.request.create`, `requisition.review` |
+| Approver (`pms.approver`) | `pms.request.create`, `requisition.approve` |
 | Chief Financial Officer | `pms.request.create`, `pms.finance.access`, `pms.cfo.approve` |
 | Finance | `pms.request.create`, `pms.finance.access` |
 | Procurement Officer | `pms.request.create`, `pms.procurement.manage` |
@@ -45,6 +45,12 @@ scope remain PMS configuration data.
 | Store Manager | `pms.request.create`, `pms.store.manage` |
 | System Administrator | `pms.request.create`, `pms.system.admin`, `pms.finance.access`, `pms.procurement.manage` |
 | Internal Auditor | `pms.audit.read` |
+
+Auth UserInfo also exposes placement name arrays `campuses`, `schools`, and
+`departments`; it does not currently send placement IDs or a `sections` claim.
+PMS owns the workflow-level department, reviewer-category, campus, and approval
+scope assignments because its records use PMS-local IDs. Do not join the two
+systems by display name alone.
 
 If Internal Auditor is not yet an Auth role, create the internal role and assign
 it to staff through Auth. Do not use the external Board Member or Evaluation
@@ -58,9 +64,11 @@ flows; this bridge does not link or change those accounts.
    client. Keep all existing Auth roles and permissions while migrating.
 2. Apply PMS migrations and deploy the PMS code while staff SSO is still
    disabled.
-3. Link each staff account to its verified Auth subject. Confirm the intended
-   Auth role and its PMS codes for each linked user.
-4. Enable `PMS_SSO_ENABLED` in staging. Verify requester, reviewer, approver,
+3. Enable `PMS_SSO_ENABLED` in staging. Sign in with an account whose verified
+   Auth email matches an existing PMS account, and with an Auth account that
+   has no local PMS account. Confirm both link or provision automatically and
+   receive only the role permissions granted by Auth.
+4. Verify requester, reviewer, approver,
    Finance, Procurement, Store Manager, administrator and auditor access with
    representative accounts. Also verify the supplier sign-in and public
    invitation/token flows remain available.

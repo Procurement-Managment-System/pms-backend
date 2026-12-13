@@ -37,6 +37,17 @@ class AssignmentGrantsTests(SimpleTestCase):
         claims = {"permissions": {"pms": [APPROVE_PERMISSION, REVIEW_PERMISSION]}}
         self.assertEqual(assignment_permissions(claims), {APPROVE_PERMISSION, REVIEW_PERMISSION})
 
+    def test_auth_slugged_pms_permissions_are_normalized(self):
+        claims = {
+            "permissions": {
+                "pms": ["pms_request_create", "requisition_approve"],
+            },
+        }
+        self.assertEqual(
+            assignment_permissions(claims),
+            {REQUEST_PERMISSION, APPROVE_PERMISSION},
+        )
+
     def test_missing_pms_permission_list_is_not_a_grant(self):
         claims = {"permissions": {"another-client": [REVIEW_PERMISSION]}}
         self.assertEqual(assignment_permissions(claims), set())
@@ -51,6 +62,14 @@ class AssignmentGrantsTests(SimpleTestCase):
         self.assertEqual(
             roles_for_permissions(codes, ["System Administrator"]),
             {"System Administrator"},
+        )
+
+    def test_pms_role_codes_are_mapped_to_pms_groups(self):
+        self.assertEqual(
+            roles_for_permissions(
+                {REQUEST_PERMISSION, APPROVE_PERMISSION}, ["pms.approver"],
+            ),
+            {"Approver"},
         )
 
     def test_role_is_not_mirrored_without_all_of_its_required_codes(self):

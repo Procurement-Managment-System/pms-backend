@@ -17,6 +17,34 @@ CONTRACT_PERMISSION = "pms.contract.manage"
 STORE_PERMISSION = "pms.store.manage"
 AUDIT_PERMISSION = "pms.audit.read"
 
+# GreenHill Auth derives claim codes from the human-readable names in its
+# catalogue. Dots are therefore returned as underscores, and PMS role names
+# are sent as system-qualified codes (for example ``pms.approver``).
+AUTH_PERMISSION_CODE_ALIASES = {
+    "pms_request_create": REQUEST_PERMISSION,
+    "requisition_review": REVIEW_PERMISSION,
+    "requisition_approve": APPROVE_PERMISSION,
+    "pms_system_admin": SYSTEM_ADMIN_PERMISSION,
+    "pms_finance_access": FINANCE_PERMISSION,
+    "pms_procurement_manage": PROCUREMENT_MANAGER_PERMISSION,
+    "pms_cfo_approve": CFO_PERMISSION,
+    "pms_contract_manage": CONTRACT_PERMISSION,
+    "pms_store_manage": STORE_PERMISSION,
+    "pms_audit_read": AUDIT_PERMISSION,
+}
+AUTH_ROLE_CODE_ALIASES = {
+    "pms.general_user": "General User",
+    "pms.reviewer": "Reviewer",
+    "pms.approver": "Approver",
+    "pms.chief_financial_officer": "Chief Financial Officer",
+    "pms.contract_officer": "Contract Officer",
+    "pms.finance": "Finance",
+    "pms.procurement_officer": "Procurement Officer",
+    "pms.store_manager": "Store Manager",
+    "pms.system_administrator": "System Administrator",
+    "pms.internal_auditor": "Internal Auditor",
+}
+
 # These groups remain a compatibility cache for existing PMS services and
 # queryset filters. GreenHill Auth permissions are the source; the groups are
 # refreshed at sign-in and whenever the shared Auth session is rechecked.
@@ -53,19 +81,28 @@ def assignment_permissions(claims):
     permissions = claims.get("permissions")
     if not settings.OIDC_CLIENT_ID or not isinstance(permissions, dict):
         return set()
-    codes = permissions.get(settings.OIDC_CLIENT_ID)
+    # Auth scopes permission claims by system code ("pms"), while the legacy
+    # PMS integration used the OAuth client id as the dictionary key.
+    codes = permissions.get("pms")
+    if not isinstance(codes, list):
+        codes = permissions.get(settings.OIDC_CLIENT_ID)
     if not isinstance(codes, list):
         return set()
-    return {code for code in codes if isinstance(code, str)}
+    return {
+        AUTH_PERMISSION_CODE_ALIASES.get(code, code)
+        for code in codes if isinstance(code, str)
+    }
 
 
 def has_permission_claim(claims):
     """Whether Auth returned the permission list for this PMS OAuth client."""
     permissions = claims.get("permissions")
+    codes = permissions.get("pms") if isinstance(permissions, dict) else None
+    if not isinstance(codes, list) and isinstance(permissions, dict):
+        codes = permissions.get(settings.OIDC_CLIENT_ID)
     return bool(
         settings.OIDC_CLIENT_ID
-        and isinstance(permissions, dict)
-        and isinstance(permissions.get(settings.OIDC_CLIENT_ID), list)
+        and isinstance(codes, list)
     )
 
 
@@ -79,12 +116,15 @@ def roles_for_permissions(codes, auth_roles):
     codes = set(codes)
     if not isinstance(auth_roles, list):
         auth_roles = []
-    return {
-        role for role in auth_roles
-        if isinstance(role, str)
-        and role in AUTH_MANAGED_ROLE_PERMISSIONS
-        and AUTH_MANAGED_ROLE_PERMISSIONS[role].issubset(codes)
-    }
+    granted = set()
+    for role in auth_roles:
+        if not isinstance(role, str):
+            continue
+        canonical = AUTH_ROLE_CODE_ALIASES.get(role, role)
+        required = AUTH_MANAGED_ROLE_PERMISSIONS.get(canonical)
+        if required is not None and required.issubset(codes):
+            granted.add(canonical)
+    return granted
 
 
 def permission_codes_for_user(user, *, require_fresh=True):

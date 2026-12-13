@@ -66,19 +66,22 @@ enforces its local roles and workflow assignments.
    under the issuer. `OIDC_LOGOUT_URL` overrides the central
    `/auth/logout-redirect/` endpoint when it is hosted elsewhere.
    Keep the client secret in the backend service environment.
-3. Run `python manage.py migrate`. With the issuer configured, link each
-   existing staff account using
-   `python manage.py link_greenhill_identity <pms-user-id> <verified-auth-subject>`.
-   Obtain the subject from the Auth administrator or the verified identity for
-   this client and check the account mapping before running the command.
-   Repeating the same link is safe. New staff need an active PMS user and the
-   required PMS roles before linking.
-4. Set `PMS_SSO_ENABLED=True` in staging and redeploy the PMS backend and
-   frontend. Leave `PMS_OPEN_ACCESS=False`. Staff password access to the PMS
+3. Run `python manage.py migrate`. A person with a verified Auth email, PMS
+   system access, and a recognized PMS role is linked automatically on first
+   sign-in. PMS links an existing unique active account with that exact email;
+   when none exists, it creates an active account with an unusable password.
+   Inactive, supplier, duplicate-email, or already-linked accounts fail closed
+   for administrator resolution. Manual link commands remain available only
+   for resolving exceptional mappings.
+4. Deploy the Auth UserInfo changes for stable `sub`, `email`, and
+   `email_verified` claims first. Then set `PMS_SSO_ENABLED=True` in staging and redeploy the
+   PMS backend and frontend. Leave `PMS_OPEN_ACCESS=False`. Staff password access to the PMS
    app ends when the flag is enabled. External suppliers use the supplier
    sign-in form. The existing Django administration account policy is separate.
 
-Register and assign the PMS-scoped Auth codes and staff role grants in
+PMS accepts Auth's system-scoped role and permission claim codes and maps them
+to its internal groups and dotted permission codes. Register and assign the
+PMS-scoped Auth codes and staff role grants in
 [`greenhill-auth-staff-permissions.md`](greenhill-auth-staff-permissions.md)
 before enabling staff SSO. PMS refreshes its compatibility role groups from
 those grants at sign-in and on session recheck. Linked active staff appear in

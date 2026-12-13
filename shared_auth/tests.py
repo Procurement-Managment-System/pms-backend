@@ -69,19 +69,23 @@ class StaffSingleSignOnTests(TestCase):
         self.start_patch(patch("shared_auth.sessions.oauth", registry))
         self.start_patch(patch("requests.sessions.Session.send", side_effect=self.provider))
         self.permission_claim = {
-            CLIENT_ID: [REQUEST_PERMISSION, PROCUREMENT_MANAGER_PERMISSION],
+            "pms": ["pms_request_create", "pms_procurement_manage"],
         }
         self.token_claims = {
+            "email": self.staff.email,
+            "email_verified": True,
             "authorized_systems": ["PMS"],
             "permissions": self.permission_claim,
-            "roles": ["Procurement Officer"],
+            "roles": ["pms.procurement_officer"],
             "sub": SUBJECT,
         }
         self.userinfo_status = 200
         self.userinfo = {
+            "email": self.staff.email,
+            "email_verified": True,
             "authorized_systems": ["PMS"],
             "permissions": self.permission_claim,
-            "roles": ["Procurement Officer"],
+            "roles": ["pms.procurement_officer"],
             "sub": SUBJECT,
         }
         self.token_requests = 0
@@ -235,6 +239,71 @@ class StaffSingleSignOnTests(TestCase):
         self.assertIn("ssoError=account_not_linked", self.callback()["Location"])
         self.assertFalse(self.session().json()["authenticated"])
         self.assertEqual(get_user_model().objects.count(), 2)
+
+    def test_authorized_new_user_is_created_and_linked_on_first_sign_in(self):
+        claims = {
+            "email": "newstaff@example.test",
+            "email_verified": True,
+            "authorized_systems": ["PMS"],
+            "permissions": {"pms": ["pms_request_create", "pms_procurement_manage"]},
+            "roles": ["pms.procurement_officer"],
+            "sub": "new-staff-subject",
+        }
+        self.token_claims = dict(claims)
+        self.userinfo = dict(claims)
+
+        self.begin()
+        self.callback()
+
+        session = self.session().json()
+        self.assertTrue(session["authenticated"])
+        self.assertEqual(session["user"]["email"], "newstaff@example.test")
+        self.assertEqual(
+            set(session["user"]["roles"]),
+            {"General User", "Procurement Officer"},
+        )
+        self.assertTrue(
+            AuthIdentity.objects.filter(
+                issuer=ISSUER, subject="new-staff-subject",
+                user__email="newstaff@example.test",
+            ).exists()
+        )
+
+    def test_verified_email_links_an_existing_unlinked_pms_account(self):
+        existing = get_user_model().objects.create_user(
+            username="existing-staff", email="existing@example.test",
+        )
+        claims = {
+            "email": existing.email,
+            "email_verified": True,
+            "authorized_systems": ["PMS"],
+            "permissions": {"pms": ["pms_request_create", "requisition_approve"]},
+            "roles": ["pms.approver"],
+            "sub": "existing-staff-subject",
+        }
+        self.token_claims = dict(claims)
+        self.userinfo = dict(claims)
+
+        self.begin()
+        self.callback()
+
+        self.assertEqual(self.session().json()["user"]["email"], existing.email)
+        self.assertEqual(
+            AuthIdentity.objects.get(issuer=ISSUER, subject="existing-staff-subject").user_id,
+            existing.pk,
+        )
+
+    def test_unverified_email_cannot_create_or_link_a_pms_account(self):
+        self.token_claims["sub"] = "unverified-subject"
+        self.token_claims["email"] = "unverified@example.test"
+        self.token_claims["email_verified"] = False
+        self.begin()
+
+        self.assertIn("ssoError=verification_failed", self.callback()["Location"])
+        self.assertFalse(self.session().json()["authenticated"])
+        self.assertFalse(
+            get_user_model().objects.filter(email="unverified@example.test").exists()
+        )
 
     def test_token_without_pms_access_is_rejected(self):
         self.token_claims["authorized_systems"] = ["EID"]

@@ -13,6 +13,8 @@ from joserfc.errors import JoseError
 
 from .models import AuthIdentity
 from .grants import has_permission_claim, has_role_claim, remember_assignment_grants
+from .grants import assignment_permissions, roles_for_permissions
+from .provisioning import resolve_or_provision_identity
 from .oauth import oauth
 from .sessions import SSO_SESSION_KEY, has_pms_access
 
@@ -43,7 +45,7 @@ def login_view(request):
 @require_GET
 @never_cache
 def callback_view(request):
-    """Exchange the code and open a session on the existing linked PMS account."""
+    """Exchange the code and open or provision the user's linked PMS account."""
     _require_sso()
 
     try:
@@ -66,6 +68,7 @@ def callback_view(request):
         or not subject
         or not isinstance(access_token, str)
         or not access_token
+        or claims.get("email_verified") is not True
     ):
         return _login_error("verification_failed")
     if (
@@ -78,13 +81,22 @@ def callback_view(request):
         remember_assignment_grants(issuer=settings.OIDC_ISSUER, subject=subject, claims={})
         return _login_error("access_denied")
 
-    identity = (
-        AuthIdentity.objects.select_related("user")
-        .filter(issuer=settings.OIDC_ISSUER, subject=subject, user__is_active=True)
-        .first()
+    already_linked = AuthIdentity.objects.filter(
+        issuer=settings.OIDC_ISSUER, subject=subject,
+    ).exists()
+    if not already_linked and not roles_for_permissions(
+        assignment_permissions(claims), claims.get("roles", []),
+    ):
+        return _login_error("access_denied")
+    identity = resolve_or_provision_identity(
+        issuer=settings.OIDC_ISSUER,
+        subject=subject,
+        claims=claims,
     )
     if identity is None:
         return _login_error("account_not_linked")
+    if not identity.user.is_active:
+        return _login_error("access_denied")
 
     # Read the same client-scoped permissions at sign-in and on session recheck.
     # Some providers return only identity claims in the ID token.
