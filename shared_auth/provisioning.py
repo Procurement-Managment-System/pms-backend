@@ -1,103 +1,111 @@
-"""Provision staff from GreenHill's verified, PMS-scoped role claims."""
+"""Find or provision the local PMS account for a trusted Auth identity."""
 
-from django.conf import settings
+from hashlib import sha256
+
 from django.contrib.auth import get_user_model
-from django.contrib.auth.models import Group
-from django.core.exceptions import ValidationError
-from django.core.validators import validate_email
-from django.db import IntegrityError, transaction
-from django.db.models import Q
+from django.db import transaction
 
+from .grants import assignment_permissions, roles_for_permissions
 from .models import AuthIdentity
-
-ROLE_GROUPS = {
-    "pms.general_user": "General User",
-    "pms.system_administrator": "System Administrator",
-    "pms.reviewer": "Reviewer",
-    "pms.budget_holder": "Budget Holder",
-    "pms.finance": "Finance",
-    "pms.finance_officer": "Finance",
-    "pms.procurement_officer": "Procurement Officer",
-    "pms.procurement_manager": "Procurement Officer",
-    "pms.chief_financial_officer": "Chief Financial Officer",
-    "pms.cfo": "Chief Financial Officer",
-    "pms.contract_officer": "Contract Officer",
-    "pms.store_manager": "Store Manager",
-    "pms.board_member": "Board Member",
-    "pms.internal_auditor": "Internal Auditor",
-}
-
-
-def _role_groups(claims):
-    roles = claims.get("roles")
-    if not isinstance(roles, list):
-        return []
-    names = {
-        ROLE_GROUPS[role]
-        for role in roles if isinstance(role, str) and role in ROLE_GROUPS
-    }
-    groups = list(Group.objects.filter(name__in=names))
-    if "Chief Financial Officer" in names and not any(
-        group.name == "Chief Financial Officer" for group in groups
-    ):
-        groups.extend(Group.objects.filter(name="CFO"))
-    return groups
-
-
-def _set_roles(user, groups):
-    group_ids = {group.pk for group in groups}
-    if set(user.groups.values_list("pk", flat=True)) != group_ids:
-        user.groups.set(group_ids)
-    is_staff = any(group.name.casefold() == "system administrator" for group in groups)
-    if user.is_staff != is_staff:
-        user.is_staff = is_staff
-        user.save(update_fields=["is_staff"])
 
 
 @transaction.atomic
-def sync_managed_roles(identity, claims):
-    """Update only the roles of accounts that Auth provisioned automatically."""
-    if not identity.manages_roles:
-        return True
-    groups = _role_groups(claims)
-    user = get_user_model().objects.select_for_update().get(pk=identity.user_id)
-    _set_roles(user, groups)
-    return bool(groups)
+def resolve_or_provision_identity(*, issuer, subject, claims):
+    """Return the active PMS identity for a verified, PMS-role-bearing user.
 
+    Existing PMS accounts are linked by the verified work email asserted by
+    GreenHill Auth. If there is no matching local account, create one with an
+    unusable password. Ambiguous, inactive, supplier, or already-linked local
+    accounts fail closed and are never silently merged.
+    """
+    if (
+        not issuer
+        or not isinstance(subject, str)
+        or not subject.strip()
+        or not isinstance(claims, dict)
+        or claims.get("email_verified") is not True
+    ):
+        return None
 
-def identity_for_sign_in(subject, claims):
-    existing = AuthIdentity.objects.select_related("user").filter(
-        issuer=settings.OIDC_ISSUER, subject=subject,
-    )
-    identity = existing.first()
+    email_value = claims.get("email")
+    if not isinstance(email_value, str):
+        return None
+    email = email_value.strip().casefold()
+    if not email or "@" not in email:
+        return None
+
+    identity = AuthIdentity.objects.select_for_update().select_related("user").filter(
+        issuer=issuer, subject=subject.strip(),
+    ).first()
     if identity is not None:
-        return identity if identity.user.is_active else None
+        if not identity.user.is_active or _is_supplier(identity.user):
+            return None
+        return identity if _sync_profile(identity.user, claims, email) else None
 
-    email = claims.get("email")
-    if not isinstance(email, str) or claims.get("email_verified") is False:
+    codes = assignment_permissions(claims)
+    if not roles_for_permissions(codes, claims.get("roles", [])):
         return None
-    email = email.strip().casefold()
+
     User = get_user_model()
-    if len(email) > User._meta.get_field("username").max_length:
-        return None
-    try:
-        validate_email(email)
-    except ValidationError:
-        return None
-
-    groups = _role_groups(claims)
-    if not groups:
+    matches = list(
+        User.objects.select_for_update().filter(email__iexact=email)[:2]
+    )
+    if len(matches) > 1:
         return None
 
-    try:
-        with transaction.atomic():
-            if User.objects.filter(Q(email__iexact=email) | Q(username__iexact=email)).exists():
-                return None
-            user = User.objects.create_user(username=email, email=email, password=None)
-            _set_roles(user, groups)
-            return AuthIdentity.objects.create(
-                user=user, issuer=settings.OIDC_ISSUER, subject=subject, manages_roles=True,
-            )
-    except IntegrityError:
-        # Another callback may have created the same identity while this request waited.
-        return existing.filter(user__is_active=True).first()
+    if matches:
+        user = matches[0]
+        if (
+            not user.is_active
+            or _is_supplier(user)
+            or AuthIdentity.objects.filter(user=user).exists()
+        ):
+            return None
+        if not _sync_profile(user, claims, email):
+            return None
+    else:
+        user = User.objects.create_user(
+            username=f"sso-{sha256(subject.encode('utf-8')).hexdigest()[:32]}",
+            email=email,
+            first_name=(claims.get("given_name") or "").strip()[:150],
+            last_name=(claims.get("family_name") or "").strip()[:150],
+            password=None,
+        )
+        if not user.first_name and not user.last_name:
+            user.first_name = (claims.get("name") or email.partition("@")[0]).strip()[:150]
+            user.save(update_fields=["first_name"])
+
+    return AuthIdentity.objects.create(
+        user=user,
+        issuer=issuer,
+        subject=subject.strip(),
+    )
+
+
+def _is_supplier(user):
+    from suppliers.models import SupplierAccount
+
+    return (
+        user.groups.filter(name__iexact="Supplier").exists()
+        or SupplierAccount.objects.filter(user=user).exists()
+    )
+
+
+def _sync_profile(user, claims, email):
+    """Keep the linked local profile aligned with Auth's verified identity."""
+    User = get_user_model()
+    if User.objects.filter(email__iexact=email).exclude(pk=user.pk).exists():
+        return False
+
+    updates = []
+    if user.email != email:
+        user.email = email
+        updates.append("email")
+    for field in ("first_name", "last_name"):
+        value = (claims.get("given_name" if field == "first_name" else "family_name") or "").strip()[:150]
+        if value and getattr(user, field) != value:
+            setattr(user, field, value)
+            updates.append(field)
+    if updates:
+        user.save(update_fields=updates)
+    return True
