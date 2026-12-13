@@ -16,6 +16,16 @@ SSO_SESSION_KEY = "greenhill_sso"
 RECHECK_SECONDS = 60
 
 
+def fetch_greenhill_userinfo(access_token, registry):
+    metadata = registry.greenhill.load_server_metadata()
+    return requests.get(
+        metadata["userinfo_endpoint"],
+        headers={"Authorization": f"Bearer {access_token}"},
+        timeout=5,
+        allow_redirects=False,
+    )
+
+
 def has_pms_access(claims):
     systems = claims.get("authorized_systems")
     return isinstance(systems, list) and any(
@@ -70,13 +80,7 @@ class GreenHillSessionMiddleware(MiddlewareMixin):
             return None
 
         try:
-            metadata = oauth.greenhill.load_server_metadata()
-            response = requests.get(
-                metadata["userinfo_endpoint"],
-                headers={"Authorization": f'Bearer {sso["access_token"]}'},
-                timeout=5,
-                allow_redirects=False,
-            )
+            response = fetch_greenhill_userinfo(sso["access_token"], oauth)
             if response.status_code in (401, 403):
                 sync_managed_roles(identity, {})
                 remember_assignment_grants(issuer=sso["issuer"], subject=sso["subject"], claims={})

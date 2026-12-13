@@ -286,6 +286,22 @@ class StaffSingleSignOnTests(TestCase):
         self.begin()
         self.assertIn("ssoError=access_denied", self.callback()["Location"])
 
+    def test_missing_id_token_access_claim_uses_userinfo(self):
+        del self.token_claims["authorized_systems"]
+        self.sign_in()
+
+    def test_userinfo_must_match_verified_subject_and_grant_pms(self):
+        del self.token_claims["authorized_systems"]
+        for claims, error in (
+            ({"sub": "another-user", "authorized_systems": ["PMS"]}, "verification_failed"),
+            ({"sub": SUBJECT, "authorized_systems": ["EID"]}, "access_denied"),
+        ):
+            with self.subTest(error=error):
+                self.userinfo = claims
+                self.begin()
+                self.assertIn(f"ssoError={error}", self.callback()["Location"])
+                self.assertFalse(self.session().json()["authenticated"])
+
     def test_disabling_sso_hides_login_and_ends_an_sso_session(self):
         self.sign_in()
         with override_settings(PMS_SSO_ENABLED=False):
