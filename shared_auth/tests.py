@@ -207,6 +207,73 @@ class StaffSingleSignOnTests(TestCase):
         self.assertIn("ssoError=verification_failed", self.callback()["Location"])
         self.assertFalse(self.session().json()["authenticated"])
 
+    def test_first_login_creates_a_passwordless_user_with_only_pms_roles(self):
+        group, _ = Group.objects.get_or_create(name="General User")
+        self.token_claims.update(
+            sub="new-staff", email="new-staff@example.test",
+            roles=["pms.general_user", "eid.system_administrator", "pms.unknown"],
+        )
+        self.sign_in()
+
+        identity = AuthIdentity.objects.get(issuer=ISSUER, subject="new-staff")
+        user = identity.user
+        self.assertTrue(identity.manages_roles)
+        self.assertFalse(user.has_usable_password())
+        self.assertFalse(user.is_staff)
+        self.assertFalse(user.is_superuser)
+        self.assertEqual(list(user.groups.all()), [group])
+        self.assertEqual(self.session().json()["user"]["id"], str(user.pk))
+
+        self.sign_in()
+        self.assertEqual(self.session().json()["user"]["id"], str(user.pk))
+        self.assertEqual(get_user_model().objects.filter(email=user.email).count(), 1)
+
+    def test_first_login_does_not_attach_to_an_existing_email(self):
+        self.token_claims.update(
+            sub="different-subject", email=self.staff.email.upper(), roles=["pms.general_user"],
+        )
+        Group.objects.get_or_create(name="General User")
+        self.begin()
+
+        self.assertIn("ssoError=account_not_linked", self.callback()["Location"])
+        self.assertFalse(AuthIdentity.objects.filter(subject="different-subject").exists())
+        self.assertFalse(self.session().json()["authenticated"])
+
+    def test_role_changes_reach_an_open_session_and_removal_ends_it(self):
+        Group.objects.get_or_create(name="System Administrator")
+        Group.objects.get_or_create(name="General User")
+        self.token_claims.update(
+            sub="managed-admin", email="managed-admin@example.test",
+            roles=["pms.system_administrator"],
+        )
+        self.sign_in()
+        user = AuthIdentity.objects.get(subject="managed-admin").user
+        self.assertTrue(user.is_staff)
+        self.assertFalse(user.is_superuser)
+
+        self.userinfo = {
+            "sub": "managed-admin", "authorized_systems": ["PMS"], "roles": ["pms.general_user"],
+        }
+        self.expire_recheck()
+        self.assertEqual(self.session().json()["user"]["roles"], ["General User"])
+        user.refresh_from_db()
+        self.assertFalse(user.is_staff)
+
+        self.userinfo["roles"] = ["eid.system_administrator"]
+        self.expire_recheck()
+        self.assertFalse(self.session().json()["authenticated"])
+        self.assertFalse(user.groups.exists())
+
+    def test_existing_manual_links_keep_their_local_roles(self):
+        Group.objects.get_or_create(name="General User")
+        self.token_claims["roles"] = ["pms.general_user"]
+        self.sign_in()
+        self.assertEqual(self.session().json()["user"]["roles"], ["Procurement Officer"])
+
+        self.userinfo["roles"] = ["pms.general_user"]
+        self.expire_recheck()
+        self.assertEqual(self.session().json()["user"]["roles"], ["Procurement Officer"])
+
     def test_token_for_other_subject_does_not_create_account(self):
         self.token_claims["sub"] = "unlinked"
         self.begin()
