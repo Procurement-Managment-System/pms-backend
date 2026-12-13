@@ -10,7 +10,7 @@ def register_greenhill(registry):
         server_metadata_url=settings.OIDC_DISCOVERY_URL,
         client_kwargs={
             "scope": "openid profile email pms",
-            "default_timeout": 5,
+            "default_timeout": 15,
             "code_challenge_method": "S256",
             "token_endpoint_auth_method": "client_secret_basic",
         },

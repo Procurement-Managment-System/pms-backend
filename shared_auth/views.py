@@ -79,6 +79,7 @@ def callback_view(request):
         try:
             response = fetch_greenhill_userinfo(access_token, oauth)
             if response.status_code in (401, 403):
+                logger.warning("GreenHill UserInfo denied access (HTTP %s)", response.status_code)
                 return _login_error("access_denied")
             if response.status_code != 200:
                 logger.warning("GreenHill UserInfo returned HTTP %s", response.status_code)
@@ -93,12 +94,14 @@ def callback_view(request):
         claims = {**claims, **userinfo}
 
     if not has_pms_access(claims):
+        logger.warning("GreenHill callback claims did not grant PMS access")
         return _login_error("access_denied")
 
     identity = identity_for_sign_in(subject, claims)
     if identity is None:
         return _login_error("account_not_linked")
     if not sync_managed_roles(identity, claims):
+        logger.warning("GreenHill callback could not map a PMS role for the linked account")
         return _login_error("access_denied")
 
     # Read the same client-scoped permissions at sign-in and on session recheck.
