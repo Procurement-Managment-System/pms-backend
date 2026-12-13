@@ -13,6 +13,7 @@ from core.permissions import (
     IsNotStoreManager,
     IsStoreManagerReadOnly,
     IsStrictSystemAdmin,
+    CanAccessFinance,
 )
 
 from .models import CatalogueCategory, CatalogueItem
@@ -260,6 +261,7 @@ class CatalogueSubmissionView(APIView):
 
         return {
             "id": submission.pk,
+            "submission_type": submission.submission_type,
             "status": submission.status,
             "rows": submission.rows,
             "source_name": submission.source_name,
@@ -359,6 +361,67 @@ class CatalogueSubmissionView(APIView):
             'import_report': getattr(upload, 'catalogue_import_report', [])}, status=201)
 
 
+class CatalogueSuggestionView(APIView):
+    """Requester endpoint for category and item proposals, separate from requisitions."""
+    permission_classes = [IsActiveUser, IsInternalUser, IsNotStoreManager]
+    http_method_names = ["get", "post", "options"]
+
+    def get(self, request):
+        from .models import CatalogueSubmission
+        submissions = CatalogueSubmission.objects.filter(
+            submitted_by=request.user,
+            submission_type=CatalogueSubmission.SubmissionType.REQUESTER_SUGGESTION,
+        ).select_related("submitted_by", "reviewed_by")
+        paginator = PageNumberPagination()
+        paginator.page_size = 10
+        page = paginator.paginate_queryset(submissions, request, view=self)
+        return paginator.get_paginated_response([
+            CatalogueSubmissionView.representation(item, request.user)
+            for item in page
+        ])
+
+    def post(self, request):
+        from django.shortcuts import get_object_or_404
+        from .models import CatalogueSubmission
+        from .services import submit_catalogue_suggestion
+
+        revision_id = request.data.get("revision_of")
+        revision_of = None
+        if revision_id not in (None, ""):
+            if not str(revision_id).isdecimal() or len(str(revision_id)) > 18:
+                raise ValidationError({"revision_of": "Invalid returned suggestion."})
+            revision_of = get_object_or_404(
+                CatalogueSubmission,
+                pk=revision_id,
+                submitted_by=request.user,
+                submission_type=CatalogueSubmission.SubmissionType.REQUESTER_SUGGESTION,
+                status="Returned",
+            )
+        submission = submit_catalogue_suggestion(
+            request,
+            request.data.get("category", ""),
+            request.data.get("items"),
+            revision_of,
+        )
+        return Response(CatalogueSubmissionView.representation(submission, request.user), status=201)
+
+
+class CatalogueReviewerCategoriesView(APIView):
+    """Expose only the reviewer-category choices Finance needs for catalogue routing."""
+    permission_classes = [CanAccessFinance]
+    http_method_names = ["get", "head", "options"]
+
+    def get(self, request):
+        from .models import ReviewerCategory
+        return Response([
+            {"id": category.pk, "name": category.name}
+            for category in ReviewerCategory.objects.filter(
+                department__is_active=True,
+                department__activation_pending=False,
+            ).order_by("name", "pk")
+        ])
+
+
 class CatalogueReviewView(CatalogueSubmissionView):
     http_method_names = ["post", "options"]
 
@@ -374,7 +437,7 @@ class CatalogueReviewView(CatalogueSubmissionView):
         if len(note) > 5000:
             raise ValidationError({"note": "Use at most 5,000 characters."})
         try:
-            submission = review_catalogue(request, pk, decision, note)
+            submission = review_catalogue(request, pk, decision, note, request.data.get("rows"))
         except IntegrityError as exc:
             raise ValidationError(
                 {

@@ -8,9 +8,8 @@ from django.utils.cache import add_never_cache_headers
 from django.utils.deprecation import MiddlewareMixin
 
 from .models import AuthIdentity
-from .grants import remember_assignment_grants
+from .grants import has_permission_claim, has_role_claim, remember_assignment_grants
 from .oauth import oauth
-from .provisioning import sync_managed_roles
 
 SSO_SESSION_KEY = "greenhill_sso"
 RECHECK_SECONDS = 60
@@ -65,13 +64,14 @@ class GreenHillSessionMiddleware(MiddlewareMixin):
                 logout(request)
             return None
 
-        if not settings.PMS_SSO_ENABLED or not request.user.is_authenticated or sso["issuer"] != settings.OIDC_ISSUER:
-            logout(request)
-            return None
-        identity = AuthIdentity.objects.filter(
-            user=request.user, issuer=sso["issuer"], subject=sso["subject"],
-        ).first()
-        if identity is None:
+        if (
+            not settings.PMS_SSO_ENABLED
+            or not request.user.is_authenticated
+            or sso["issuer"] != settings.OIDC_ISSUER
+            or not AuthIdentity.objects.filter(
+                user=request.user, issuer=sso["issuer"], subject=sso["subject"],
+            ).exists()
+        ):
             logout(request)
             return None
 
@@ -82,7 +82,6 @@ class GreenHillSessionMiddleware(MiddlewareMixin):
         try:
             response = fetch_greenhill_userinfo(sso["access_token"], oauth)
             if response.status_code in (401, 403):
-                sync_managed_roles(identity, {})
                 remember_assignment_grants(issuer=sso["issuer"], subject=sso["subject"], claims={})
                 logout(request)
                 return None
@@ -94,16 +93,16 @@ class GreenHillSessionMiddleware(MiddlewareMixin):
         except (requests.RequestException, KeyError, ValueError):
             return self._unavailable()
 
-        if claims.get("sub") != sso["subject"] or not has_pms_access(claims):
-            sync_managed_roles(identity, {})
-            remember_assignment_grants(issuer=sso["issuer"], subject=sso["subject"], claims={})
-            logout(request)
-        elif not sync_managed_roles(identity, claims):
+        if (
+            claims.get("sub") != sso["subject"]
+            or not has_pms_access(claims)
+            or not has_permission_claim(claims)
+            or not has_role_claim(claims)
+            or claims.get("email_verified") is not True
+        ):
             remember_assignment_grants(issuer=sso["issuer"], subject=sso["subject"], claims={})
             logout(request)
         else:
-            if identity.manages_roles:
-                request.user.refresh_from_db(fields=["is_staff"])
             remember_assignment_grants(issuer=sso["issuer"], subject=sso["subject"], claims=claims)
             request.session[SSO_SESSION_KEY] = {**sso, "checked_at": now}
         return None

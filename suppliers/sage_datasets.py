@@ -17,7 +17,7 @@ DATASETS = {
         "SegmentNumber", "SegmentCodeKey", "SegmentCodeDescription",
     )),
     "purchase-orders": ("Purchase orders", "PO/POPurchaseOrders", ("PurchaseOrderNumber", "Vendor")),
-    "receipts": ("Goods receipts", "PO/POReceipts", ("ReceiptNumber", "PurchaseOrderNumber", "Vendor")),
+    "receipts": ("Goods receipts", "PO/POGetReceipts", ("ReceiptNumber", "PurchaseOrderNumber", "Vendor")),
     "invoices": ("Invoices and payments", "AP/APPostedDocuments", (
         "DocumentNumber", "VendorNumber", "DocumentDate", "DueDate",
         "DocumentType", "CurrencyCode", "VendorCurrencyInvoiceAmount", "VendorCurrencyAmountDue",

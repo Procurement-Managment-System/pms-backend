@@ -12,9 +12,16 @@ from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_GET
 from joserfc.errors import JoseError
 
-from .grants import remember_assignment_grants
+from .models import AuthIdentity
+from .grants import (
+    assignment_permissions,
+    has_permission_claim,
+    has_role_claim,
+    remember_assignment_grants,
+    roles_for_permissions,
+)
+from .provisioning import resolve_or_provision_identity
 from .oauth import oauth
-from .provisioning import identity_for_sign_in, sync_managed_roles
 from .sessions import SSO_SESSION_KEY, fetch_greenhill_userinfo, has_pms_access
 
 logger = logging.getLogger(__name__)
@@ -44,7 +51,7 @@ def login_view(request):
 @require_GET
 @never_cache
 def callback_view(request):
-    """Exchange the code and open a session for the verified PMS account."""
+    """Exchange the code and open or provision the user's linked PMS account."""
     _require_sso()
 
     try:
@@ -73,9 +80,8 @@ def callback_view(request):
         or not isinstance(access_token, str)
         or not access_token
     ):
-        logger.warning("GreenHill callback returned incomplete or unexpected token claims")
         return _login_error("verification_failed")
-    if "authorized_systems" not in claims:
+    if any(key not in claims for key in ("authorized_systems", "email", "email_verified", "roles", "permissions")):
         try:
             response = fetch_greenhill_userinfo(access_token, oauth)
             if response.status_code in (401, 403):
@@ -91,25 +97,41 @@ def callback_view(request):
         if not isinstance(userinfo, dict) or userinfo.get("sub") != subject:
             logger.warning("GreenHill UserInfo did not match the verified subject")
             return _login_error("verification_failed")
-        claims = {**claims, **userinfo}
+        claims = {**userinfo, **claims}
+    if claims.get("email_verified") is not True:
+        return _login_error("verification_failed")
 
-    if not has_pms_access(claims):
-        logger.warning("GreenHill callback claims did not grant PMS access")
+    if (
+        not has_pms_access(claims)
+        or not has_permission_claim(claims)
+        or not has_role_claim(claims)
+    ):
+        # A signed but incomplete/removed PMS grant must not leave old local
+        # compatibility roles or reviewer/approver eligibility behind.
+        remember_assignment_grants(issuer=settings.OIDC_ISSUER, subject=subject, claims={})
+        logger.warning("GreenHill callback claims did not include a complete PMS grant")
         return _login_error("access_denied")
 
-    identity = identity_for_sign_in(subject, claims)
+    already_linked = AuthIdentity.objects.filter(
+        issuer=settings.OIDC_ISSUER, subject=subject,
+    ).exists()
+    if not already_linked and not roles_for_permissions(
+        assignment_permissions(claims), claims.get("roles", []),
+    ):
+        return _login_error("access_denied")
+    identity = resolve_or_provision_identity(
+        issuer=settings.OIDC_ISSUER,
+        subject=subject,
+        claims=claims,
+    )
     if identity is None:
         return _login_error("account_not_linked")
-    if not sync_managed_roles(identity, claims):
-        logger.warning("GreenHill callback could not map a PMS role for the linked account")
+    if not identity.user.is_active:
         return _login_error("access_denied")
 
     # Read the same client-scoped permissions at sign-in and on session recheck.
     # Some providers return only identity claims in the ID token.
-    if "permissions" in claims:
-        remember_assignment_grants(issuer=identity.issuer, subject=subject, claims=claims)
-    if identity.manages_roles:
-        identity.user.refresh_from_db(fields=["is_staff"])
+    remember_assignment_grants(issuer=identity.issuer, subject=subject, claims=claims)
     login(request, identity.user, backend="django.contrib.auth.backends.ModelBackend")
     request.session[SSO_SESSION_KEY] = {
         "issuer": settings.OIDC_ISSUER,

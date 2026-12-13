@@ -1,5 +1,18 @@
 from rest_framework.permissions import SAFE_METHODS, BasePermission
 from rest_framework.exceptions import NotFound
+from django.conf import settings
+
+from shared_auth.grants import (
+    AUDIT_PERMISSION,
+    CFO_PERMISSION,
+    CONTRACT_PERMISSION,
+    FINANCE_PERMISSION,
+    PROCUREMENT_MANAGER_PERMISSION,
+    REQUEST_PERMISSION,
+    STORE_PERMISSION,
+    SYSTEM_ADMIN_PERMISSION,
+    has_pms_permission,
+)
 
 
 FINANCE_ROLE_PATTERN = r"^(finance|finance officer|cfo|chief financial officer)$"
@@ -15,6 +28,8 @@ def _is_active_internal(user):
 
 
 def is_auditor(user):
+    if settings.PMS_SSO_ENABLED:
+        return _is_active_internal(user) and has_pms_permission(user, AUDIT_PERMISSION)
     return bool(
         _is_active_internal(user)
         and user.groups.filter(name__iregex=AUDITOR_ROLE_PATTERN).exists()
@@ -22,6 +37,8 @@ def is_auditor(user):
 
 
 def is_cfo(user):
+    if settings.PMS_SSO_ENABLED:
+        return _is_active_internal(user) and has_pms_permission(user, CFO_PERMISSION)
     return bool(
         _is_active_internal(user)
         and user.groups.filter(name__iregex=CFO_ROLE_PATTERN).exists()
@@ -36,6 +53,8 @@ def is_board_member(user):
 
 
 def is_contract_officer(user):
+    if settings.PMS_SSO_ENABLED:
+        return _is_active_internal(user) and has_pms_permission(user, CONTRACT_PERMISSION)
     return bool(
         _is_active_internal(user)
         and user.groups.filter(name__iregex=CONTRACT_OFFICER_ROLE_PATTERN).exists()
@@ -49,6 +68,11 @@ def is_department_head(user):
 
 
 def is_admin(user):
+    if settings.PMS_SSO_ENABLED:
+        return bool(
+            user and user.is_authenticated and user.is_active
+            and has_pms_permission(user, SYSTEM_ADMIN_PERMISSION)
+        )
     return bool(user and user.is_authenticated and user.is_active and (user.is_staff or user.is_superuser))
 
 
@@ -65,6 +89,11 @@ class CanAccessProcurement(BasePermission):
             return False
         if is_auditor(user):
             return request.method in SAFE_METHODS
+        if settings.PMS_SSO_ENABLED:
+            return (
+                has_pms_permission(user, PROCUREMENT_MANAGER_PERMISSION)
+                or is_admin(user)
+            )
         return bool(user.is_staff or user.is_superuser or user.groups.filter(
             name__iregex=PROCUREMENT_ROLE_PATTERN
         ).exists())
@@ -212,6 +241,8 @@ class IsStoreManager(BasePermission):
             return False
         if not IsInternalUser().has_permission(request, view):
             return False
+        if settings.PMS_SSO_ENABLED:
+            return has_pms_permission(user, STORE_PERMISSION)
         return bool(
             user.is_staff
             or user.is_superuser
@@ -230,6 +261,8 @@ class IsSystemAdmin(BasePermission):
             return False
         if is_auditor(user):
             return request.method in SAFE_METHODS
+        if settings.PMS_SSO_ENABLED:
+            return has_pms_permission(user, SYSTEM_ADMIN_PERMISSION)
         return bool(user.is_staff or user.is_superuser)
 
 
@@ -247,7 +280,11 @@ class IsStrictSystemAdmin(BasePermission):
             and IsInternalUser().has_permission(request, view)
             and IsNotStoreManager().has_permission(request, view)
             and IsNotAuditor().has_permission(request, view)
-            and (user.is_staff or user.is_superuser)
+            and (
+                has_pms_permission(user, SYSTEM_ADMIN_PERMISSION)
+                if settings.PMS_SSO_ENABLED
+                else (user.is_staff or user.is_superuser)
+            )
         )
 
 
@@ -271,6 +308,8 @@ class IsAdminOrReadOnly(BasePermission):
             return False
         if request.method in SAFE_METHODS:
             return True
+        if settings.PMS_SSO_ENABLED:
+            return has_pms_permission(user, SYSTEM_ADMIN_PERMISSION)
         return bool(user.is_staff or user.is_superuser)
 
 
@@ -310,6 +349,8 @@ class CanAccessFinance(BasePermission):
             return False
         if is_auditor(user):
             return request.method in SAFE_METHODS
+        if settings.PMS_SSO_ENABLED:
+            return has_pms_permission(user, FINANCE_PERMISSION) or is_admin(user)
         return bool(user.is_staff or user.is_superuser or user.groups.filter(
             name__iregex=FINANCE_ROLE_PATTERN
         ).exists())
@@ -342,6 +383,8 @@ class IsRequester(BasePermission):
 
     def has_permission(self, request, view):
         user = request.user
+        if settings.PMS_SSO_ENABLED and not has_pms_permission(user, REQUEST_PERMISSION):
+            return False
         return bool(
             user
             and user.is_authenticated

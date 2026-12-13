@@ -2,6 +2,7 @@ from django.urls import path
 
 from .views import (
     CatalogueSubmissionView, CatalogueReviewView, CatalogueSourceView,
+    CatalogueSuggestionView, CatalogueReviewerCategoriesView,
     CatalogueCategoryDetailView,
     CatalogueCategoryListView,
     FrontendCatalogueDetailView,
@@ -13,6 +14,8 @@ from .views import (
 
 urlpatterns = [
     path("catalogue/submissions/", CatalogueSubmissionView.as_view(), name="catalogue-submissions"),
+    path("catalogue/suggestions/", CatalogueSuggestionView.as_view(), name="catalogue-suggestions"),
+    path("catalogue/reviewer-categories/", CatalogueReviewerCategoriesView.as_view(), name="catalogue-reviewer-categories"),
     path("catalogue/submissions/<int:pk>/review/", CatalogueReviewView.as_view(), name="catalogue-review"),
     path("catalogue/submissions/<int:pk>/source/", CatalogueSourceView.as_view(), name="catalogue-source"),
     path("catalogue/items/", CatalogueItemListView.as_view(), name="catalogue-item-list"),

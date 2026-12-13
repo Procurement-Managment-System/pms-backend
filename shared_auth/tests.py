@@ -12,6 +12,7 @@ from django.contrib.sessions.models import Session
 from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.test import Client, TestCase, override_settings
+from django.utils import timezone
 from joserfc import jwt
 from joserfc.jwk import RSAKey
 from requests import Response
@@ -19,6 +20,7 @@ from requests import Response
 from suppliers.models import Supplier, SupplierAccount
 
 from .models import AuthIdentity
+from .grants import PROCUREMENT_MANAGER_PERMISSION, REQUEST_PERMISSION
 from .oauth import register_greenhill
 from .sessions import SSO_SESSION_KEY
 
@@ -66,9 +68,26 @@ class StaffSingleSignOnTests(TestCase):
         self.start_patch(patch("shared_auth.views.oauth", registry))
         self.start_patch(patch("shared_auth.sessions.oauth", registry))
         self.start_patch(patch("requests.sessions.Session.send", side_effect=self.provider))
-        self.token_claims = {"authorized_systems": ["PMS"], "sub": SUBJECT}
+        self.permission_claim = {
+            "pms": ["pms_request_create", "pms_procurement_manage"],
+        }
+        self.token_claims = {
+            "email": self.staff.email,
+            "email_verified": True,
+            "authorized_systems": ["PMS"],
+            "permissions": self.permission_claim,
+            "roles": ["pms.procurement_officer"],
+            "sub": SUBJECT,
+        }
         self.userinfo_status = 200
-        self.userinfo = {"authorized_systems": ["PMS"], "sub": SUBJECT}
+        self.userinfo = {
+            "email": self.staff.email,
+            "email_verified": True,
+            "authorized_systems": ["PMS"],
+            "permissions": self.permission_claim,
+            "roles": ["pms.procurement_officer"],
+            "sub": SUBJECT,
+        }
         self.token_requests = 0
         self.include_id_token = True
 
@@ -168,7 +187,14 @@ class StaffSingleSignOnTests(TestCase):
         session = self.session()
         data = session.json()
         self.assertEqual(data["user"]["id"], str(self.staff.pk))
-        self.assertEqual(data["user"]["roles"], ["Procurement Officer"])
+        self.assertEqual(
+            data["user"]["roles"],
+            ["General User", "Procurement Officer"],
+        )
+        self.assertEqual(
+            data["user"]["permissions"],
+            sorted([REQUEST_PERMISSION, PROCUREMENT_MANAGER_PERMISSION]),
+        )
         self.assertTrue(data["ssoEnabled"])
         self.assertEqual(data["authMethod"], "greenhill")
         self.assertNotIn(TOKEN, session.content.decode())
@@ -207,84 +233,6 @@ class StaffSingleSignOnTests(TestCase):
         self.assertIn("ssoError=verification_failed", self.callback()["Location"])
         self.assertFalse(self.session().json()["authenticated"])
 
-    def test_first_login_creates_a_passwordless_user_with_only_pms_roles(self):
-        group, _ = Group.objects.get_or_create(name="General User")
-        self.token_claims.update(
-            sub="new-staff", email="new-staff@example.test",
-            roles=["pms.general_user", "eid.system_administrator", "pms.unknown"],
-        )
-        self.sign_in()
-
-        identity = AuthIdentity.objects.get(issuer=ISSUER, subject="new-staff")
-        user = identity.user
-        self.assertTrue(identity.manages_roles)
-        self.assertFalse(user.has_usable_password())
-        self.assertFalse(user.is_staff)
-        self.assertFalse(user.is_superuser)
-        self.assertEqual(list(user.groups.all()), [group])
-        self.assertEqual(self.session().json()["user"]["id"], str(user.pk))
-
-        self.sign_in()
-        self.assertEqual(self.session().json()["user"]["id"], str(user.pk))
-        self.assertEqual(get_user_model().objects.filter(email=user.email).count(), 1)
-
-    def test_first_login_maps_cfo_to_the_pms_group(self):
-        group, _ = Group.objects.get_or_create(name="Chief Financial Officer")
-        self.token_claims.update(
-            sub="new-cfo", email="new-cfo@example.test",
-            roles=["pms.chief_financial_officer"],
-        )
-        self.sign_in()
-
-        identity = AuthIdentity.objects.get(issuer=ISSUER, subject="new-cfo")
-        self.assertEqual(list(identity.user.groups.all()), [group])
-
-    def test_first_login_does_not_attach_to_an_existing_email(self):
-        self.token_claims.update(
-            sub="different-subject", email=self.staff.email.upper(), roles=["pms.general_user"],
-        )
-        Group.objects.get_or_create(name="General User")
-        self.begin()
-
-        self.assertIn("ssoError=account_not_linked", self.callback()["Location"])
-        self.assertFalse(AuthIdentity.objects.filter(subject="different-subject").exists())
-        self.assertFalse(self.session().json()["authenticated"])
-
-    def test_role_changes_reach_an_open_session_and_removal_ends_it(self):
-        Group.objects.get_or_create(name="System Administrator")
-        Group.objects.get_or_create(name="General User")
-        self.token_claims.update(
-            sub="managed-admin", email="managed-admin@example.test",
-            roles=["pms.system_administrator"],
-        )
-        self.sign_in()
-        user = AuthIdentity.objects.get(subject="managed-admin").user
-        self.assertTrue(user.is_staff)
-        self.assertFalse(user.is_superuser)
-
-        self.userinfo = {
-            "sub": "managed-admin", "authorized_systems": ["PMS"], "roles": ["pms.general_user"],
-        }
-        self.expire_recheck()
-        self.assertEqual(self.session().json()["user"]["roles"], ["General User"])
-        user.refresh_from_db()
-        self.assertFalse(user.is_staff)
-
-        self.userinfo["roles"] = ["eid.system_administrator"]
-        self.expire_recheck()
-        self.assertFalse(self.session().json()["authenticated"])
-        self.assertFalse(user.groups.exists())
-
-    def test_existing_manual_links_keep_their_local_roles(self):
-        Group.objects.get_or_create(name="General User")
-        self.token_claims["roles"] = ["pms.general_user"]
-        self.sign_in()
-        self.assertEqual(self.session().json()["user"]["roles"], ["Procurement Officer"])
-
-        self.userinfo["roles"] = ["pms.general_user"]
-        self.expire_recheck()
-        self.assertEqual(self.session().json()["user"]["roles"], ["Procurement Officer"])
-
     def test_token_for_other_subject_does_not_create_account(self):
         self.token_claims["sub"] = "unlinked"
         self.begin()
@@ -292,10 +240,90 @@ class StaffSingleSignOnTests(TestCase):
         self.assertFalse(self.session().json()["authenticated"])
         self.assertEqual(get_user_model().objects.count(), 2)
 
+    def test_authorized_new_user_is_created_and_linked_on_first_sign_in(self):
+        claims = {
+            "email": "newstaff@example.test",
+            "email_verified": True,
+            "authorized_systems": ["PMS"],
+            "permissions": {"pms": ["pms_request_create", "pms_procurement_manage"]},
+            "roles": ["pms.procurement_officer"],
+            "sub": "new-staff-subject",
+        }
+        self.token_claims = dict(claims)
+        self.userinfo = dict(claims)
+
+        self.begin()
+        self.callback()
+
+        session = self.session().json()
+        self.assertTrue(session["authenticated"])
+        self.assertEqual(session["user"]["email"], "newstaff@example.test")
+        self.assertEqual(
+            set(session["user"]["roles"]),
+            {"General User", "Procurement Officer"},
+        )
+        self.assertTrue(
+            AuthIdentity.objects.filter(
+                issuer=ISSUER, subject="new-staff-subject",
+                user__email="newstaff@example.test",
+            ).exists()
+        )
+
+    def test_verified_email_links_an_existing_unlinked_pms_account(self):
+        existing = get_user_model().objects.create_user(
+            username="existing-staff", email="existing@example.test",
+        )
+        claims = {
+            "email": existing.email,
+            "email_verified": True,
+            "authorized_systems": ["PMS"],
+            "permissions": {"pms": ["pms_request_create", "requisition_approve"]},
+            "roles": ["pms.approver"],
+            "sub": "existing-staff-subject",
+        }
+        self.token_claims = dict(claims)
+        self.userinfo = dict(claims)
+
+        self.begin()
+        self.callback()
+
+        self.assertEqual(self.session().json()["user"]["email"], existing.email)
+        self.assertEqual(
+            AuthIdentity.objects.get(issuer=ISSUER, subject="existing-staff-subject").user_id,
+            existing.pk,
+        )
+
+    def test_unverified_email_cannot_create_or_link_a_pms_account(self):
+        self.token_claims["sub"] = "unverified-subject"
+        self.token_claims["email"] = "unverified@example.test"
+        self.token_claims["email_verified"] = False
+        self.begin()
+
+        self.assertIn("ssoError=verification_failed", self.callback()["Location"])
+        self.assertFalse(self.session().json()["authenticated"])
+        self.assertFalse(
+            get_user_model().objects.filter(email="unverified@example.test").exists()
+        )
+
     def test_token_without_pms_access_is_rejected(self):
         self.token_claims["authorized_systems"] = ["EID"]
         self.begin()
         self.assertIn("ssoError=access_denied", self.callback()["Location"])
+
+    def test_token_without_pms_permission_list_is_rejected_and_clears_cached_roles(self):
+        self.staff.groups.add(Group.objects.get_or_create(name="Budget Holder")[0])
+        identity = self.staff.auth_identity
+        identity.permission_codes = [REQUEST_PERMISSION, PROCUREMENT_MANAGER_PERMISSION]
+        identity.grants_checked_at = timezone.now()
+        identity.save(update_fields=["permission_codes", "grants_checked_at"])
+        self.token_claims.pop("permissions")
+        self.userinfo.pop("permissions")
+        self.begin()
+
+        self.assertIn("ssoError=access_denied", self.callback()["Location"])
+        self.staff.refresh_from_db()
+        self.assertEqual(set(self.staff.groups.values_list("name", flat=True)), {"Budget Holder"})
+        self.assertEqual(self.staff.auth_identity.permission_codes, [])
 
     def test_missing_id_token_access_claim_uses_userinfo(self):
         del self.token_claims["authorized_systems"]
