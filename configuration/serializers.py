@@ -461,7 +461,7 @@ class FinancialYearSerializer(serializers.ModelSerializer):
 
 
 class BudgetAllocationSerializer(serializers.ModelSerializer):
-    amount = serializers.DecimalField(max_digits=16, decimal_places=2, min_value=0)
+    amount = serializers.DecimalField(max_digits=16, decimal_places=2, min_value=Decimal("0.01"))
 
     class Meta:
         model = BudgetAllocation
@@ -492,7 +492,7 @@ class BudgetAllocationSerializer(serializers.ModelSerializer):
 
 class BudgetLineSerializer(AutomaticCodeMixin, serializers.ModelSerializer):
     code_kind = "budgetline"
-    amount = serializers.DecimalField(max_digits=16, decimal_places=2, min_value=0)
+    amount = serializers.DecimalField(max_digits=16, decimal_places=2, min_value=Decimal("0.01"))
 
     class Meta:
         model = BudgetLine

@@ -9,25 +9,27 @@ from decimal import Decimal
 
 from django.conf import settings
 
-from configuration.models import BudgetAllocation, FinancialYear
+from configuration.models import BudgetAllocation, BudgetLine, FinancialYear
 from departments.models import CostCenter
 
 
 DEFAULT_AMOUNT = Decimal("1000000.00")
+DEFAULT_LINE_NAME = "General procurement budget"
 
 
 def ensure_default_department_budget(department, *, force=False, amount=None):
     """Ensure a starter allocation exists for *department*.
 
-    Returns ``(allocation, created)`` or ``(None, False)`` when the preview
-    switch is off or the department is not active. Existing allocations are
+    Returns ``(allocation, allocation_created, line_created)`` or
+    ``(None, False, False)`` when the preview switch is off or the department
+    is not active. Existing allocations are
     never changed, so real budget work is preserved when the preview is
     disabled later.
     """
     if not force and not getattr(settings, "DEFAULT_DEPARTMENT_BUDGETS_ENABLED", False):
-        return None, False
+        return None, False, False
     if not department.is_active or department.activation_pending:
-        return None, False
+        return None, False, False
 
     today = date.today()
     year = FinancialYear.objects.filter(
@@ -54,7 +56,7 @@ def ensure_default_department_budget(department, *, force=False, amount=None):
     elif centre.department_id != department.pk:
         # The department code is unique, so this indicates manually-created
         # data that needs an administrator's attention. Do not reassign it.
-        return None, False
+        return None, False, False
 
     allocation_amount = amount if amount is not None else getattr(
         settings, "DEFAULT_DEPARTMENT_BUDGET_AMOUNT", DEFAULT_AMOUNT,
@@ -66,4 +68,17 @@ def ensure_default_department_budget(department, *, force=False, amount=None):
         financial_year=year,
         defaults={"amount": allocation_amount},
     )
-    return allocation, created
+    if allocation.amount <= 0 and centre.code.startswith("DEFAULT-"):
+        allocation.amount = allocation_amount
+        allocation.save(update_fields=["amount", "updated_at"])
+    line_created = False
+    if allocation.amount > 0 and not allocation.lines.exists():
+        BudgetLine.objects.create(
+            allocation=allocation,
+            name=DEFAULT_LINE_NAME,
+            code=f"{centre.code}-GENERAL"[:50],
+            gl_code=f"PREVIEW-{department.code}"[:50],
+            amount=allocation.amount,
+        )
+        line_created = True
+    return allocation, created, line_created

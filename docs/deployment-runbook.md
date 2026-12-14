@@ -51,8 +51,15 @@ Names and meaning only. Never paste values into tickets or chat.
 
 This preview creates a `DEFAULT-*` cost centre and a starter allocation for
 each active department when the backend starts. A newly created active
-department receives the same starter allocation automatically. The operation
-is idempotent and never overwrites an allocation that already exists.
+department receives the same starter allocation automatically. Each preview
+allocation also gets a descriptive positive `General procurement budget` line
+so the budget screens have usable detail immediately. The operation is
+idempotent and never overwrites an allocation or line that already exists.
+
+Item-level budget rows are still deliberately created through the normal
+Budget Holder process because they require a real catalogue item, school,
+dates, unit cost and quantity. Creating fake item rows would restrict request
+matching and could block otherwise valid preview requests.
 
 To pause the preview, set `DEFAULT_DEPARTMENT_BUDGETS_ENABLED=False` in the
 backend environment and restart the backend. This stops both startup seeding

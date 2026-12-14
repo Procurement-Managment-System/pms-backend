@@ -6,7 +6,7 @@ from django.core.management import call_command
 from django.test import TestCase, override_settings
 
 from departments.models import CostCenter, Department
-from .models import BudgetAllocation, FinancialYear
+from .models import BudgetAllocation, BudgetLine, FinancialYear
 
 
 class DefaultDepartmentBudgetCommandTests(TestCase):
@@ -28,6 +28,10 @@ class DefaultDepartmentBudgetCommandTests(TestCase):
         centre = CostCenter.objects.get(department=department)
         allocation = BudgetAllocation.objects.get(cost_center=centre, financial_year=year)
         self.assertEqual(allocation.amount, Decimal("1000000.00"))
+        line = BudgetLine.objects.get(allocation=allocation)
+        self.assertEqual(line.name, "General procurement budget")
+        self.assertEqual(line.amount, Decimal("1000000.00"))
+        self.assertGreater(line.amount, Decimal("0.00"))
         self.assertEqual(BudgetAllocation.objects.count(), 1)
 
     @override_settings(

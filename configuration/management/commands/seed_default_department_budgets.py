@@ -38,14 +38,14 @@ class Command(BaseCommand):
             self.stdout.write("Default department budgets are disabled; no changes made.")
             return
 
-        created_centres = created_allocations = 0
+        created_centres = created_allocations = created_lines = 0
         for department in Department.objects.filter(
             is_active=True, activation_pending=False,
         ).order_by("pk"):
             before = department.cost_centers.filter(
                 code=f"DEFAULT-{department.code}"[:30],
             ).exists()
-            allocation, created = ensure_default_department_budget(
+            allocation, created, line_created = ensure_default_department_budget(
                 department,
                 force=True,
                 amount=amount,
@@ -56,8 +56,10 @@ class Command(BaseCommand):
                 )
             created_centres += int(not before)
             created_allocations += int(created)
+            created_lines += int(line_created)
 
         self.stdout.write(self.style.SUCCESS(
             "Default department budgets ready: "
-            f"{created_centres} cost centres and {created_allocations} allocations created."
+            f"{created_centres} cost centres, {created_allocations} allocations, "
+            f"and {created_lines} budget lines created."
         ))
