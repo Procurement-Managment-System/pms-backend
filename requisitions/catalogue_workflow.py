@@ -70,6 +70,14 @@ def find_budget(req, lock=False):
         budgets = budgets.select_for_update()
     records = list(budgets[:2])
     if len(records) != 1:
+        pending = OrganisationBudget.objects.filter(
+            school_id=req.school_id, shop_id=req.shop_id,
+            financial_year__is_closed=False,
+            financial_year__start_date__lte=today, financial_year__end_date__gte=today,
+            approved=False,
+        ).first()
+        if pending:
+            raise ValidationError({'budget': 'A budget already exists for this school or shop and financial year, but Finance approval is still pending.'})
         raise ValidationError({'budget': 'Set up one approved school or shop budget for the current financial year.'})
     return records[0]
 
