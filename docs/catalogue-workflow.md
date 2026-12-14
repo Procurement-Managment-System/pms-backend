@@ -40,9 +40,10 @@ while approved funds/prices stay in effect; reductions below commitments fail.
 
 Approved legacy school BudgetSubmissions are mirrored into this annual pool when
 their allocations reconcile exactly. Existing approved submissions can be safely
-previewed and mirrored with `python manage.py sync_approved_school_budgets` and
-`--apply`; existing catalogue pools are never overwritten. Legacy allocation
-records remain unchanged. Shop budgets continue to use the organisation-budget flow.
+previewed with `python manage.py sync_approved_school_budgets --school "<school name>"`
+and mirrored with the same command plus `--apply`; applying requires a school name.
+Existing catalogue pools are never overwritten. Legacy allocation records remain
+unchanged. Shop budgets continue to use the organisation-budget flow.
 
 Submission and corrections lock request/budget before changing reservations.
 Historic scoped commitments/payments consume the same pool. Historic funded

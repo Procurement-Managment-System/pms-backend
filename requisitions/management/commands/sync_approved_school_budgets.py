@@ -2,7 +2,7 @@
 
 from decimal import Decimal
 
-from django.core.management.base import BaseCommand
+from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 
 from configuration.models import BudgetSubmission
@@ -15,15 +15,21 @@ class Command(BaseCommand):
 
     def add_arguments(self, parser):
         parser.add_argument("--apply", action="store_true", help="Create missing approved catalogue budget pools.")
+        parser.add_argument("--school", help="Exact school name to preview or sync.")
 
     def handle(self, *args, **options):
+        if options["apply"] and not options["school"]:
+            raise CommandError("Pass --school with the exact school name before applying a budget mirror.")
         today = organisation_today()
         pairs = BudgetSubmission.objects.filter(
             status="Approved", school__isnull=False,
             financial_year__is_closed=False,
             financial_year__start_date__lte=today,
             financial_year__end_date__gte=today,
-        ).values_list("school_id", "financial_year_id").distinct().order_by("school_id", "financial_year_id")
+        )
+        if options["school"]:
+            pairs = pairs.filter(school__name__iexact=options["school"].strip())
+        pairs = pairs.values_list("school_id", "financial_year_id").distinct().order_by("school_id", "financial_year_id")
         if not pairs:
             self.stdout.write("No approved school budget submissions for the current financial year.")
             return
