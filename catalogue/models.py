@@ -83,6 +83,10 @@ class CatalogueCategory(models.Model):
     type = models.CharField(max_length=20, choices=CatalogueItem.ItemType.choices)
     is_active = models.BooleanField(default=True)
     description = models.TextField(blank=True)
+    reviewer_category = models.ForeignKey(
+        "ReviewerCategory", null=True, blank=True, on_delete=models.PROTECT,
+        related_name="catalogue_categories",
+    )
 
     class Meta:
         ordering = ["name", "pk"]
