@@ -70,6 +70,10 @@ class CatalogueItemSerializer(AutomaticCodeMixin, AvailabilityMixin, serializers
 
     def to_representation(self, instance):
         data = super().to_representation(instance)
+        category = getattr(instance, "category_record", None)
+        if category and category.reviewer_category_id:
+            data["reviewer_category"] = category.reviewer_category_id
+            data["reviewer_category_name"] = category.reviewer_category.name
         names = data.get('categories', [])
         if data.get('category') not in names:
             data['category'] = names[0] if names else ''
@@ -225,10 +229,16 @@ class CatalogueCategorySerializer(AutomaticCodeMixin, AvailabilityMixin, seriali
     status = CategoryStatusField(source="is_active")
     itemCount = serializers.SerializerMethodField()
     availability = AvailabilityField(required=False)
+    reviewer_category_name = serializers.CharField(
+        source="reviewer_category.name", read_only=True, allow_null=True,
+    )
 
     class Meta:
         model = CatalogueCategory
-        fields = ["id", "name", "code", "type", "status", "description", "itemCount", "availability", "school_types"]
+        fields = [
+            "id", "name", "code", "type", "status", "description", "itemCount",
+            "availability", "school_types", "reviewer_category", "reviewer_category_name",
+        ]
 
     def validate_name(self, value):
         from .identity import clean_name
@@ -242,6 +252,16 @@ class CatalogueCategorySerializer(AutomaticCodeMixin, AvailabilityMixin, seriali
         if not value or matches.exists():
             raise serializers.ValidationError(
                 "Use a non-empty category name that is not already registered."
+            )
+        return value
+
+    def validate_reviewer_category(self, value):
+        if value and (
+            not value.department.is_active
+            or value.department.activation_pending
+        ):
+            raise serializers.ValidationError(
+                "Choose a reviewer category in an active shared department."
             )
         return value
 
