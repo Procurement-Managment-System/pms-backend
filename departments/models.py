@@ -6,7 +6,7 @@ from django.db.models.functions import Coalesce
 class Department(models.Model):
     """An organizational department and its current department head."""
 
-    name = models.CharField(max_length=120, unique=True)
+    name = models.CharField(max_length=150, unique=True)
     code = models.CharField(max_length=20, unique=True)
     # Keep the legacy primary name for older clients; campuses is the
     # authoritative multi-school assignment for the organisation workspace.
@@ -43,7 +43,8 @@ class Department(models.Model):
 class School(models.Model):
     """A school and the head responsible for it."""
 
-    name = models.CharField(max_length=120, unique=True)
+    name = models.CharField(max_length=150, unique=True)
+    auth_id = models.BigIntegerField(null=True, blank=True, unique=True)
     physical_campus = models.ForeignKey("PhysicalCampus", null=True, blank=True, on_delete=models.PROTECT, related_name="schools")
     school_type = models.CharField(max_length=16, blank=True, default='', choices=[
         ('nursery', 'Nursery'), ('primary', 'Primary'), ('secondary', 'Secondary'),
@@ -166,12 +167,34 @@ class DepartmentMembership(models.Model):
         return f"{self.user} — {self.department}"
 class PhysicalCampus(models.Model):
     name = models.CharField(max_length=120, unique=True)
+    auth_id = models.BigIntegerField(null=True, blank=True, unique=True)
 
     class Meta:
         ordering = ["name"]
 
     def __str__(self):
         return self.name
+
+
+class AuthDepartmentLink(models.Model):
+    """Stable mapping from one Auth department to a shared PMS department."""
+
+    auth_id = models.BigIntegerField(unique=True)
+    auth_name = models.CharField(max_length=150)
+    school = models.ForeignKey(
+        School, on_delete=models.PROTECT, related_name="auth_department_links",
+    )
+    department = models.ForeignKey(
+        Department, on_delete=models.PROTECT, related_name="auth_department_links",
+    )
+    is_active = models.BooleanField(default=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["auth_name", "auth_id"]
+
+    def __str__(self):
+        return f"Auth department {self.auth_id}: {self.auth_name} → {self.department}"
 
 
 class Shop(models.Model):

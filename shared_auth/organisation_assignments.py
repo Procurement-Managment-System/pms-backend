@@ -10,6 +10,7 @@ import logging
 from django.db import transaction
 
 from departments.models import (
+    AuthDepartmentLink,
     Department,
     DepartmentMembership,
     ReviewerAssignment,
@@ -33,16 +34,19 @@ def _unique_named(queryset, name):
 @transaction.atomic
 def clear_auth_organisation_assignments(user):
     """Deactivate Auth-managed scope after Auth access has been removed."""
-    assignments = DepartmentMembership.objects.select_for_update().filter(
+    # DepartmentMembership's default ordering joins its nullable department
+    # FK. Clear that ordering before locking; PostgreSQL cannot FOR UPDATE the
+    # nullable side of the resulting outer join.
+    assignments = DepartmentMembership.objects.filter(
         user=user,
         assignment_source=DepartmentMembership.AssignmentSource.AUTH,
         is_active=True,
-    )
+    ).order_by().select_for_update()
     for membership in assignments:
         membership.is_active = False
         membership.is_primary = False
         membership.save(update_fields=["is_active", "is_primary"])
-    ReviewerAssignment.objects.select_for_update().filter(
+    ReviewerAssignment.objects.filter(
         user=user,
         assignment_source=ReviewerAssignment.AssignmentSource.AUTH,
         is_active=True,
@@ -69,6 +73,10 @@ def sync_auth_organisation_assignments(user, claims):
     departments = list(Department.objects.filter(
         is_active=True, activation_pending=False,
     ).prefetch_related("campuses"))
+    auth_department_links = {
+        (link.auth_id, link.school_id): link
+        for link in AuthDepartmentLink.objects.select_related("department")
+    }
     desired = {}
     desired_reviewer_scopes = set()
     can_review = REVIEW_PERMISSION in assignment_permissions(claims)
@@ -79,12 +87,32 @@ def sync_auth_organisation_assignments(user, claims):
 
         school_name = row.get("school")
         department_name = row.get("department")
+        school_source_id = row.get("school_id")
+        department_source_id = row.get("department_id")
         if not school_name and not department_name:
             # Campus-only placement has no direct requester/reviewer scope in PMS.
             continue
 
-        school = _unique_named(schools, school_name) if school_name else None
-        department = _unique_named(departments, department_name) if department_name else None
+        school = next(
+            (item for item in schools if item.auth_id == school_source_id), None,
+        ) if isinstance(school_source_id, int) and not isinstance(school_source_id, bool) else None
+        if school is None and school_name:
+            named_school = _unique_named(schools, school_name)
+            if named_school and named_school.auth_id in (None, school_source_id):
+                school = named_school
+
+        department_link = auth_department_links.get((department_source_id, school.pk)) if (
+            isinstance(department_source_id, int)
+            and not isinstance(department_source_id, bool)
+            and school is not None
+        ) else None
+        department = (
+            department_link.department
+            if department_link and department_link.is_active
+            else None
+        )
+        if department is None and department_link is None and department_name:
+            department = _unique_named(departments, department_name)
         if (school_name and school is None) or (department_name and department is None):
             logger.warning(
                 "Could not uniquely map Auth placement for user %s (school=%r, department=%r)",
