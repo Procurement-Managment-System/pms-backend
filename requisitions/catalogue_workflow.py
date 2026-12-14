@@ -70,6 +70,14 @@ def find_budget(req, lock=False):
         budgets = budgets.select_for_update()
     records = list(budgets[:2])
     if len(records) != 1:
+        pending = OrganisationBudget.objects.filter(
+            school_id=req.school_id, shop_id=req.shop_id,
+            financial_year__is_closed=False,
+            financial_year__start_date__lte=today, financial_year__end_date__gte=today,
+            approved=False,
+        ).first()
+        if pending:
+            raise ValidationError({'budget': 'A budget already exists for this school or shop and financial year, but Finance approval is still pending.'})
         raise ValidationError({'budget': 'Set up one approved school or shop budget for the current financial year.'})
     return records[0]
 
@@ -142,7 +150,10 @@ def configured_approver(req, classification):
 def resolve_lines(req, rows=None, budget=None):
     from catalogue.services import published_items
     from catalogue.availability import items_for, request_pairs
-    rows = list(rows if rows is not None else req.items.select_related('catalogue_item__reviewer_category__department'))
+    rows = list(rows if rows is not None else req.items.select_related(
+        'catalogue_item__reviewer_category__department',
+        'catalogue_item__category_record__reviewer_category__department',
+    ))
     allowed = set(items_for(published_items(), request_pairs(None, req.school)).values_list('pk', flat=True))
     # Shops have no school type. Only catalogue items shared without school restrictions qualify.
     if req.shop_id:
@@ -159,7 +170,12 @@ def resolve_lines(req, rows=None, budget=None):
             errors.append('This catalogue item is unavailable for the selected school or shop.')
         else:
             classification = line.requested_classification if item.classification_depends_on_use else item.procurement_class
-            category = item.reviewer_category
+            catalogue_category = item.category_record
+            category = (
+                catalogue_category.reviewer_category
+                if catalogue_category and catalogue_category.reviewer_category_id
+                else item.reviewer_category
+            )
             from catalogue.units import normalize_unit
             if normalize_unit(line.unit) != normalize_unit(item.unit):
                 errors.append('Use the catalogue unit of measure for this line.')

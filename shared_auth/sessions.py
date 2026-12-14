@@ -14,6 +14,7 @@ from .organisation_assignments import (
     clear_auth_organisation_assignments,
     sync_auth_organisation_assignments,
 )
+from .organisation_directory import sync_auth_organisation_directory
 
 SSO_SESSION_KEY = "greenhill_sso"
 RECHECK_SECONDS = 60
@@ -54,7 +55,7 @@ class GreenHillSessionMiddleware(MiddlewareMixin):
 
     def process_view(self, request, view_func, view_args, view_kwargs):
         match = request.resolver_match
-        if match.namespace == "shared_auth" or match.url_name == "auth-logout":
+        if match.namespace == "shared_auth" or match.url_name in {"auth-logout", "greenhill-sso-callback"}:
             return None
 
         sso = request.session.get(SSO_SESSION_KEY)
@@ -84,7 +85,13 @@ class GreenHillSessionMiddleware(MiddlewareMixin):
             return None
 
         try:
-            response = fetch_greenhill_userinfo(sso["access_token"], oauth)
+            metadata = oauth.greenhill.load_server_metadata()
+            response = requests.get(
+                metadata["userinfo_endpoint"],
+                headers={"Authorization": f'Bearer {sso["access_token"]}'},
+                timeout=5,
+                allow_redirects=False,
+            )
             if response.status_code in (401, 403):
                 remember_assignment_grants(issuer=sso["issuer"], subject=sso["subject"], claims={})
                 clear_auth_organisation_assignments(request.user)
@@ -110,6 +117,7 @@ class GreenHillSessionMiddleware(MiddlewareMixin):
             logout(request)
         else:
             remember_assignment_grants(issuer=sso["issuer"], subject=sso["subject"], claims=claims)
+            sync_auth_organisation_directory(claims)
             sync_auth_organisation_assignments(request.user, claims)
             request.session[SSO_SESSION_KEY] = {**sso, "checked_at": now}
         return None

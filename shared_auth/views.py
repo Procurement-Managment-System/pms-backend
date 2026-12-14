@@ -27,6 +27,7 @@ from .organisation_assignments import (
     sync_auth_organisation_assignments,
 )
 from .sessions import SSO_SESSION_KEY, fetch_greenhill_userinfo, has_pms_access
+from .organisation_directory import sync_auth_organisation_directory
 
 logger = logging.getLogger(__name__)
 
@@ -141,6 +142,7 @@ def callback_view(request):
     # Read the same client-scoped permissions at sign-in and on session recheck.
     # Some providers return only identity claims in the ID token.
     remember_assignment_grants(issuer=identity.issuer, subject=subject, claims=claims)
+    sync_auth_organisation_directory(claims)
     sync_auth_organisation_assignments(identity.user, claims)
     login(request, identity.user, backend="django.contrib.auth.backends.ModelBackend")
     request.session[SSO_SESSION_KEY] = {

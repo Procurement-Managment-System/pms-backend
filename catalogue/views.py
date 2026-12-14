@@ -233,7 +233,7 @@ class CatalogueCategoryListView(FinancePublicationRequired, generics.ListAPIView
 
     def get_queryset(self):
         items = visible_items(published_items(), self.request)
-        queryset = categories_with_item_counts(items).prefetch_related('availability')
+        queryset = categories_with_item_counts(items).select_related('reviewer_category').prefetch_related('availability')
         return queryset if manages_catalogue(self.request) else queryset.filter(pk__in=categories_for(organisation_pairs(self.request.user)).values('pk'))
 
 
@@ -243,7 +243,7 @@ class CatalogueCategoryDetailView(FinancePublicationRequired, generics.RetrieveA
     queryset = CatalogueCategory.objects.all()
 
     def get_queryset(self):
-        queryset = super().get_queryset().prefetch_related('availability')
+        queryset = super().get_queryset().select_related('reviewer_category').prefetch_related('availability')
         return queryset if manages_catalogue(self.request) else queryset.filter(pk__in=categories_for(organisation_pairs(self.request.user)).values('pk'))
 
     def delete(self, request, pk):

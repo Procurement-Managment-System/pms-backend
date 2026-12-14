@@ -728,9 +728,21 @@ def workspace_data(financial_year_id=None, user=None):
             "category",
             code=category.code,
             value=category.description,
-            details={"type": category.type, "availability": availability_data(category), "school_types": category.school_types},
+            details={
+                "type": category.type,
+                "availability": availability_data(category),
+                "school_types": category.school_types,
+                "reviewer_category": category.reviewer_category_id,
+            },
         )
         for category in CatalogueCategory.objects.prefetch_related('availability')
+    ]
+    from catalogue.models import ReviewerCategory
+    records["Reviewer category options"] = [
+        _row(category, "reviewercategory", owner=category.department.name)
+        for category in ReviewerCategory.objects.filter(
+            department__is_active=True, department__activation_pending=False,
+        ).select_related("department")
     ]
     records["Approval matrix"] = [
         _row(
@@ -1117,6 +1129,7 @@ def _payload(tab, record, target):
             "type": details.get("type", "goods").title(),
             **({'availability': details['availability']} if 'availability' in details else {}),
             **({'school_types': details['school_types']} if 'school_types' in details else {}),
+            "reviewer_category": details.get("reviewer_category") or None,
             "description": record["value"],
         }
     if prefix == "route":
