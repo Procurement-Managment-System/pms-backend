@@ -486,6 +486,9 @@ class BudgetSubmissionReviewView(APIView):
             "name": request.user.get_full_name() or request.user.get_username(), "stage": old_status,
             "decision": decision, "note": note, "at": timezone.now().isoformat()}]
         item.save(update_fields=["status", "decisions", "updated_at"])
+        if item.status == "Approved" and item.school_id:
+            from requisitions.school_budget_bridge import sync_approved_school_budget
+            sync_approved_school_budget(item.school_id, item.financial_year_id)
         notify(item, [item.submitted_by], f"Your budget is now {item.status}. {note}")
         if item.status == "Pending CFO":
             notify(item, [actor for _, actor, _ in budget_cover(item)], "Finance approved this budget. Review it in your Approval queue.")

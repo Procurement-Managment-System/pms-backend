@@ -38,6 +38,13 @@ school budget holder (owner/academic approver) or shop services approver propose
 the budget. Independent Finance approval activates it. Amendments remain pending
 while approved funds/prices stay in effect; reductions below commitments fail.
 
+Approved legacy school BudgetSubmissions are mirrored into this annual pool when
+their allocations reconcile exactly. Existing approved submissions can be safely
+previewed with `python manage.py sync_approved_school_budgets --school "<school name>"`
+and mirrored with the same command plus `--apply`; applying requires a school name.
+Existing catalogue pools are never overwritten. Legacy allocation records remain
+unchanged. Shop budgets continue to use the organisation-budget flow.
+
 Submission and corrections lock request/budget before changing reservations.
 Historic scoped commitments/payments consume the same pool. Historic funded
 requests without a school/shop must be reconciled before activation/use. Legacy
@@ -66,8 +73,9 @@ group decisions/corrections, higher approvals, and organisation-budget proposal,
 amendment and Finance approval. Stale decisions return HTTP 409.
 
 Reviewer/approver decision screens and budget-holder/Finance budget-entry screens
-still need to consume these APIs. Configure real scoped memberships, eligible Auth
-staff, published item routing, and approved budgets/prices before enabling use.
+still need to consume these APIs for workflow decisions and shop budgets. Configure
+real scoped memberships, eligible Auth staff, published item routing, and approved
+budgets/prices before enabling use.
 Non-catalogue requests remain legacy.
 
 Local Compose migrations were applied after verifying database host db. The eight
