@@ -37,7 +37,7 @@ def clear_auth_organisation_assignments(user):
         user=user,
         assignment_source=DepartmentMembership.AssignmentSource.AUTH,
         is_active=True,
-    )
+    ).order_by("pk")
     for membership in assignments:
         membership.is_active = False
         membership.is_primary = False
