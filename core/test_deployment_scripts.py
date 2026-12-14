@@ -51,6 +51,7 @@ class P4StartScriptTests(SimpleTestCase):
         self.assertEqual(self.run_start(), [
             "python manage.py collectstatic --noinput",
             "python manage.py migrate --noinput",
+            "python manage.py seed_default_department_budgets",
             "python manage.py bootstrap_cfo --from-env",
             "gunicorn core.wsgi:application --bind 0.0.0.0:8000 --workers 3 --timeout 120",
         ])
@@ -69,7 +70,7 @@ class P4StartScriptTests(SimpleTestCase):
             with self.subTest(value=value):
                 calls = self.run_start(RUN_MIGRATIONS_ON_START=value)
                 self.assertNotIn("python manage.py migrate --noinput", calls)
-                self.assertEqual(len(calls), 3)
+                self.assertEqual(len(calls), 4)
 
     def test_p4_dockerfile_uses_the_start_script(self):
         self.assertIn('CMD ["sh", "docker/start.sh"]', (BASE_DIR / "Dockerfile").read_text())
