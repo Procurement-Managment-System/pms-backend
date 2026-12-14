@@ -42,8 +42,24 @@ Names and meaning only. Never paste values into tickets or chat.
 | `CSRF_TRUSTED_ORIGINS` | Origins trusted for CSRF. Defaults to `CORS_ALLOWED_ORIGINS`. |
 | `FRONTEND_URL` | Public app address used in supplier invitation links. |
 | `PMS_OPEN_ACCESS` | Temporary compatibility switch. Keep `False`. |
+| `DEFAULT_DEPARTMENT_BUDGETS_ENABLED` | Preview switch. When `True`, startup fills missing starter allocations and newly created active departments receive one. Set `False` to stop creating preview budgets; existing allocations are preserved. |
+| `DEFAULT_DEPARTMENT_BUDGET_AMOUNT` | Starter amount used by the preview, in the PMS currency (currently UGX). Default `1000000.00`. |
 | `SYSTEM_VERSION` | Version label shown by the API. |
 | `PORT` | Gunicorn port inside the container (default 8000). |
+
+#### Preview department budgets (temporary)
+
+This preview creates a `DEFAULT-*` cost centre and a starter allocation for
+each active department when the backend starts. A newly created active
+department receives the same starter allocation automatically. The operation
+is idempotent and never overwrites an allocation that already exists.
+
+To pause the preview, set `DEFAULT_DEPARTMENT_BUDGETS_ENABLED=False` in the
+backend environment and restart the backend. This stops both startup seeding
+and automatic creation for new departments; it does not delete or alter the
+`DEFAULT-*` records already created. When the preview is retired, review those
+records for reservations and payments before removing them with a separately
+reviewed cleanup migration or command.
 
 ### GreenHill staff sign-in
 

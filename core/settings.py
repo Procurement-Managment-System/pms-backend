@@ -11,6 +11,7 @@ https://docs.djangoproject.com/en/6.1/ref/settings/
 """
 
 from pathlib import Path
+from decimal import Decimal
 import sys
 
 import dj_database_url
@@ -330,6 +331,12 @@ FRONTEND_URL = config(
 
 # SSO tests opt in explicitly. Other tests use local test users and sessions.
 PMS_SSO_ENABLED = not TESTING and config('PMS_SSO_ENABLED', default=False, cast=bool)
+DEFAULT_DEPARTMENT_BUDGETS_ENABLED = config(
+    'DEFAULT_DEPARTMENT_BUDGETS_ENABLED', default=not TESTING, cast=bool,
+)
+DEFAULT_DEPARTMENT_BUDGET_AMOUNT = config(
+    'DEFAULT_DEPARTMENT_BUDGET_AMOUNT', default='1000000.00', cast=Decimal,
+)
 OIDC_ISSUER = config('OIDC_ISSUER', default='').strip()
 OIDC_CLIENT_ID = config('OIDC_CLIENT_ID', default='')
 OIDC_CLIENT_SECRET = config('OIDC_CLIENT_SECRET', default='')
