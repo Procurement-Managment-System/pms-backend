@@ -42,7 +42,7 @@ def published_items():
     )
     # Keep the outer query free of DISTINCT so callers can lock an item safely.
     return CatalogueItem.objects.filter(pk__in=eligible.values('pk')).select_related(
-        'reviewer_category'
+        'reviewer_category', 'category_record__reviewer_category'
     ).prefetch_related('categories', 'availability')
 
 
@@ -349,8 +349,19 @@ def normalize_rows(rows, *, skip_existing=False, report=None, require_routing=Fa
         category.name.casefold(): category
         for category in CatalogueCategory.objects.annotate(
             lower_name=Lower("name")
-        ).filter(lower_name__in=category_values)
+        ).filter(lower_name__in=category_values).select_related('reviewer_category')
     }
+    default_reviewer_category_ids = {
+        category.reviewer_category_id for category in existing_categories.values()
+        if category.reviewer_category_id
+    }
+    if default_reviewer_category_ids:
+        from .models import ReviewerCategory
+        valid_reviewer_category_ids.update(ReviewerCategory.objects.filter(
+            pk__in=default_reviewer_category_ids,
+            department__is_active=True,
+            department__activation_pending=False,
+        ).values_list('pk', flat=True))
     result, seen, seen_codes, category_types, category_names = [], set(), set(), {}, {}
     skipped = 0
     availability_cache = {}
@@ -409,6 +420,14 @@ def normalize_rows(rows, *, skip_existing=False, report=None, require_routing=Fa
             if 'reviewer_category' not in row:
                 clean['reviewer_category'] = target.reviewer_category_id
                 clean['reviewer_category_label'] = target.reviewer_category_label
+        mapped_category = existing_categories.get(clean['category'].casefold())
+        if (
+            not clean.get('reviewer_category')
+            and not clean.get('reviewer_category_label')
+            and mapped_category
+            and mapped_category.reviewer_category_id
+        ):
+            clean['reviewer_category'] = mapped_category.reviewer_category_id
         depends_on_use = row.get(
             'classification_depends_on_use',
             clean.get('classification_depends_on_use', False),

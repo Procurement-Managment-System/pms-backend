@@ -1,3 +1,4 @@
+from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.db import transaction
 from django.db.models import Q
@@ -109,6 +110,13 @@ class ReviewerSerializer(serializers.ModelSerializer):
                 or user.groups.filter(name__iexact="Supplier").exists()
                 or SupplierAccount.objects.filter(user=user).exists()):
             raise serializers.ValidationError({"user": "Select an active internal user."})
+        if (
+            settings.PMS_SSO_ENABLED
+            and not assignable_staff(REVIEW_PERMISSION).filter(pk=user.pk).exists()
+        ):
+            raise serializers.ValidationError({
+                "user": "Assign the Reviewer role in GreenHill Auth before adding a reviewer assignment."
+            })
         if section:
             if school and school.pk != section.school_id:
                 raise serializers.ValidationError({"section": "Choose a section in the selected school."})

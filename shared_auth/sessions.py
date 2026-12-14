@@ -14,6 +14,7 @@ from .organisation_assignments import (
     clear_auth_organisation_assignments,
     sync_auth_organisation_assignments,
 )
+from .organisation_directory import sync_auth_organisation_directory
 
 SSO_SESSION_KEY = "greenhill_sso"
 RECHECK_SECONDS = 60
@@ -106,6 +107,7 @@ class GreenHillSessionMiddleware(MiddlewareMixin):
             logout(request)
         else:
             remember_assignment_grants(issuer=sso["issuer"], subject=sso["subject"], claims=claims)
+            sync_auth_organisation_directory(claims)
             sync_auth_organisation_assignments(request.user, claims)
             request.session[SSO_SESSION_KEY] = {**sso, "checked_at": now}
         return None

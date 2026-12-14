@@ -1,5 +1,7 @@
 from django.db.models import Q
+from django.conf import settings
 
+from shared_auth.grants import REVIEW_PERMISSION, assignable_staff
 from .models import ReviewerAssignment
 
 
@@ -13,7 +15,12 @@ def section_ancestors(section, school_id):
 
 def reviewer_assignments_for_request(requisition):
     ancestors = section_ancestors(requisition.section, requisition.school_id)
-    return ReviewerAssignment.objects.filter(user__is_active=True, is_active=True).filter(
+    assignments = ReviewerAssignment.objects.filter(user__is_active=True, is_active=True)
+    if settings.PMS_SSO_ENABLED:
+        assignments = assignments.filter(
+            user_id__in=assignable_staff(REVIEW_PERMISSION).values("pk"),
+        )
+    return assignments.filter(
         Q(department__isnull=True) | Q(department_id=requisition.department_id),
         Q(school__isnull=True) | Q(school_id=requisition.school_id),
         Q(section__isnull=True) | Q(section_id__in=ancestors),
