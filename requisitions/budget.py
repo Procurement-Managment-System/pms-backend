@@ -281,12 +281,6 @@ def holder_department_budget(department, year, holder):
 
 @transaction.atomic
 def reserve_budget(requisition, *, holder=None):
-    if not requisition.school_id and not requisition.shop_id:
-        from .models import OrganisationBudget
-        day = organisation_date(requisition.submitted_at) if requisition.submitted_at else organisation_today()
-        if OrganisationBudget.objects.filter(approved=True, financial_year__is_closed=False,
-                financial_year__start_date__lte=day, financial_year__end_date__gte=day).exists():
-            raise ValidationError({'budget': 'Assign the school or shop before reserving funds alongside organisation budgets.'})
     if requisition.fulfilment_group_id:
         from .catalogue_workflow import budget_figures
         from .models import OrganisationBudget, CatalogueApprovalGroup
