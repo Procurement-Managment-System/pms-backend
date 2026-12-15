@@ -59,8 +59,13 @@ def callback_view(request):
         return _login_error("access_denied" if error.error == "access_denied" else "verification_failed")
     except JoseError:
         return _login_error("verification_failed")
-    except Exception:
-        logger.warning("Could not complete GreenHill authorization")
+    except Exception as error:
+        # Log only the exception class. Provider/network exception messages may
+        # contain response bodies or other authentication data.
+        logger.warning(
+            "Could not complete GreenHill authorization (%s)",
+            type(error).__name__,
+        )
         return _login_error("unavailable")
 
     claims = token.get("userinfo") or {}
@@ -76,11 +81,16 @@ def callback_view(request):
         or claims.get("email_verified") is not True
     ):
         return _login_error("verification_failed")
-    if (
-        not has_pms_access(claims)
-        or not has_permission_claim(claims)
-        or not has_role_claim(claims)
-    ):
+    pms_access = has_pms_access(claims)
+    permission_claim = has_permission_claim(claims)
+    role_claim = has_role_claim(claims)
+    if not (pms_access and permission_claim and role_claim):
+        logger.warning(
+            "GreenHill Auth grant check failed: pms_access=%s permissions=%s roles=%s",
+            pms_access,
+            permission_claim,
+            role_claim,
+        )
         # A signed but incomplete/removed PMS grant must not leave old local
         # compatibility roles or reviewer/approver eligibility behind.
         remember_assignment_grants(issuer=settings.OIDC_ISSUER, subject=subject, claims={})
@@ -94,9 +104,11 @@ def callback_view(request):
     already_linked = AuthIdentity.objects.filter(
         issuer=settings.OIDC_ISSUER, subject=subject,
     ).exists()
-    if not already_linked and not roles_for_permissions(
+    mapped_role = roles_for_permissions(
         assignment_permissions(claims), claims.get("roles", []),
-    ):
+    )
+    if not already_linked and not mapped_role:
+        logger.warning("GreenHill Auth grants contain no PMS role supported by this PMS build")
         return _login_error("access_denied")
     identity = resolve_or_provision_identity(
         issuer=settings.OIDC_ISSUER,
