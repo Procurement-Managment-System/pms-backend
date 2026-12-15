@@ -3,7 +3,7 @@ from collections import defaultdict
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 from django.core.exceptions import ValidationError as DjangoValidationError
-from django.db import IntegrityError, transaction
+from django.db import IntegrityError, connection, transaction
 from django.db.models import Case, IntegerField, Q, Sum, Value, When
 from django.db.models.expressions import RawSQL
 from django.shortcuts import get_object_or_404
@@ -169,10 +169,30 @@ def _outstanding_lines_sql():
         f"WHERE r.purchase_order_id = {po}.id AND r.status = %s "
         f"AND (rl.po_line_key ->> 'requisition_item') = (line ->> 'requisition_item')), 0)"
     )
+    if connection.vendor == "mysql":
+        return _outstanding_lines_mysql_sql(po, receipt, receipt_line)
     outstanding = f"GREATEST((line ->> 'quantity')::numeric - {received}, 0)"
     return (
         f"(SELECT COALESCE(SUM({outstanding}), 0) FROM jsonb_array_elements({po}.lines) AS line "
         "WHERE (line ->> 'item_type') IS DISTINCT FROM %s)"
+    )
+
+
+def _outstanding_lines_mysql_sql(po, receipt, receipt_line):
+    """MySQL form of ``_outstanding_lines_sql`` (JSON_TABLE in place of jsonb)."""
+    received = (
+        f"COALESCE((SELECT SUM(rl.received_qty) FROM {receipt_line} rl "
+        f"JOIN {receipt} r ON r.id = rl.receipt_id "
+        f"WHERE r.purchase_order_id = {po}.id AND r.status = %s "
+        "AND JSON_UNQUOTE(JSON_EXTRACT(rl.po_line_key, '$.requisition_item')) = line.requisition_item), 0)"
+    )
+    outstanding = f"GREATEST(line.quantity - {received}, 0)"
+    return (
+        f"(SELECT COALESCE(SUM({outstanding}), 0) FROM JSON_TABLE({po}.lines, '$[*]' COLUMNS ("
+        "quantity DECIMAL(30, 10) PATH '$.quantity', "
+        "requisition_item VARCHAR(255) PATH '$.requisition_item', "
+        "item_type VARCHAR(255) PATH '$.item_type')) AS line "
+        "WHERE NOT (line.item_type <=> %s))"
     )
 
 
