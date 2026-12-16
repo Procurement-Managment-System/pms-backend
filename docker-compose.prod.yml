@@ -11,6 +11,7 @@ services:
       - .env            # lives only on the server, in /srv/backend/.env
     restart: unless-stopped
     environment:
+      PMS_ARCHIVE_ENABLED: "${PMS_ARCHIVE_ENABLED:-True}"
       PRIVATE_MEDIA_ROOT: /app/private_media
       ARCHIVE_STORAGE_ROOT: /app/archive_media
     volumes:

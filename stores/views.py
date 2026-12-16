@@ -47,15 +47,14 @@ from .services import (
     po_line_progress,
     verify_receipt,
 )
+from core.permissions import is_store_manager
 
 
 class IsReceivingStoreManager(IsStoreManager):
     """Require the receiving role even when the account also has staff privileges."""
 
     def has_permission(self, request, view):
-        return super().has_permission(request, view) and request.user.groups.filter(
-            name__iexact="Store Manager",
-        ).exists()
+        return super().has_permission(request, view) and is_store_manager(request.user)
 
 
 class VerifiedReceiptConflict(APIException):

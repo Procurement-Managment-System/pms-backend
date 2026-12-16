@@ -89,6 +89,7 @@ class StaffSingleSignOnTests(TestCase):
             "sub": SUBJECT,
         }
         self.token_requests = 0
+        self.token_status = 200
         self.include_id_token = True
 
     def start_patch(self, patcher):
@@ -119,6 +120,7 @@ class StaffSingleSignOnTests(TestCase):
                 base64.urlsafe_b64encode(digest).decode().rstrip("="),
                 self.authorization["code_challenge"][0],
             )
+            response.status_code = self.token_status
             signed_token = jwt.encode(
                 {"alg": "RS256", "kid": "test-key"},
                 {
@@ -207,6 +209,26 @@ class StaffSingleSignOnTests(TestCase):
         self.assertEqual(parse_qs(redirect.query)["next"], [FRONTEND + "signed-out"])
         self.assertFalse(Session.objects.filter(session_key=session_key).exists())
         self.assertFalse(self.session().json()["authenticated"])
+
+    def test_auth_server_error_logs_status_and_endpoint_without_credentials(self):
+        self.token_status = 500
+        self.begin()
+        with self.assertLogs("shared_auth.views", "WARNING") as logs:
+            self.assertIn("ssoError=unavailable", self.callback()["Location"])
+        output = "\n".join(logs.output)
+        self.assertIn("HTTP 500 from /o/token/", output)
+        self.assertNotIn("test-code", output)
+        self.assertFalse(self.session().json()["authenticated"])
+
+    def test_failed_session_recheck_logs_userinfo_status(self):
+        self.sign_in()
+        self.expire_recheck()
+        self.userinfo_status = 500
+        with self.assertLogs("shared_auth.sessions", "WARNING") as logs:
+            self.assertEqual(self.session().status_code, 503)
+        output = "\n".join(logs.output)
+        self.assertIn("HTTP 500 from UserInfo", output)
+        self.assertNotIn(TOKEN, output)
 
     def test_wrong_state_does_not_exchange_the_code(self):
         self.begin()
@@ -317,12 +339,29 @@ class StaffSingleSignOnTests(TestCase):
         identity.grants_checked_at = timezone.now()
         identity.save(update_fields=["permission_codes", "grants_checked_at"])
         self.token_claims.pop("permissions")
+        self.userinfo.pop("permissions")
         self.begin()
 
         self.assertIn("ssoError=access_denied", self.callback()["Location"])
         self.staff.refresh_from_db()
         self.assertEqual(set(self.staff.groups.values_list("name", flat=True)), {"Budget Holder"})
         self.assertEqual(self.staff.auth_identity.permission_codes, [])
+
+    def test_missing_id_token_access_claim_uses_userinfo(self):
+        del self.token_claims["authorized_systems"]
+        self.sign_in()
+
+    def test_userinfo_must_match_verified_subject_and_grant_pms(self):
+        del self.token_claims["authorized_systems"]
+        for claims, error in (
+            ({"sub": "another-user", "authorized_systems": ["PMS"]}, "verification_failed"),
+            ({"sub": SUBJECT, "authorized_systems": ["EID"]}, "access_denied"),
+        ):
+            with self.subTest(error=error):
+                self.userinfo = claims
+                self.begin()
+                self.assertIn(f"ssoError={error}", self.callback()["Location"])
+                self.assertFalse(self.session().json()["authenticated"])
 
     def test_disabling_sso_hides_login_and_ends_an_sso_session(self):
         self.sign_in()

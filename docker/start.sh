@@ -15,5 +15,6 @@ case "$(printf '%s' "${RUN_MIGRATIONS_ON_START:-true}" | tr '[:upper:]' '[:lower
         ;;
 esac
 
+python manage.py seed_default_department_budgets
 python manage.py bootstrap_cfo --from-env
 exec gunicorn core.wsgi:application --bind "0.0.0.0:${PORT:-8000}" --workers 3 --timeout "${GUNICORN_TIMEOUT:-120}"

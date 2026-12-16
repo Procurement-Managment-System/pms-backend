@@ -10,7 +10,7 @@ from django.core.exceptions import ObjectDoesNotExist
 
 from audit.models import AuditLog
 from audit.services import record_audit
-from core.permissions import IsSystemAdmin
+from core.permissions import IsSystemAdmin, acts_as_admin
 
 from .models import (
     EvaluationAccessToken,
@@ -325,7 +325,7 @@ class EvaluationConflictOfInterestDeclarationListCreateView(EvaluationTokenMixin
         member = self._resolve_member(token)
         request.evaluation_committee_member = member
         # If admin, show all; if committee member, show only own
-        if request.user and (request.user.is_staff or request.user.is_superuser):
+        if acts_as_admin(request.user):
             queryset = EvaluationConflictOfInterestDeclaration.objects.select_related(
                 "committee_member", "supplier"
             ).order_by("-declared_at", "-pk")
@@ -448,7 +448,7 @@ class TechnicalSubmissionScoreListCreateView(EvaluationTokenMixin, generics.List
         member = self._resolve_member(token)
         request.evaluation_committee_member = member
         # If admin, show all; if committee member, show only own
-        if request.user and (request.user.is_staff or request.user.is_superuser):
+        if acts_as_admin(request.user):
             queryset = TechnicalSubmissionScore.objects.select_related(
                 "committee_member", "supplier"
             ).order_by("-updated_at", "-pk")
@@ -564,7 +564,7 @@ class CommercialSubmissionScoreListCreateView(EvaluationTokenMixin, generics.Lis
         member = self._resolve_member(token)
         request.evaluation_committee_member = member
         # If admin, show all; if committee member, show only own
-        if request.user and (request.user.is_staff or request.user.is_superuser):
+        if acts_as_admin(request.user):
             queryset = CommercialSubmissionScore.objects.select_related(
                 "committee_member", "supplier"
             ).order_by("-updated_at", "-pk")

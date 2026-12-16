@@ -20,7 +20,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from core.document_tables import read_document_table
-from core.permissions import IsActiveUser, IsInternalUser, IsNotStoreManager
+from core.permissions import IsActiveUser, IsInternalUser, IsNotStoreManager, acts_as_admin
 from departments.models import CostCenter, School, Section
 from notifications.models import Notification
 from audit.services import record_audit
@@ -59,7 +59,7 @@ def budget_cover(item, pattern=None):
 def visible(user):
     from requisitions.services import is_budget_holder
     items = BudgetSubmission.objects.select_related("submitted_by", "financial_year", "school")
-    if has_role(user, FINANCE) or has_role(user, CFO) or user.is_staff or user.is_superuser:
+    if has_role(user, FINANCE) or has_role(user, CFO) or acts_as_admin(user):
         return items
     delegated_ids = [item.pk for item in items.filter(status__in=['Pending Finance', 'Pending CFO']) if can_decide(user, item)]
     if not is_budget_holder(user) and not delegated_ids:

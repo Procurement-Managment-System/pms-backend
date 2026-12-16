@@ -67,7 +67,7 @@ class CatalogueWorkflowTests(APITestCase):
             'title': 'Mixed classroom and office work', 'request_type': 'mixed',
             'required_date': (timezone.localdate() + timedelta(days=40)).isoformat(),
             'items': [
-                {'catalogue_item': self.book.pk, 'item_type': 'goods', 'quantity': 2, 'unit': 'Each'},
+                {'catalogue_item': self.book.pk, 'item_type': 'goods', 'quantity': 2, 'unit': 'Each', 'notes': '16GB memory'},
                 {'catalogue_item': self.service.pk, 'item_type': 'services', 'quantity': 1, 'unit': 'Day', 'notes': 'Install in the reception office'},
             ]})
         self.assertEqual(response.status_code, 201, response.data)
@@ -143,6 +143,26 @@ class CatalogueWorkflowTests(APITestCase):
         self.assertFalse(preview.data['ready'])
         self.assertFalse(req.catalogue_escalations.exists())
 
+    def test_submission_and_correction_need_a_specification_for_every_line(self):
+        req = self.draft()
+        req.items.filter(catalogue_item=self.book).update(notes='  ')
+        response = self.call(self.requester, reverse('requisition-submit', args=[req.pk]))
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('Learning device', str(response.data['items']))
+        self.assertNotIn('Office installation', str(response.data['items']))
+        req.refresh_from_db()
+        self.assertEqual(req.status, 'DRAFT')
+        req.items.filter(catalogue_item=self.book).update(notes='16GB memory')
+        self.assertEqual(self.call(self.requester, reverse('requisition-submit', args=[req.pk])).status_code, 200)
+        group = req.approval_groups.get(procurement_class='academic')
+        self.review(group.review_tasks.get(), 'return')
+        line = group.lines.get()
+        response = self.call(self.requester, reverse('catalogue-approval-group', args=[group.pk, 'correct']), {
+            'revision': 1, 'items': [{'id': line.pk, 'catalogue_item': self.book.pk, 'item_type': 'goods', 'quantity': 2, 'unit': 'Each', 'notes': ''}]})
+        self.assertEqual(response.status_code, 400)
+        group.refresh_from_db()
+        self.assertEqual(group.status, 'RETURNED')
+
     def test_approved_academic_group_proceeds_while_other_group_is_returned(self):
         req = self.submitted()
         academic = req.approval_groups.get(procurement_class='academic')
@@ -156,6 +176,7 @@ class CatalogueWorkflowTests(APITestCase):
         self.assertEqual(req.budget_reserved_amount, Decimal('200'))
         child = req.fulfilment_requests.get()
         self.assertEqual(child.status, 'APPROVED')
+        self.assertEqual(child.title, 'Mixed classroom and office work (Academic)')
         self.assertEqual(list(child.items.values_list('catalogue_item_id', flat=True)), [self.book.pk])
         self.assertFalse(req.fulfilment_requests.filter(items__catalogue_item=self.service).exists())
 
@@ -349,7 +370,7 @@ class CatalogueWorkflowTests(APITestCase):
         self.service.save()
         result = self.call(self.requester, reverse('requisition-list'), {'routing_mode': 'catalogue', 'shop': shop.pk,
             'title': 'Shop service', 'request_type': 'services', 'required_date': (timezone.localdate()+timedelta(days=40)).isoformat(),
-            'items': [{'catalogue_item': self.service.pk, 'quantity': 1, 'unit': 'Day', 'estimated_unit_cost': '50.00'}]})
+            'items': [{'catalogue_item': self.service.pk, 'quantity': 1, 'unit': 'Day', 'notes': 'Fit the shop counter', 'estimated_unit_cost': '50.00'}]})
         self.assertEqual(result.status_code, 201, result.data)
         result = self.call(self.requester, reverse('requisition-submit', args=[result.data['id']]))
         self.assertEqual(result.status_code, 200, result.data)
