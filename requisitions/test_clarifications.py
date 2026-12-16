@@ -77,7 +77,7 @@ class ClarificationTests(APITestCase):
     def test_other_people_cannot_ask_read_or_answer(self):
         self.assertEqual(self.ask(user=self.outsider).status_code, 404)
         pk = self.ask().data["id"]
-        for user in (self.outsider, self.other_reviewer, self.officer):
+        for user in (self.outsider, self.other_reviewer, self.officer, self.store):
             self.client.force_authenticate(user)
             self.assertEqual(self.client.get(f"/api/requisitions/clarifications/{pk}/").status_code, 404)
             self.assertEqual(self.client.post(f"/api/requisitions/clarifications/{pk}/", {"message": "x"}).status_code, 404)

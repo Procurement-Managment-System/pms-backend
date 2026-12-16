@@ -633,6 +633,14 @@ class StoreManagerRouteTests(APITestCase):
                 {"post", "options"},
                 "Retired supplier registration endpoint is public but returns 410.",
             ),
+            "requisition-clarifications": (
+                {"get", "post", "options"},
+                "Store Managers may ask for clarification on their own requests; others answer 404.",
+            ),
+            "clarification-detail": (
+                {"get", "post", "options"},
+                "Store Managers may answer questions sent to them; others answer 404.",
+            ),
             "stores-purchase-order-list": ({"get", "options"}, "Store Managers may list eligible purchase orders."),
             "stores-purchase-order-detail": ({"get", "options"}, "Store Managers may inspect dispatched purchase orders."),
             "stores-receipt-list": ({"get", "post", "options"}, "Store Managers may list and create draft receipts."),
