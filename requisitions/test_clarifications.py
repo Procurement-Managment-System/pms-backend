@@ -53,7 +53,9 @@ class ClarificationTests(APITestCase):
         seen = self.client.get(detail)
         self.assertEqual(seen.status_code, 200)
         self.assertEqual(seen.data["items"][0]["name"], "Laptop")
-        self.assertNotIn("900", str(seen.data))
+        # No price or total is shown to the people asked.
+        self.assertEqual(set(seen.data["items"][0]), {"id", "name", "quantity", "unit", "specification"})
+        self.assertFalse({key for key in seen.data if "cost" in key or "amount" in key or "total" in key})
         # Being asked does not open the private draft itself.
         self.assertEqual(self.client.get(f"/api/requisitions/{self.req.pk}/").status_code, 404)
         self.assertEqual(self.client.post(detail, {"message": "14 inch, 16GB"}).status_code, 201)
