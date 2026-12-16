@@ -298,11 +298,22 @@ class SpecificationDelegation(models.Model):
         return f"{self.requisition_id} -> {self.delegated_to}"
 
 
+class ClarificationTeam(models.TextChoices):
+    PROCUREMENT = "procurement", "Procurement Team"
+    TECHNICAL = "technical", "Technical Team"
+    STORES = "stores", "Stores Team"
+
+
 class RequisitionMessage(models.Model):
     requisition = models.ForeignKey(Requisition, on_delete=models.CASCADE, related_name="messages")
     author = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL)
     author_name = models.CharField(max_length=150)
     body = models.TextField(max_length=2000)
+    # Set on a question asked while preparing a request, and kept with the people
+    # it was sent to: only they and the requester may read or answer it.
+    team = models.CharField(max_length=20, blank=True, choices=ClarificationTeam.choices)
+    recipients = models.ManyToManyField(settings.AUTH_USER_MODEL, blank=True, related_name="clarifications_received")
+    question = models.ForeignKey("self", null=True, blank=True, on_delete=models.CASCADE, related_name="replies")
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
