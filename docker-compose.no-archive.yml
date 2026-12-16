@@ -1,0 +1,7 @@
+# Use with docker-compose.prod.yml on deployments without an archive disk.
+services:
+  backend:
+    environment:
+      ARCHIVE_STORAGE_ROOT: ""
+    volumes: !override
+      - payment_evidence:/app/private_media

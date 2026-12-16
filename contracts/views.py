@@ -30,6 +30,8 @@ from .serializers import (
     MilestoneSerializer,
 )
 from .services import extract_contract
+from core.permissions import acts_as_admin, is_store_manager
+from core.workspace import SYSTEM_ADMIN, working_in
 
 
 class ContractAccess(BasePermission):
@@ -43,9 +45,7 @@ class ContractAccess(BasePermission):
                 IsNotSupplier().has_permission(request, view)
                 and (
                     not request.user.is_authenticated
-                    or not request.user.groups.filter(
-                        name__iexact="Store Manager"
-                    ).exists()
+                    or not is_store_manager(request.user)
                 )
             )
         if view is not None and (
@@ -64,8 +64,7 @@ class ContractAccess(BasePermission):
             and IsNotSupplier().has_permission(request, view)
             and IsNotStoreManager().has_permission(request, view)
             and (
-                user.is_staff
-                or user.is_superuser
+                acts_as_admin(user)
                 or user.groups.filter(
                     name__iregex=r"^(contract officer|contracts officer|contract manager|chief financial officer|cfo)$"
                 ).exists()
@@ -200,7 +199,7 @@ class ContractView(APIView):
         user = request.user
         if (user.is_authenticated
             and user.groups.filter(name__iregex=r"^(contract officer|contracts officer|contract manager)$").exists()
-            and not user.is_superuser
+            and not (user.is_superuser or working_in(user, SYSTEM_ADMIN))
             and not user.groups.filter(name__iregex=r"^(procurement|procurement officer|procurement manager)$").exists()):
             raise PermissionDenied("Contracts must be registered by procurement.")
         serializer = ContractSerializer(data=data, context={"request": request})

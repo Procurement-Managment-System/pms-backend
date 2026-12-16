@@ -10,7 +10,7 @@ from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.generics import GenericAPIView
 from rest_framework.response import Response
 
-from core.permissions import IsActiveUser, IsInternalUser, IsNotStoreManager
+from core.permissions import IsActiveUser, IsInternalUser, IsNotStoreManager, acts_as_admin
 from .models import BudgetItem, FinancialPeriod
 from audit.services import record_audit
 
@@ -23,7 +23,7 @@ def visible_items(user):
         "line__allocation__financial_year", "line__allocation__cost_center__department",
         "school", "section", "catalogue_item", "category",
     )
-    if user.is_staff or user.is_superuser or has_role(user, FINANCE) or has_role(user, CFO):
+    if acts_as_admin(user) or has_role(user, FINANCE) or has_role(user, CFO):
         return items
     if is_budget_holder(user):
         return items.filter(

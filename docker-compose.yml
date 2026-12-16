@@ -31,6 +31,7 @@ services:
     environment:
       # This development stack uses the db service, even if .env has a remote URL.
       DATABASE_URL: ""
+      DB_ENGINE: postgresql
       DB_HOST: db
       DB_PORT: "5432"
       EMAIL_BACKEND: django.core.mail.backends.smtp.EmailBackend

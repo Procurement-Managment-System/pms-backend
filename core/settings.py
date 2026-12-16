@@ -11,6 +11,7 @@ https://docs.djangoproject.com/en/6.1/ref/settings/
 """
 
 from pathlib import Path
+from decimal import Decimal
 import sys
 
 import dj_database_url
@@ -51,6 +52,8 @@ if not CSRF_TRUSTED_ORIGINS:
 
 CORS_ALLOW_CREDENTIALS = True
 CORS_ALLOW_HEADERS = list(default_headers)
+if 'x-pms-workspace' not in CORS_ALLOW_HEADERS:
+    CORS_ALLOW_HEADERS.append('x-pms-workspace')
 
 
 # Application definition
@@ -97,6 +100,7 @@ MIDDLEWARE = [
     'django.middleware.csrf.CsrfViewMiddleware',
     'django.contrib.auth.middleware.AuthenticationMiddleware',
     'shared_auth.sessions.GreenHillSessionMiddleware',
+    'core.workspace.ActiveWorkspaceMiddleware',
     'evaluations.board_access.InvitedBoardAccessMiddleware',
     'django.contrib.messages.middleware.MessageMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
@@ -139,19 +143,42 @@ if DATABASE_URL:
     DATABASES['default']['DISABLE_SERVER_SIDE_CURSORS'] = True
     
 else:
+    # DB_ENGINE selects the backend: "postgresql" (default) or "mysql".
+    DB_ENGINE = config('DB_ENGINE', default='postgresql').strip().lower()
+    if DB_ENGINE not in {'postgresql', 'mysql'}:
+        raise ImproperlyConfigured("DB_ENGINE must be 'postgresql' or 'mysql'.")
+
+    if DB_ENGINE == 'mysql':
+        DB_OPTIONS = {
+            'charset': 'utf8mb4',
+            # Larger per-session sort buffer: rows with big JSON columns overflow the 256K default.
+            'init_command': "SET sql_mode='STRICT_TRANS_TABLES', SESSION sort_buffer_size=4194304",
+            'isolation_level': 'read committed',
+        }
+    else:
+        DB_OPTIONS = {
+            'sslmode': config('DB_SSLMODE', default='prefer'),
+        }
+
     DATABASES = {
         'default': {
-            'ENGINE': 'django.db.backends.postgresql',
+            'ENGINE': (
+                'core.db_backends.mysql' if DB_ENGINE == 'mysql'
+                else 'django.db.backends.postgresql'
+            ),
             'NAME': config('DB_NAME'),
             'USER': config('DB_USER'),
             'PASSWORD': config('DB_PASSWORD'),
             'HOST': config('DB_HOST'),
             'PORT': config('DB_PORT', cast=int),
-            'OPTIONS': {
-                'sslmode': config('DB_SSLMODE', default='prefer'),
-            },
+            'OPTIONS': DB_OPTIONS,
         }
     }
+    if DB_ENGINE == 'mysql':
+        DATABASES['default']['TEST'] = {
+            'CHARSET': 'utf8mb4',
+            'COLLATION': 'utf8mb4_0900_ai_ci',
+        }
 
 
 # Password validation
@@ -330,6 +357,12 @@ FRONTEND_URL = config(
 
 # SSO tests opt in explicitly. Other tests use local test users and sessions.
 PMS_SSO_ENABLED = not TESTING and config('PMS_SSO_ENABLED', default=False, cast=bool)
+DEFAULT_DEPARTMENT_BUDGETS_ENABLED = config(
+    'DEFAULT_DEPARTMENT_BUDGETS_ENABLED', default=not TESTING, cast=bool,
+)
+DEFAULT_DEPARTMENT_BUDGET_AMOUNT = config(
+    'DEFAULT_DEPARTMENT_BUDGET_AMOUNT', default='1000000.00', cast=Decimal,
+)
 OIDC_ISSUER = config('OIDC_ISSUER', default='').strip()
 OIDC_CLIENT_ID = config('OIDC_CLIENT_ID', default='')
 OIDC_CLIENT_SECRET = config('OIDC_CLIENT_SECRET', default='')

@@ -14,6 +14,7 @@ from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework import serializers
 
 from approvals.models import ApprovalLevel, ApprovalRule, Delegation
+from core.permissions import acts_as_admin
 
 from .models import (
     EscalationRule,
@@ -1495,7 +1496,7 @@ def review_configuration_change(change_id, action, request, note=""):
     if action == "apply" and not direct_apply:
         raise PermissionDenied("This change needs approval from its assigned reviewer.")
     if direct_apply:
-        if not user.is_active or not (user.is_staff or user.is_superuser):
+        if not acts_as_admin(user):
             raise PermissionDenied("Only a system administrator may apply this change.")
         if change.status not in {ConfigurationChange.Status.DRAFT, ConfigurationChange.Status.PENDING}:
             raise ValidationError("This change has already been decided.")

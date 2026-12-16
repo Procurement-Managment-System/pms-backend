@@ -1,4 +1,6 @@
+import logging
 from time import time
+from urllib.parse import urlsplit
 
 import requests
 from django.conf import settings
@@ -16,8 +18,29 @@ from .organisation_assignments import (
 )
 from .organisation_directory import sync_auth_organisation_directory
 
+logger = logging.getLogger(__name__)
+
 SSO_SESSION_KEY = "greenhill_sso"
 RECHECK_SECONDS = 60
+
+
+def describe_auth_failure(error):
+    """Name the failing Auth endpoint and status without logging codes or tokens."""
+    name = type(error).__name__
+    response = getattr(error, "response", None)
+    if response is None:
+        return name
+    return f"{name}: HTTP {response.status_code} from {urlsplit(response.url or '').path}"
+
+
+def fetch_greenhill_userinfo(access_token, registry):
+    metadata = registry.greenhill.load_server_metadata()
+    return requests.get(
+        metadata["userinfo_endpoint"],
+        headers={"Authorization": f"Bearer {access_token}"},
+        timeout=5,
+        allow_redirects=False,
+    )
 
 
 def has_pms_access(claims):
@@ -45,7 +68,7 @@ class GreenHillSessionMiddleware(MiddlewareMixin):
 
     def process_view(self, request, view_func, view_args, view_kwargs):
         match = request.resolver_match
-        if match.namespace == "shared_auth" or match.url_name == "auth-logout":
+        if match.namespace == "shared_auth" or match.url_name in {"auth-logout", "greenhill-sso-callback"}:
             return None
 
         sso = request.session.get(SSO_SESSION_KEY)
@@ -88,11 +111,13 @@ class GreenHillSessionMiddleware(MiddlewareMixin):
                 logout(request)
                 return None
             if response.status_code != 200:
+                logger.warning("GreenHill session recheck failed (HTTP %s from UserInfo)", response.status_code)
                 return self._unavailable()
             claims = response.json()
             if not isinstance(claims, dict):
                 return self._unavailable()
-        except (requests.RequestException, KeyError, ValueError):
+        except (requests.RequestException, KeyError, ValueError) as error:
+            logger.warning("GreenHill session recheck failed (%s)", describe_auth_failure(error))
             return self._unavailable()
 
         if (

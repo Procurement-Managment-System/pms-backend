@@ -49,6 +49,7 @@ from .views import (
 )
 
 
+from .clarifications import ClarificationView, RequisitionClarificationsView
 from .messages import RequisitionMessagesView
 from evaluations.committee_api import (
     CommitteeOverviewView, CommitteeCriteriaView, CommitteeAssignmentCreateView,
@@ -87,6 +88,8 @@ urlpatterns = [
     path("<int:pk>/purchase-order/generate/", RequisitionPurchaseOrderGenerateView.as_view(), name="requisition-purchase-order-generate"),
     path("budget-exceptions/", BudgetExceptionQueueView.as_view(), name="budget-exception-queue"),
     path("<int:pk>/budget-exception/", RequestBudgetExceptionView.as_view(), name="requisition-budget-exception"),
+    path("<int:pk>/clarifications/", RequisitionClarificationsView.as_view(), name="requisition-clarifications"),
+    path("clarifications/<int:pk>/", ClarificationView.as_view(), name="clarification-detail"),
     path("<int:pk>/messages/", RequisitionMessagesView.as_view(), name="requisition-messages"),
     path("solicitations/options/", SolicitationOptionsView.as_view(), name="solicitation-options"),
     path("solicitations/batch/", SolicitationBatchView.as_view(), name="solicitation-batch"),

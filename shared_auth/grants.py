@@ -2,6 +2,7 @@ from datetime import timedelta
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
+from django.db.models import Q
 from django.utils import timezone
 
 from .models import AuthIdentity
@@ -18,8 +19,8 @@ STORE_PERMISSION = "pms.store.manage"
 AUDIT_PERMISSION = "pms.audit.read"
 
 # GreenHill Auth derives claim codes from the human-readable names in its
-# catalogue. Dots are therefore returned as underscores, and PMS role names
-# are sent as system-qualified codes (for example ``pms.approver``).
+# catalogue. Some deployments strip punctuation while others use underscores.
+# PMS role names are sent as system-qualified codes (for example ``pms.approver``).
 AUTH_PERMISSION_CODE_ALIASES = {
     "pms_request_create": REQUEST_PERMISSION,
     "requisition_review": REVIEW_PERMISSION,
@@ -219,13 +220,31 @@ def remember_assignment_grants(*, issuer, subject, claims):
 
 
 def assignable_staff(permission):
+    """Active staff who may be assigned review or approval work.
+
+    GreenHill Auth grants decide this for linked accounts. While staff SSO is
+    off, accounts that were never linked use their local PMS roles, as the
+    checks in ``core.permissions`` do.
+    """
     grant_field = {
         REVIEW_PERMISSION: "auth_identity__can_review_requests",
         APPROVE_PERMISSION: "auth_identity__can_approve_requests",
     }[permission]
-    return get_user_model().objects.filter(
-        is_active=True,
+    eligible = Q(
         auth_identity__issuer=settings.OIDC_ISSUER,
         auth_identity__grants_checked_at__gte=timezone.now() - ASSIGNMENT_GRANT_MAX_AGE,
         **{grant_field: True},
     )
+    if not settings.PMS_SSO_ENABLED:
+        from django.contrib.auth.models import Group
+
+        roles = [
+            role for role, permissions in AUTH_MANAGED_ROLE_PERMISSIONS.items()
+            if permission in permissions
+        ]
+        # A subquery, so holding several roles never repeats a person.
+        eligible |= Q(
+            auth_identity__isnull=True,
+            pk__in=Group.objects.filter(name__in=roles, user__isnull=False).values("user"),
+        )
+    return get_user_model().objects.filter(eligible, is_active=True)

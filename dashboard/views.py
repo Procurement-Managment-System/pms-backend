@@ -13,7 +13,7 @@ from rest_framework.views import APIView
 
 from audit.models import AuditLog
 from audit.services import record_audit
-from core.permissions import IsInternalUser, IsNotStoreManager, is_auditor
+from core.permissions import IsInternalUser, IsNotStoreManager, acts_as_admin, is_auditor
 from departments.models import Campus, Department
 from configuration.models import FinancialYear
 from requisitions.budget import finance_budget_dashboard
@@ -313,7 +313,7 @@ class DepartmentDashboardView(APIView):
         query.is_valid(raise_exception=True)
         department_id = query.validated_data.get("department")
         departments = Department.objects.all()
-        admin = request.user.is_staff or request.user.is_superuser
+        admin = acts_as_admin(request.user)
         if not admin:
             departments = departments.filter(head=request.user)
             if not departments.exists():
