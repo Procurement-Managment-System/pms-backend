@@ -11,6 +11,7 @@ from rest_framework import serializers
 from drf_spectacular.utils import extend_schema_field, extend_schema_serializer, inline_serializer
 
 from audit.models import AuditLog
+from .work_activity import WorkActivityListSerializer, serialized_activity
 from configuration.services import organisation_today
 from core.payment_evidence import validate_evidence_file
 from suppliers.models import Supplier
@@ -626,6 +627,11 @@ class RequisitionSerializer(serializers.ModelSerializer):
     items can be completed before it is submitted. Submitting enforces them.
     """
 
+    work_activity = serializers.SerializerMethodField()
+
+    def get_work_activity(self, obj) -> list[dict]:
+        return serialized_activity(self, obj)
+
     shop_name = serializers.CharField(source="shop.name", read_only=True, default=None)
     section_name = serializers.CharField(source="section.name", read_only=True, default=None)
     physical_campus_name = serializers.CharField(source="school.physical_campus.name", read_only=True, default=None)
@@ -831,8 +837,10 @@ class RequisitionSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Requisition
+        list_serializer_class = WorkActivityListSerializer
         fields = [
             "id",
+            "work_activity",
             "requester",
             "requester_name",
             "cost_centre",

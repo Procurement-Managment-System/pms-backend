@@ -6,6 +6,7 @@ from rest_framework import serializers
 from rest_framework.reverse import reverse
 
 from requisitions.models import PurchaseOrder
+from requisitions.work_activity import RecordActivityMixin
 from requisitions.serializers import MAX_ATTACHMENT_SIZE
 
 from .models import DeliveryDiscrepancy, DiscrepancyPhoto, GoodsReceipt, GoodsReceiptLine, VendorScore
@@ -69,7 +70,7 @@ class GoodsReceiptLineSerializer(serializers.ModelSerializer):
         return max(line.ordered_qty - line.previously_received_qty - line.received_qty, 0)
 
 
-class GoodsReceiptSerializer(serializers.ModelSerializer):
+class GoodsReceiptSerializer(RecordActivityMixin, serializers.ModelSerializer):
     purchase_order_number = serializers.CharField(source="purchase_order.reference", read_only=True)
     supplier = serializers.IntegerField(source="purchase_order.supplier_id", read_only=True)
     supplier_name = serializers.CharField(source="purchase_order.supplier_name", read_only=True)
@@ -78,6 +79,7 @@ class GoodsReceiptSerializer(serializers.ModelSerializer):
     class Meta:
         model = GoodsReceipt
         fields = [
+            "work_activity",
             "id", "number", "purchase_order", "purchase_order_number", "supplier", "supplier_name",
             "delivery_type", "status", "received_by", "received_at", "notes", "verified_by",
             "verified_at", "created_at", "updated_at", "lines",
