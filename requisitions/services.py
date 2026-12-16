@@ -20,7 +20,7 @@ from django.utils import timezone
 from approvals.models import ApprovalLevel, ApprovalRule
 from configuration.models import WorkflowRoute
 from departments.models import CostCenter, Department
-from core.permissions import CanAccessFinance, CanAccessProcurement, FINANCE_ROLE_PATTERN
+from core.permissions import CanAccessFinance, CanAccessProcurement, FINANCE_ROLE_PATTERN, acts_as_admin
 from audit.models import AuditLog
 from audit.services import diff, record_audit, snapshot
 from notifications.models import Notification, NotificationEvent
@@ -441,7 +441,7 @@ def approval_level_for_user(user, requisition):
         return None
     levels = pending_approval_levels(requisition)
     # Finance work-queue decisions target Finance even for dual-role accounts.
-    if user.is_staff or user.is_superuser or is_finance_user(user):
+    if acts_as_admin(user) or is_finance_user(user):
         levels.sort(key=lambda level: not is_finance_level(level))
     for level in levels:
         if user.pk in excluded_approver_ids(level, requisition):
@@ -451,7 +451,7 @@ def approval_level_for_user(user, requisition):
             # School scope is checked on the principal, so active delegates qualify too.
             eligible = user in approvers
         else:
-            eligible = user in approvers if approvers else bool(not requisition.workflow_route_id and (user.is_staff or user.is_superuser))
+            eligible = user in approvers if approvers else bool(not requisition.workflow_route_id and acts_as_admin(user))
         if eligible:
             return level
     return None

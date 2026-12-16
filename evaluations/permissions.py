@@ -1,7 +1,7 @@
 from rest_framework.permissions import BasePermission, SAFE_METHODS
 
 from core.permissions import IsInternalUser, IsNotStoreManager, IsNotSupplier, IsSystemAdmin
-from core.permissions import is_store_manager
+from core.permissions import acts_as_admin, is_store_manager
 
 
 class IsNotSupplierOrStoreManager(BasePermission):
@@ -53,9 +53,7 @@ class IsEvaluationCommitteeMemberOrAdmin(BasePermission):
         if member and member.is_active:
             return True
         user = request.user
-        return bool(
-            user and user.is_authenticated and (user.is_staff or user.is_superuser)
-        )
+        return acts_as_admin(user)
 
     def has_object_permission(self, request, view, obj):
         member = getattr(request, "evaluation_committee_member", None)
@@ -64,9 +62,7 @@ class IsEvaluationCommitteeMemberOrAdmin(BasePermission):
                 return obj.committee_member_id == member.pk
             return True
         user = request.user
-        return bool(
-            user and user.is_authenticated and (user.is_staff or user.is_superuser)
-        )
+        return acts_as_admin(user)
 
 
 class EvaluationConflictOfInterestDeclarationPermission(BasePermission):
@@ -84,9 +80,7 @@ class EvaluationConflictOfInterestDeclarationPermission(BasePermission):
         if member and member.is_active:
             return True
         user = request.user
-        return bool(
-            user and user.is_authenticated and (user.is_staff or user.is_superuser)
-        )
+        return acts_as_admin(user)
 
     def has_object_permission(self, request, view, obj):
         member = getattr(request, "evaluation_committee_member", None)
@@ -95,9 +89,7 @@ class EvaluationConflictOfInterestDeclarationPermission(BasePermission):
                 return obj.committee_member_id == member.pk
             return False
         user = request.user
-        return bool(
-            user and user.is_authenticated and (user.is_staff or user.is_superuser)
-        )
+        return acts_as_admin(user)
 
 
 class TechnicalSubmissionScorePermission(BasePermission):
@@ -115,9 +107,7 @@ class TechnicalSubmissionScorePermission(BasePermission):
         if member and member.is_active:
             return True
         user = request.user
-        return bool(
-            user and user.is_authenticated and (user.is_staff or user.is_superuser)
-        )
+        return acts_as_admin(user)
 
     def has_object_permission(self, request, view, obj):
         member = getattr(request, "evaluation_committee_member", None)
@@ -126,9 +116,7 @@ class TechnicalSubmissionScorePermission(BasePermission):
                 return obj.committee_member_id == member.pk
             return False
         user = request.user
-        return bool(
-            user and user.is_authenticated and (user.is_staff or user.is_superuser)
-        )
+        return acts_as_admin(user)
 
 
 class IsBoardMember(BasePermission):
@@ -147,7 +135,7 @@ class IsBoardMember(BasePermission):
             return False
         if not IsInternalUser().has_permission(request, view):
             return False
-        if user.is_staff or user.is_superuser:
+        if acts_as_admin(user):
             return True
         try:
             member = user.board_member
@@ -194,9 +182,7 @@ class CommercialSubmissionScorePermission(BasePermission):
         if member and member.is_active:
             return True
         user = request.user
-        return bool(
-            user and user.is_authenticated and (user.is_staff or user.is_superuser)
-        )
+        return acts_as_admin(user)
 
     def has_object_permission(self, request, view, obj):
         member = getattr(request, "evaluation_committee_member", None)
@@ -205,6 +191,4 @@ class CommercialSubmissionScorePermission(BasePermission):
                 return obj.committee_member_id == member.pk
             return False
         user = request.user
-        return bool(
-            user and user.is_authenticated and (user.is_staff or user.is_superuser)
-        )
+        return acts_as_admin(user)

@@ -11,7 +11,7 @@ from django.db.models.functions import Lower
 from django.utils import timezone
 from rest_framework.exceptions import PermissionDenied, ValidationError
 
-from core.permissions import FINANCE_ROLE_PATTERN
+from core.permissions import FINANCE_ROLE_PATTERN, acts_as_admin
 from core.record_codes import reserve_record_codes
 from .models import CatalogueCategory, CatalogueItem, CatalogueSubmission
 
@@ -686,9 +686,7 @@ def submit_catalogue_suggestion(request, category, items, revision_of=None):
 def submit_catalogue(request, rows, upload=None, revision_of=None):
     user = request.user
     if (
-        not user.is_authenticated
-        or not user.is_active
-        or not (user.is_staff or user.is_superuser)
+        not acts_as_admin(user)
     ):
         raise PermissionDenied(
             "Only an active system administrator can submit catalogue changes."

@@ -7,7 +7,7 @@ from rest_framework.pagination import PageNumberPagination
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
-from core.permissions import AuditorReadOnly, IsInternalUser, IsNotStoreManager, IsSystemAdmin
+from core.permissions import AuditorReadOnly, IsInternalUser, IsNotStoreManager, IsSystemAdmin, acts_as_admin
 
 from audit.models import AuditLog
 from audit.services import diff, record_audit, snapshot
@@ -40,7 +40,7 @@ class DeliveryAccessMixin:
         user = current_user(self.request)
         if user is None:
             return queryset.none()
-        if user.is_staff or user.is_superuser:
+        if acts_as_admin(user):
             return queryset
         return queryset.filter(requisition__requester=user)
 

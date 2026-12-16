@@ -7,7 +7,7 @@ from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from core.permissions import IsRequester, IsNotStoreManager
+from core.permissions import IsRequester, IsNotStoreManager, acts_as_admin
 from shared_auth.grants import APPROVE_PERMISSION
 from .models import Requisition, OrganisationBudget, OrganisationBudgetPrice, CatalogueReviewTask, CatalogueApprovalGroup, CatalogueEscalation
 from . import catalogue_workflow as workflow
@@ -31,7 +31,7 @@ def higher_actor(level, user):
 def can_read(req, user):
     if not user or not user.is_active:
         return False
-    if req.requester_id == user.pk or user.is_staff or user.is_superuser:
+    if req.requester_id == user.pk or acts_as_admin(user):
         return True
     if req.status == 'DRAFT':
         return False
