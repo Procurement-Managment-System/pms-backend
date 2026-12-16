@@ -332,6 +332,14 @@ def build_group(req, resolved, budget, *, group=None):
     return group
 
 
+def require_specifications(lines):
+    """Reviewers judge the specification, so no line reaches them without one."""
+    missing = [line.display_name for line in lines if not (line.notes.strip() or line.custom_details.strip())]
+    if missing:
+        raise ValidationError({'items': f"Describe the specification for: {', '.join(missing)}. "
+                                        'Request clarification if you are not sure.'})
+
+
 @transaction.atomic
 def submit(req, user):
     req = Requisition.objects.select_for_update().get(pk=req.pk)
@@ -349,6 +357,7 @@ def submit(req, user):
     error = requisition_item_type_error(req.request_type, [(entry['line'].item_type, entry['line'].catalogue_item) for entry in resolved])
     if error:
         raise ValidationError({'items': error})
+    require_specifications(entry['line'] for entry in resolved)
     if not req.title.strip() or not req.request_type or not req.required_date:
         raise ValidationError('Provide a title, request type and required date.')
     from .services import apply_emergency_deadline_policy
@@ -474,7 +483,7 @@ def fulfil_group(group):
     parent = group.requisition
     rows = list(group.lines.all())
     types = {row.item_type for row in rows}
-    suffix = f' / {group.procurement_class}'
+    suffix = f" ({group.procurement_class.replace('_', '-', 1).replace('shop-', 'shop ').capitalize()})"
     child = Requisition.objects.create(requester=parent.requester, title=f'{parent.title[:255-len(suffix)]}{suffix}',
         catalogue_parent=parent, fulfilment_group=group, school=parent.school, shop=parent.shop,
         section=parent.section, department=None, request_type=next(iter(types)) if len(types) == 1 else 'mixed',
@@ -585,6 +594,7 @@ def correct_group(group_id, user, data, revision):
     resolved, issues = resolve_lines(req, rows=group.lines.select_related('catalogue_item__reviewer_category__department'), budget=budget)
     if issues:
         raise ValidationError({'routing_issues': issues})
+    require_specifications(row['line'] for row in resolved)
     if any(row['classification'] != group.procurement_class for row in resolved):
         raise ValidationError('Correct the returned classification separately; do not move lines into an approved group.')
     if not budget.approved or budget.financial_year.is_closed:
