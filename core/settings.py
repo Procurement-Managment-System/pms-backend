@@ -52,6 +52,8 @@ if not CSRF_TRUSTED_ORIGINS:
 
 CORS_ALLOW_CREDENTIALS = True
 CORS_ALLOW_HEADERS = list(default_headers)
+if 'x-pms-workspace' not in CORS_ALLOW_HEADERS:
+    CORS_ALLOW_HEADERS.append('x-pms-workspace')
 
 
 # Application definition
@@ -98,6 +100,7 @@ MIDDLEWARE = [
     'django.middleware.csrf.CsrfViewMiddleware',
     'django.contrib.auth.middleware.AuthenticationMiddleware',
     'shared_auth.sessions.GreenHillSessionMiddleware',
+    'core.workspace.ActiveWorkspaceMiddleware',
     'evaluations.board_access.InvitedBoardAccessMiddleware',
     'django.contrib.messages.middleware.MessageMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware',

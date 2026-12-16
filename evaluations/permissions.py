@@ -1,6 +1,7 @@
 from rest_framework.permissions import BasePermission, SAFE_METHODS
 
 from core.permissions import IsInternalUser, IsNotStoreManager, IsNotSupplier, IsSystemAdmin
+from core.permissions import is_store_manager
 
 
 class IsNotSupplierOrStoreManager(BasePermission):
@@ -14,7 +15,7 @@ class IsNotSupplierOrStoreManager(BasePermission):
             return True
         return (
             IsNotSupplier().has_permission(request, view)
-            and not user.groups.filter(name__iexact="Store Manager").exists()
+            and not is_store_manager(user)
         )
 
 

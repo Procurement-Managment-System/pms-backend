@@ -30,6 +30,7 @@ from .serializers import (
     MilestoneSerializer,
 )
 from .services import extract_contract
+from core.permissions import is_store_manager
 
 
 class ContractAccess(BasePermission):
@@ -43,9 +44,7 @@ class ContractAccess(BasePermission):
                 IsNotSupplier().has_permission(request, view)
                 and (
                     not request.user.is_authenticated
-                    or not request.user.groups.filter(
-                        name__iexact="Store Manager"
-                    ).exists()
+                    or not is_store_manager(request.user)
                 )
             )
         if view is not None and (

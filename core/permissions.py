@@ -13,6 +13,7 @@ from shared_auth.grants import (
     SYSTEM_ADMIN_PERMISSION,
     has_pms_permission,
 )
+from core.workspace import INTERNAL_AUDITOR, STORE_MANAGER, working_outside
 
 
 FINANCE_ROLE_PATTERN = r"^(finance|finance officer|cfo|chief financial officer)$"
@@ -27,13 +28,37 @@ def _is_active_internal(user):
     return bool(user and user.is_authenticated and user.is_active)
 
 
-def is_auditor(user):
+def holds_auditor_role(user):
+    """Whether ``user`` holds an auditor role, whatever workspace they work in."""
     if settings.PMS_SSO_ENABLED:
         return _is_active_internal(user) and has_pms_permission(user, AUDIT_PERMISSION)
     return bool(
         _is_active_internal(user)
         and user.groups.filter(name__iregex=AUDITOR_ROLE_PATTERN).exists()
     )
+
+
+def is_auditor(user):
+    """Whether ``user`` acts as an auditor in this request.
+
+    Someone who also holds another workspace and works in it is not treated as
+    an auditor there (see ``core.workspace``).
+    """
+    return holds_auditor_role(user) and not working_outside(user, INTERNAL_AUDITOR)
+
+
+def holds_store_manager_role(user):
+    """Whether ``user`` is in the Store Manager group, whatever workspace they work in."""
+    return bool(
+        user
+        and user.is_authenticated
+        and user.groups.filter(name__iexact="Store Manager").exists()
+    )
+
+
+def is_store_manager(user):
+    """Whether ``user`` acts as a Store Manager in this request (see ``core.workspace``)."""
+    return holds_store_manager_role(user) and not working_outside(user, STORE_MANAGER)
 
 
 def is_cfo(user):
@@ -193,7 +218,7 @@ class IsNotStoreManager(BasePermission):
         return bool(
             user
             and user.is_authenticated
-            and not user.groups.filter(name__iexact="Store Manager").exists()
+            and not is_store_manager(user)
         )
 
 
@@ -246,7 +271,7 @@ class IsStoreManager(BasePermission):
         return bool(
             user.is_staff
             or user.is_superuser
-            or user.groups.filter(name__iexact="Store Manager").exists()
+            or is_store_manager(user)
         )
 
 
@@ -328,7 +353,7 @@ class IsStoreManagerReadOnly(BasePermission):
             return False
         if (
             request.method == "OPTIONS"
-            and user.groups.filter(name__iexact="Store Manager").exists()
+            and is_store_manager(user)
         ):
             return False
         if request.method in SAFE_METHODS:
@@ -394,7 +419,7 @@ class IsRequester(BasePermission):
 
 
 def _is_store_manager(user):
-    return user.groups.filter(name__iexact="Store Manager").exists()
+    return is_store_manager(user)
 
 
 class StoreManagerOwnRequisitionOnly(BasePermission):
