@@ -13,6 +13,7 @@ from shared_auth.grants import (
     SYSTEM_ADMIN_PERMISSION,
     has_pms_permission,
 )
+from core.workspace import INTERNAL_AUDITOR, STORE_MANAGER, SYSTEM_ADMIN, working_in, working_outside
 
 
 FINANCE_ROLE_PATTERN = r"^(finance|finance officer|cfo|chief financial officer)$"
@@ -27,13 +28,37 @@ def _is_active_internal(user):
     return bool(user and user.is_authenticated and user.is_active)
 
 
-def is_auditor(user):
+def holds_auditor_role(user):
+    """Whether ``user`` holds an auditor role, whatever workspace they work in."""
     if settings.PMS_SSO_ENABLED:
         return _is_active_internal(user) and has_pms_permission(user, AUDIT_PERMISSION)
     return bool(
         _is_active_internal(user)
         and user.groups.filter(name__iregex=AUDITOR_ROLE_PATTERN).exists()
     )
+
+
+def is_auditor(user):
+    """Whether ``user`` acts as an auditor in this request.
+
+    Someone who also holds another workspace and works in it is not treated as
+    an auditor there (see ``core.workspace``).
+    """
+    return holds_auditor_role(user) and not working_outside(user, INTERNAL_AUDITOR)
+
+
+def holds_store_manager_role(user):
+    """Whether ``user`` is in the Store Manager group, whatever workspace they work in."""
+    return bool(
+        user
+        and user.is_authenticated
+        and user.groups.filter(name__iexact="Store Manager").exists()
+    )
+
+
+def is_store_manager(user):
+    """Whether ``user`` acts as a Store Manager in this request (see ``core.workspace``)."""
+    return holds_store_manager_role(user) and not working_outside(user, STORE_MANAGER)
 
 
 def is_cfo(user):
@@ -67,13 +92,25 @@ def is_department_head(user):
     return _is_active_internal(user) and Department.objects.filter(head=user).exists()
 
 
+def acts_as_admin(user):
+    """Staff and superusers, or a System Administrator working in that workspace.
+
+    For checks that read the local account flags. With SSO, ``is_staff`` mirrors
+    the Auth administrator grant and the workspace requires that same grant.
+    """
+    return bool(
+        _is_active_internal(user)
+        and (user.is_staff or user.is_superuser or working_in(user, SYSTEM_ADMIN))
+    )
+
+
 def is_admin(user):
     if settings.PMS_SSO_ENABLED:
         return bool(
             user and user.is_authenticated and user.is_active
             and has_pms_permission(user, SYSTEM_ADMIN_PERMISSION)
         )
-    return bool(user and user.is_authenticated and user.is_active and (user.is_staff or user.is_superuser))
+    return acts_as_admin(user)
 
 
 class CanAccessProcurement(BasePermission):
@@ -94,7 +131,7 @@ class CanAccessProcurement(BasePermission):
                 has_pms_permission(user, PROCUREMENT_MANAGER_PERMISSION)
                 or is_admin(user)
             )
-        return bool(user.is_staff or user.is_superuser or user.groups.filter(
+        return bool(acts_as_admin(user) or user.groups.filter(
             name__iregex=PROCUREMENT_ROLE_PATTERN
         ).exists())
 
@@ -193,7 +230,7 @@ class IsNotStoreManager(BasePermission):
         return bool(
             user
             and user.is_authenticated
-            and not user.groups.filter(name__iexact="Store Manager").exists()
+            and not is_store_manager(user)
         )
 
 
@@ -244,14 +281,13 @@ class IsStoreManager(BasePermission):
         if settings.PMS_SSO_ENABLED:
             return has_pms_permission(user, STORE_PERMISSION)
         return bool(
-            user.is_staff
-            or user.is_superuser
-            or user.groups.filter(name__iexact="Store Manager").exists()
+            acts_as_admin(user)
+            or is_store_manager(user)
         )
 
 
 class IsSystemAdmin(BasePermission):
-    """Allow staff/superusers; auditors get read-only oversight access."""
+    """Allow administrators (see ``acts_as_admin``); auditors get read-only oversight access."""
 
     message = "System administrator access is required."
 
@@ -263,11 +299,11 @@ class IsSystemAdmin(BasePermission):
             return request.method in SAFE_METHODS
         if settings.PMS_SSO_ENABLED:
             return has_pms_permission(user, SYSTEM_ADMIN_PERMISSION)
-        return bool(user.is_staff or user.is_superuser)
+        return acts_as_admin(user)
 
 
 class IsStrictSystemAdmin(BasePermission):
-    """Require an active staff or superuser account, even in open-access mode."""
+    """Require an active administrator (see ``acts_as_admin``), even in open-access mode."""
 
     message = "System administrator access is required."
 
@@ -283,7 +319,7 @@ class IsStrictSystemAdmin(BasePermission):
             and (
                 has_pms_permission(user, SYSTEM_ADMIN_PERMISSION)
                 if settings.PMS_SSO_ENABLED
-                else (user.is_staff or user.is_superuser)
+                else acts_as_admin(user)
             )
         )
 
@@ -310,7 +346,7 @@ class IsAdminOrReadOnly(BasePermission):
             return True
         if settings.PMS_SSO_ENABLED:
             return has_pms_permission(user, SYSTEM_ADMIN_PERMISSION)
-        return bool(user.is_staff or user.is_superuser)
+        return acts_as_admin(user)
 
 
 class IsStoreManagerReadOnly(BasePermission):
@@ -328,7 +364,7 @@ class IsStoreManagerReadOnly(BasePermission):
             return False
         if (
             request.method == "OPTIONS"
-            and user.groups.filter(name__iexact="Store Manager").exists()
+            and is_store_manager(user)
         ):
             return False
         if request.method in SAFE_METHODS:
@@ -351,7 +387,7 @@ class CanAccessFinance(BasePermission):
             return request.method in SAFE_METHODS
         if settings.PMS_SSO_ENABLED:
             return has_pms_permission(user, FINANCE_PERMISSION) or is_admin(user)
-        return bool(user.is_staff or user.is_superuser or user.groups.filter(
+        return bool(acts_as_admin(user) or user.groups.filter(
             name__iregex=FINANCE_ROLE_PATTERN
         ).exists())
 
@@ -394,7 +430,7 @@ class IsRequester(BasePermission):
 
 
 def _is_store_manager(user):
-    return user.groups.filter(name__iexact="Store Manager").exists()
+    return is_store_manager(user)
 
 
 class StoreManagerOwnRequisitionOnly(BasePermission):

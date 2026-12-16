@@ -8,6 +8,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from core.permissions import (
+    acts_as_admin,
     IsActiveUser,
     IsInternalUser,
     IsNotStoreManager,
@@ -289,7 +290,7 @@ class CatalogueSubmissionView(APIView):
         submissions = CatalogueSubmission.objects.select_related(
             "submitted_by", "reviewed_by"
         )
-        if not is_finance(request.user) and not request.user.is_staff:
+        if not is_finance(request.user) and not acts_as_admin(request.user):
             from .services import can_review_catalogue
             covered_ids = [item.pk for item in submissions.filter(status='Pending') if can_review_catalogue(request.user, item)]
             submissions = submissions.filter(Q(submitted_by=request.user) | Q(reviewed_by=request.user) | Q(pk__in=covered_ids))
@@ -460,7 +461,7 @@ class CatalogueSourceView(CatalogueSubmissionView):
         submission = get_object_or_404(CatalogueSubmission, pk=pk)
         if not (
             is_finance(request.user)
-            or request.user.is_staff
+            or acts_as_admin(request.user)
             or request.user.pk == submission.submitted_by_id
             or can_review_catalogue(request.user, submission)
         ):

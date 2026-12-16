@@ -7,6 +7,7 @@ from rest_framework.views import APIView
 
 from audit.models import AuditLog
 from audit.services import record_audit
+from core.permissions import acts_as_admin
 from notifications.services import notify_user
 from .models import RequisitionMessage
 from .services import get_approvers, current_approval_levels
@@ -36,7 +37,7 @@ class RequisitionMessagesView(RequisitionAccessMixin, APIView):
     def check_participant(self, requisition):
         participants = self.participants(requisition)
         user = self.request.user
-        if user.pk not in participants and not (user.is_staff or user.is_superuser):
+        if user.pk not in participants and not acts_as_admin(user):
             raise PermissionDenied("Only the requester and reviewers can read or send messages.")
         return participants
 

@@ -4,7 +4,7 @@ from rest_framework import serializers
 
 from departments.models import Department, School
 from .models import CatalogueCategory, CategoryAvailability, ItemAvailability
-from core.permissions import FINANCE_ROLE_PATTERN, PROCUREMENT_ROLE_PATTERN
+from core.permissions import FINANCE_ROLE_PATTERN, PROCUREMENT_ROLE_PATTERN, acts_as_admin
 
 
 def validate_availability(value):
@@ -125,7 +125,7 @@ def manages_catalogue(request):
     if request.query_params.get('for_request', '').lower() in {'1', 'true'}:
         return False
     if not hasattr(request, '_catalogue_management_access'):
-        has_management_role = bool(user.is_staff or user.is_superuser or user.groups.filter(
+        has_management_role = bool(acts_as_admin(user) or user.groups.filter(
             Q(name__iregex=FINANCE_ROLE_PATTERN) | Q(name__iregex=PROCUREMENT_ROLE_PATTERN),
         ).exists())
         request._catalogue_management_access = has_management_role and not organisation_pairs(user)

@@ -136,13 +136,13 @@ def school_requests_in_holder_scope(requests, user):
 
 def limited_to_holder_scope(request, view=None):
     """A Budget Holder without Finance or Procurement access opens only their scope."""
-    from core.permissions import CanAccessProcurement
+    from core.permissions import CanAccessProcurement, acts_as_admin
 
     from .services import is_budget_holder, is_finance_user
 
     user = request.user
     return bool(
-        is_budget_holder(user) and not (user.is_staff or user.is_superuser)
+        is_budget_holder(user) and not acts_as_admin(user)
         and not is_finance_user(user)
         and not CanAccessProcurement().has_permission(request, view)
     )

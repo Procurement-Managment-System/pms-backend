@@ -42,6 +42,7 @@ from audit.services import (
 )
 from configuration.models import FinancialYear, WorkflowRouteStage
 from core.permissions import (
+    acts_as_admin,
     AuditorReadOnly,
     CanAccessAudit,
     CanAccessFinance,
@@ -187,7 +188,7 @@ class SolicitationDetailView(SolicitationAccessMixin, generics.RetrieveUpdateAPI
         item = get_object_or_404(Solicitation.objects.select_for_update(), pk=pk)
         if item.status != "DRAFT":
             return Response({"detail": "Published documents cannot be discarded."}, status=405)
-        if item.created_by_id != request.user.pk and not (request.user.is_staff or request.user.is_superuser):
+        if item.created_by_id != request.user.pk and not acts_as_admin(request.user):
             raise PermissionDenied("Only the author or an administrator can discard this draft.")
         record_audit(action=AuditLog.Action.DELETE, module=MODULE, request=request, instance=item, details="Sourcing draft discarded.")
         item.delete()
@@ -446,7 +447,7 @@ class RequisitionAccessMixin:
         user = current_user(self.request)
         if user is None:
             return queryset.none()
-        if user.is_staff or user.is_superuser:
+        if acts_as_admin(user):
             return queryset
         from .catalogue_workflow_api import can_read
         catalogue_ids = [item.pk for item in queryset.filter(routing_mode='catalogue') if can_read(item, user)]
@@ -514,7 +515,7 @@ class MyRequisitionAccessMixin(RequisitionAccessMixin):
         user = current_user(self.request)
         if user is None:
             return queryset.none()
-        if user.is_staff or user.is_superuser:
+        if acts_as_admin(user):
             return queryset
         return queryset.filter(requester=user)
 
@@ -534,7 +535,7 @@ def _can_decide(user, requisition):
         return can_approve_requisition(user, requisition)
     if is_budget_holder_level(requisition.current_level):
         return can_approve_requisition(user, requisition)
-    if user.is_staff or user.is_superuser:
+    if acts_as_admin(user):
         return True
     level = requisition.current_level
     if level is None:
@@ -1004,7 +1005,7 @@ class RequisitionApprovalHistoryView(RequisitionAccessMixin, APIView):
         # ):
         
         if user is None or not (
-            user.is_staff or user.is_superuser
+            acts_as_admin(user)
             or requisition.requester_id == user.pk
             or _can_review(user, requisition)
         ):
@@ -2251,7 +2252,7 @@ def _can_review(user, requisition):
         return True
     if user is None or requisition.department_id is None:
         return False
-    if user.is_staff or user.is_superuser:
+    if acts_as_admin(user):
         return True
     if is_department_head(user, requisition):
         return True
@@ -2322,7 +2323,7 @@ class RequisitionReviewListView(RequisitionAccessMixin, APIView):
     def get_review_queryset(self, user):
         """Role-specific queue scope; search and pagination remain shared."""
         requisitions = self.get_queryset().filter(department__isnull=False)
-        if is_budget_holder(user) and not (user.is_staff or user.is_superuser):
+        if is_budget_holder(user) and not acts_as_admin(user):
             # Include their department's budget decisions for the existing history tabs.
             requisitions = requests_in_holder_scope(requisitions, user).filter(
                 Q(status=Requisition.Status.SUBMITTED, current_level__role__iregex=BUDGET_HOLDER_ROLE_PATTERN)
@@ -2333,16 +2334,16 @@ class RequisitionReviewListView(RequisitionAccessMixin, APIView):
                 | Q(budget_reserved_amount__isnull=False)
                 | Q(reviews__level__role__iregex=BUDGET_HOLDER_ROLE_PATTERN)
             ).exclude(requester=user).distinct()
-        elif is_finance_user(user) and not (user.is_staff or user.is_superuser):
+        elif is_finance_user(user) and not acts_as_admin(user):
             requisitions = self.get_finance_review_queryset(user)
         else:
             requisitions = requisitions.filter(status=Requisition.Status.SUBMITTED)
             if user is None:
                 requisitions = requisitions.none()
-            elif not (user.is_staff or user.is_superuser):
+            elif not acts_as_admin(user):
                 # Keep the established Department Head review workspace.
                 requisitions = requisitions.filter(department__head=user, shop__isnull=True).exclude(requester=user)
-        if user and user.is_active and not (user.is_staff or user.is_superuser):
+        if user and user.is_active and not acts_as_admin(user):
             # A user can hold another role as well as being an assigned department head.
             # Keep that role's queue and include submitted requests they head.
             headed = self.get_queryset().filter(status=Requisition.Status.SUBMITTED,
@@ -2450,7 +2451,7 @@ class RequisitionReviewDetailView(RequisitionAccessMixin, APIView):
         scoped_holder = None
         if is_budget_holder(user) and (
             is_budget_holder_level(deciding_level)
-            or not (user.is_staff or user.is_superuser or is_finance_user(user)
+            or not (acts_as_admin(user) or is_finance_user(user)
                     or is_department_head(user, requisition)
                     or (requisition.shop_id and is_department_head_level(deciding_level)))
         ):
@@ -2636,7 +2637,7 @@ class DepartmentBudgetView(APIView):
 
         reviewer_scope = None
         department_id = request.query_params.get("department", "").strip()
-        is_admin = user.is_staff or user.is_superuser
+        is_admin = acts_as_admin(user)
         headed_department = None if is_admin else Department.objects.filter(head=user).first()
         holder = None
         if is_admin:

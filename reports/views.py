@@ -23,7 +23,7 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from core.permissions import CanAccessAudit, CanAccessFinance, IsInternalUser, IsNotStoreManager, is_auditor
+from core.permissions import CanAccessAudit, CanAccessFinance, IsInternalUser, IsNotStoreManager, acts_as_admin, is_auditor
 
 
 from audit.models import AuditLog
@@ -51,7 +51,7 @@ from .services import (
 )
 
 def _is_admin(user):
-    return user is not None and (user.is_staff or user.is_superuser)
+    return acts_as_admin(user)
 
 
 def _administrators_only(request, report_type):

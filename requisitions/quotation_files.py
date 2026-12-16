@@ -12,7 +12,7 @@ from drf_spectacular.types import OpenApiTypes
 
 from audit.models import AuditLog
 from audit.services import record_audit
-from core.permissions import CanAccessProcurement
+from core.permissions import CanAccessProcurement, acts_as_admin
 from configuration.services import organisation_today
 from .models import QuotationDocument, QuotationDocumentItem, Requisition, RequisitionItem
 from .quotation_templates import generate_quotation_file
@@ -225,7 +225,7 @@ class QuotationFileDetailView(QuotationAccess):
     @extend_schema(tags=["RFQ files"], responses={204: None})
     def delete(self, request, pk):
         document = get_object_or_404(QuotationDocument.objects.select_for_update(), pk=pk)
-        if document.created_by_id != request.user.pk and not (request.user.is_staff or request.user.is_superuser):
+        if document.created_by_id != request.user.pk and not acts_as_admin(request.user):
             raise PermissionDenied("Only the author or an administrator can remove this file.")
         if hasattr(document, "sourcing_solicitation"):
             raise ValidationError("This file is linked to a sourcing document and cannot be removed.")

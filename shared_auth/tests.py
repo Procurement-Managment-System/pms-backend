@@ -89,6 +89,7 @@ class StaffSingleSignOnTests(TestCase):
             "sub": SUBJECT,
         }
         self.token_requests = 0
+        self.token_status = 200
         self.include_id_token = True
 
     def start_patch(self, patcher):
@@ -119,6 +120,7 @@ class StaffSingleSignOnTests(TestCase):
                 base64.urlsafe_b64encode(digest).decode().rstrip("="),
                 self.authorization["code_challenge"][0],
             )
+            response.status_code = self.token_status
             signed_token = jwt.encode(
                 {"alg": "RS256", "kid": "test-key"},
                 {
@@ -207,6 +209,26 @@ class StaffSingleSignOnTests(TestCase):
         self.assertEqual(parse_qs(redirect.query)["next"], [FRONTEND + "signed-out"])
         self.assertFalse(Session.objects.filter(session_key=session_key).exists())
         self.assertFalse(self.session().json()["authenticated"])
+
+    def test_auth_server_error_logs_status_and_endpoint_without_credentials(self):
+        self.token_status = 500
+        self.begin()
+        with self.assertLogs("shared_auth.views", "WARNING") as logs:
+            self.assertIn("ssoError=unavailable", self.callback()["Location"])
+        output = "\n".join(logs.output)
+        self.assertIn("HTTP 500 from /o/token/", output)
+        self.assertNotIn("test-code", output)
+        self.assertFalse(self.session().json()["authenticated"])
+
+    def test_failed_session_recheck_logs_userinfo_status(self):
+        self.sign_in()
+        self.expire_recheck()
+        self.userinfo_status = 500
+        with self.assertLogs("shared_auth.sessions", "WARNING") as logs:
+            self.assertEqual(self.session().status_code, 503)
+        output = "\n".join(logs.output)
+        self.assertIn("HTTP 500 from UserInfo", output)
+        self.assertNotIn(TOKEN, output)
 
     def test_wrong_state_does_not_exchange_the_code(self):
         self.begin()

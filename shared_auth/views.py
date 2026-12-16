@@ -26,7 +26,12 @@ from .organisation_assignments import (
     clear_auth_organisation_assignments,
     sync_auth_organisation_assignments,
 )
-from .sessions import SSO_SESSION_KEY, fetch_greenhill_userinfo, has_pms_access
+from .sessions import (
+    SSO_SESSION_KEY,
+    describe_auth_failure,
+    fetch_greenhill_userinfo,
+    has_pms_access,
+)
 from .organisation_directory import sync_auth_organisation_directory
 
 logger = logging.getLogger(__name__)
@@ -71,7 +76,7 @@ def callback_view(request):
         logger.warning("GreenHill callback rejected ID token (%s)", type(error).__name__)
         return _login_error("verification_failed")
     except Exception as error:
-        logger.warning("GreenHill authorization exchange failed (%s)", type(error).__name__)
+        logger.warning("GreenHill authorization exchange failed (%s)", describe_auth_failure(error))
         return _login_error("unavailable")
 
     claims = token.get("userinfo") or {}

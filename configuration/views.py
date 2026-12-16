@@ -13,6 +13,7 @@ from rest_framework.views import APIView
 
 from audit.services import audited_create, audited_delete, audited_update
 from core.permissions import (
+    acts_as_admin,
     CanAccessProcurement,
     IsAdminOrReadOnly,
     IsInternalUser,
@@ -1233,7 +1234,7 @@ class ConfigurationChangeListView(ConfigurationActorMixin, GenericAPIView):
     def get(self, request):
         actor = self.actor(request)
         queryset = self.get_queryset()
-        if request.query_params.get("assigned") == "true" or not (actor.is_staff or actor.is_superuser):
+        if request.query_params.get("assigned") == "true" or not acts_as_admin(actor):
             from .services import can_review_configuration
             covered_ids = [change.pk for change in queryset.filter(status='Pending review') if can_review_configuration(change, actor)]
             queryset = queryset.filter(Q(required_reviewers=actor) | Q(pk__in=covered_ids) | Q(reviewed_by=actor)).distinct()
