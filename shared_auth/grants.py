@@ -33,10 +33,28 @@ AUTH_PERMISSION_CODE_ALIASES = {
     "pms_store_manage": STORE_PERMISSION,
     "pms_audit_read": AUDIT_PERMISSION,
 }
-AUTH_PERMISSION_CODE_ALIASES.update({
-    alias.replace("_", ""): permission
-    for alias, permission in AUTH_PERMISSION_CODE_ALIASES.items()
-})
+
+
+def _auth_permission_code_alias(code):
+    """Map Auth permission names despite punctuation lost from legacy labels."""
+    alias = AUTH_PERMISSION_CODE_ALIASES.get(code)
+    if alias is not None:
+        return alias
+
+    # The Auth catalogue contains legacy CamelCase names (for example
+    # ``PMSRequestCreate``), which Auth slugifies to ``pmsrequestcreate``.
+    # Match only against the compact forms of the explicit aliases above so
+    # unknown permissions never become PMS permissions by guesswork.
+    compact_code = "".join(character for character in code.casefold() if character.isalnum())
+    for auth_code, pms_code in AUTH_PERMISSION_CODE_ALIASES.items():
+        compact_alias = "".join(
+            character for character in auth_code.casefold() if character.isalnum()
+        )
+        if compact_code == compact_alias:
+            return pms_code
+    return code
+
+
 AUTH_ROLE_CODE_ALIASES = {
     "pms.general_user": "General User",
     "pms.reviewer": "Reviewer",
@@ -94,7 +112,7 @@ def assignment_permissions(claims):
     if not isinstance(codes, list):
         return set()
     return {
-        AUTH_PERMISSION_CODE_ALIASES.get(code, code)
+        _auth_permission_code_alias(code)
         for code in codes if isinstance(code, str)
     }
 

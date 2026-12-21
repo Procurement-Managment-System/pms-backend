@@ -31,7 +31,10 @@ def validate_document(value):
     return value
 
 
-class ContractSerializer(serializers.ModelSerializer):
+from requisitions.work_activity import RecordActivityMixin
+
+
+class ContractSerializer(RecordActivityMixin, serializers.ModelSerializer):
     pending_changes = serializers.IntegerField(read_only=True, default=0)
     pending_evidence = serializers.IntegerField(read_only=True, default=0)
     notice_days = serializers.IntegerField(min_value=1, max_value=365, default=30)
@@ -44,6 +47,7 @@ class ContractSerializer(serializers.ModelSerializer):
     class Meta:
         model = Contract
         fields = [
+            "work_activity",
             "id",
             "reference",
             "requisition",

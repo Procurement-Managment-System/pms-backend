@@ -1,9 +1,10 @@
 from rest_framework import serializers
 
 from .models import Delivery
+from requisitions.work_activity import RecordActivityMixin
 
 
-class DeliverySerializer(serializers.ModelSerializer):
+class DeliverySerializer(RecordActivityMixin, serializers.ModelSerializer):
     requisition_title = serializers.CharField(
         source="requisition.title", read_only=True
     )
@@ -22,6 +23,7 @@ class DeliverySerializer(serializers.ModelSerializer):
     class Meta:
         model = Delivery
         fields = [
+            "work_activity",
             "id",
             "requisition",
             "requisition_title",
