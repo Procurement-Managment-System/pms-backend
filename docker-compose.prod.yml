@@ -49,9 +49,11 @@ services:
     networks:
       - pms_net
 
-  # Optional: runs clearsessions, activate_organisations, record_pending_deliveries
-  # and sync_pending_grns on SCHEDULE_*_SECONDS intervals. It starts only when
-  # the "scheduler" profile is enabled (COMPOSE_PROFILES=scheduler).
+  # Runs clearsessions, activate_organisations, record_pending_deliveries,
+  # sync_pending_grns and sync_greenhill_access on SCHEDULE_*_SECONDS intervals.
+  # It starts only when the "scheduler" profile is enabled
+  # (COMPOSE_PROFILES=scheduler). Enable it: sync_greenhill_access keeps
+  # approvers and reviewers in step with GreenHill Auth.
   scheduler:
     build: .
     env_file:

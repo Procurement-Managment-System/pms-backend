@@ -1,7 +1,7 @@
 from django.db.models import Q
 from django.conf import settings
 
-from shared_auth.grants import REVIEW_PERMISSION, assignable_staff
+from shared_auth.grants import REVIEW_PERMISSION, assignable_staff, shop_reviewers
 from .models import ReviewerAssignment
 
 
@@ -13,9 +13,30 @@ def section_ancestors(section, school_id):
     return ancestors
 
 
+def auth_reviewer_assignments():
+    """Active reviewer scopes synced from GreenHill Auth.
+
+    A school reviewer is someone with the Reviewer role placed at that school
+    (optionally in a department) in Auth. Scopes added by hand in PMS before
+    this rule are ignored.
+    """
+    return ReviewerAssignment.objects.filter(
+        is_active=True, assignment_source=ReviewerAssignment.AssignmentSource.AUTH,
+    )
+
+
+def reviewer_scopes(user):
+    """``user``'s Auth-synced reviewer scopes; none without a current Reviewer grant."""
+    if not user or not user.pk or not user.is_active:
+        return ReviewerAssignment.objects.none()
+    if not assignable_staff(REVIEW_PERMISSION).filter(pk=user.pk).exists():
+        return ReviewerAssignment.objects.none()
+    return auth_reviewer_assignments().filter(user=user)
+
+
 def reviewer_assignments_for_request(requisition):
     ancestors = section_ancestors(requisition.section, requisition.school_id)
-    assignments = ReviewerAssignment.objects.filter(user__is_active=True, is_active=True)
+    assignments = auth_reviewer_assignments().filter(user__is_active=True)
     if settings.PMS_SSO_ENABLED:
         assignments = assignments.filter(
             user_id__in=assignable_staff(REVIEW_PERMISSION).values("pk"),
@@ -31,7 +52,7 @@ def organisational_reviewers(requisition):
     if requisition.shop_id:
         from requisitions.services import SHOP_BUDGET_HOLDER_ROLE
 
-        reviewers = requisition.shop.reviewers.filter(is_active=True).exclude(pk=requisition.requester_id)
+        reviewers = shop_reviewers(requisition.shop).exclude(pk=requisition.requester_id)
         holders = list(reviewers.model.objects.filter(
             is_active=True, groups__name__iexact=SHOP_BUDGET_HOLDER_ROLE,
         ).exclude(pk=requisition.requester_id).values_list("pk", flat=True)[:2])

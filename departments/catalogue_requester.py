@@ -1,6 +1,5 @@
 """Destination choices for the catalogue workflow, independent of reviewer departments."""
-from django.db.models import Q
-from .models import DepartmentMembership, School, Shop
+from .models import DepartmentMembership, School
 
 
 def requester_destinations(user):
@@ -34,10 +33,8 @@ def requester_destinations(user):
         elif membership.physical_campus_id:
             for school in membership.physical_campus.schools.filter(is_active=True, activation_pending=False):
                 add(school=school)
-    for school in School.objects.filter(Q(owner=user) | Q(academic_approver=user) | Q(non_academic_approver=user)).select_related('physical_campus'):
+    for school in School.objects.filter(owner=user).select_related('physical_campus'):
         add(school=school)
-    for shop in Shop.objects.filter(services_approver=user).select_related('physical_campus'):
-        add(shop=shop)
     records = list(choices.values())
     return {**(records[0] if records else {'school': None, 'shop': None, 'campus': '', 'department': '', 'department_name': ''}),
         'assignments': records, 'routing_mode': 'catalogue',

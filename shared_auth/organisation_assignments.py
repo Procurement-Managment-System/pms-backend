@@ -15,6 +15,7 @@ from departments.models import (
     DepartmentMembership,
     ReviewerAssignment,
     School,
+    Shop,
 )
 from .grants import REVIEW_PERMISSION, assignment_permissions
 
@@ -154,6 +155,8 @@ def sync_auth_organisation_assignments(user, claims):
          item.section_id, item.shop_id): item
         for item in DepartmentMembership.objects.select_for_update().filter(
             user=user, assignment_source=DepartmentMembership.AssignmentSource.AUTH,
+            # Shop memberships come from the separate shop_assignments claim.
+            shop__isnull=True,
         ).order_by("pk")
     }
     active_primary = DepartmentMembership.objects.filter(
@@ -226,26 +229,17 @@ def sync_auth_organisation_assignments(user, claims):
             assignment.save(update_fields=["is_active"])
 
     for school_id, department_id in desired_reviewer_scopes:
-        manual = ReviewerAssignment.objects.filter(
-            user=user,
-            assignment_source=ReviewerAssignment.AssignmentSource.PMS,
-            school_id=school_id,
-            section__isnull=True,
-            department_id=department_id,
-            is_active=True,
-        ).first()
-        if manual:
-            continue
         assignment = reviewer_existing.get((school_id, department_id))
         if assignment is None:
+            # Reviewer scope is Auth-only now: adopt a matching row added by
+            # hand in PMS (active or not) rather than keep it separately.
             inactive_manual = ReviewerAssignment.objects.filter(
                 user=user,
                 assignment_source=ReviewerAssignment.AssignmentSource.PMS,
                 school_id=school_id,
                 section__isnull=True,
                 department_id=department_id,
-                is_active=False,
-            ).first()
+            ).order_by("-is_active", "pk").first()
             if inactive_manual:
                 inactive_manual.assignment_source = ReviewerAssignment.AssignmentSource.AUTH
                 inactive_manual.title = "GreenHill Auth Reviewer"
@@ -265,4 +259,73 @@ def sync_auth_organisation_assignments(user, claims):
             assignment.is_active = True
             assignment.save(update_fields=["title", "is_active"])
 
+    return True
+
+
+@transaction.atomic
+def sync_auth_shop_assignments(user, claims):
+    """Apply Auth's PMS shop grants as shop memberships for one linked user.
+
+    Like the placement sync: a missing claim (an older Auth) leaves shop
+    memberships alone, and an empty list deactivates the ones Auth granted.
+    A manually configured membership for the same shop stays manual.
+    Shops are matched by Auth ID, which the directory sync links first.
+    """
+    all_assignments = claims.get("shop_assignments")
+    if not isinstance(all_assignments, dict) or "PMS" not in all_assignments:
+        return False
+    entry = all_assignments["PMS"]
+    rows = entry.get("shops") if isinstance(entry, dict) else None
+    if not isinstance(rows, list):
+        logger.warning("Ignoring malformed PMS shop assignments for user %s", user.pk)
+        return False
+
+    source_ids = {
+        row.get("id") for row in rows
+        if isinstance(row, dict)
+        and isinstance(row.get("id"), int) and not isinstance(row.get("id"), bool)
+    }
+    shops = {shop.auth_id: shop for shop in Shop.objects.filter(auth_id__in=source_ids)}
+    for source_id in source_ids - shops.keys():
+        logger.warning(
+            "Could not map Auth shop %s for user %s; it is not linked in PMS", source_id, user.pk,
+        )
+    desired = {shop.pk: shop for shop in shops.values()}
+
+    AUTH = DepartmentMembership.AssignmentSource.AUTH
+    PMS = DepartmentMembership.AssignmentSource.PMS
+    shop_only = dict(physical_campus=None, school=None, department=None, section=None)
+    existing = {
+        item.shop_id: item
+        for item in DepartmentMembership.objects.select_for_update().filter(
+            user=user, assignment_source=AUTH, shop__isnull=False, **shop_only,
+        ).order_by()
+    }
+    for shop_id, membership in existing.items():
+        if shop_id not in desired and membership.is_active:
+            membership.is_active = False
+            membership.is_primary = False
+            membership.save(update_fields=["is_active", "is_primary"])
+
+    for shop_id, shop in desired.items():
+        membership = existing.get(shop_id)
+        if membership is None:
+            manual = DepartmentMembership.objects.filter(
+                user=user, assignment_source=PMS, shop=shop, **shop_only,
+            ).first()
+            if manual and manual.is_active:
+                continue
+            if manual:
+                # Reuse the unique row so a later Auth removal can deactivate it.
+                manual.assignment_source = AUTH
+                manual.is_active = True
+                manual.save(update_fields=["assignment_source", "is_active"])
+                continue
+            DepartmentMembership.objects.create(
+                user=user, shop=shop, is_active=True, is_primary=False,
+                assignment_source=AUTH, **shop_only,
+            )
+        elif not membership.is_active:
+            membership.is_active = True
+            membership.save(update_fields=["is_active"])
     return True

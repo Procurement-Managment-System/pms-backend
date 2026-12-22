@@ -78,7 +78,7 @@ def organisation_pairs(user):
             schools = School.objects.filter(name=department.campus, is_active=True, activation_pending=False)
         pairs.update((school.pk, department.pk) for school in schools)
     pairs.update((school.pk, None) for school in School.objects.filter(
-        Q(owner=user) | Q(academic_approver=user) | Q(non_academic_approver=user), is_active=True, activation_pending=False))
+        owner=user, is_active=True, activation_pending=False))
     return sorted(pairs, key=lambda pair: (pair[0], pair[1] or 0))
 
 

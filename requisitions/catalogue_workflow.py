@@ -13,7 +13,7 @@ from audit.services import record_audit
 from configuration.models import FinancialYear
 from configuration.services import organisation_today
 from departments.models import DepartmentMembership
-from shared_auth.grants import assignable_staff, REVIEW_PERMISSION, APPROVE_PERMISSION
+from shared_auth.grants import assignable_staff, organisation_approvers, REVIEW_PERMISSION, APPROVE_PERMISSION
 from .models import (
     Requisition, RequisitionItem, OrganisationBudget, CatalogueApprovalGroup,
     CatalogueReviewTask, CatalogueEscalation, CatalogueWorkflowDecision,
@@ -40,7 +40,7 @@ def destination_allowed(user, school=None, shop=None, section=None):
         return False
     memberships = DepartmentMembership.objects.filter(user=user, is_active=True)
     if shop:
-        return memberships.filter(shop=shop).exists() or shop.services_approver_id == user.pk
+        return memberships.filter(shop=shop).exists()
     if school and school.is_active and not school.activation_pending:
         scope = Q(school=school)
         if school.physical_campus_id:
@@ -48,7 +48,7 @@ def destination_allowed(user, school=None, shop=None, section=None):
         assigned = memberships.filter(shop__isnull=True).filter(scope)
         if section:
             assigned = assigned.filter(Q(section__isnull=True) | Q(section=section))
-        return assigned.exists() or user.pk in {school.owner_id, school.academic_approver_id, school.non_academic_approver_id}
+        return assigned.exists() or user.pk == school.owner_id
     return False
 
 
@@ -135,16 +135,27 @@ def eligible_reviewers(task):
     ).exclude(pk=task.group.requisition.requester_id)
 
 
-def configured_approver(req, classification):
+def scope_approvers(req):
+    """Approvers for the request's school or shop (Approver role + linked there)."""
+    if req.shop_id:
+        return organisation_approvers(shop=req.shop)
+    if req.school_id:
+        return organisation_approvers(school=req.school)
+    return get_user_model().objects.none()
+
+
+def group_approvers(group):
+    """Everyone who may decide ``group``: the scope's approvers except the requester."""
+    req = group.requisition
+    return scope_approvers(req).exclude(pk=req.requester_id)
+
+
+def check_classification(req, classification):
     if req.shop_id:
         if classification != 'shop_services':
             raise ValidationError('Shop requests require the Shop services classification.')
-        return req.shop.services_approver_id
-    if classification == 'academic':
-        return req.school.academic_approver_id if req.school else None
-    if classification == 'non_academic':
-        return req.school.non_academic_approver_id if req.school else None
-    raise ValidationError('School requests require Academic or Non-academic classification.')
+    elif classification not in ('academic', 'non_academic'):
+        raise ValidationError('School requests require Academic or Non-academic classification.')
 
 
 def resolve_lines(req, rows=None, budget=None):
@@ -194,18 +205,18 @@ def resolve_lines(req, rows=None, budget=None):
         cost = line.estimated_unit_cost if line.estimated_unit_cost is not None else prices.get(line.catalogue_item_id)
         if cost is None or cost <= 0:
             errors.append('Provide a positive estimate or configure the item estimating price in the organisation budget.')
-        approver = None
         if classification:
             try:
-                approver = configured_approver(req, classification)
+                check_classification(req, classification)
             except ValidationError as exc:
                 errors.extend(str(message) for message in exc.detail)
-            if not approver or approver == req.requester_id or not grant_users(APPROVE_PERMISSION).filter(pk=approver).exists():
-                errors.append('Configure an eligible approver other than the requester for this school/shop classification.')
+            if not scope_approvers(req).exclude(pk=req.requester_id).exists():
+                errors.append('No approver other than the requester is linked to this school/shop. '
+                              'Give someone the Approver role and link them to it in GreenHill Auth.')
         if line.quantity < 1:
             errors.append('Quantity or service duration must be positive.')
         results.append({'line': line, 'classification': classification, 'category': category,
-                        'approver': approver, 'unit_cost': cost, 'amount': (cost or ZERO) * line.quantity})
+                        'unit_cost': cost, 'amount': (cost or ZERO) * line.quantity})
         if errors:
             issues.append({'line_id': line.pk, 'line_index': line_index, 'messages': errors})
     if not rows:
@@ -268,7 +279,7 @@ def preview(req, user):
         'lines': [{'line_id': row['line'].pk, 'procurement_class': row['classification'],
                    'reviewer_category': row['category'].pk if row['category'] else None,
                    'reviewer_department': row['category'].department_id if row['category'] else None,
-                   'approver': row['approver'], 'amount': str(row['amount'])} for row in rows],
+                   'amount': str(row['amount'])} for row in rows],
         'higher_approvals': [{'level': level, 'required_approvals': count} for level, count in levels.items()]}
 
 
@@ -314,7 +325,7 @@ def build_group(req, resolved, budget, *, group=None):
     if group is None:
         group = CatalogueApprovalGroup(requisition=req, procurement_class=classification, budget=budget)
     group.revision = req.catalogue_revision
-    group.reserved_amount, group.approver_id, group.status, group.reason = amount, resolved[0]['approver'], 'REVIEW', ''
+    group.reserved_amount, group.approver_id, group.status, group.reason = amount, None, 'REVIEW', ''
     group.save()
     group.review_tasks.update(status='CANCELLED')
     for entry in resolved:
@@ -441,9 +452,10 @@ def decide_task(task_id, user, action, reason, revision):
     if group.status == 'PENDING':
         from notifications.services import notify_user
         from notifications.models import NotificationEvent
-        notify_user(group.approver, event=NotificationEvent.APPROVAL_REQUEST,
-            title='School/shop group ready for approval', message=f'{req.title}: category reviews are complete for {group.procurement_class}.', related=req,
-            deduplication_key=f'catalogue-group:{group.pk}:{group.revision}')
+        for approver in group_approvers(group):
+            notify_user(approver, event=NotificationEvent.APPROVAL_REQUEST,
+                title='School/shop group ready for approval', message=f'{req.title}: category reviews are complete for {group.procurement_class}.', related=req,
+                deduplication_key=f'catalogue-group:{group.pk}:{group.revision}:{approver.pk}')
     refresh_request(req)
     return task
 
@@ -518,8 +530,8 @@ def decide_group(group_id, user, action, reason, revision):
     req = Requisition.objects.select_for_update().get(pk=seed.requisition_id)
     OrganisationBudget.objects.select_for_update().get(pk=seed.budget_id)
     group = CatalogueApprovalGroup.objects.select_for_update().get(pk=group_id)
-    if user.pk == req.requester_id or user.pk != group.approver_id or not grant_users(APPROVE_PERMISSION).filter(pk=user.pk).exists():
-        raise PermissionDenied('Only the assigned eligible approver may decide this group.')
+    if user.pk == req.requester_id or not group_approvers(group).filter(pk=user.pk).exists():
+        raise PermissionDenied('Only an approver linked to this school or shop may decide this group.')
     if group.status != 'PENDING' or revision != group.revision:
         raise WorkflowConflict()
     group.status, group.reason = decision_status(action, reason), reason

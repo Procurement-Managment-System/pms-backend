@@ -173,17 +173,6 @@ class DepartmentSchoolAssignmentTests(APITestCase):
             self.assertEqual(response.status_code, 201, response.data)
         self.assertEqual(CostCenter.objects.filter(name="Supplies").count(), 2)
 
-    def test_renaming_school_preserves_department_and_cost_centre_links(self):
-        centre = CostCenter.objects.create(name="Existing centre", code="EXISTING", department=self.department, campus=self.first.name)
-        response = self.client.patch(f"/api/campuses/{self.first.pk}/", {"name": "Renamed school"}, format="json")
-        self.assertEqual(response.status_code, 200, response.data)
-        centre.refresh_from_db()
-        self.department.refresh_from_db()
-        self.assertEqual(centre.campus, "Renamed school")
-        self.assertEqual(self.department.campus, "Renamed school")
-        self.assertTrue(self.department.campuses.filter(pk=self.first.pk).exists())
-
-
 class DepartmentAPITests(APITestCase):
     def setUp(self):
         self.admin = User.objects.create_user(
@@ -285,7 +274,7 @@ class DepartmentAPITests(APITestCase):
         self.assertFalse(department.is_active)
         self.assertTrue(AuditLog.objects.filter(module="departments", action="update").exists())
 
-    def test_admin_can_create_and_update_campus_record(self):
+    def test_admin_can_create_but_not_edit_campus_record(self):
         self.client.force_authenticate(self.admin)
         response = self.client.post(
             "/api/campuses/",
@@ -296,12 +285,10 @@ class DepartmentAPITests(APITestCase):
         self.assertEqual(response.data["code"], "GH-CEN-01")
         self.assertEqual(response.data["owner"]["id"], self.user.id)
 
-        update = self.client.patch(
-            f"/api/campuses/{response.data['id']}/", {"address": "Kampala"}, format="json"
-        )
-        self.assertEqual(update.status_code, status.HTTP_200_OK, update.data)
-        self.assertEqual(update.data["address"], "Kampala")
-        self.assertTrue(Campus.objects.filter(name="Main Campus", address="Kampala").exists())
+        # Schools come from GreenHill Auth: PMS cannot edit or deactivate them.
+        school_url = f"/api/campuses/{response.data['id']}/"
+        self.assertEqual(self.client.patch(school_url, {"address": "Kampala"}, format="json").status_code, 405)
+        self.assertEqual(self.client.delete(school_url).status_code, 405)
 
     def test_admin_can_create_and_list_cost_center(self):
         department = Department.objects.create(name="Finance", code="FIN", campus="Main Campus")

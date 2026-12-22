@@ -43,7 +43,9 @@ class CatalogueApprovalGroup(models.Model):
     status = models.CharField(max_length=16, default="REVIEW")
     budget = models.ForeignKey(OrganisationBudget, on_delete=models.PROTECT)
     reserved_amount = models.DecimalField(max_digits=18, decimal_places=2, default=0)
-    approver = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="catalogue_approval_groups")
+    # Set to whoever decided the group. Any approver linked to the school or
+    # shop may decide (see ``catalogue_workflow.group_approvers``).
+    approver = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.PROTECT, related_name="catalogue_approval_groups")
     reason = models.TextField(blank=True)
 
     class Meta:

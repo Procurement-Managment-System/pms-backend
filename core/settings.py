@@ -366,6 +366,8 @@ DEFAULT_DEPARTMENT_BUDGET_AMOUNT = config(
 OIDC_ISSUER = config('OIDC_ISSUER', default='').strip()
 OIDC_CLIENT_ID = config('OIDC_CLIENT_ID', default='')
 OIDC_CLIENT_SECRET = config('OIDC_CLIENT_SECRET', default='')
+# Auth's server-to-server access snapshot; derived from OIDC_ISSUER when empty.
+GREENHILL_ACCESS_SNAPSHOT_URL = config('GREENHILL_ACCESS_SNAPSHOT_URL', default='').strip()
 OIDC_REDIRECT_URI = config('OIDC_REDIRECT_URI', default='')
 OIDC_DISCOVERY_URL = config(
     'OIDC_DISCOVERY_URL', default=f"{OIDC_ISSUER.rstrip('/')}/.well-known/openid-configuration/",

@@ -35,7 +35,8 @@ def visible_items(user):
         ).distinct()
     from .reviewer_budget_scope import reviewer_budget_scope
 
-    assignments = list(user.reviewer_assignments.all())
+    from departments.reviewers import reviewer_scopes
+    assignments = list(reviewer_scopes(user))
     headed = user.groups.filter(name__iregex=r"^department[ _-]head$").exists()
     if assignments or headed:
         scope = reviewer_budget_scope(assignments)

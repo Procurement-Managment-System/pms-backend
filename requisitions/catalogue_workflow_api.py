@@ -8,7 +8,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from core.permissions import IsRequester, IsNotStoreManager, acts_as_admin
-from shared_auth.grants import APPROVE_PERMISSION
+from shared_auth.grants import APPROVE_PERMISSION, organisation_approvers
 from .models import Requisition, OrganisationBudget, OrganisationBudgetPrice, CatalogueReviewTask, CatalogueApprovalGroup, CatalogueEscalation
 from . import catalogue_workflow as workflow
 
@@ -42,7 +42,9 @@ def can_read(req, user):
         return True
     if req.catalogue_decisions.filter(actor=user).exists():
         return True
-    if req.approval_groups.filter(approver=user).exclude(status='REVIEW').exists() and workflow.grant_users(APPROVE_PERMISSION).filter(pk=user.pk).exists():
+    if req.approval_groups.filter(approver=user).exists():
+        return True
+    if req.approval_groups.exclude(status='REVIEW').exists() and workflow.scope_approvers(req).filter(pk=user.pk).exists():
         return True
     if any(workflow.eligible_reviewers(task).filter(pk=user.pk).exists() for task in CatalogueReviewTask.objects.filter(group__requisition=req).select_related('group__requisition')):
         return True
@@ -51,6 +53,8 @@ def can_read(req, user):
 
 def workflow_data(req, user):
     groups, tasks, higher = [], [], []
+    is_approver = bool(user and req.requester_id != user.pk
+                       and workflow.scope_approvers(req).filter(pk=user.pk).exists())
     for group in req.approval_groups.order_by('pk'):
         child = Requisition.objects.filter(fulfilment_group=group).values_list('pk', flat=True).first()
         groups.append({'id': group.pk, 'revision': group.revision, 'procurement_class': group.procurement_class,
@@ -58,7 +62,7 @@ def workflow_data(req, user):
             'approver': group.approver_id, 'reason': group.reason,
             'reserved_amount': str(group.reserved_amount), 'fulfilment_request': child,
             'can_correct': bool(user and req.requester_id == user.pk and group.status == 'RETURNED'),
-            'can_decide': bool(user and group.status == 'PENDING' and group.approver_id == user.pk and req.requester_id != user.pk and workflow.grant_users(APPROVE_PERMISSION).filter(pk=user.pk).exists())})
+            'can_decide': is_approver and group.status == 'PENDING'})
         for task in group.review_tasks.exclude(status='CANCELLED').select_related('group__requisition', 'claimed_by'):
             eligible = bool(user and workflow.eligible_reviewers(task).filter(pk=user.pk).exists())
             tasks.append({'id': task.pk, 'group': group.pk, 'revision': task.revision,
@@ -194,10 +198,10 @@ class OrganisationBudgetInput(serializers.ModelSerializer):
 
 
 def budget_owner(budget, user):
-    if not workflow.grant_users(APPROVE_PERMISSION).filter(pk=user.pk).exists():
-        return False
-    return (budget.shop_id and budget.shop.services_approver_id == user.pk) or (
-        budget.school_id and user.pk in {budget.school.owner_id, budget.school.academic_approver_id})
+    if budget.school_id and budget.school.owner_id == user.pk:
+        return True
+    approvers = organisation_approvers(shop=budget.shop) if budget.shop_id else organisation_approvers(school=budget.school)
+    return approvers.filter(pk=user.pk).exists()
 
 
 class OrganisationBudgetView(APIView):

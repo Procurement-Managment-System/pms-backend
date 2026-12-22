@@ -14,6 +14,7 @@ from django.db.models.functions import Coalesce, TruncDate
 from configuration.models import BudgetAllocation, BudgetItem
 from configuration.services import ORGANISATION_TIME_ZONE
 from departments.models import CostCenter, Department, School
+from shared_auth.grants import reviewed_shop_ids
 
 from .models import ItemBudgetReservation, RequisitionItem
 
@@ -155,7 +156,7 @@ def holder_visible_requests(requests, user):
     """
     scoped = requests_in_holder_scope(requests, user)
     visible = requests.filter(
-        Q(requester=user) | Q(department__head=user, shop__isnull=True) | Q(shop__reviewers=user)
+        Q(requester=user) | Q(department__head=user, shop__isnull=True) | Q(shop_id__in=reviewed_shop_ids(user))
         | Q(pk__in=scoped.values("pk"))
         | Q(pk__in=covered_request_ids(requests, user))
     )

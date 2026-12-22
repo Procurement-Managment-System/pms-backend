@@ -25,6 +25,7 @@ from .oauth import oauth
 from .organisation_assignments import (
     clear_auth_organisation_assignments,
     sync_auth_organisation_assignments,
+    sync_auth_shop_assignments,
 )
 from .sessions import (
     SSO_SESSION_KEY,
@@ -156,6 +157,7 @@ def callback_view(request):
     remember_assignment_grants(issuer=identity.issuer, subject=subject, claims=claims)
     sync_auth_organisation_directory(claims)
     sync_auth_organisation_assignments(identity.user, claims)
+    sync_auth_shop_assignments(identity.user, claims)
     login(request, identity.user, backend="django.contrib.auth.backends.ModelBackend")
     request.session[SSO_SESSION_KEY] = {
         "issuer": settings.OIDC_ISSUER,

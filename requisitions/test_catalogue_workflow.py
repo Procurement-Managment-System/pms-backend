@@ -35,9 +35,11 @@ class CatalogueWorkflowTests(APITestCase):
             AuthIdentity.objects.create(user=user, issuer='https://auth.example.test', subject=user.username,
                 can_review_requests=user in [self.requester, self.expert, self.other_expert],
                 can_approve_requests=user in [self.academic, self.admin], grants_checked_at=timezone.now())
-        self.school = School.objects.create(name='Catalogue school', code='CAT-SCHOOL', academic_approver=self.academic,
-                                            non_academic_approver=self.admin, owner=self.academic)
+        self.school = School.objects.create(name='Catalogue school', code='CAT-SCHOOL', owner=self.academic)
         DepartmentMembership.objects.create(user=self.requester, school=self.school, is_primary=True)
+        # Approvers: the Approver grant plus a link to the school (as Auth placements sync it).
+        for approver in (self.academic, self.admin):
+            DepartmentMembership.objects.create(user=approver, school=self.school)
         self.department = Department.objects.create(name='Digital Transformation', code='CAT-DIGITAL')
         self.department.reviewer_staff.add(self.expert, self.other_expert, self.requester)
         self.category = ReviewerCategory.objects.create(name='IT', department=self.department)
@@ -362,9 +364,10 @@ class CatalogueWorkflowTests(APITestCase):
         self.assertIn(self.book, visible)
         self.assertNotIn(self.service, visible)
 
-    def test_shop_request_uses_shop_budget_and_its_services_approver(self):
-        shop = Shop.objects.create(name='Catalogue shop', services_approver=self.admin)
+    def test_shop_request_uses_shop_budget_and_its_linked_approvers(self):
+        shop = Shop.objects.create(name='Catalogue shop')
         DepartmentMembership.objects.create(user=self.requester, shop=shop)
+        DepartmentMembership.objects.create(user=self.admin, shop=shop)
         OrganisationBudget.objects.create(shop=shop, financial_year=self.year, amount=500, approved=True, created_by=self.admin, approved_by=self.finance)
         self.service.procurement_class = 'shop_services'
         self.service.save()
@@ -375,7 +378,9 @@ class CatalogueWorkflowTests(APITestCase):
         result = self.call(self.requester, reverse('requisition-submit', args=[result.data['id']]))
         self.assertEqual(result.status_code, 200, result.data)
         group = Requisition.objects.get(pk=result.data['id']).approval_groups.get()
-        self.assertEqual(group.approver, self.admin)
+        from .catalogue_workflow import group_approvers
+        self.assertEqual(list(group_approvers(group)), [self.admin])
+        self.assertIsNone(group.approver)
         self.assertEqual(group.procurement_class, 'shop_services')
 
 

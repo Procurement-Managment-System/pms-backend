@@ -1,4 +1,4 @@
-﻿import mimetypes
+import mimetypes
 import re
 
 from django.db import transaction
@@ -2258,7 +2258,8 @@ def _can_review(user, requisition):
         return True
     if requisition.reviews.filter(reviewer=user).exists():
         from departments.reviewers import reviewer_assignments_for_request
-        if (requisition.shop_id and requisition.shop.reviewers.filter(pk=user.pk).exists()) or (
+        from shared_auth.grants import reviewed_shop_ids
+        if (requisition.shop_id and requisition.shop_id in reviewed_shop_ids(user)) or (
             not requisition.shop_id and reviewer_assignments_for_request(requisition).filter(user=user).exists()
         ):
             return True
@@ -2352,7 +2353,9 @@ class RequisitionReviewListView(RequisitionAccessMixin, APIView):
             requisitions = self.get_queryset().filter(
                 Q(pk__in=requisitions.values('pk')) | Q(pk__in=headed.values('pk'))
             )
-        if user and (user.reviewer_assignments.exists() or user.reviewed_shops.exists()):
+        from shared_auth.grants import reviewed_shop_ids
+        from departments.reviewers import reviewer_scopes
+        if user and (reviewer_scopes(user).exists() or reviewed_shop_ids(user)):
             assigned = assigned_reviewer_queue(self.get_queryset(), user)
             requisitions = self.get_queryset().filter(
                 Q(pk__in=requisitions.values("pk")) | Q(pk__in=assigned.values("pk"))
@@ -2676,7 +2679,8 @@ class DepartmentBudgetView(APIView):
             if department is None:
                 from configuration.reviewer_budget_scope import reviewer_budget_scope
 
-                scopes = list(user.reviewer_assignments.all())
+                from departments.reviewers import reviewer_scopes
+                scopes = list(reviewer_scopes(user))
                 if not scopes:
                     raise PermissionDenied("No reviewer scope is assigned to you.")
                 reviewer_scope = reviewer_budget_scope(scopes)
