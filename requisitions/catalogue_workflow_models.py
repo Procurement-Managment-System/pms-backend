@@ -48,6 +48,9 @@ class CatalogueApprovalGroup(models.Model):
     # Set to whoever decided the group. Any approver linked to the school or
     # shop may decide (see ``catalogue_workflow.group_approvers``).
     approver = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.PROTECT, related_name="catalogue_approval_groups")
+    # The approver who claimed the decision; only they may decide while eligible.
+    claimed_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.PROTECT, related_name="catalogue_approval_claims")
+    claimed_at = models.DateTimeField(null=True, blank=True)
     reason = models.TextField(blank=True)
 
     class Meta:

@@ -382,6 +382,7 @@ def build_group(req, resolved, budget, *, group=None):
     # Nothing is reserved without a budget.
     group.reserved_amount = amount if budget else ZERO
     group.approver_id, group.status, group.reason = None, 'REVIEW', ''
+    group.claimed_by, group.claimed_at = None, None
     group.save()
     group.review_tasks.update(status='CANCELLED')
     # Items without a reviewer category share one general review.
@@ -596,6 +597,28 @@ def validate_fulfilment(req, amount=None, kind=None):
 
 
 @transaction.atomic
+def claim_group(group_id, user):
+    """An approver takes the group's decision; others see who has it."""
+    seed = CatalogueApprovalGroup.objects.get(pk=group_id)
+    req = Requisition.objects.select_for_update().get(pk=seed.requisition_id)
+    lock_budget(seed.budget_id)
+    group = CatalogueApprovalGroup.objects.select_for_update().get(pk=group_id)
+    approvers = group_approvers(group)
+    if user.pk == req.requester_id or not approvers.filter(pk=user.pk).exists():
+        raise PermissionDenied('Only an approver linked to this school or shop may claim this approval.')
+    if group.status != 'PENDING':
+        raise WorkflowConflict('This approval is no longer waiting for a decision.')
+    if group.claimed_by_id == user.pk:
+        return group
+    if group.claimed_by_id and approvers.filter(pk=group.claimed_by_id).exists():
+        raise WorkflowConflict('Another approver has claimed this approval.')
+    group.claimed_by, group.claimed_at = user, timezone.now()
+    group.save(update_fields=['claimed_by', 'claimed_at'])
+    record(req, user, 'claim', group=group)
+    return group
+
+
+@transaction.atomic
 def decide_group(group_id, user, action, reason, revision):
     seed = CatalogueApprovalGroup.objects.get(pk=group_id)
     req = Requisition.objects.select_for_update().get(pk=seed.requisition_id)
@@ -605,6 +628,10 @@ def decide_group(group_id, user, action, reason, revision):
         raise PermissionDenied('Only an approver linked to this school or shop may decide this group.')
     if group.status != 'PENDING' or revision != group.revision:
         raise WorkflowConflict()
+    if group.claimed_by_id != user.pk:
+        raise PermissionDenied('Claim this approval before deciding it.')
+    # The group has no fixed approver; record who decided it.
+    group.approver = user
     group.status, group.reason = decision_status(action, reason), reason
     if action != 'approve':
         group.reserved_amount = ZERO

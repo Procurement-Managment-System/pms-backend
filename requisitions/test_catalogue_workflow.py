@@ -82,6 +82,11 @@ class CatalogueWorkflowTests(APITestCase):
         req.refresh_from_db()
         return req
 
+    def decide_group_as(self, user, group_pk, data):
+        """An approver claims the group's approval, then decides it."""
+        self.call(user, reverse('catalogue-approval-group', args=[group_pk, 'claim']))
+        return self.call(user, reverse('catalogue-approval-group', args=[group_pk, 'decision']), data)
+
     def review(self, task, action='approve'):
         claimed = self.call(self.expert, reverse('catalogue-review-task', args=[task.pk, 'claim']))
         self.assertEqual(claimed.status_code, 200, claimed.data)
@@ -171,7 +176,7 @@ class CatalogueWorkflowTests(APITestCase):
         other = req.approval_groups.get(procurement_class='non_academic')
         self.review(academic.review_tasks.get())
         self.review(other.review_tasks.get(), 'return')
-        response = self.call(self.academic, reverse('catalogue-approval-group', args=[academic.pk, 'decision']), {'action': 'approve', 'revision': 1})
+        response = self.decide_group_as(self.academic, academic.pk, {'action': 'approve', 'revision': 1})
         self.assertEqual(response.status_code, 200, response.data)
         req.refresh_from_db()
         self.assertEqual(req.status, 'SUBMITTED')
@@ -190,7 +195,7 @@ class CatalogueWorkflowTests(APITestCase):
         req.save()
         group = req.approval_groups.get(procurement_class='academic')
         self.review(group.review_tasks.get())
-        response = self.call(self.academic, reverse('catalogue-approval-group', args=[group.pk, 'decision']), {'action': 'approve', 'revision': 1})
+        response = self.decide_group_as(self.academic, group.pk, {'action': 'approve', 'revision': 1})
         self.assertEqual(response.status_code, 200, response.data)
         child = req.fulfilment_requests.get()
         self.assertLessEqual(len(child.title), 255)
@@ -202,7 +207,7 @@ class CatalogueWorkflowTests(APITestCase):
         academic = req.approval_groups.get(procurement_class='academic')
         other = req.approval_groups.get(procurement_class='non_academic')
         self.review(academic.review_tasks.get())
-        self.call(self.academic, reverse('catalogue-approval-group', args=[academic.pk, 'decision']), {'action': 'approve', 'revision': 1})
+        self.decide_group_as(self.academic, academic.pk, {'action': 'approve', 'revision': 1})
         self.review(other.review_tasks.get(), 'return')
         line = other.lines.get()
         data = {'revision': 1, 'items': [{'id': line.pk, 'catalogue_item': self.service.pk, 'item_type': 'services', 'quantity': 3, 'unit': 'Day', 'notes': 'Corrected service'}]}
@@ -267,7 +272,7 @@ class CatalogueWorkflowTests(APITestCase):
         self.assertEqual(req.catalogue_escalations.count(), 1)
         for group in req.approval_groups.all():
             self.review(group.review_tasks.get())
-            self.call(group.approver, reverse('catalogue-approval-group', args=[group.pk, 'decision']), {'action': 'approve', 'revision': 1})
+            self.decide_group_as(self.academic, group.pk, {'action': 'approve', 'revision': 1})
         self.assertFalse(req.fulfilment_requests.exists())
         result = self.call(cfo, reverse('catalogue-escalation-decision', args=[req.catalogue_escalations.get().pk]), {'action': 'approve', 'revision': 1})
         self.assertEqual(result.status_code, 200, result.data)
@@ -378,7 +383,7 @@ class CatalogueWorkflowTests(APITestCase):
     def test_approver_cannot_approve_before_category_review(self):
         req = self.submitted()
         group = req.approval_groups.get(procurement_class='academic')
-        response = self.call(self.academic, reverse('catalogue-approval-group', args=[group.pk, 'decision']), {'action': 'approve', 'revision': 1})
+        response = self.decide_group_as(self.academic, group.pk, {'action': 'approve', 'revision': 1})
         self.assertIn(response.status_code, [403, 409], response.data)
 
     def test_organisation_lookup_accepts_school_membership_without_department(self):

@@ -82,14 +82,20 @@ def workflow_data(req, user):
     groups, tasks, higher = [], [], []
     is_approver = bool(user and req.requester_id != user.pk
                        and workflow.scope_approvers(req).filter(pk=user.pk).exists())
-    for group in req.approval_groups.order_by('pk'):
+    for group in req.approval_groups.select_related('claimed_by').order_by('pk'):
         child = Requisition.objects.filter(fulfilment_group=group).values_list('pk', flat=True).first()
+        waiting = is_approver and group.status == 'PENDING'
+        claimant_active = bool(group.claimed_by_id and workflow.group_approvers(group).filter(pk=group.claimed_by_id).exists())
+        mine = bool(user and group.claimed_by_id == user.pk)
         groups.append({'id': group.pk, 'revision': group.revision, 'procurement_class': group.procurement_class,
             'status': group.status, 'line_ids': list(group.lines.values_list('pk', flat=True)),
             'approver': group.approver_id, 'reason': group.reason,
             'reserved_amount': str(group.reserved_amount), 'fulfilment_request': child,
             'can_correct': bool(user and req.requester_id == user.pk and group.status == 'RETURNED'),
-            'can_decide': is_approver and group.status == 'PENDING'})
+            'claimed_by': group.claimed_by_id if claimant_active else None,
+            'claimed_by_name': (group.claimed_by.get_full_name() or group.claimed_by.get_username()) if claimant_active else None,
+            'can_claim': waiting and not mine and not claimant_active,
+            'can_decide': waiting and mine})
         for task in group.review_tasks.exclude(status='CANCELLED').select_related('group__requisition', 'claimed_by'):
             eligible = bool(user and workflow.eligible_reviewers(task).filter(pk=user.pk).exists())
             tasks.append({'id': task.pk, 'group': group.pk, 'revision': task.revision,
@@ -173,6 +179,8 @@ class WorkflowGroupView(APIView):
         if action == 'correct':
             revision = serializers.IntegerField(min_value=1).run_validation(request.data.get('revision'))
             workflow.correct_group(pk, request.user, request.data.get('items'), revision)
+        elif action == 'claim':
+            workflow.claim_group(pk, request.user)
         elif action == 'decision':
             form = WorkflowActionInput(data=request.data)
             form.is_valid(raise_exception=True)
