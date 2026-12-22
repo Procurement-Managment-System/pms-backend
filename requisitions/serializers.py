@@ -769,6 +769,7 @@ class RequisitionSerializer(serializers.ModelSerializer):
     cost_centre = serializers.SerializerMethodField()
     budget_line_name = serializers.SerializerMethodField()
     category = serializers.SerializerMethodField()
+    selected_category = serializers.CharField(required=False, allow_blank=True, max_length=150)
     catalogue_workflow = serializers.SerializerMethodField()
 
     def get_catalogue_workflow(self, obj):
@@ -846,6 +847,7 @@ class RequisitionSerializer(serializers.ModelSerializer):
             "cost_centre",
             "budget_line_name",
             "category",
+            "selected_category",
             "school", "routing_mode", "catalogue_revision", "catalogue_parent", "catalogue_workflow",
             "title",
             "justification",
