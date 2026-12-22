@@ -107,8 +107,22 @@ def create_supplier_user(data, request):
     return supplier, user
 
 
-def issue_supplier_onboarding_code(email):
-    """Generate, store and email a one-time supplier onboarding code."""
+REGISTRATION_CODE_WORDING = {
+    "subject": "Your supplier registration verification code",
+    "code_line": "Your supplier registration verification code is",
+    "title": "Supplier verification code",
+    "purpose": "Enter this code on the supplier registration page to continue.",
+}
+PASSWORD_RESET_CODE_WORDING = {
+    "subject": "Your supplier password reset code",
+    "code_line": "Your supplier password reset code is",
+    "title": "Supplier password reset code",
+    "purpose": "Enter this code on the supplier sign-in page to choose a new password.",
+}
+
+
+def issue_supplier_onboarding_code(email, wording=REGISTRATION_CODE_WORDING):
+    """Generate, store and email a one-time supplier verification code."""
 
     if (
         not settings.DEBUG
@@ -130,19 +144,19 @@ def issue_supplier_onboarding_code(email):
     expires_in_minutes = int(SUPPLIER_ONBOARDING_CODE_TTL.total_seconds() // 60)
     try:
         send_mail(
-            subject="Your supplier registration verification code",
+            subject=wording["subject"],
             message=(
-                f"Your supplier registration verification code is {code}. "
+                f"{wording['code_line']} {code}. "
                 f"It expires in {expires_in_minutes} minutes.\n"
-                "Enter this code on the supplier registration page to continue.\n"
+                f"{wording['purpose']}\n"
                 "If you did not request this code, you can ignore this email."
             ),
             from_email=settings.DEFAULT_FROM_EMAIL,
             recipient_list=[email],
             fail_silently=False,
             branding={
-                "title": "Supplier verification code",
-                "summary": "Enter this code on the supplier registration page to continue.",
+                "title": wording["title"],
+                "summary": wording["purpose"],
                 "code": code,
                 "body": f"It expires in {expires_in_minutes} minutes.",
                 "footer_note": "If you did not request this code, you can ignore this email.",
@@ -338,3 +352,45 @@ def supplier_performance(params):
         ),
         "orders": details,
     }
+
+
+def _supplier_password_account(email):
+    """The one supplier sign-in account with this email, or ``None``."""
+    from shared_auth.sessions import is_supplier_password_user
+
+    matches = list(User.objects.filter(email__iexact=(email or "").strip(), is_active=True)[:2])
+    if len(matches) != 1 or not is_supplier_password_user(matches[0]):
+        return None
+    return matches[0]
+
+
+def request_supplier_password_reset(email):
+    """Email a reset code when ``email`` belongs to a supplier account.
+
+    Staff accounts never qualify. The caller answers the same way either way,
+    so the form cannot be used to find out who has a supplier account.
+    """
+    user = _supplier_password_account(email)
+    if user is not None:
+        issue_supplier_onboarding_code(user.email, wording=PASSWORD_RESET_CODE_WORDING)
+
+
+def reset_supplier_password(email, code, password, request=None):
+    """Check the emailed code, then give the supplier account a new password."""
+    from django.contrib.auth.password_validation import validate_password
+    from django.core.exceptions import ValidationError as DjangoValidationError
+
+    user = _supplier_password_account(email)
+    if user is None:
+        raise ValidationError({"code": "The verification code is incorrect."})
+    try:
+        validate_password(password, user=user)
+    except DjangoValidationError as exc:
+        raise ValidationError({"password": exc.messages}) from exc
+    verify_supplier_onboarding_code(user.email, code)
+    # A new password also signs the supplier out of every existing session.
+    user.set_password(password)
+    user.save(update_fields=["password"])
+    record_audit(action=AuditLog.Action.UPDATE, module="suppliers", request=request, instance=user,
+                 details="Supplier reset their password with an emailed code.")
+    return user

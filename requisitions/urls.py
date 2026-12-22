@@ -1,6 +1,6 @@
 from django.urls import path
 from .catalogue_workflow_api import (
-    RoutingPreviewView, WorkflowQueueView, WorkflowTaskView, WorkflowGroupView,
+    RoutingPreviewView, WorkflowQueueView, WorkflowDecisionHistoryView, WorkflowTaskView, WorkflowGroupView,
     WorkflowEscalationView, OrganisationBudgetView, OrganisationBudgetApprovalView, OrganisationBudgetDetailView,
 )
 from .quotation_files import QuotationCandidatesView, QuotationFilesView, QuotationFileDetailView, QuotationFileDownloadView
@@ -34,6 +34,7 @@ from .views import (
     RequisitionReturnView,
     RequisitionReviewDetailView,
     RequisitionReviewListView,
+    RequisitionReviewHistoryView,
     RequisitionSubmitView,
     RequisitionTrackingView,
     SpecificationDelegateView,
@@ -61,6 +62,7 @@ from .negotiations import ProcurementQuoteNegotiationView
 
 urlpatterns = [
     path('catalogue-workflow/', WorkflowQueueView.as_view(), name='catalogue-workflow-queue'),
+    path('catalogue-workflow/decisions/', WorkflowDecisionHistoryView.as_view(), name='catalogue-decision-history'),
     path('catalogue-review-tasks/<int:pk>/<str:action>/', WorkflowTaskView.as_view(), name='catalogue-review-task'),
     path('catalogue-approval-groups/<int:pk>/<str:action>/', WorkflowGroupView.as_view(), name='catalogue-approval-group'),
     path('catalogue-escalations/<int:pk>/decision/', WorkflowEscalationView.as_view(), name='catalogue-escalation-decision'),
@@ -148,6 +150,11 @@ urlpatterns = [
         "review/",
         RequisitionReviewListView.as_view(),
         name="requisition-review-list",
+    ),
+    path(
+        "review/history/",
+        RequisitionReviewHistoryView.as_view(),
+        name="requisition-review-history",
     ),
     path(
         "review/<int:pk>/",

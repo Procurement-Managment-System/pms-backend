@@ -60,12 +60,6 @@ class School(models.Model):
         related_name="owned_campuses",
         db_column="head_of_school_id",
     )
-    academic_approver = models.ForeignKey(
-        settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="+",
-    )
-    non_academic_approver = models.ForeignKey(
-        settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="+",
-    )
     address = models.CharField(max_length=255, blank=True)
     phone = models.CharField(max_length=40, blank=True)
     is_active = models.BooleanField(default=True)
@@ -198,16 +192,14 @@ class AuthDepartmentLink(models.Model):
 
 
 class Shop(models.Model):
-    services_approver = models.ForeignKey(
-        settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="+",
-    )
-    reviewers = models.ManyToManyField(
-        settings.AUTH_USER_MODEL, blank=True, related_name="reviewed_shops",
-    )
     name = models.CharField(max_length=120, unique=True)
     physical_campus = models.ForeignKey(
         PhysicalCampus, null=True, blank=True, on_delete=models.PROTECT, related_name="shops",
     )
+    # GreenHill Auth's shop ID and its unchangeable code. Set by the SSO
+    # directory sync; empty for shops that exist only in PMS.
+    auth_id = models.BigIntegerField(null=True, blank=True, unique=True)
+    auth_code = models.SlugField(max_length=40, null=True, blank=True, unique=True)
 
     class Meta:
         ordering = ["name"]

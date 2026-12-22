@@ -285,6 +285,12 @@ def reserve_budget(requisition, *, holder=None):
         from .catalogue_workflow import budget_figures
         from .models import OrganisationBudget, CatalogueApprovalGroup
         group = CatalogueApprovalGroup.objects.get(pk=requisition.fulfilment_group_id)
+        if not group.budget_id:
+            # Submitted without a school/shop budget: nothing is reserved; the
+            # approved lines still bound the value (validate_fulfilment).
+            if group.status != 'APPROVED':
+                raise ValidationError({'budget': 'This group is no longer approved.'})
+            return {'financial_year': financial_year_on(organisation_today()), 'available_amount': None}
         budget = OrganisationBudget.objects.select_for_update().get(pk=group.budget_id)
         if group.status != 'APPROVED' or not budget.approved or budget.financial_year.is_closed:
             raise ValidationError({'budget': 'This group no longer has an approved open budget.'})
@@ -386,7 +392,10 @@ def validate_finance_budget(requisition, validated_by):
     else:
         year = reservation["financial_year"]
         available = reservation["available_amount"]
-        message = "Sufficient funds are available for this request."
+        message = (
+            "Sufficient funds are available for this request." if available is not None
+            else "No school or shop budget applies: this request went ahead without a budget check."
+        )
         is_sufficient = True
 
     if (

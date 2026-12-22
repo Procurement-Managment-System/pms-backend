@@ -11,7 +11,14 @@ reviewer category, reviewing department, estimating price, approval group and ta
 Use-dependent intended use is stored separately from specifications. Incomplete
 setup permits a draft but blocks submission with line-specific errors.
 
-Groups are divided by destination/classification. Each category needs review.
+Groups are divided by destination/classification. Each configured reviewer
+category needs review by its department's members. A reviewer attached to no
+department may review every category, but only on requests for the schools or
+shops they are attached to (all of them if attached to none). Items without a
+reviewer category get one general review by any reviewer whose schools/shops
+cover the request. Review is mandatory: when no reviewer covers the school or
+shop, submission is blocked. A group reaches its approver only after all of its
+reviews are approved.
 Eligible staff inherit categories from their shared department and need fresh,
 issuer-matched Auth Reviewer grants across schools and shops. Claiming a category
 claims its active tasks across the request. Other reviewers can see the claimant;
@@ -44,6 +51,13 @@ previewed with `python manage.py sync_approved_school_budgets --school "<school 
 and mirrored with the same command plus `--apply`; applying requires a school name.
 Existing catalogue pools are never overwritten. Legacy allocation records remain
 unchanged. Shop budgets continue to use the organisation-budget flow.
+
+A budget is optional. When the school or shop has an approved budget for the
+current financial year, submission reserves the request against it and refuses
+a request the budget cannot cover. Without one, the request is submitted and
+approved without a budget check or reservation (its approval groups have no
+budget). Lines need no estimate: a missing estimate counts as zero; an entered
+estimate must be positive.
 
 Submission and corrections lock request/budget before changing reservations.
 Historic scoped commitments/payments consume the same pool. Historic funded
@@ -102,3 +116,18 @@ budgets or Auth accounts were created. Render was not changed.
   import boundaries and four requester browser tests passed. Browser checks used
   installed Chrome because the sandbox Playwright executable was absent.
 
+
+## Items not in the catalogue
+
+Every requisition uses this workflow. The "Other request" form creates a
+catalogue-routed requisition for the requester's school or shop; a line without
+a catalogue item names the item, says whether it is for academic or
+non-academic use (shops are always shop services) and may carry an estimate.
+Such lines get the general review, then the school/shop approver, like any
+other line. Department-routed requisitions created earlier keep their old
+route; the approver's older department queue appears only while it has any.
+
+Approvers claim a group before deciding it; only the claimant decides while
+they remain an approver for the school or shop. The approver's Approval queue
+lists all catalogue requisitions in one table: waiting for them (with the
+claim), in review, and those they approved, returned or rejected.

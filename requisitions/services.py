@@ -458,8 +458,10 @@ def approval_level_for_user(user, requisition):
 
 
 def assigned_reviewer_queue(requests, user):
-    scope = Q(shop__reviewers=user)
-    for assignment in user.reviewer_assignments.all():
+    from shared_auth.grants import reviewed_shop_ids
+    scope = Q(shop_id__in=reviewed_shop_ids(user))
+    from departments.reviewers import reviewer_scopes
+    for assignment in reviewer_scopes(user):
         match = Q(department__is_active=True, department__activation_pending=False)
         if assignment.school_id:
             match &= Q(school_id=assignment.school_id)

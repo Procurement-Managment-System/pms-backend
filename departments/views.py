@@ -620,25 +620,7 @@ class CampusDetailView(APIView):
         campus = get_object_or_404(Campus.objects.select_related("owner"), pk=pk)
         return Response(CampusSerializer(campus).data)
 
-    @extend_schema(tags=["Organisations"], summary="Update a campus", request=CampusSerializer, responses=CampusSerializer)
-    def patch(self, request, pk):
-        campus = get_object_or_404(Campus.objects.select_related("owner"), pk=pk)
-        before = snapshot(campus)
-        serializer = CampusSerializer(campus, data=request.data, partial=True)
-        serializer.is_valid(raise_exception=True)
-        campus = serializer.save()
-        record_audit(action=AuditLog.Action.UPDATE, module="departments", request=request, instance=campus, details="Updated campus.", changes=diff(before, snapshot(campus)))
-        return Response(CampusSerializer(campus).data)
-
-    @extend_schema(tags=["Organisations"], summary="Deactivate a campus", responses={204: None})
-    def delete(self, request, pk):
-        campus = get_object_or_404(Campus, pk=pk)
-        before = snapshot(campus)
-        campus.is_active = False
-        campus.activation_pending = False
-        campus.save(update_fields=["is_active", "activation_pending", "updated_at"])
-        record_audit(action=AuditLog.Action.UPDATE, module="departments", request=request, instance=campus, details="Deactivated school.", changes=diff(before, snapshot(campus)))
-        return Response(status=status.HTTP_204_NO_CONTENT)
+    # Schools come from GreenHill Auth: PMS neither edits nor deactivates them.
 
 
 class AssignedCostCenterListView(APIView):

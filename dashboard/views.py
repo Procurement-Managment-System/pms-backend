@@ -317,8 +317,10 @@ class DepartmentDashboardView(APIView):
         if not admin:
             departments = departments.filter(head=request.user)
             if not departments.exists():
-                assignments = list(request.user.reviewer_assignments.all())
-                if assignments or request.user.reviewed_shops.exists():
+                from departments.reviewers import reviewer_scopes
+                assignments = list(reviewer_scopes(request.user))
+                from shared_auth.grants import reviewed_shop_ids
+                if assignments or reviewed_shop_ids(request.user):
                     payload = build_reviewer_dashboard(
                         request=request, assignments=assignments, department_id=department_id,
                         limit=query.validated_data["limit"],

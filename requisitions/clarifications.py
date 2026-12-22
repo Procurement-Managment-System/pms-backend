@@ -16,6 +16,7 @@ from rest_framework.views import APIView
 from audit.models import AuditLog
 from audit.services import record_audit
 from core.permissions import PROCUREMENT_ROLE_PATTERN, IsRequester
+from departments.reviewers import department_reviewer_q
 from notifications.services import notify_user
 from shared_auth.grants import REVIEW_PERMISSION, assignable_staff
 
@@ -32,7 +33,7 @@ def team_members(team, requisition):
         ).values_list("catalogue_item__reviewer_category__department_id", flat=True))
         # The reviewers of the chosen items know them best; before any item is
         # chosen, or when none has a reviewer, any reviewer may help.
-        relevant = reviewers.filter(shared_review_departments__in=departments).exclude(pk=requisition.requester_id)
+        relevant = reviewers.filter(department_reviewer_q(pk__in=departments)).exclude(pk=requisition.requester_id)
         members = relevant if relevant.exists() else reviewers
     else:
         pattern = PROCUREMENT_ROLE_PATTERN if team == ClarificationTeam.PROCUREMENT else r"^store manager$"

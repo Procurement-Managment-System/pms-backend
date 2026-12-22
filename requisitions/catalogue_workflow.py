@@ -13,7 +13,8 @@ from audit.services import record_audit
 from configuration.models import FinancialYear
 from configuration.services import organisation_today
 from departments.models import DepartmentMembership
-from shared_auth.grants import assignable_staff, REVIEW_PERMISSION, APPROVE_PERMISSION
+from departments.reviewers import task_reviewer_q
+from shared_auth.grants import assignable_staff, organisation_approvers, REVIEW_PERMISSION, APPROVE_PERMISSION
 from .models import (
     Requisition, RequisitionItem, OrganisationBudget, CatalogueApprovalGroup,
     CatalogueReviewTask, CatalogueEscalation, CatalogueWorkflowDecision,
@@ -40,7 +41,7 @@ def destination_allowed(user, school=None, shop=None, section=None):
         return False
     memberships = DepartmentMembership.objects.filter(user=user, is_active=True)
     if shop:
-        return memberships.filter(shop=shop).exists() or shop.services_approver_id == user.pk
+        return memberships.filter(shop=shop).exists()
     if school and school.is_active and not school.activation_pending:
         scope = Q(school=school)
         if school.physical_campus_id:
@@ -48,7 +49,7 @@ def destination_allowed(user, school=None, shop=None, section=None):
         assigned = memberships.filter(shop__isnull=True).filter(scope)
         if section:
             assigned = assigned.filter(Q(section__isnull=True) | Q(section=section))
-        return assigned.exists() or user.pk in {school.owner_id, school.academic_approver_id, school.non_academic_approver_id}
+        return assigned.exists() or user.pk == school.owner_id
     return False
 
 
@@ -80,6 +81,21 @@ def find_budget(req, lock=False):
             raise ValidationError({'budget': 'A budget already exists for this school or shop and financial year, but Finance approval is still pending.'})
         raise ValidationError({'budget': 'Set up one approved school or shop budget for the current financial year.'})
     return records[0]
+
+
+def optional_budget(req, lock=False):
+    """The approved school/shop budget, or None: requests do not need one."""
+    try:
+        budget = find_budget(req, lock=lock)
+    except ValidationError:
+        return None
+    validate_budget_cutover(budget)
+    return budget
+
+
+def lock_budget(budget_id):
+    if budget_id:
+        OrganisationBudget.objects.select_for_update().get(pk=budget_id)
 
 
 def budget_figures(budget):
@@ -128,23 +144,54 @@ def validate_budget_cutover(budget):
 
 
 def eligible_reviewers(task):
+    req = task.group.requisition
     return grant_users(REVIEW_PERMISSION).filter(
-        shared_review_departments__id=task.department_id,
-        shared_review_departments__is_active=True,
-        shared_review_departments__activation_pending=False,
-    ).exclude(pk=task.group.requisition.requester_id)
+        task_reviewer_q(task.department_id, req.school, req.shop),
+    ).exclude(pk=req.requester_id)
 
 
-def configured_approver(req, classification):
+def general_review_missing_message(req):
+    place = req.shop.name if req.shop_id else (req.school.name if req.school_id else 'this school or shop')
+    covering = grant_users(REVIEW_PERMISSION).filter(task_reviewer_q(None, req.school, req.shop))
+    if covering.filter(pk=req.requester_id).exists():
+        return (f"You are the only reviewer for {place}, and you can't review your own request. "
+                f"Ask an administrator to place another reviewer at {place} in GreenHill Auth, "
+                "or to give these items' catalogue categories a reviewer category.")
+    return (f"No reviewer is assigned to {place}, so the items without a reviewer category can't be reviewed. "
+            f"Ask an administrator to place a reviewer at {place} in GreenHill Auth, "
+            "or to give these items' catalogue categories a reviewer category.")
+
+
+def general_review_available(req):
+    """Whether someone other than the requester can review items without a category."""
+    return grant_users(REVIEW_PERMISSION).filter(
+        task_reviewer_q(None, req.school, req.shop),
+    ).exclude(pk=req.requester_id).exists()
+
+
+def scope_approvers(req):
+    """Approvers for the request's school or shop (Approver role + linked there),
+    and approvers linked to no school or shop, who approve for all of them."""
+    from shared_auth.grants import requisition_approvers
+    if req.shop_id:
+        return requisition_approvers(shop=req.shop)
+    if req.school_id:
+        return requisition_approvers(school=req.school)
+    return get_user_model().objects.none()
+
+
+def group_approvers(group):
+    """Everyone who may decide ``group``: the scope's approvers except the requester."""
+    req = group.requisition
+    return scope_approvers(req).exclude(pk=req.requester_id)
+
+
+def check_classification(req, classification):
     if req.shop_id:
         if classification != 'shop_services':
             raise ValidationError('Shop requests require the Shop services classification.')
-        return req.shop.services_approver_id
-    if classification == 'academic':
-        return req.school.academic_approver_id if req.school else None
-    if classification == 'non_academic':
-        return req.school.non_academic_approver_id if req.school else None
-    raise ValidationError('School requests require Academic or Non-academic classification.')
+    elif classification not in ('academic', 'non_academic'):
+        raise ValidationError('School requests require Academic or Non-academic classification.')
 
 
 def resolve_lines(req, rows=None, budget=None):
@@ -160,12 +207,20 @@ def resolve_lines(req, rows=None, budget=None):
         allowed = set(items_for(published_items(), []).values_list('pk', flat=True))
     prices = dict(budget.prices.values_list('catalogue_item_id', 'unit_cost')) if budget else {}
     results, issues = [], []
+    needs_general_review = False
     for line_index, line in enumerate(rows):
         errors = []
         item = line.catalogue_item
         classification, category = '', None
         if item is None:
-            errors.append('This workflow requires a catalogue item. Configure the item before submitting.')
+            # An item not in the catalogue: the requester names it and says how it
+            # is used; it gets the general review, like an item without a category.
+            if not line.custom_name.strip():
+                errors.append('Name the item or service you need.')
+            classification = 'shop_services' if req.shop_id else line.requested_classification
+            if classification not in ('academic', 'non_academic', 'shop_services'):
+                errors.append('Choose whether this item is for academic or non-academic use.')
+            needs_general_review = True
         elif item.pk not in allowed:
             errors.append('This catalogue item is unavailable for the selected school or shop.')
         else:
@@ -185,31 +240,43 @@ def resolve_lines(req, rows=None, budget=None):
                 errors.append('Choose a valid classification for the intended use, or configure the item classification.')
             elif not item.classification_depends_on_use and line.requested_classification and line.requested_classification != classification:
                 errors.append('The classification of this item is fixed by the catalogue.')
-            if not category or not category.department.is_active or category.department.activation_pending:
-                errors.append('Configure an active reviewer category and shared department for this item.')
-            elif not grant_users(REVIEW_PERMISSION).filter(shared_review_departments=category.department).exclude(pk=req.requester_id).exists():
+            # Every line is reviewed before the approver: by its reviewer
+            # category's department, or, without one, by a general review.
+            if not category:
+                needs_general_review = True
+            elif not category.department.is_active or category.department.activation_pending:
+                errors.append('The reviewer category of this item needs an active shared department.')
+            elif category and not grant_users(REVIEW_PERMISSION).filter(task_reviewer_q(category.department_id, req.school, req.shop)).exclude(pk=req.requester_id).exists():
                 errors.append('Assign an eligible department reviewer other than the requester.')
             if (line.item_type or item.type) != item.type:
                 errors.append('Goods/services type must match the catalogue item.')
+        # The line's own estimate, else the school budget's price, else the catalogue item's price.
         cost = line.estimated_unit_cost if line.estimated_unit_cost is not None else prices.get(line.catalogue_item_id)
-        if cost is None or cost <= 0:
-            errors.append('Provide a positive estimate or configure the item estimating price in the organisation budget.')
-        approver = None
+        if cost is None and item is not None:
+            cost = item.unit_price
+        # A line without an estimate is allowed and counts as zero.
+        if cost is not None and cost <= 0:
+            errors.append('An estimated price must be more than zero.')
         if classification:
             try:
-                approver = configured_approver(req, classification)
+                check_classification(req, classification)
             except ValidationError as exc:
                 errors.extend(str(message) for message in exc.detail)
-            if not approver or approver == req.requester_id or not grant_users(APPROVE_PERMISSION).filter(pk=approver).exists():
-                errors.append('Configure an eligible approver other than the requester for this school/shop classification.')
+            if not scope_approvers(req).exclude(pk=req.requester_id).exists():
+                errors.append('No approver other than the requester is linked to this school/shop. '
+                              'Give someone the Approver role and link them to it in GreenHill Auth.')
         if line.quantity < 1:
             errors.append('Quantity or service duration must be positive.')
         results.append({'line': line, 'classification': classification, 'category': category,
-                        'approver': approver, 'unit_cost': cost, 'amount': (cost or ZERO) * line.quantity})
+                        'unit_cost': cost if cost and cost > 0 else None,
+                        'amount': (cost if cost and cost > 0 else ZERO) * line.quantity})
         if errors:
             issues.append({'line_id': line.pk, 'line_index': line_index, 'messages': errors})
+    if needs_general_review and not general_review_available(req):
+        # Said once for the request, not on every item that needs the general review.
+        issues.append({'line_id': None, 'messages': [general_review_missing_message(req)]})
     if not rows:
-        issues.append({'line_id': None, 'messages': ['Add at least one catalogue item.']})
+        issues.append({'line_id': None, 'messages': ['Add at least one item.']})
     return results, issues
 
 
@@ -247,11 +314,11 @@ def preview(req, user):
     if req.status != 'DRAFT':
         raise ValidationError('Routing preview is for drafts. Submitted requests expose their saved workflow.')
     validate_destination(req, user)
-    budget, setup_issues = None, []
+    setup_issues = []
     try:
-        budget = find_budget(req)
-        validate_budget_cutover(budget)
+        budget = optional_budget(req)
     except ValidationError as exc:
+        budget = None
         setup_issues.append(exc.detail)
     rows, issues = resolve_lines(req, budget=budget)
     total = sum((row['amount'] for row in rows), ZERO)
@@ -268,7 +335,7 @@ def preview(req, user):
         'lines': [{'line_id': row['line'].pk, 'procurement_class': row['classification'],
                    'reviewer_category': row['category'].pk if row['category'] else None,
                    'reviewer_department': row['category'].department_id if row['category'] else None,
-                   'approver': row['approver'], 'amount': str(row['amount'])} for row in rows],
+                   'amount': str(row['amount'])} for row in rows],
         'higher_approvals': [{'level': level, 'required_approvals': count} for level, count in levels.items()]}
 
 
@@ -308,28 +375,47 @@ def set_escalations(req, total):
 def build_group(req, resolved, budget, *, group=None):
     classification = resolved[0]['classification']
     amount = sum((entry['amount'] for entry in resolved), ZERO)
-    other = (budget.catalogueapprovalgroup_set.exclude(pk=group.pk if group else None).aggregate(total=Sum('reserved_amount'))['total'] or ZERO) + legacy_usage(budget)['held']
-    if other + amount > budget.amount:
-        raise ValidationError({'budget': 'Insufficient school/shop budget after other reservations.'})
+    if budget:
+        other = (budget.catalogueapprovalgroup_set.exclude(pk=group.pk if group else None).aggregate(total=Sum('reserved_amount'))['total'] or ZERO) + legacy_usage(budget)['held']
+        if other + amount > budget.amount:
+            raise ValidationError({'budget': 'Insufficient school/shop budget after other reservations.'})
     if group is None:
         group = CatalogueApprovalGroup(requisition=req, procurement_class=classification, budget=budget)
     group.revision = req.catalogue_revision
-    group.reserved_amount, group.approver_id, group.status, group.reason = amount, resolved[0]['approver'], 'REVIEW', ''
+    # Nothing is reserved without a budget.
+    group.reserved_amount = amount if budget else ZERO
+    group.approver_id, group.status, group.reason = None, 'REVIEW', ''
+    group.claimed_by, group.claimed_at = None, None
     group.save()
     group.review_tasks.update(status='CANCELLED')
+    # Items without a reviewer category share one general review.
     for entry in resolved:
         category, line = entry['category'], entry['line']
-        task, _ = CatalogueReviewTask.objects.get_or_create(group=group, reviewer_category=category,
-            defaults={'department': category.department})
+        if category:
+            task, _ = CatalogueReviewTask.objects.get_or_create(group=group, reviewer_category=category,
+                defaults={'department': category.department})
+        else:
+            task = (CatalogueReviewTask.objects.filter(group=group, reviewer_category__isnull=True).first()
+                    or CatalogueReviewTask.objects.create(group=group, revision=group.revision))
         if task.revision != group.revision or task.status == 'CANCELLED':
             task.revision, task.status, task.claimed_by, task.claimed_at, task.reason = group.revision, 'OPEN', None, None, ''
-            task.department = category.department
+            task.department = category.department if category else None
             task.save()
-        line.procurement_class, line.reviewer_category, line.reviewer_department = classification, category, category.department
+        line.procurement_class, line.reviewer_category = classification, category
+        line.reviewer_department = category.department if category else None
         line.estimated_unit_cost, line.approval_group, line.review_task = entry['unit_cost'], group, task
-        line.item_type = line.catalogue_item.type
+        line.item_type = line.catalogue_item.type if line.catalogue_item_id else (line.item_type or req.request_type)
         line.save()
     return group
+
+
+def notify_group_ready(req, group, message):
+    from notifications.services import notify_user
+    from notifications.models import NotificationEvent
+    for approver in group_approvers(group):
+        notify_user(approver, event=NotificationEvent.APPROVAL_REQUEST,
+            title='School/shop group ready for approval', message=f'{req.title}: {message}', related=req,
+            deduplication_key=f'catalogue-group:{group.pk}:{group.revision}:{approver.pk}')
 
 
 def require_specifications(lines):
@@ -348,8 +434,7 @@ def submit(req, user):
     validate_destination(req, user)
     if req.approval_groups.exists():
         raise WorkflowConflict()
-    budget = find_budget(req, lock=True)
-    validate_budget_cutover(budget)
+    budget = optional_budget(req, lock=True)
     resolved, issues = resolve_lines(req, budget=budget)
     if issues:
         raise ValidationError({'routing_issues': issues})
@@ -366,11 +451,10 @@ def submit(req, user):
     groups = defaultdict(list)
     for entry in resolved:
         groups[entry['classification']].append(entry)
-    for entries in groups.values():
-        build_group(req, entries, budget)
+    built = [build_group(req, entries, budget) for entries in groups.values()]
     set_escalations(req, sum((entry['amount'] for entry in resolved), ZERO))
     req.status, req.submitted_at, req.current_level = 'SUBMITTED', timezone.now(), None
-    req.budget_reserved_amount = sum((entry['amount'] for entry in resolved), ZERO)
+    req.budget_reserved_amount = sum((group.reserved_amount for group in built), ZERO) or None
     req.save()
     record(req, user, 'submit')
     notify_tasks(req)
@@ -383,7 +467,8 @@ def notify_tasks(req):
     for task in CatalogueReviewTask.objects.filter(group__requisition=req, status='OPEN').select_related('group__requisition'):
         notify_users(list(eligible_reviewers(task)), title='Catalogue category review required',
             event=NotificationEvent.APPROVAL_REQUEST,
-            message=f'{req.title}: review category {task.reviewer_category.name}.', related=req,
+            message=(f'{req.title}: review category {task.reviewer_category.name}.' if task.reviewer_category_id
+                     else f'{req.title}: review the items that have no reviewer category.'), related=req,
             deduplication_key=f'catalogue-review:{task.pk}:{task.revision}')
 
 
@@ -422,7 +507,7 @@ def decision_status(action, reason):
 def decide_task(task_id, user, action, reason, revision):
     seed = CatalogueReviewTask.objects.select_related('group').get(pk=task_id)
     req = Requisition.objects.select_for_update().get(pk=seed.group.requisition_id)
-    OrganisationBudget.objects.select_for_update().get(pk=seed.group.budget_id)
+    lock_budget(seed.group.budget_id)
     task = CatalogueReviewTask.objects.select_for_update().select_related('group__requisition').get(pk=task_id)
     if task.claimed_by_id != user.pk or not eligible_reviewers(task).filter(pk=user.pk).exists():
         raise PermissionDenied('Only the eligible reviewer who claimed this task can decide it.')
@@ -438,12 +523,13 @@ def decide_task(task_id, user, action, reason, revision):
         group.status = 'PENDING'
     group.save()
     record(req, user, action, group=group, task=task, reason=reason)
+    if not CatalogueReviewTask.objects.filter(group__requisition=req, status__in=['OPEN', 'CLAIMED']).exists():
+        # No review is left on this request: close the "review required" alerts.
+        from notifications.models import Notification
+        Notification.objects.filter(related_type=req._meta.label, related_id=str(req.pk), resolved_at__isnull=True,
+            title='Catalogue category review required').update(resolved_at=timezone.now())
     if group.status == 'PENDING':
-        from notifications.services import notify_user
-        from notifications.models import NotificationEvent
-        notify_user(group.approver, event=NotificationEvent.APPROVAL_REQUEST,
-            title='School/shop group ready for approval', message=f'{req.title}: category reviews are complete for {group.procurement_class}.', related=req,
-            deduplication_key=f'catalogue-group:{group.pk}:{group.revision}')
+        notify_group_ready(req, group, f'category reviews are complete for {group.procurement_class}.')
     refresh_request(req)
     return task
 
@@ -492,6 +578,7 @@ def fulfil_group(group):
         submitted_at=parent.submitted_at, status='APPROVED', budget_reserved_amount=None)
     for row in rows:
         RequisitionItem.objects.create(requisition=child, catalogue_item=row.catalogue_item,
+            custom_name=row.custom_name, custom_details=row.custom_details,
             item_type=row.item_type, purpose=row.purpose, requested_classification=row.requested_classification,
             procurement_class=row.procurement_class, reviewer_category=row.reviewer_category,
             reviewer_department=row.reviewer_department, quantity=row.quantity,
@@ -502,7 +589,7 @@ def validate_fulfilment(req, amount=None, kind=None):
     if not req.fulfilment_group_id:
         return
     group = CatalogueApprovalGroup.objects.select_related('budget__financial_year').get(pk=req.fulfilment_group_id)
-    if group.status != 'APPROVED' or not group.budget.approved:
+    if group.status != 'APPROVED' or (group.budget_id and not group.budget.approved):
         raise ValidationError('This fulfilment group is not approved and funded.')
     approved_lines = group.lines.filter(item_type=kind) if kind else group.lines.all()
     ceiling = sum(((row.estimated_unit_cost or ZERO) * row.quantity for row in approved_lines), ZERO)
@@ -513,15 +600,41 @@ def validate_fulfilment(req, amount=None, kind=None):
 
 
 @transaction.atomic
+def claim_group(group_id, user):
+    """An approver takes the group's decision; others see who has it."""
+    seed = CatalogueApprovalGroup.objects.get(pk=group_id)
+    req = Requisition.objects.select_for_update().get(pk=seed.requisition_id)
+    lock_budget(seed.budget_id)
+    group = CatalogueApprovalGroup.objects.select_for_update().get(pk=group_id)
+    approvers = group_approvers(group)
+    if user.pk == req.requester_id or not approvers.filter(pk=user.pk).exists():
+        raise PermissionDenied('Only an approver linked to this school or shop may claim this approval.')
+    if group.status != 'PENDING':
+        raise WorkflowConflict('This approval is no longer waiting for a decision.')
+    if group.claimed_by_id == user.pk:
+        return group
+    if group.claimed_by_id and approvers.filter(pk=group.claimed_by_id).exists():
+        raise WorkflowConflict('Another approver has claimed this approval.')
+    group.claimed_by, group.claimed_at = user, timezone.now()
+    group.save(update_fields=['claimed_by', 'claimed_at'])
+    record(req, user, 'claim', group=group)
+    return group
+
+
+@transaction.atomic
 def decide_group(group_id, user, action, reason, revision):
     seed = CatalogueApprovalGroup.objects.get(pk=group_id)
     req = Requisition.objects.select_for_update().get(pk=seed.requisition_id)
-    OrganisationBudget.objects.select_for_update().get(pk=seed.budget_id)
+    lock_budget(seed.budget_id)
     group = CatalogueApprovalGroup.objects.select_for_update().get(pk=group_id)
-    if user.pk == req.requester_id or user.pk != group.approver_id or not grant_users(APPROVE_PERMISSION).filter(pk=user.pk).exists():
-        raise PermissionDenied('Only the assigned eligible approver may decide this group.')
+    if user.pk == req.requester_id or not group_approvers(group).filter(pk=user.pk).exists():
+        raise PermissionDenied('Only an approver linked to this school or shop may decide this group.')
     if group.status != 'PENDING' or revision != group.revision:
         raise WorkflowConflict()
+    if group.claimed_by_id != user.pk:
+        raise PermissionDenied('Claim this approval before deciding it.')
+    # The group has no fixed approver; record who decided it.
+    group.approver = user
     group.status, group.reason = decision_status(action, reason), reason
     if action != 'approve':
         group.reserved_amount = ZERO
@@ -556,7 +669,7 @@ def decide_escalation(escalation_id, user, action, reason, revision):
         escalation.save()
     if action != 'approve':
         for group in req.approval_groups.exclude(status='REJECTED').order_by('pk'):
-            OrganisationBudget.objects.select_for_update().get(pk=group.budget_id)
+            lock_budget(group.budget_id)
             if not Requisition.objects.filter(fulfilment_group=group).exists():
                 group.status, group.reason, group.reserved_amount = state, reason, ZERO
                 group.save()
@@ -568,8 +681,9 @@ def decide_escalation(escalation_id, user, action, reason, revision):
 def correct_group(group_id, user, data, revision):
     seed = CatalogueApprovalGroup.objects.get(pk=group_id)
     req = Requisition.objects.select_for_update().get(pk=seed.requisition_id)
-    budget = OrganisationBudget.objects.select_for_update().get(pk=seed.budget_id)
-    validate_budget_cutover(budget)
+    budget = OrganisationBudget.objects.select_for_update().get(pk=seed.budget_id) if seed.budget_id else None
+    if budget:
+        validate_budget_cutover(budget)
     group = CatalogueApprovalGroup.objects.select_for_update().get(pk=group_id)
     if user.pk != req.requester_id:
         raise PermissionDenied('Only the requester may correct a returned group.')
@@ -597,7 +711,7 @@ def correct_group(group_id, user, data, revision):
     require_specifications(row['line'] for row in resolved)
     if any(row['classification'] != group.procurement_class for row in resolved):
         raise ValidationError('Correct the returned classification separately; do not move lines into an approved group.')
-    if not budget.approved or budget.financial_year.is_closed:
+    if budget and (not budget.approved or budget.financial_year.is_closed):
         raise ValidationError('The budget is no longer approved and open.')
     req.catalogue_revision += 1
     req.save(update_fields=['catalogue_revision'])

@@ -15,6 +15,8 @@ class OrganisationScopeTests(TestCase):
         users = get_user_model().objects
         self.requester = users.create_user("requester")
         self.reviewer = users.create_user("section-reviewer")
+        from django.contrib.auth.models import Group
+        self.reviewer.groups.add(Group.objects.get_or_create(name="Reviewer")[0])
         self.head = users.create_user("school-head")
         self.school = School.objects.create(name="School One", code="S1", owner=self.head)
         self.other_school = School.objects.create(name="School Two", code="S2")
@@ -29,6 +31,7 @@ class OrganisationScopeTests(TestCase):
     def test_section_reviewers_cover_descendants_within_school(self):
         ReviewerAssignment.objects.create(
             user=self.reviewer, school=self.school, section=self.section, title="Section lead",
+            assignment_source=ReviewerAssignment.AssignmentSource.AUTH,
         )
         level = ApprovalLevel.objects.create(name="Review", role="Reviewer", order=1)
         self.assertEqual(base_approvers(level, self.request), [self.reviewer])
@@ -59,20 +62,15 @@ class OrganisationScopeTests(TestCase):
         base = "/api/organisation-structure/"
         campus = client.post(base + "physical-campuses/", {"name": "Example Campus"}, format="json")
         self.assertEqual(campus.status_code, 201, campus.data)
-        school = client.patch(
-            base + f"schools/{self.school.pk}/",
-            {"physical_campus": campus.data["id"], "school_type": "primary"}, format="json",
-        )
-        self.assertEqual(school.status_code, 200, school.data)
         section = client.post(base + "sections/", {
             "name": "Additional section", "school": self.school.pk, "parent": self.section.pk,
         }, format="json")
         self.assertEqual(section.status_code, 201, section.data)
+        # Reviewer scopes come from GreenHill Auth; PMS cannot add them.
         reviewer = client.post(base + "reviewers/", {
             "title": "Section lead", "user": self.reviewer.pk, "section": section.data["id"],
         }, format="json")
-        self.assertEqual(reviewer.status_code, 201, reviewer.data)
-        self.assertEqual(reviewer.data["school"], self.school.pk)
+        self.assertEqual(reviewer.status_code, 405)
 
         assignment = client.patch(f"/api/user-organisation-assignments/{self.requester.pk}/", {
             "school": self.school.pk, "section": section.data["id"], "department": self.department.pk,
@@ -80,51 +78,7 @@ class OrganisationScopeTests(TestCase):
         self.assertEqual(assignment.status_code, 200, assignment.data)
         self.assertEqual(assignment.data["section_name"], "Additional section")
 
-    def test_school_deletion_requires_admin_and_preserves_linked_records(self):
-        from rest_framework.test import APIRequestFactory, force_authenticate
-
-        from datetime import date
-
-        from audit.models import AuditLog
-        from configuration.models import ConfigurationChange
-        from departments.structure import OrganisationStructureView
-
-        admin = get_user_model().objects.create_superuser("school-deletion-admin")
-        view = OrganisationStructureView.as_view()
-        factory = APIRequestFactory()
-
-        def delete(school, user):
-            request = factory.delete(f"/api/organisation-structure/schools/{school.pk}/")
-            force_authenticate(request, user=user)
-            return view(request, kind="schools", pk=school.pk)
-
-        unused = School.objects.create(name="Unused school", code="S3")
-        self.assertEqual(delete(unused, self.head).status_code, 403)
-        self.assertTrue(School.objects.filter(pk=unused.pk).exists())
-        self.assertEqual(delete(self.other_school, admin).status_code, 409)
-        self.assertTrue(self.department.campuses.filter(pk=self.other_school.pk).exists())
-
-        protected = School.objects.create(name="School with a section", code="S4")
-        Section.objects.create(school=protected, name="Reception")
-        self.assertEqual(delete(protected, admin).status_code, 409)
-        self.assertTrue(protected.sections.exists())
-        self.assertFalse(AuditLog.objects.filter(action=AuditLog.Action.DELETE, object_id=str(protected.pk)).exists())
-
-        pending = ConfigurationChange.objects.create(
-            tab="Schools & departments", effective=date(2026, 12, 7),
-            record={"kind": "Department", "details": {"campus_ids": [unused.pk]}},
-        )
-        self.assertEqual(delete(unused, admin).status_code, 409)
-        pending.status = ConfigurationChange.Status.REJECTED
-        pending.save(update_fields=["status"])
-
-        self.assertEqual(delete(unused, admin).status_code, 204)
-        self.assertFalse(School.objects.filter(pk=unused.pk).exists())
-        self.assertTrue(AuditLog.objects.filter(
-            action=AuditLog.Action.DELETE, object_type="departments.School", object_id=str(unused.pk),
-        ).exists())
-
-    def test_school_delete_api_removes_an_unused_school_from_the_database(self):
+    def test_school_delete_api_is_refused_because_auth_owns_schools(self):
         from rest_framework.test import APIClient
 
         admin = get_user_model().objects.create_superuser("school-delete-api-admin")
@@ -134,8 +88,8 @@ class OrganisationScopeTests(TestCase):
 
         response = client.delete(f"/api/organisation-structure/schools/{school.pk}/")
 
-        self.assertEqual(response.status_code, 204, response.data)
-        self.assertFalse(School.objects.filter(pk=school.pk).exists())
+        self.assertEqual(response.status_code, 405, response.data)
+        self.assertTrue(School.objects.filter(pk=school.pk).exists())
 
     def test_school_configuration_creates_and_moves_school_between_campuses(self):
         from configuration.services import _payload
@@ -274,8 +228,11 @@ class OrganisationScopeTests(TestCase):
 
         shop = Shop.objects.create(name="Shop A")
         other_shop = Shop.objects.create(name="Shop B")
-        shop.reviewers.add(self.reviewer)
-        other_shop.reviewers.add(self.head)
+        # Shop reviewers: the Reviewer role plus an (Auth-synced) shop link.
+        from departments.models import DepartmentMembership
+        self.head.groups.add(Group.objects.get_or_create(name="Reviewer")[0])
+        DepartmentMembership.objects.create(user=self.reviewer, shop=shop)
+        DepartmentMembership.objects.create(user=self.head, shop=other_shop)
         holder_one = get_user_model().objects.create_user("shop-holder-one")
         holder_two = get_user_model().objects.create_user("shop-holder-two")
         role, _ = Group.objects.get_or_create(name=SHOP_BUDGET_HOLDER_ROLE)

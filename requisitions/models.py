@@ -39,6 +39,9 @@ class Requisition(models.Model):
 
     shop = models.ForeignKey("departments.Shop", null=True, blank=True, on_delete=models.PROTECT)
     routing_mode = models.CharField(max_length=16, default="legacy", choices=[("legacy", "Legacy"), ("catalogue", "Catalogue")])
+    # The catalogue category the requester chose to browse by. Only a form
+    # filter: the request's real categories come from its items.
+    selected_category = models.CharField(max_length=150, blank=True, default="")
     catalogue_revision = models.PositiveIntegerField(default=0)
     catalogue_parent = models.ForeignKey("self", null=True, blank=True, on_delete=models.PROTECT, related_name="fulfilment_requests")
     fulfilment_group = models.OneToOneField("CatalogueApprovalGroup", null=True, blank=True, on_delete=models.PROTECT, related_name="fulfilment_request")

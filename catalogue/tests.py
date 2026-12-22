@@ -151,6 +151,21 @@ class CataloguePublicationTests(APITestCase):
             {"category": "Office supplies", "name": "Blue pens", "type": "goods", "unit": "Each"}
         ], self.reviewer_category)
 
+    def test_unit_price_is_published_with_the_item_and_must_be_a_positive_number(self):
+        self.rows = [{**self.rows[0], "unit_price": "UGX 2,500"}]
+        submitted = self.submit()
+        self.client.force_authenticate(self.finance)
+        response = self.client.post(reverse("catalogue-review", args=[submitted["id"]]), {"decision": "approve"})
+        self.assertEqual(response.status_code, 200, response.data)
+        item = CatalogueItem.objects.get(name="Blue pens")
+        self.assertEqual(str(item.unit_price), "2500.00")
+        self.client.force_authenticate(self.admin)
+        for bad in ("abc", "0", "-5"):
+            response = self.client.post(self.url, {"rows": route_test_rows(
+                [{**self.rows[0], "name": f"Pens {bad}", "unit_price": bad}], self.reviewer_category)}, format="json")
+            self.assertEqual(response.status_code, 400, (bad, response.data))
+            self.assertIn("unit price", str(response.data))
+
     def test_django_admin_cannot_bypass_finance_publication(self):
         from django.contrib import admin
         from django.test import RequestFactory
