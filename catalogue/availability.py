@@ -151,8 +151,51 @@ def availability_from_columns(row):
     return [{'school': schools.get().pk, 'department': department}]
 
 
+NO_ACCESS = object()
+
+
+def selected_destination_pairs(request):
+    """Pairs for the school or shop a request form selected, if it passed one.
+
+    Returns None when no destination was passed (use all of the user's
+    assignments), NO_ACCESS when the user may not request for it, and
+    otherwise the pairs the submission check uses: a school's pair, or none
+    for a shop (shops see only items shared without school restrictions).
+    """
+    params = request.query_params
+    if params.get('for_request', '').lower() not in {'1', 'true'}:
+        return None
+    school_id, shop_id = params.get('school', '').strip(), params.get('shop', '').strip()
+    if not school_id and not shop_id:
+        return None
+    if (school_id and not school_id.isdecimal()) or (shop_id and not shop_id.isdecimal()) or (school_id and shop_id):
+        return NO_ACCESS
+    from departments.models import Shop
+    from requisitions.catalogue_workflow import destination_allowed
+    school = School.objects.filter(pk=school_id).first() if school_id else None
+    shop = Shop.objects.filter(pk=shop_id).first() if shop_id else None
+    if not (school or shop) or not destination_allowed(request.user, school=school, shop=shop):
+        return NO_ACCESS
+    return [] if shop else request_pairs(None, school)
+
+
 def visible_items(items, request):
-    return items if manages_catalogue(request) else items_for(items, organisation_pairs(request.user))
+    if manages_catalogue(request):
+        return items
+    selected = selected_destination_pairs(request)
+    if selected is NO_ACCESS:
+        return items.none()
+    return items_for(items, organisation_pairs(request.user) if selected is None else selected)
+
+
+def visible_categories(categories, request):
+    if manages_catalogue(request):
+        return categories
+    selected = selected_destination_pairs(request)
+    if selected is NO_ACCESS:
+        return categories.none()
+    pairs = organisation_pairs(request.user) if selected is None else selected
+    return categories.filter(pk__in=categories_for(pairs).values('pk'))
 
 
 def request_pairs(department, school):
