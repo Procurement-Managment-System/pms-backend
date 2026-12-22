@@ -357,8 +357,10 @@ FRONTEND_URL = config(
 
 # SSO tests opt in explicitly. Other tests use local test users and sessions.
 PMS_SSO_ENABLED = not TESTING and config('PMS_SSO_ENABLED', default=False, cast=bool)
-DEFAULT_DEPARTMENT_BUDGETS_ENABLED = config(
-    'DEFAULT_DEPARTMENT_BUDGETS_ENABLED', default=not TESTING, cast=bool,
+# Preview helper that gives every new department a starter budget. Off unless
+# turned on for a demo, and always off in tests whatever the environment says.
+DEFAULT_DEPARTMENT_BUDGETS_ENABLED = not TESTING and config(
+    'DEFAULT_DEPARTMENT_BUDGETS_ENABLED', default=False, cast=bool,
 )
 DEFAULT_DEPARTMENT_BUDGET_AMOUNT = config(
     'DEFAULT_DEPARTMENT_BUDGET_AMOUNT', default='1000000.00', cast=Decimal,
