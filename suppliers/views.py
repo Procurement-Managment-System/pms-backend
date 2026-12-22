@@ -34,6 +34,8 @@ from .serializers import (
     SupplierRejectSerializer,
     SupplierOnboardingRequestSerializer,
     SupplierOnboardingVerifySerializer,
+    SupplierPasswordResetConfirmSerializer,
+    SupplierPasswordResetRequestSerializer,
     SupplierAccountLinkRequestSerializer,
     SupplierAccountSerializer,
     SupplierErrorSerializer,
@@ -47,6 +49,8 @@ from .serializers import (
 from .registration_invitations import register_invited_supplier, require_invitation
 from .registration_rfq import deliver_registered_supplier_rfqs
 from .services import (
+    request_supplier_password_reset,
+    reset_supplier_password,
     create_supplier_user,
     issue_supplier_onboarding_code,
     verify_supplier_onboarding_code,
@@ -128,6 +132,40 @@ class SupplierOnboardingRequestCodeView(APIView):
             {"detail": "A verification code has been sent to your email."},
             status=status.HTTP_200_OK,
         )
+
+
+class SupplierPasswordResetRequestView(APIView):
+    """Email a supplier a code to choose a new password."""
+
+    permission_classes = [AllowAny]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "supplier_registration"
+
+    @extend_schema(tags=["SUPPLIERS"], summary="Request a supplier password reset code",
+                   request=SupplierPasswordResetRequestSerializer, responses={200: OpenApiTypes.OBJECT})
+    def post(self, request):
+        serializer = SupplierPasswordResetRequestSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        request_supplier_password_reset(serializer.validated_data["email"])
+        # The same answer whether or not the email has a supplier account.
+        return Response({"detail": "If this email belongs to a supplier account, a reset code has been sent to it."})
+
+
+class SupplierPasswordResetConfirmView(APIView):
+    """Set a supplier's new password with the emailed code."""
+
+    permission_classes = [AllowAny]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "supplier_registration"
+
+    @extend_schema(tags=["SUPPLIERS"], summary="Reset a supplier password with the emailed code",
+                   request=SupplierPasswordResetConfirmSerializer, responses={200: OpenApiTypes.OBJECT})
+    def post(self, request):
+        serializer = SupplierPasswordResetConfirmSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        reset_supplier_password(data["email"], data["code"], data["password"], request=request)
+        return Response({"detail": "Your password has been changed. Sign in with your new password."})
 
 
 class SupplierOnboardingVerifyView(APIView):

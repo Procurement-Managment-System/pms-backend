@@ -382,6 +382,8 @@ class SupplierApiNoLeakTests(APITestCase):
             "supplier-register-request-code",  # Public onboarding code request.
             "supplier-register-verify",  # Public onboarding code verification.
             "supplier-invitation-lookup",  # Public lookup requires a valid invitation token.
+            "supplier-password-reset-request",  # Public: a code is emailed only to supplier accounts.
+            "supplier-password-reset-confirm",  # Public: needs the emailed code.
             "supplier-profile",  # The linked supplier's own profile.
             "supplier-document-list",  # Active and pending linked suppliers may manage own documents.
             "supplier-document-detail",  # Linked suppliers may access their own documents.
@@ -674,6 +676,14 @@ class StoreManagerRouteTests(APITestCase):
             "supplier-register-verify": (
                 {"post", "options"},
                 "Supplier onboarding code verification is public.",
+            ),
+            "supplier-password-reset-request": (
+                {"post", "options"},
+                "Supplier password reset codes are requested before signing in.",
+            ),
+            "supplier-password-reset-confirm": (
+                {"post", "options"},
+                "Supplier password resets need the emailed code, not a session.",
             ),
             "purchase-order-list": (
                 {"get"},
