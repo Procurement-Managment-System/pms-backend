@@ -109,11 +109,13 @@ def create_supplier_user(data, request):
 
 REGISTRATION_CODE_WORDING = {
     "subject": "Your supplier registration verification code",
+    "code_line": "Your supplier registration verification code is",
     "title": "Supplier verification code",
     "purpose": "Enter this code on the supplier registration page to continue.",
 }
 PASSWORD_RESET_CODE_WORDING = {
     "subject": "Your supplier password reset code",
+    "code_line": "Your supplier password reset code is",
     "title": "Supplier password reset code",
     "purpose": "Enter this code on the supplier sign-in page to choose a new password.",
 }
@@ -144,7 +146,7 @@ def issue_supplier_onboarding_code(email, wording=REGISTRATION_CODE_WORDING):
         send_mail(
             subject=wording["subject"],
             message=(
-                f"Your code is {code}. "
+                f"{wording['code_line']} {code}. "
                 f"It expires in {expires_in_minutes} minutes.\n"
                 f"{wording['purpose']}\n"
                 "If you did not request this code, you can ignore this email."

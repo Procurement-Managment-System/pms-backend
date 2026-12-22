@@ -9,12 +9,13 @@ from django.test import SimpleTestCase
 
 from configuration.management.commands.run_scheduled_jobs import job_intervals
 
-COMMANDS = ["clearsessions", "activate_organisations", "record_pending_deliveries", "sync_pending_grns"]
+COMMANDS = ["sync_greenhill_access", "clearsessions", "activate_organisations", "record_pending_deliveries", "sync_pending_grns"]
 
 
 class P4SchedulerTests(SimpleTestCase):
     def test_p4_default_intervals(self):
         self.assertEqual(job_intervals({}), {
+            "sync_greenhill_access": 300,
             "clearsessions": 86400,
             "activate_organisations": 3600,
             "record_pending_deliveries": 900,
@@ -43,7 +44,8 @@ class P4SchedulerTests(SimpleTestCase):
         with patch("configuration.management.commands.run_scheduled_jobs.call_command") as runner, \
                 patch.dict("os.environ", {"SCHEDULE_CLEARSESSIONS_SECONDS": "0", "SCHEDULE_FINANCE_NOTIFICATIONS_SECONDS": "60"}):
             call_command("run_scheduled_jobs", once=True, stdout=StringIO())
-        self.assertEqual(runner.call_args_list, [call(name) for name in COMMANDS[1:]] + [call("process_finance_notifications")])
+        enabled = [name for name in COMMANDS if name != "clearsessions"]
+        self.assertEqual(runner.call_args_list, [call(name) for name in enabled] + [call("process_finance_notifications")])
 
     def test_p4_a_failing_job_does_not_stop_the_others(self):
         def runner(name, *args):
@@ -54,7 +56,7 @@ class P4SchedulerTests(SimpleTestCase):
         with patch("configuration.management.commands.run_scheduled_jobs.call_command", side_effect=runner) as mocked, \
                 self.assertLogs("configuration.management.commands.run_scheduled_jobs", level="ERROR"):
             call_command("run_scheduled_jobs", once=True, stdout=output)
-        self.assertEqual(mocked.call_count, 4)
+        self.assertEqual(mocked.call_count, len(COMMANDS))
         self.assertIn("1 failed", output.getvalue())
 
     def test_p4_every_scheduled_command_exists(self):
