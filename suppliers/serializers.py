@@ -462,3 +462,19 @@ class SupplierFollowUpSerializer(serializers.ModelSerializer):
                 {"notes": "Record how the issue was resolved."}
             )
         return data
+
+
+class SupplierPasswordResetRequestSerializer(serializers.Serializer):
+    email = serializers.EmailField()
+
+
+class SupplierPasswordResetConfirmSerializer(serializers.Serializer):
+    email = serializers.EmailField()
+    code = serializers.RegexField(r"^\d{6}$", error_messages={"invalid": "Enter the 6-digit code from the email."})
+    password = serializers.CharField(write_only=True, trim_whitespace=False)
+    password_confirm = serializers.CharField(write_only=True, trim_whitespace=False)
+
+    def validate(self, attrs):
+        if attrs["password"] != attrs["password_confirm"]:
+            raise serializers.ValidationError({"password_confirm": "Passwords do not match."})
+        return attrs

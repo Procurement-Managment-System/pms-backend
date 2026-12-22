@@ -41,6 +41,8 @@ class CatalogueItem(models.Model):
     rejection_reason = models.TextField(blank=True)
     description = models.TextField(blank=True)
     unit = models.CharField(max_length=50, blank=True)
+    # The item's price per unit (UGX); requisition lines take it as their estimate.
+    unit_price = models.DecimalField(max_digits=14, decimal_places=2, null=True, blank=True)
     school_types = models.JSONField(default=list, blank=True)
     type = models.CharField(
         max_length=20,

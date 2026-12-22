@@ -7,6 +7,7 @@ from .views import (
     RoleListCreateView,
     UserDetailView,
     UserListCreateView,
+    UserManagementView,
 )
 
 urlpatterns = [
@@ -19,6 +20,7 @@ urlpatterns = [
     path("users/me/", PersonalProfileView.as_view(), name="personal-profile"),
     path("roles/", RoleListCreateView.as_view(), name="role-list"),
     path("roles/<int:pk>/", RoleDetailView.as_view(), name="role-detail"),
+    path("users/management/", UserManagementView.as_view(), name="user-management"),
     path("users/", UserListCreateView.as_view(), name="user-list"),
     path("users/<int:pk>/", UserDetailView.as_view(), name="user-detail"),
 ]

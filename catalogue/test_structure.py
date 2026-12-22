@@ -85,6 +85,37 @@ class CatalogueStructureTests(APITestCase):
             rows = data.get('results', data) if isinstance(data, dict) else data
             self.assertEqual({row['name'] for row in rows}, {'Beaker', 'Nursery'})
 
+    def test_request_form_lists_only_the_selected_schools_items(self):
+        from departments.models import Shop
+        # The requester belongs to a nursery and an international school.
+        self.school.school_type = 'nursery'
+        self.school.save(update_fields=['school_type'])
+        international = School.objects.create(name='International', code='INT', school_type='international')
+        DepartmentMembership.objects.create(user=self.user, school=international)
+        nursery = CatalogueItem.objects.create(name='Nursery', code='ITM-N', unit='Piece', category_record=self.category, school_types=['nursery'])
+        nursery.categories.add(self.category)
+        nursery_only = CatalogueCategory.objects.create(name='Nursery only', code='CAT-N', type='goods', school_types=['nursery'])
+
+        def names(url):
+            data = self.client.get(url).data
+            return {row['name'] for row in (data.get('results', data) if isinstance(data, dict) else data)}
+
+        items = '/api/catalogue/items/?for_request=true'
+        categories = '/api/frontend/categories/?for_request=true'
+        # Without a school: everything any of the user's schools may order.
+        self.assertEqual(names(items), {'Beaker', 'Nursery'})
+        self.assertEqual(names(f'{items}&school={self.school.pk}'), {'Beaker', 'Nursery'})
+        self.assertEqual(names(f'{items}&school={international.pk}'), {'Beaker'})
+        self.assertIn(nursery_only.name, names(f'{categories}&school={self.school.pk}'))
+        self.assertNotIn(nursery_only.name, names(f'{categories}&school={international.pk}'))
+        # A school the user is not assigned to, or a malformed value, shows nothing.
+        self.assertEqual(names(f'{items}&school={self.other.pk}'), set())
+        self.assertEqual(names(f'{items}&school=abc'), set())
+        # A shop sees only items shared without school restrictions.
+        shop = Shop.objects.create(name='Uniform shop')
+        DepartmentMembership.objects.create(user=self.user, shop=shop)
+        self.assertEqual(names(f'{items}&shop={shop.pk}'), {'Beaker'})
+
     def test_nursery_user_cannot_list_or_open_primary_categories(self):
         self.school.school_type = 'nursery'
         self.school.save(update_fields=['school_type'])

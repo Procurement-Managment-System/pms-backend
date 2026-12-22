@@ -41,9 +41,16 @@ class CatalogueApprovalGroup(models.Model):
     procurement_class = models.CharField(max_length=24)
     revision = models.PositiveIntegerField(default=1)
     status = models.CharField(max_length=16, default="REVIEW")
-    budget = models.ForeignKey(OrganisationBudget, on_delete=models.PROTECT)
+    # Empty when the school/shop had no approved budget: the request went
+    # ahead without a budget check or reservation.
+    budget = models.ForeignKey(OrganisationBudget, null=True, blank=True, on_delete=models.PROTECT)
     reserved_amount = models.DecimalField(max_digits=18, decimal_places=2, default=0)
-    approver = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="catalogue_approval_groups")
+    # Set to whoever decided the group. Any approver linked to the school or
+    # shop may decide (see ``catalogue_workflow.group_approvers``).
+    approver = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.PROTECT, related_name="catalogue_approval_groups")
+    # The approver who claimed the decision; only they may decide while eligible.
+    claimed_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.PROTECT, related_name="catalogue_approval_claims")
+    claimed_at = models.DateTimeField(null=True, blank=True)
     reason = models.TextField(blank=True)
 
     class Meta:
@@ -55,8 +62,10 @@ class CatalogueApprovalGroup(models.Model):
 
 class CatalogueReviewTask(models.Model):
     group = models.ForeignKey(CatalogueApprovalGroup, on_delete=models.PROTECT, related_name="review_tasks")
-    reviewer_category = models.ForeignKey("catalogue.ReviewerCategory", on_delete=models.PROTECT)
-    department = models.ForeignKey("departments.Department", on_delete=models.PROTECT)
+    # Both empty on a general review: items without a reviewer category,
+    # reviewed by any reviewer whose schools/shops cover the request.
+    reviewer_category = models.ForeignKey("catalogue.ReviewerCategory", null=True, blank=True, on_delete=models.PROTECT)
+    department = models.ForeignKey("departments.Department", null=True, blank=True, on_delete=models.PROTECT)
     revision = models.PositiveIntegerField(default=1)
     status = models.CharField(max_length=16, default="OPEN")
     claimed_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.PROTECT, related_name="catalogue_review_claims")

@@ -15,6 +15,7 @@ from .oauth import oauth
 from .organisation_assignments import (
     clear_auth_organisation_assignments,
     sync_auth_organisation_assignments,
+    sync_auth_shop_assignments,
 )
 from .organisation_directory import sync_auth_organisation_directory
 
@@ -134,6 +135,7 @@ class GreenHillSessionMiddleware(MiddlewareMixin):
             remember_assignment_grants(issuer=sso["issuer"], subject=sso["subject"], claims=claims)
             sync_auth_organisation_directory(claims)
             sync_auth_organisation_assignments(request.user, claims)
+            sync_auth_shop_assignments(request.user, claims)
             request.session[SSO_SESSION_KEY] = {**sso, "checked_at": now}
         return None
 

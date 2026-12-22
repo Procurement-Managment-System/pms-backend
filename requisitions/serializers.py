@@ -551,6 +551,9 @@ class RequisitionItemSerializer(serializers.ModelSerializer):
             plan = matching_budget_items(instance.requisition).get(instance.pk)
             if plan is not None:
                 data['estimated_unit_cost'] = str(plan.unit_cost)
+            elif instance.catalogue_item.unit_price is not None:
+                # Until submission records it, show the catalogue item's price.
+                data['estimated_unit_cost'] = str(instance.catalogue_item.unit_price)
         return data
 
     def validate_catalogue_item(self, item):
@@ -769,6 +772,7 @@ class RequisitionSerializer(serializers.ModelSerializer):
     cost_centre = serializers.SerializerMethodField()
     budget_line_name = serializers.SerializerMethodField()
     category = serializers.SerializerMethodField()
+    selected_category = serializers.CharField(required=False, allow_blank=True, max_length=150)
     catalogue_workflow = serializers.SerializerMethodField()
 
     def get_catalogue_workflow(self, obj):
@@ -846,6 +850,7 @@ class RequisitionSerializer(serializers.ModelSerializer):
             "cost_centre",
             "budget_line_name",
             "category",
+            "selected_category",
             "school", "routing_mode", "catalogue_revision", "catalogue_parent", "catalogue_workflow",
             "title",
             "justification",

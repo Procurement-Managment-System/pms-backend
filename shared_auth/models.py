@@ -8,6 +8,7 @@ class AuthIdentity(models.Model):
         on_delete=models.CASCADE,
         related_name='auth_identity',
     )
+
     issuer = models.URLField()
     subject = models.CharField(max_length=255)
     permission_codes = models.JSONField(default=list, blank=True)
@@ -15,7 +16,6 @@ class AuthIdentity(models.Model):
     can_review_requests = models.BooleanField(default=False)
     can_approve_requests = models.BooleanField(default=False)
     grants_checked_at = models.DateTimeField(null=True, blank=True)
-
     class Meta:
         constraints = [
             models.UniqueConstraint(

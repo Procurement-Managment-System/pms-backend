@@ -4,6 +4,7 @@ URL configuration for core project.
 from django.conf import settings
 from django.contrib import admin
 from django.urls import include, path
+from requisitions.catalogue_workflow_api import ReviewerDashboardView
 from drf_spectacular.views import (
     SpectacularAPIView,
     SpectacularRedocView,
@@ -117,6 +118,7 @@ urlpatterns = [
         PurchaseOrderDeliveryUpdateListView.as_view(),
         name="purchase-order-delivery-update-list",
     ),
+    path("api/reviewer/dashboard/", ReviewerDashboardView.as_view(), name="reviewer-dashboard"),
     path("api/requisitions/", include("requisitions.urls")),
     path("api/stores/", include("stores.urls")),
     path("api/", include("deliveries.urls")),

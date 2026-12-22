@@ -248,3 +248,84 @@ def assignable_staff(permission):
             pk__in=Group.objects.filter(name__in=roles, user__isnull=False).values("user"),
         )
     return get_user_model().objects.filter(eligible, is_active=True)
+
+
+#: Accounts that cannot open the approval screens: suppliers are external and
+#: store managers are kept to the stores workspace.
+NON_APPROVER_ROLES = r"^(supplier|store manager)$"
+
+
+def _linked_staff(permission, *, school=None, shop=None):
+    """Staff holding ``permission`` who are linked to ``school`` or ``shop``.
+
+    The link is an active PMS membership, which the Auth placement and
+    shop-grant sync keep up to date. Nobody is assigned by hand in PMS.
+    """
+    from django.contrib.auth.models import Group
+    from departments.models import DepartmentMembership
+
+    if (school is None) == (shop is None):
+        raise ValueError("Pass exactly one of school or shop.")
+    memberships = DepartmentMembership.objects.filter(is_active=True)
+    if shop is not None:
+        memberships = memberships.filter(shop=shop)
+    else:
+        if not school.is_active or school.activation_pending:
+            return get_user_model().objects.none()
+        memberships = memberships.filter(school=school, shop__isnull=True)
+    excluded = Group.objects.filter(name__iregex=NON_APPROVER_ROLES, user__isnull=False).values("user")
+    return assignable_staff(permission).filter(
+        pk__in=memberships.values("user"),
+    ).exclude(pk__in=excluded)
+
+
+def organisation_approvers(*, school=None, shop=None):
+    """Active staff who approve the requests of ``school`` or ``shop``.
+
+    A person approves when they hold the Approver grant (the Auth
+    ``Approver`` role) and are linked to that school (Auth placement) or shop
+    (Auth shop grant). Every such person may decide; the first decision
+    settles the group.
+    """
+    return _linked_staff(APPROVE_PERMISSION, school=school, shop=shop)
+
+
+def requisition_approvers(*, school=None, shop=None):
+    """Who approves requisitions for ``school`` or ``shop``.
+
+    The approvers linked to it, plus approvers linked to no school or shop at
+    all: they approve for every school and shop. (Budget entry still needs a
+    link to the school or shop; see ``organisation_approvers``.)
+    """
+    from django.contrib.auth.models import Group
+    from departments.reviewers import destination_scope_q
+
+    linked = organisation_approvers(school=school, shop=shop)
+    if school is not None and (not school.is_active or school.activation_pending):
+        return linked
+    excluded = Group.objects.filter(name__iregex=NON_APPROVER_ROLES, user__isnull=False).values("user")
+    unattached = assignable_staff(APPROVE_PERMISSION).filter(
+        destination_scope_q(),  # no school or shop given: only the unattached
+    ).exclude(pk__in=excluded)
+    return get_user_model().objects.filter(Q(pk__in=linked.values("pk")) | Q(pk__in=unattached.values("pk")))
+
+
+def shop_reviewers(shop):
+    """Active staff who review ``shop``'s requests: the Auth ``Reviewer`` role
+    plus an Auth grant for that shop."""
+    return _linked_staff(REVIEW_PERMISSION, shop=shop)
+
+
+def reviewed_shop_ids(user):
+    """IDs of the shops ``user`` reviews for (Reviewer role + shop grant)."""
+    from departments.models import DepartmentMembership
+
+    if not user or not user.pk or not user.is_active:
+        return []
+    if not assignable_staff(REVIEW_PERMISSION).filter(pk=user.pk).exists():
+        return []
+    if user.groups.filter(name__iregex=NON_APPROVER_ROLES).exists():
+        return []
+    return list(DepartmentMembership.objects.filter(
+        user=user, is_active=True, shop__isnull=False,
+    ).values_list("shop_id", flat=True).distinct())

@@ -11,7 +11,7 @@ from django.views.decorators.csrf import csrf_protect, ensure_csrf_cookie
 from django.views.decorators.http import require_GET, require_POST
 
 from shared_auth.sessions import SSO_SESSION_KEY, is_supplier_password_user
-from shared_auth.grants import permission_codes_for_user
+from shared_auth.grants import permission_codes_for_user, reviewed_shop_ids
 
 from .login_throttle import THROTTLED_MESSAGE, check_login_attempt
 
@@ -36,7 +36,8 @@ def _user_data(user, *, from_sso=False):
         or is_shop_budget_holder(user)
     ):
         data["roles"].append("Budget Holder")
-    if user.reviewer_assignments.exists() or user.reviewed_shops.exists():
+    from departments.reviewers import reviewer_scopes
+    if reviewer_scopes(user).exists() or reviewed_shop_ids(user):
         data["roles"].append("Reviewer")
     if user.groups.filter(name__iexact="Supplier").exists():
         from suppliers.services import get_supplier_for_user

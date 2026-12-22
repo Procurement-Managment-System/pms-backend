@@ -1,4 +1,4 @@
-"""Mirror GreenHill Auth's campus, school and department directory into PMS.
+"""Mirror GreenHill Auth's campus, school, department and shop directory into PMS.
 
 Auth owns organisation identities. PMS keeps local primary keys and business
 settings, linking records to Auth through stable source IDs. The sync is
@@ -16,12 +16,14 @@ from departments.models import (
     Department,
     PhysicalCampus,
     School,
+    Shop,
 )
 
 logger = logging.getLogger(__name__)
 
 SCHOOL_TYPES = {"nursery", "primary", "secondary", "international"}
 MAX_LOCAL_NAME_LENGTH = 150
+MAX_SHOP_NAME_LENGTH = 120
 
 
 def _key(value):
@@ -40,6 +42,12 @@ def _directory_rows(claims):
     if not all(isinstance(value, list) for value in rows.values()):
         logger.warning("Ignoring incomplete Auth organization directory claim")
         return None
+    # Shops were added to the claim later; an older Auth sends no list.
+    shops = directory.get("shops")
+    if shops is not None and not isinstance(shops, list):
+        logger.warning("Ignoring malformed shop list in Auth organization directory")
+        shops = None
+    rows["shops"] = shops or []
     return rows
 
 
@@ -252,6 +260,64 @@ def _sync_department(row, schools):
         department.save(update_fields=["campus"])
 
 
+def _sync_shop(row):
+    """Link one Auth shop to a PMS shop by Auth ID, then code, then exact name.
+
+    PMS has no retired state for shops, so a retired Auth shop is never
+    created here; one that is already linked keeps its link and name.
+    """
+    source_id = row.get("id")
+    code = row.get("code")
+    raw_name = row.get("name")
+    name = raw_name.strip() if isinstance(raw_name, str) else ""
+    is_active = row.get("is_active")
+    if (
+        not _source_id(source_id)
+        or not isinstance(code, str)
+        or not code.strip()
+        or len(code.strip()) > 40
+        or not _valid_name(name)
+        or len(name) > MAX_SHOP_NAME_LENGTH
+        or not isinstance(is_active, bool)
+    ):
+        logger.warning("Skipping malformed shop in Auth organization directory")
+        return None
+    code = code.strip()
+
+    shop = _by_source_id(Shop, source_id)
+    if shop is None:
+        shop = Shop.objects.select_for_update().filter(auth_code=code).first()
+        if shop is not None and shop.auth_id not in (None, source_id):
+            logger.warning("Skipping Auth shop %r: its code is linked to a different Auth ID", code)
+            return None
+    if shop is None:
+        if not is_active:
+            return None
+        matches = _named_matches(Shop, name)
+        if len(matches) > 1:
+            logger.warning("Skipping ambiguous Auth shop name %r", name)
+            return None
+        shop = matches[0] if matches else None
+        if shop and (shop.auth_id is not None or shop.auth_code is not None):
+            logger.warning("Skipping shop %r: it is linked to a different Auth shop", name)
+            return None
+
+    if shop is None:
+        return Shop.objects.create(name=name, auth_id=source_id, auth_code=code)
+
+    if shop.auth_code not in (None, code) and shop.auth_id == source_id:
+        # Auth's code never changes; a different one means a rebuilt Auth
+        # database or a mistaken link. Keep the existing link untouched.
+        logger.warning("Skipping Auth shop %r: PMS has it under code %r", code, shop.auth_code)
+        return None
+    if is_active:
+        _rename_if_available(shop, name, Shop)
+    shop.auth_id = source_id
+    shop.auth_code = code
+    shop.save(update_fields=["name", "auth_id", "auth_code"])
+    return shop
+
+
 @transaction.atomic
 def _apply_directory(rows):
     campuses = {}
@@ -277,6 +343,12 @@ def _apply_directory(rows):
             logger.warning("Skipping malformed department row in Auth organization directory")
             continue
         _sync_department(row, schools)
+
+    for row in rows["shops"]:
+        if not isinstance(row, dict):
+            logger.warning("Skipping malformed shop row in Auth organization directory")
+            continue
+        _sync_shop(row)
     return True
 
 

@@ -17,6 +17,9 @@ logger = logging.getLogger(__name__)
 
 # name, command, arguments, environment variable, default seconds
 JOBS = (
+    # Roles, placements and shop grants from GreenHill Auth decide who
+    # approves and reviews, so keep them current for people not signed in.
+    ("sync_greenhill_access", "sync_greenhill_access", (), "SCHEDULE_SYNC_GREENHILL_ACCESS_SECONDS", 300),
     ("clearsessions", "clearsessions", (), "SCHEDULE_CLEARSESSIONS_SECONDS", 86400),
     ("activate_organisations", "activate_organisations", (), "SCHEDULE_ACTIVATE_ORGANISATIONS_SECONDS", 3600),
     ("record_pending_deliveries", "record_pending_deliveries", (), "SCHEDULE_RECORD_PENDING_DELIVERIES_SECONDS", 900),

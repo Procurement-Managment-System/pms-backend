@@ -20,7 +20,7 @@ from core.permissions import (
 from .models import CatalogueCategory, CatalogueItem
 from .services import published_items, can_review_catalogue, categories_with_item_counts
 from .usage import with_usage
-from .availability import visible_items, manages_catalogue, categories_for, organisation_pairs
+from .availability import visible_items, visible_categories, manages_catalogue, categories_for, organisation_pairs
 from .serializers import (
     CatalogueCategorySerializer,
     FrontendCatalogueItemSerializer,
@@ -235,7 +235,7 @@ class CatalogueCategoryListView(FinancePublicationRequired, generics.ListAPIView
     def get_queryset(self):
         items = visible_items(published_items(), self.request)
         queryset = categories_with_item_counts(items).select_related('reviewer_category').prefetch_related('availability')
-        return queryset if manages_catalogue(self.request) else queryset.filter(pk__in=categories_for(organisation_pairs(self.request.user)).values('pk'))
+        return visible_categories(queryset, self.request)
 
 
 class CatalogueCategoryDetailView(FinancePublicationRequired, generics.RetrieveAPIView):

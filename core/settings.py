@@ -357,8 +357,10 @@ FRONTEND_URL = config(
 
 # SSO tests opt in explicitly. Other tests use local test users and sessions.
 PMS_SSO_ENABLED = not TESTING and config('PMS_SSO_ENABLED', default=False, cast=bool)
-DEFAULT_DEPARTMENT_BUDGETS_ENABLED = config(
-    'DEFAULT_DEPARTMENT_BUDGETS_ENABLED', default=not TESTING, cast=bool,
+# Preview helper that gives every new department a starter budget. Off unless
+# turned on for a demo, and always off in tests whatever the environment says.
+DEFAULT_DEPARTMENT_BUDGETS_ENABLED = not TESTING and config(
+    'DEFAULT_DEPARTMENT_BUDGETS_ENABLED', default=False, cast=bool,
 )
 DEFAULT_DEPARTMENT_BUDGET_AMOUNT = config(
     'DEFAULT_DEPARTMENT_BUDGET_AMOUNT', default='1000000.00', cast=Decimal,
@@ -366,6 +368,8 @@ DEFAULT_DEPARTMENT_BUDGET_AMOUNT = config(
 OIDC_ISSUER = config('OIDC_ISSUER', default='').strip()
 OIDC_CLIENT_ID = config('OIDC_CLIENT_ID', default='')
 OIDC_CLIENT_SECRET = config('OIDC_CLIENT_SECRET', default='')
+# Auth's server-to-server access snapshot; derived from OIDC_ISSUER when empty.
+GREENHILL_ACCESS_SNAPSHOT_URL = config('GREENHILL_ACCESS_SNAPSHOT_URL', default='').strip()
 OIDC_REDIRECT_URI = config('OIDC_REDIRECT_URI', default='')
 OIDC_DISCOVERY_URL = config(
     'OIDC_DISCOVERY_URL', default=f"{OIDC_ISSUER.rstrip('/')}/.well-known/openid-configuration/",
