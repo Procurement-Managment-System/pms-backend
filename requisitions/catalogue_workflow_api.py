@@ -28,6 +28,31 @@ def higher_actor(level, user):
     return workflow.grant_users(APPROVE_PERMISSION).filter(pk=user.pk, groups__name__iregex=pattern).exists()
 
 
+def reviews_without_task(req, user):
+    """View-only access for reviewers to requests whose items skipped review.
+
+    Lines without a review task went straight to the approver; reviewers whose
+    schools/shops cover the request may follow them.
+    """
+    from departments.reviewers import destination_scope_q
+    from shared_auth.grants import REVIEW_PERMISSION
+    if req.requester_id == user.pk:
+        return False
+    if not req.items.filter(approval_group__isnull=False, review_task__isnull=True).exists():
+        return False
+    return workflow.grant_users(REVIEW_PERMISSION).filter(
+        destination_scope_q(req.school, req.shop), pk=user.pk,
+    ).exists()
+
+
+def review_scope(req, user):
+    """(in scope, tasks the user may review) for the reviewer dashboard."""
+    tasks = [task for task in CatalogueReviewTask.objects.filter(group__requisition=req).exclude(status='CANCELLED')
+             .select_related('group__requisition')
+             if workflow.eligible_reviewers(task).filter(pk=user.pk).exists()]
+    return bool(tasks) or reviews_without_task(req, user), tasks
+
+
 def can_read(req, user):
     if not user or not user.is_active:
         return False
@@ -47,6 +72,8 @@ def can_read(req, user):
     if req.approval_groups.exclude(status='REVIEW').exists() and workflow.scope_approvers(req).filter(pk=user.pk).exists():
         return True
     if any(workflow.eligible_reviewers(task).filter(pk=user.pk).exists() for task in CatalogueReviewTask.objects.filter(group__requisition=req).select_related('group__requisition')):
+        return True
+    if reviews_without_task(req, user):
         return True
     return req.approval_groups.filter(status='APPROVED').exists() and any(higher_actor(item.level, user) for item in req.catalogue_escalations.select_related('level').filter(revision=req.catalogue_revision))
 

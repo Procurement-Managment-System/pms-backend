@@ -290,6 +290,26 @@ def organisation_approvers(*, school=None, shop=None):
     return _linked_staff(APPROVE_PERMISSION, school=school, shop=shop)
 
 
+def requisition_approvers(*, school=None, shop=None):
+    """Who approves requisitions for ``school`` or ``shop``.
+
+    The approvers linked to it, plus approvers linked to no school or shop at
+    all: they approve for every school and shop. (Budget entry still needs a
+    link to the school or shop; see ``organisation_approvers``.)
+    """
+    from django.contrib.auth.models import Group
+    from departments.reviewers import destination_scope_q
+
+    linked = organisation_approvers(school=school, shop=shop)
+    if school is not None and (not school.is_active or school.activation_pending):
+        return linked
+    excluded = Group.objects.filter(name__iregex=NON_APPROVER_ROLES, user__isnull=False).values("user")
+    unattached = assignable_staff(APPROVE_PERMISSION).filter(
+        destination_scope_q(),  # no school or shop given: only the unattached
+    ).exclude(pk__in=excluded)
+    return get_user_model().objects.filter(Q(pk__in=linked.values("pk")) | Q(pk__in=unattached.values("pk")))
+
+
 def shop_reviewers(shop):
     """Active staff who review ``shop``'s requests: the Auth ``Reviewer`` role
     plus an Auth grant for that shop."""

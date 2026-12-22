@@ -217,7 +217,15 @@ class CatalogueWorkflowTests(APITestCase):
         self.assertEqual(req.fulfilment_requests.count(), 1)
         self.assertEqual(self.call(self.requester, reverse('catalogue-approval-group', args=[other.pk, 'correct']), data).status_code, 409)
 
-    def test_unconfigured_category_blocks_submission_but_not_draft(self):
+    def reviewer_without_department(self, username, school=None):
+        user = get_user_model().objects.create_user(username)
+        AuthIdentity.objects.create(user=user, issuer='https://auth.example.test', subject=username,
+            can_review_requests=True, grants_checked_at=timezone.now())
+        if school:
+            DepartmentMembership.objects.create(user=user, school=school)
+        return user
+
+    def test_items_without_reviewer_category_get_a_general_review(self):
         self.book.reviewer_category = None
         self.book.save()
         req = self.draft()
@@ -323,11 +331,41 @@ class CatalogueWorkflowTests(APITestCase):
         task = req.approval_groups.first().review_tasks.get()
         url = reverse('catalogue-review-task', args=[task.pk, 'claim'])
         self.assertEqual(self.call(self.expert, url).status_code, 200)
-        self.department.reviewer_staff.remove(self.expert)
+        # GreenHill Auth revokes the claimant's Reviewer grant.
+        self.expert.auth_identity.can_review_requests = False
+        self.expert.auth_identity.save()
         self.assertEqual(self.call(self.expert, reverse('catalogue-review-task', args=[task.pk, 'decision']), {'action':'approve','revision':1}).status_code, 403)
         self.assertEqual(self.call(self.other_expert, url).status_code, 200)
         task.refresh_from_db()
         self.assertEqual(task.claimed_by, self.other_expert)
+
+    def test_department_members_with_reviewer_grant_review_its_categories(self):
+        from departments.structure import ReviewerCategorySerializer
+
+        reviewers = lambda: ReviewerCategorySerializer(self.category).data['reviewers']
+        self.department.reviewer_staff.remove(self.expert)
+        # Attached to another school, so the no-department rule does not cover this request.
+        DepartmentMembership.objects.create(user=self.expert,
+            school=School.objects.create(name='Other school', code='CAT-OTHER'))
+        req = self.submitted()
+        task = req.approval_groups.first().review_tasks.get()
+        url = reverse('catalogue-review-task', args=[task.pk, 'claim'])
+        # An inactive membership (e.g. a removed Auth placement) does not count.
+        membership = DepartmentMembership.objects.create(user=self.expert, department=self.department,
+            assignment_source=DepartmentMembership.AssignmentSource.AUTH, is_active=False)
+        self.assertNotIn(self.expert.pk, reviewers())
+        self.assertEqual(self.call(self.expert, url).status_code, 403)
+
+        # A department-only placement, no school needed.
+        membership.is_active = True
+        membership.save()
+        self.assertIn(self.expert.pk, reviewers())
+        self.assertEqual(self.call(self.expert, url).status_code, 200)
+
+        # Membership without the ability to review is not enough.
+        self.expert.auth_identity.can_review_requests = False
+        self.expert.auth_identity.save()
+        self.assertNotIn(self.expert.pk, reviewers())
 
     def test_same_department_reviewer_cannot_decide_another_category(self):
         req = self.submitted()

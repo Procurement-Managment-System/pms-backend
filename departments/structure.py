@@ -12,6 +12,7 @@ from core.permissions import IsStrictSystemAdmin
 from core.record_codes import reserve_record_code
 from shared_auth.grants import REVIEW_PERMISSION, assignable_staff, organisation_approvers, shop_reviewers
 
+from .reviewers import department_reviewers
 from .models import Department, PhysicalCampus, ReviewerAssignment, School, Section, Shop
 
 
@@ -28,7 +29,8 @@ def people_list(staff):
 
 def approver_list(**scope):
     """The people who approve for a school or shop, as GreenHill Auth decides it."""
-    return people_list(organisation_approvers(**scope))
+    from shared_auth.grants import requisition_approvers
+    return people_list(requisition_approvers(**scope))
 
 
 class PhysicalCampusSerializer(serializers.ModelSerializer):
@@ -120,11 +122,7 @@ class ReviewerCategorySerializer(serializers.ModelSerializer):
 
     @staticmethod
     def eligible_reviewers(category):
-        return assignable_staff(REVIEW_PERMISSION).filter(
-            shared_review_departments=category.department,
-            shared_review_departments__is_active=True,
-            shared_review_departments__activation_pending=False,
-        ).distinct().order_by("first_name", "last_name", "pk")
+        return department_reviewers(pk=category.department_id).order_by("first_name", "last_name", "pk")
 
     def validate(self, attrs):
         department = attrs.get("department", getattr(self.instance, "department", None))
@@ -150,10 +148,16 @@ class SharedDepartmentSerializer(serializers.ModelSerializer):
     reviewer_staff = AuthReviewerField(many=True, required=False)
     head_name = serializers.SerializerMethodField()
     reviewer_names = serializers.SerializerMethodField()
+    # Everyone who can review for the department now: its members (Auth
+    # placements or PMS memberships) and reviewer staff with a current Reviewer grant.
+    eligible_reviewer_names = serializers.SerializerMethodField()
 
     class Meta:
         model = Department
-        fields = ("id", "name", "code", "head", "head_name", "reviewer_staff", "reviewer_names")
+        fields = (
+            "id", "name", "code", "head", "head_name", "reviewer_staff", "reviewer_names",
+            "eligible_reviewer_names",
+        )
         read_only_fields = ("id", "code")
 
     def get_head_name(self, department):
@@ -161,6 +165,10 @@ class SharedDepartmentSerializer(serializers.ModelSerializer):
 
     def get_reviewer_names(self, department):
         return {person.pk: staff_name(person) for person in department.reviewer_staff.all()}
+
+    def get_eligible_reviewer_names(self, department):
+        reviewers = department_reviewers(pk=department.pk).order_by("first_name", "last_name", "pk")
+        return {person.pk: staff_name(person) for person in reviewers}
 
     def create(self, validated_data):
         return super().create({**validated_data, "code": reserve_record_code("department")})
@@ -221,11 +229,7 @@ class OrganisationStructureView(APIView):
             department_id = serializers.IntegerField(min_value=1).run_validation(
                 request.query_params.get("department"),
             )
-            staff = assignable_staff(REVIEW_PERMISSION).filter(
-                shared_review_departments__pk=department_id,
-                shared_review_departments__is_active=True,
-                shared_review_departments__activation_pending=False,
-            )
+            staff = department_reviewers(pk=department_id)
         else:
             staff = assignable_staff(REVIEW_PERMISSION)
         return Response([

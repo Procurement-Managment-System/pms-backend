@@ -13,6 +13,7 @@ from audit.services import record_audit
 from configuration.models import FinancialYear
 from configuration.services import organisation_today
 from departments.models import DepartmentMembership
+from departments.reviewers import task_reviewer_q
 from shared_auth.grants import assignable_staff, organisation_approvers, REVIEW_PERMISSION, APPROVE_PERMISSION
 from .models import (
     Requisition, RequisitionItem, OrganisationBudget, CatalogueApprovalGroup,
@@ -143,19 +144,39 @@ def validate_budget_cutover(budget):
 
 
 def eligible_reviewers(task):
+    req = task.group.requisition
     return grant_users(REVIEW_PERMISSION).filter(
-        shared_review_departments__id=task.department_id,
-        shared_review_departments__is_active=True,
-        shared_review_departments__activation_pending=False,
-    ).exclude(pk=task.group.requisition.requester_id)
+        task_reviewer_q(task.department_id, req.school, req.shop),
+    ).exclude(pk=req.requester_id)
+
+
+def general_review_missing_message(req):
+    place = req.shop.name if req.shop_id else (req.school.name if req.school_id else 'this school or shop')
+    covering = grant_users(REVIEW_PERMISSION).filter(task_reviewer_q(None, req.school, req.shop))
+    if covering.filter(pk=req.requester_id).exists():
+        return (f"You are the only reviewer for {place}, and you can't review your own request. "
+                f"Ask an administrator to place another reviewer at {place} in GreenHill Auth, "
+                "or to give these items' catalogue categories a reviewer category.")
+    return (f"No reviewer is assigned to {place}, so the items without a reviewer category can't be reviewed. "
+            f"Ask an administrator to place a reviewer at {place} in GreenHill Auth, "
+            "or to give these items' catalogue categories a reviewer category.")
+
+
+def general_review_available(req):
+    """Whether someone other than the requester can review items without a category."""
+    return grant_users(REVIEW_PERMISSION).filter(
+        task_reviewer_q(None, req.school, req.shop),
+    ).exclude(pk=req.requester_id).exists()
 
 
 def scope_approvers(req):
-    """Approvers for the request's school or shop (Approver role + linked there)."""
+    """Approvers for the request's school or shop (Approver role + linked there),
+    and approvers linked to no school or shop, who approve for all of them."""
+    from shared_auth.grants import requisition_approvers
     if req.shop_id:
-        return organisation_approvers(shop=req.shop)
+        return requisition_approvers(shop=req.shop)
     if req.school_id:
-        return organisation_approvers(school=req.school)
+        return requisition_approvers(school=req.school)
     return get_user_model().objects.none()
 
 
@@ -186,12 +207,20 @@ def resolve_lines(req, rows=None, budget=None):
         allowed = set(items_for(published_items(), []).values_list('pk', flat=True))
     prices = dict(budget.prices.values_list('catalogue_item_id', 'unit_cost')) if budget else {}
     results, issues = [], []
+    needs_general_review = False
     for line_index, line in enumerate(rows):
         errors = []
         item = line.catalogue_item
         classification, category = '', None
         if item is None:
-            errors.append('This workflow requires a catalogue item. Configure the item before submitting.')
+            # An item not in the catalogue: the requester names it and says how it
+            # is used; it gets the general review, like an item without a category.
+            if not line.custom_name.strip():
+                errors.append('Name the item or service you need.')
+            classification = 'shop_services' if req.shop_id else line.requested_classification
+            if classification not in ('academic', 'non_academic', 'shop_services'):
+                errors.append('Choose whether this item is for academic or non-academic use.')
+            needs_general_review = True
         elif item.pk not in allowed:
             errors.append('This catalogue item is unavailable for the selected school or shop.')
         else:
@@ -211,9 +240,13 @@ def resolve_lines(req, rows=None, budget=None):
                 errors.append('Choose a valid classification for the intended use, or configure the item classification.')
             elif not item.classification_depends_on_use and line.requested_classification and line.requested_classification != classification:
                 errors.append('The classification of this item is fixed by the catalogue.')
-            if not category or not category.department.is_active or category.department.activation_pending:
-                errors.append('Configure an active reviewer category and shared department for this item.')
-            elif not grant_users(REVIEW_PERMISSION).filter(shared_review_departments=category.department).exclude(pk=req.requester_id).exists():
+            # Every line is reviewed before the approver: by its reviewer
+            # category's department, or, without one, by a general review.
+            if not category:
+                needs_general_review = True
+            elif not category.department.is_active or category.department.activation_pending:
+                errors.append('The reviewer category of this item needs an active shared department.')
+            elif category and not grant_users(REVIEW_PERMISSION).filter(task_reviewer_q(category.department_id, req.school, req.shop)).exclude(pk=req.requester_id).exists():
                 errors.append('Assign an eligible department reviewer other than the requester.')
             if (line.item_type or item.type) != item.type:
                 errors.append('Goods/services type must match the catalogue item.')
@@ -236,8 +269,11 @@ def resolve_lines(req, rows=None, budget=None):
                         'amount': (cost if cost and cost > 0 else ZERO) * line.quantity})
         if errors:
             issues.append({'line_id': line.pk, 'line_index': line_index, 'messages': errors})
+    if needs_general_review and not general_review_available(req):
+        # Said once for the request, not on every item that needs the general review.
+        issues.append({'line_id': None, 'messages': [general_review_missing_message(req)]})
     if not rows:
-        issues.append({'line_id': None, 'messages': ['Add at least one catalogue item.']})
+        issues.append({'line_id': None, 'messages': ['Add at least one item.']})
     return results, issues
 
 
@@ -348,19 +384,34 @@ def build_group(req, resolved, budget, *, group=None):
     group.approver_id, group.status, group.reason = None, 'REVIEW', ''
     group.save()
     group.review_tasks.update(status='CANCELLED')
+    # Items without a reviewer category share one general review.
     for entry in resolved:
         category, line = entry['category'], entry['line']
-        task, _ = CatalogueReviewTask.objects.get_or_create(group=group, reviewer_category=category,
-            defaults={'department': category.department})
+        if category:
+            task, _ = CatalogueReviewTask.objects.get_or_create(group=group, reviewer_category=category,
+                defaults={'department': category.department})
+        else:
+            task = (CatalogueReviewTask.objects.filter(group=group, reviewer_category__isnull=True).first()
+                    or CatalogueReviewTask.objects.create(group=group, revision=group.revision))
         if task.revision != group.revision or task.status == 'CANCELLED':
             task.revision, task.status, task.claimed_by, task.claimed_at, task.reason = group.revision, 'OPEN', None, None, ''
-            task.department = category.department
+            task.department = category.department if category else None
             task.save()
-        line.procurement_class, line.reviewer_category, line.reviewer_department = classification, category, category.department
+        line.procurement_class, line.reviewer_category = classification, category
+        line.reviewer_department = category.department if category else None
         line.estimated_unit_cost, line.approval_group, line.review_task = entry['unit_cost'], group, task
-        line.item_type = line.catalogue_item.type
+        line.item_type = line.catalogue_item.type if line.catalogue_item_id else (line.item_type or req.request_type)
         line.save()
     return group
+
+
+def notify_group_ready(req, group, message):
+    from notifications.services import notify_user
+    from notifications.models import NotificationEvent
+    for approver in group_approvers(group):
+        notify_user(approver, event=NotificationEvent.APPROVAL_REQUEST,
+            title='School/shop group ready for approval', message=f'{req.title}: {message}', related=req,
+            deduplication_key=f'catalogue-group:{group.pk}:{group.revision}:{approver.pk}')
 
 
 def require_specifications(lines):
@@ -412,7 +463,8 @@ def notify_tasks(req):
     for task in CatalogueReviewTask.objects.filter(group__requisition=req, status='OPEN').select_related('group__requisition'):
         notify_users(list(eligible_reviewers(task)), title='Catalogue category review required',
             event=NotificationEvent.APPROVAL_REQUEST,
-            message=f'{req.title}: review category {task.reviewer_category.name}.', related=req,
+            message=(f'{req.title}: review category {task.reviewer_category.name}.' if task.reviewer_category_id
+                     else f'{req.title}: review the items that have no reviewer category.'), related=req,
             deduplication_key=f'catalogue-review:{task.pk}:{task.revision}')
 
 
@@ -467,13 +519,13 @@ def decide_task(task_id, user, action, reason, revision):
         group.status = 'PENDING'
     group.save()
     record(req, user, action, group=group, task=task, reason=reason)
+    if not CatalogueReviewTask.objects.filter(group__requisition=req, status__in=['OPEN', 'CLAIMED']).exists():
+        # No review is left on this request: close the "review required" alerts.
+        from notifications.models import Notification
+        Notification.objects.filter(related_type=req._meta.label, related_id=str(req.pk), resolved_at__isnull=True,
+            title='Catalogue category review required').update(resolved_at=timezone.now())
     if group.status == 'PENDING':
-        from notifications.services import notify_user
-        from notifications.models import NotificationEvent
-        for approver in group_approvers(group):
-            notify_user(approver, event=NotificationEvent.APPROVAL_REQUEST,
-                title='School/shop group ready for approval', message=f'{req.title}: category reviews are complete for {group.procurement_class}.', related=req,
-                deduplication_key=f'catalogue-group:{group.pk}:{group.revision}:{approver.pk}')
+        notify_group_ready(req, group, f'category reviews are complete for {group.procurement_class}.')
     refresh_request(req)
     return task
 
@@ -522,6 +574,7 @@ def fulfil_group(group):
         submitted_at=parent.submitted_at, status='APPROVED', budget_reserved_amount=None)
     for row in rows:
         RequisitionItem.objects.create(requisition=child, catalogue_item=row.catalogue_item,
+            custom_name=row.custom_name, custom_details=row.custom_details,
             item_type=row.item_type, purpose=row.purpose, requested_classification=row.requested_classification,
             procurement_class=row.procurement_class, reviewer_category=row.reviewer_category,
             reviewer_department=row.reviewer_department, quantity=row.quantity,

@@ -59,8 +59,10 @@ class CatalogueApprovalGroup(models.Model):
 
 class CatalogueReviewTask(models.Model):
     group = models.ForeignKey(CatalogueApprovalGroup, on_delete=models.PROTECT, related_name="review_tasks")
-    reviewer_category = models.ForeignKey("catalogue.ReviewerCategory", on_delete=models.PROTECT)
-    department = models.ForeignKey("departments.Department", on_delete=models.PROTECT)
+    # Both empty on a general review: items without a reviewer category,
+    # reviewed by any reviewer whose schools/shops cover the request.
+    reviewer_category = models.ForeignKey("catalogue.ReviewerCategory", null=True, blank=True, on_delete=models.PROTECT)
+    department = models.ForeignKey("departments.Department", null=True, blank=True, on_delete=models.PROTECT)
     revision = models.PositiveIntegerField(default=1)
     status = models.CharField(max_length=16, default="OPEN")
     claimed_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.PROTECT, related_name="catalogue_review_claims")
