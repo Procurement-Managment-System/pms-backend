@@ -130,13 +130,96 @@ class WorkflowQueueView(APIView):
 
     def get(self, request):
         result = []
-        for req in Requisition.objects.filter(routing_mode='catalogue').exclude(status='DRAFT').order_by('-pk'):
+        for req in Requisition.objects.filter(routing_mode='catalogue').exclude(status='DRAFT').select_related(
+                'requester', 'school', 'shop').prefetch_related('items').order_by('-pk'):
             if can_read(req, request.user):
+                total = sum(((line.estimated_unit_cost or workflow.ZERO) * line.quantity for line in req.items.all()), workflow.ZERO)
                 result.append({'id': req.pk, 'title': req.title, 'requester': req.requester_id,
+                               'requester_name': req.requester.get_full_name() or req.requester.get_username(),
+                               'destination': req.shop.name if req.shop_id else (req.school.name if req.school_id else ''),
+                               'required_date': req.required_date, 'submitted_at': req.submitted_at,
+                               'total': str(total),
                                'status': req.status, **workflow_data(req, request.user)})
         from rest_framework.pagination import PageNumberPagination
         paginator = PageNumberPagination()
         return paginator.get_paginated_response(paginator.paginate_queryset(result, request, view=self))
+
+
+class ReviewerDashboardView(APIView):
+    """Catalogue requests in the signed-in reviewer's scope, and those awaiting them."""
+    permission_classes = [IsRequester, IsNotStoreManager]
+
+    def get(self, request):
+        from collections import Counter
+        try:
+            limit = min(100, max(1, int(request.query_params.get('limit', 10))))
+        except ValueError:
+            limit = 10
+        user = request.user
+        visible, pending = [], []
+        for req in Requisition.objects.filter(routing_mode='catalogue', catalogue_parent__isnull=True).exclude(
+                status='DRAFT').order_by('-pk'):
+            in_scope, tasks = review_scope(req, user)
+            if not in_scope:
+                continue
+            visible.append(req)
+            if any(task.group.status == 'REVIEW' and (task.status == 'OPEN' or (
+                    task.status == 'CLAIMED' and task.claimed_by_id == user.pk)) for task in tasks):
+                pending.append(req)
+
+        def row(req):
+            return {'id': req.pk, 'title': req.title, 'status': req.status, 'requester_id': req.requester_id,
+                    'current_level_id': req.current_level_id, 'created_at': req.created_at}
+
+        membership = user.department_memberships.filter(is_active=True, department__isnull=False).select_related('department').first()
+        department = membership.department if membership else None
+        return Response({
+            'department': {'id': department.pk, 'name': department.name, 'code': department.code} if department else None,
+            'total_requests': len(visible),
+            'requests_by_status': dict(Counter(req.status for req in visible)),
+            'requests_by_type': dict(Counter(req.request_type or 'unspecified' for req in visible)),
+            'requests': [row(req) for req in visible[:limit]],
+            'pending_approvals_count': len(pending),
+            'pending_approvals': [row(req) for req in pending[:limit]],
+            'recent_activity': [],
+        })
+
+
+class WorkflowDecisionHistoryView(APIView):
+    """The signed-in person's own catalogue decisions, newest first."""
+    permission_classes = [IsRequester, IsNotStoreManager]
+    ACTIONS = {'approve': 'approved', 'return': 'returned', 'reject': 'rejected'}
+
+    def get(self, request):
+        from .catalogue_workflow_models import CatalogueWorkflowDecision
+        decisions = CatalogueWorkflowDecision.objects.filter(
+            actor=request.user, action__in=self.ACTIONS,
+        ).select_related('requisition', 'group', 'task__reviewer_category', 'escalation__level').order_by('-created_at', '-pk')
+        decision = request.query_params.get('decision', '').strip()
+        if decision:
+            wanted = [action for action, label in self.ACTIONS.items() if label == decision]
+            decisions = decisions.filter(action__in=wanted)
+        from rest_framework.pagination import PageNumberPagination
+        paginator = PageNumberPagination()
+        paginator.page_size_query_param = 'page_size'
+        page = paginator.paginate_queryset(decisions, request, view=self)
+        rows = []
+        for item in page:
+            if item.task_id:
+                stage = 'review'
+                detail = item.task.reviewer_category.name if item.task.reviewer_category_id else 'General review'
+            elif item.escalation_id:
+                stage, detail = 'higher_approval', item.escalation.level.name
+            else:
+                stage, detail = 'approval', ''
+            rows.append({
+                'id': item.pk, 'requisition': item.requisition_id, 'title': item.requisition.title,
+                'request_status': item.requisition.status, 'decision': self.ACTIONS[item.action],
+                'stage': stage, 'detail': detail,
+                'procurement_class': item.group.procurement_class if item.group_id else '',
+                'reason': item.reason, 'decided_at': item.created_at,
+            })
+        return paginator.get_paginated_response(rows)
 
 
 class WorkflowActionInput(serializers.Serializer):

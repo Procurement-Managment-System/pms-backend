@@ -116,3 +116,18 @@ budgets or Auth accounts were created. Render was not changed.
   import boundaries and four requester browser tests passed. Browser checks used
   installed Chrome because the sandbox Playwright executable was absent.
 
+
+## Items not in the catalogue
+
+Every requisition uses this workflow. The "Other request" form creates a
+catalogue-routed requisition for the requester's school or shop; a line without
+a catalogue item names the item, says whether it is for academic or
+non-academic use (shops are always shop services) and may carry an estimate.
+Such lines get the general review, then the school/shop approver, like any
+other line. Department-routed requisitions created earlier keep their old
+route; the approver's older department queue appears only while it has any.
+
+Approvers claim a group before deciding it; only the claimant decides while
+they remain an approver for the school or shop. The approver's Approval queue
+lists all catalogue requisitions in one table: waiting for them (with the
+claim), in review, and those they approved, returned or rejected.

@@ -2281,6 +2281,35 @@ def _can_review(user, requisition):
     )
 
 
+class RequisitionReviewHistoryView(APIView):
+    """Older department-workflow requests the signed-in user has reviewed.
+
+    Catalogue decisions are listed by the catalogue decision history instead.
+    """
+
+    @extend_schema(
+        tags=["REQUISITIONS"],
+        summary="List requests the current user has reviewed",
+        operation_id="requisition_review_history",
+        request=None,
+        parameters=[
+            OpenApiParameter("page", int, description="Page number."),
+            OpenApiParameter("page_size", int, description="Number of results per page."),
+        ],
+        responses={200: RequisitionPageSerializer},
+    )
+    def get(self, request):
+        user = current_user(request)
+        requisitions = Requisition.objects.filter(reviews__reviewer=user).exclude(
+            routing_mode="catalogue").exclude(requester=user).distinct().order_by("-updated_at", "-pk")
+        paginator = PageNumberPagination()
+        paginator.page_size_query_param = "page_size"
+        page = paginator.paginate_queryset(requisitions, request, view=self)
+        return paginator.get_paginated_response(
+            RequisitionSerializer(page, many=True, context={"request": request}).data
+        )
+
+
 class RequisitionReviewListView(RequisitionAccessMixin, APIView):
     serializer_class = RequisitionSerializer
 

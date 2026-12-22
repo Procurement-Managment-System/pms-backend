@@ -233,6 +233,194 @@ class CatalogueWorkflowTests(APITestCase):
     def test_items_without_reviewer_category_get_a_general_review(self):
         self.book.reviewer_category = None
         self.book.save()
+        # The department reviewers are attached to another school, so only
+        # the school's own reviewer (no department) covers this request.
+        other_school = School.objects.create(name='Other school', code='CAT-OTHER')
+        for user in (self.expert, self.other_expert):
+            DepartmentMembership.objects.create(user=user, school=other_school)
+        reviewer = self.reviewer_without_department('school-reviewer', self.school)
+        req = self.submitted()
+        academic = req.approval_groups.get(procurement_class='academic')
+        task = academic.review_tasks.get()
+        self.assertIsNone(task.reviewer_category)
+        self.assertEqual(academic.status, 'REVIEW')
+        self.assertEqual(req.items.get(catalogue_item=self.book).review_task, task)
+        url = reverse('catalogue-review-task', args=[task.pk, 'claim'])
+        self.assertEqual(self.call(self.expert, url).status_code, 403)
+        self.assertEqual(self.call(reviewer, url).status_code, 200)
+        decided = self.call(reviewer, reverse('catalogue-review-task', args=[task.pk, 'decision']),
+            {'action': 'approve', 'revision': task.revision})
+        self.assertEqual(decided.status_code, 200, decided.data)
+        academic.refresh_from_db()
+        self.assertEqual(academic.status, 'PENDING')
+        # The other group's IT review is still open, so its alerts stay.
+        from notifications.models import Notification
+        alerts = Notification.objects.filter(title='Catalogue category review required', resolved_at__isnull=True)
+        self.assertTrue(alerts.exists())
+        self.review(req.approval_groups.get(procurement_class='non_academic').review_tasks.get())
+        self.assertFalse(alerts.exists())
+
+    def test_items_not_in_the_catalogue_are_reviewed_and_approved_like_any_other(self):
+        response = self.call(self.requester, reverse('requisition-list'), {
+            'routing_mode': 'catalogue', 'school': self.school.pk, 'title': 'Projector and stand',
+            'request_type': 'goods', 'is_non_catalogue': True,
+            'required_date': (timezone.localdate() + timedelta(days=40)).isoformat(),
+            'items': [
+                {'catalogue_item': self.book.pk, 'item_type': 'goods', 'quantity': 1, 'unit': 'Each', 'notes': '16GB'},
+                {'catalogue_item': None, 'custom_name': 'Projector stand', 'custom_details': 'Adjustable, 1.5 m',
+                 'item_type': 'goods', 'requested_classification': 'non_academic', 'quantity': 2, 'unit': 'Each',
+                 'estimated_unit_cost': '75.00'},
+            ]})
+        self.assertEqual(response.status_code, 201, response.data)
+        req = Requisition.objects.get(pk=response.data['id'])
+        submitted = self.call(self.requester, reverse('requisition-submit', args=[req.pk]))
+        self.assertEqual(submitted.status_code, 200, submitted.data)
+        group = req.approval_groups.get(procurement_class='non_academic')
+        task = group.review_tasks.get()
+        self.assertIsNone(task.reviewer_category)  # general review
+        self.assertEqual(group.reserved_amount, Decimal('150.00'))
+        self.review(task)
+        response = self.decide_group_as(self.academic, group.pk, {'action': 'approve', 'revision': group.revision})
+        self.assertEqual(response.status_code, 200, response.data)
+        child = req.fulfilment_requests.get(fulfilment_group=group)
+        line = child.items.get()
+        self.assertEqual((line.catalogue_item, line.custom_name, line.custom_details), (None, 'Projector stand', 'Adjustable, 1.5 m'))
+
+    def test_item_not_in_the_catalogue_needs_its_use(self):
+        response = self.call(self.requester, reverse('requisition-list'), {
+            'routing_mode': 'catalogue', 'school': self.school.pk, 'title': 'Stand', 'request_type': 'goods',
+            'required_date': (timezone.localdate() + timedelta(days=40)).isoformat(),
+            'items': [{'catalogue_item': None, 'custom_name': 'Projector stand', 'custom_details': 'Adjustable',
+                       'item_type': 'goods', 'quantity': 1, 'unit': 'Each'}]})
+        self.assertEqual(response.status_code, 201, response.data)
+        submitted = self.call(self.requester, reverse('requisition-submit', args=[response.data['id']]))
+        self.assertEqual(submitted.status_code, 400, submitted.data)
+        self.assertIn('academic or non-academic use', str(submitted.data))
+
+    def test_submission_is_blocked_when_nobody_can_review_items_without_category(self):
+        self.book.reviewer_category = None
+        self.book.save()
+        other_school = School.objects.create(name='Other school', code='CAT-OTHER')
+        for user in (self.expert, self.other_expert):
+            DepartmentMembership.objects.create(user=user, school=other_school)
+        req = self.draft()
+        # The requester is the school's only reviewer: said once, for the request.
+        response = self.call(self.requester, reverse('requisition-submit', args=[req.pk]))
+        self.assertEqual(response.status_code, 400, response.data)
+        text = str(response.data)
+        self.assertEqual(text.count('You are the only reviewer for Catalogue school'), 1, text)
+        self.assertFalse(req.approval_groups.exists())
+        # Without any reviewer at the school, the message says so.
+        self.requester.auth_identity.can_review_requests = False
+        self.requester.auth_identity.save()
+        text = str(self.call(self.requester, reverse('requisition-submit', args=[req.pk])).data)
+        self.assertEqual(text.count('No reviewer is assigned to Catalogue school'), 1, text)
+
+    def test_reviewer_dashboard_lists_pending_reviews_and_view_only_requests(self):
+        req = self.submitted()
+        self.client.force_authenticate(self.expert)
+        data = self.client.get('/api/reviewer/dashboard/?limit=5').data
+        self.assertEqual(data['total_requests'], 1)
+        self.assertEqual([row['id'] for row in data['pending_approvals']], [req.pk])
+        # The requester's own request is never in their review scope.
+        self.client.force_authenticate(self.requester)
+        self.assertEqual(self.client.get('/api/reviewer/dashboard/').data['total_requests'], 0)
+
+    def test_older_review_history_leaves_out_catalogue_decisions(self):
+        req = self.submitted()
+        history = '/api/requisitions/review/history/?page_size=100'
+        self.client.force_authenticate(self.expert)
+        self.assertEqual(self.client.get(history).data['count'], 0)
+        self.review(req.approval_groups.get(procurement_class='academic').review_tasks.get())
+        # Catalogue decisions belong to the catalogue history, not the older department list.
+        self.client.force_authenticate(self.expert)
+        self.assertEqual(self.client.get(history).data['count'], 0)
+        rows = self.client.get(reverse('catalogue-decision-history')).data['results']
+        self.assertEqual([row['requisition'] for row in rows], [req.pk])
+
+    def test_reviewers_of_the_school_can_view_requests_that_skipped_review(self):
+        # Requests submitted before review became mandatory have lines with no
+        # review task, already at the approver.
+        req = self.submitted()
+        for group in req.approval_groups.all():
+            group.lines.update(review_task=None)
+            group.review_tasks.all().delete()
+            group.status = 'PENDING'
+            group.save()
+        other_school = School.objects.create(name='Other school', code='CAT-OTHER')
+        DepartmentMembership.objects.create(user=self.expert, school=other_school)
+        own = self.reviewer_without_department('late-reviewer')
+        DepartmentMembership.objects.create(user=own, school=self.school)
+        self.client.force_authenticate(own)
+        data = self.client.get('/api/reviewer/dashboard/').data
+        self.assertEqual([row['id'] for row in data['requests']], [req.pk])
+        self.assertEqual(data['pending_approvals_count'], 0)
+        self.assertEqual(self.client.get(reverse('catalogue-workflow-queue')).data['count'], 1)
+        # A reviewer attached only to another school does not see it.
+        self.client.force_authenticate(self.expert)
+        self.assertEqual(self.client.get('/api/reviewer/dashboard/').data['total_requests'], 0)
+
+    def test_reviewer_attached_to_no_school_or_shop_reviews_for_all_of_them(self):
+        self.service.reviewer_category = None
+        self.service.save()
+        # The department reviewers work at another school; this reviewer belongs nowhere.
+        other_school = School.objects.create(name='Other school', code='CAT-OTHER')
+        for user in (self.expert, self.other_expert):
+            DepartmentMembership.objects.create(user=user, school=other_school)
+        anywhere = self.reviewer_without_department('anywhere-reviewer')
+        req = self.submitted()
+        for group in req.approval_groups.all():
+            task = group.review_tasks.get()  # the IT review and the general review
+            response = self.call(anywhere, reverse('catalogue-review-task', args=[task.pk, 'claim']))
+            self.assertEqual(response.status_code, 200, (task.reviewer_category, response.data))
+
+    def test_approver_attached_to_no_school_or_shop_approves_for_all_of_them(self):
+        anywhere = get_user_model().objects.create_user('anywhere-approver')
+        AuthIdentity.objects.create(user=anywhere, issuer='https://auth.example.test', subject='anywhere-approver',
+            can_approve_requests=True, grants_checked_at=timezone.now())
+        elsewhere = get_user_model().objects.create_user('elsewhere-approver')
+        AuthIdentity.objects.create(user=elsewhere, issuer='https://auth.example.test', subject='elsewhere-approver',
+            can_approve_requests=True, grants_checked_at=timezone.now())
+        DepartmentMembership.objects.create(user=elsewhere, school=School.objects.create(name='Other school', code='CAT-OTHER'))
+        req = self.submitted()
+        academic = req.approval_groups.get(procurement_class='academic')
+        self.review(academic.review_tasks.get())
+        claim = reverse('catalogue-approval-group', args=[academic.pk, 'claim'])
+        self.assertEqual(self.call(elsewhere, claim).status_code, 403)
+        self.assertEqual(self.call(anywhere, claim).status_code, 200)
+        response = self.call(anywhere, reverse('catalogue-approval-group', args=[academic.pk, 'decision']),
+            {'action': 'approve', 'revision': academic.revision})
+        self.assertEqual(response.status_code, 200, response.data)
+
+    def test_reviewer_and_approver_attached_to_a_shop_cannot_act_for_a_school(self):
+        shop = Shop.objects.create(name='Uniform shop')
+        shop_reviewer = self.reviewer_without_department('shop-reviewer')
+        DepartmentMembership.objects.create(user=shop_reviewer, shop=shop)
+        shop_approver = get_user_model().objects.create_user('shop-approver')
+        AuthIdentity.objects.create(user=shop_approver, issuer='https://auth.example.test', subject='shop-approver',
+            can_approve_requests=True, grants_checked_at=timezone.now())
+        DepartmentMembership.objects.create(user=shop_approver, shop=shop)
+        req = self.submitted()
+        academic = req.approval_groups.get(procurement_class='academic')
+        task = academic.review_tasks.get()
+        self.assertEqual(self.call(shop_reviewer, reverse('catalogue-review-task', args=[task.pk, 'claim'])).status_code, 403)
+        self.review(task)
+        claim = reverse('catalogue-approval-group', args=[academic.pk, 'claim'])
+        self.assertEqual(self.call(shop_approver, claim).status_code, 403)
+
+    def test_reviewer_without_department_reviews_categories_only_for_their_schools(self):
+        req = self.submitted()
+        task = req.approval_groups.get(procurement_class='academic').review_tasks.get()
+        url = reverse('catalogue-review-task', args=[task.pk, 'claim'])
+        elsewhere = self.reviewer_without_department('elsewhere',
+            School.objects.create(name='Other school', code='CAT-OTHER'))
+        self.assertEqual(self.call(elsewhere, url).status_code, 403)
+        own_school = self.reviewer_without_department('own-school', self.school)
+        self.assertEqual(self.call(own_school, url).status_code, 200)
+
+    def test_reviewer_category_with_inactive_department_still_blocks_submission(self):
+        self.department.is_active = False
+        self.department.save()
         req = self.draft()
         response = self.call(self.requester, reverse('requisition-submit', args=[req.pk]))
         self.assertEqual(response.status_code, 400, response.data)
@@ -379,6 +567,64 @@ class CatalogueWorkflowTests(APITestCase):
         self.department.reviewer_staff.remove(self.other_expert)
         task = req.approval_groups.first().review_tasks.get()
         self.assertEqual(self.call(self.other_expert, reverse('catalogue-review-task', args=[task.pk, 'claim'])).status_code, 403)
+
+    def test_approver_must_claim_and_only_the_claimant_decides(self):
+        req = self.submitted()
+        academic = req.approval_groups.get(procurement_class='academic')
+        self.review(academic.review_tasks.get())
+        claim = reverse('catalogue-approval-group', args=[academic.pk, 'claim'])
+        decision = reverse('catalogue-approval-group', args=[academic.pk, 'decision'])
+        approve = {'action': 'approve', 'revision': academic.revision}
+        # Deciding without a claim is refused.
+        self.assertEqual(self.call(self.academic, decision, approve).status_code, 403)
+        response = self.call(self.academic, claim)
+        self.assertEqual(response.status_code, 200, response.data)
+        group = next(row for row in response.data['groups'] if row['id'] == academic.pk)
+        self.assertEqual((group['can_decide'], group['can_claim'], group['claimed_by']), (True, False, self.academic.pk))
+        # The other approver sees who has it and can neither claim nor decide.
+        self.client.force_authenticate(self.admin)
+        other = next(row for row in self.client.get(reverse('catalogue-workflow-queue')).data['results'][0]['groups']
+                     if row['id'] == academic.pk)
+        self.assertEqual((other['can_claim'], other['can_decide'], other['claimed_by_name']), (False, False, 'academic-approver'))
+        self.assertEqual(self.call(self.admin, claim).status_code, 409)
+        self.assertEqual(self.call(self.admin, decision, approve).status_code, 403)
+        # The requester can never claim.
+        self.assertEqual(self.call(self.requester, claim).status_code, 403)
+        self.assertEqual(self.call(self.academic, decision, approve).status_code, 200)
+        # The approver's table shows who asked, for where, and the value.
+        self.client.force_authenticate(self.academic)
+        row = self.client.get(reverse('catalogue-workflow-queue')).data['results'][0]
+        self.assertEqual((row['requester_name'], row['destination'], row['total']),
+                         ('catalogue-requester', 'Catalogue school', '250.00'))
+
+    def test_decision_history_lists_own_reviews_and_approvals(self):
+        req = self.submitted()
+        academic = req.approval_groups.get(procurement_class='academic')
+        self.review(academic.review_tasks.get())
+        self.decide_group_as(self.academic, academic.pk, {'action': 'approve', 'revision': academic.revision})
+        url = reverse('catalogue-decision-history')
+        self.client.force_authenticate(self.academic)
+        rows = self.client.get(url).data['results']
+        self.assertEqual([(row['requisition'], row['decision'], row['stage']) for row in rows],
+                         [(req.pk, 'approved', 'approval')])
+        self.client.force_authenticate(self.expert)
+        rows = self.client.get(url).data['results']
+        self.assertEqual([(row['decision'], row['stage'], row['detail']) for row in rows], [('approved', 'review', 'IT')])
+        self.assertEqual(self.client.get(f'{url}?decision=rejected').data['count'], 0)
+        self.client.force_authenticate(self.requester)
+        self.assertEqual(self.client.get(url).data['count'], 0)
+
+    def test_claim_passes_on_when_the_claimant_is_no_longer_an_approver(self):
+        req = self.submitted()
+        academic = req.approval_groups.get(procurement_class='academic')
+        self.review(academic.review_tasks.get())
+        claim = reverse('catalogue-approval-group', args=[academic.pk, 'claim'])
+        self.assertEqual(self.call(self.academic, claim).status_code, 200)
+        self.academic.auth_identity.can_approve_requests = False
+        self.academic.auth_identity.save()
+        self.assertEqual(self.call(self.admin, claim).status_code, 200)
+        academic.refresh_from_db()
+        self.assertEqual(academic.claimed_by, self.admin)
 
     def test_approver_cannot_approve_before_category_review(self):
         req = self.submitted()
