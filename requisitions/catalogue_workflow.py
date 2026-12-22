@@ -82,6 +82,21 @@ def find_budget(req, lock=False):
     return records[0]
 
 
+def optional_budget(req, lock=False):
+    """The approved school/shop budget, or None: requests do not need one."""
+    try:
+        budget = find_budget(req, lock=lock)
+    except ValidationError:
+        return None
+    validate_budget_cutover(budget)
+    return budget
+
+
+def lock_budget(budget_id):
+    if budget_id:
+        OrganisationBudget.objects.select_for_update().get(pk=budget_id)
+
+
 def budget_figures(budget):
     held = budget.catalogueapprovalgroup_set.aggregate(total=Sum('reserved_amount'))['total'] or ZERO
     spent = sum((group.fulfilment_request.payments.aggregate(total=Sum('amount'))['total'] or ZERO
@@ -203,8 +218,9 @@ def resolve_lines(req, rows=None, budget=None):
             if (line.item_type or item.type) != item.type:
                 errors.append('Goods/services type must match the catalogue item.')
         cost = line.estimated_unit_cost if line.estimated_unit_cost is not None else prices.get(line.catalogue_item_id)
-        if cost is None or cost <= 0:
-            errors.append('Provide a positive estimate or configure the item estimating price in the organisation budget.')
+        # A line without an estimate is allowed and counts as zero.
+        if cost is not None and cost <= 0:
+            errors.append('An estimated price must be more than zero.')
         if classification:
             try:
                 check_classification(req, classification)
@@ -216,7 +232,8 @@ def resolve_lines(req, rows=None, budget=None):
         if line.quantity < 1:
             errors.append('Quantity or service duration must be positive.')
         results.append({'line': line, 'classification': classification, 'category': category,
-                        'unit_cost': cost, 'amount': (cost or ZERO) * line.quantity})
+                        'unit_cost': cost if cost and cost > 0 else None,
+                        'amount': (cost if cost and cost > 0 else ZERO) * line.quantity})
         if errors:
             issues.append({'line_id': line.pk, 'line_index': line_index, 'messages': errors})
     if not rows:
@@ -258,11 +275,11 @@ def preview(req, user):
     if req.status != 'DRAFT':
         raise ValidationError('Routing preview is for drafts. Submitted requests expose their saved workflow.')
     validate_destination(req, user)
-    budget, setup_issues = None, []
+    setup_issues = []
     try:
-        budget = find_budget(req)
-        validate_budget_cutover(budget)
+        budget = optional_budget(req)
     except ValidationError as exc:
+        budget = None
         setup_issues.append(exc.detail)
     rows, issues = resolve_lines(req, budget=budget)
     total = sum((row['amount'] for row in rows), ZERO)
@@ -319,13 +336,16 @@ def set_escalations(req, total):
 def build_group(req, resolved, budget, *, group=None):
     classification = resolved[0]['classification']
     amount = sum((entry['amount'] for entry in resolved), ZERO)
-    other = (budget.catalogueapprovalgroup_set.exclude(pk=group.pk if group else None).aggregate(total=Sum('reserved_amount'))['total'] or ZERO) + legacy_usage(budget)['held']
-    if other + amount > budget.amount:
-        raise ValidationError({'budget': 'Insufficient school/shop budget after other reservations.'})
+    if budget:
+        other = (budget.catalogueapprovalgroup_set.exclude(pk=group.pk if group else None).aggregate(total=Sum('reserved_amount'))['total'] or ZERO) + legacy_usage(budget)['held']
+        if other + amount > budget.amount:
+            raise ValidationError({'budget': 'Insufficient school/shop budget after other reservations.'})
     if group is None:
         group = CatalogueApprovalGroup(requisition=req, procurement_class=classification, budget=budget)
     group.revision = req.catalogue_revision
-    group.reserved_amount, group.approver_id, group.status, group.reason = amount, None, 'REVIEW', ''
+    # Nothing is reserved without a budget.
+    group.reserved_amount = amount if budget else ZERO
+    group.approver_id, group.status, group.reason = None, 'REVIEW', ''
     group.save()
     group.review_tasks.update(status='CANCELLED')
     for entry in resolved:
@@ -359,8 +379,7 @@ def submit(req, user):
     validate_destination(req, user)
     if req.approval_groups.exists():
         raise WorkflowConflict()
-    budget = find_budget(req, lock=True)
-    validate_budget_cutover(budget)
+    budget = optional_budget(req, lock=True)
     resolved, issues = resolve_lines(req, budget=budget)
     if issues:
         raise ValidationError({'routing_issues': issues})
@@ -377,11 +396,10 @@ def submit(req, user):
     groups = defaultdict(list)
     for entry in resolved:
         groups[entry['classification']].append(entry)
-    for entries in groups.values():
-        build_group(req, entries, budget)
+    built = [build_group(req, entries, budget) for entries in groups.values()]
     set_escalations(req, sum((entry['amount'] for entry in resolved), ZERO))
     req.status, req.submitted_at, req.current_level = 'SUBMITTED', timezone.now(), None
-    req.budget_reserved_amount = sum((entry['amount'] for entry in resolved), ZERO)
+    req.budget_reserved_amount = sum((group.reserved_amount for group in built), ZERO) or None
     req.save()
     record(req, user, 'submit')
     notify_tasks(req)
@@ -433,7 +451,7 @@ def decision_status(action, reason):
 def decide_task(task_id, user, action, reason, revision):
     seed = CatalogueReviewTask.objects.select_related('group').get(pk=task_id)
     req = Requisition.objects.select_for_update().get(pk=seed.group.requisition_id)
-    OrganisationBudget.objects.select_for_update().get(pk=seed.group.budget_id)
+    lock_budget(seed.group.budget_id)
     task = CatalogueReviewTask.objects.select_for_update().select_related('group__requisition').get(pk=task_id)
     if task.claimed_by_id != user.pk or not eligible_reviewers(task).filter(pk=user.pk).exists():
         raise PermissionDenied('Only the eligible reviewer who claimed this task can decide it.')
@@ -514,7 +532,7 @@ def validate_fulfilment(req, amount=None, kind=None):
     if not req.fulfilment_group_id:
         return
     group = CatalogueApprovalGroup.objects.select_related('budget__financial_year').get(pk=req.fulfilment_group_id)
-    if group.status != 'APPROVED' or not group.budget.approved:
+    if group.status != 'APPROVED' or (group.budget_id and not group.budget.approved):
         raise ValidationError('This fulfilment group is not approved and funded.')
     approved_lines = group.lines.filter(item_type=kind) if kind else group.lines.all()
     ceiling = sum(((row.estimated_unit_cost or ZERO) * row.quantity for row in approved_lines), ZERO)
@@ -528,7 +546,7 @@ def validate_fulfilment(req, amount=None, kind=None):
 def decide_group(group_id, user, action, reason, revision):
     seed = CatalogueApprovalGroup.objects.get(pk=group_id)
     req = Requisition.objects.select_for_update().get(pk=seed.requisition_id)
-    OrganisationBudget.objects.select_for_update().get(pk=seed.budget_id)
+    lock_budget(seed.budget_id)
     group = CatalogueApprovalGroup.objects.select_for_update().get(pk=group_id)
     if user.pk == req.requester_id or not group_approvers(group).filter(pk=user.pk).exists():
         raise PermissionDenied('Only an approver linked to this school or shop may decide this group.')
@@ -568,7 +586,7 @@ def decide_escalation(escalation_id, user, action, reason, revision):
         escalation.save()
     if action != 'approve':
         for group in req.approval_groups.exclude(status='REJECTED').order_by('pk'):
-            OrganisationBudget.objects.select_for_update().get(pk=group.budget_id)
+            lock_budget(group.budget_id)
             if not Requisition.objects.filter(fulfilment_group=group).exists():
                 group.status, group.reason, group.reserved_amount = state, reason, ZERO
                 group.save()
@@ -580,8 +598,9 @@ def decide_escalation(escalation_id, user, action, reason, revision):
 def correct_group(group_id, user, data, revision):
     seed = CatalogueApprovalGroup.objects.get(pk=group_id)
     req = Requisition.objects.select_for_update().get(pk=seed.requisition_id)
-    budget = OrganisationBudget.objects.select_for_update().get(pk=seed.budget_id)
-    validate_budget_cutover(budget)
+    budget = OrganisationBudget.objects.select_for_update().get(pk=seed.budget_id) if seed.budget_id else None
+    if budget:
+        validate_budget_cutover(budget)
     group = CatalogueApprovalGroup.objects.select_for_update().get(pk=group_id)
     if user.pk != req.requester_id:
         raise PermissionDenied('Only the requester may correct a returned group.')
@@ -609,7 +628,7 @@ def correct_group(group_id, user, data, revision):
     require_specifications(row['line'] for row in resolved)
     if any(row['classification'] != group.procurement_class for row in resolved):
         raise ValidationError('Correct the returned classification separately; do not move lines into an approved group.')
-    if not budget.approved or budget.financial_year.is_closed:
+    if budget and (not budget.approved or budget.financial_year.is_closed):
         raise ValidationError('The budget is no longer approved and open.')
     req.catalogue_revision += 1
     req.save(update_fields=['catalogue_revision'])

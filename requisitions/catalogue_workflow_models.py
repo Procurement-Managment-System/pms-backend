@@ -41,7 +41,9 @@ class CatalogueApprovalGroup(models.Model):
     procurement_class = models.CharField(max_length=24)
     revision = models.PositiveIntegerField(default=1)
     status = models.CharField(max_length=16, default="REVIEW")
-    budget = models.ForeignKey(OrganisationBudget, on_delete=models.PROTECT)
+    # Empty when the school/shop had no approved budget: the request went
+    # ahead without a budget check or reservation.
+    budget = models.ForeignKey(OrganisationBudget, null=True, blank=True, on_delete=models.PROTECT)
     reserved_amount = models.DecimalField(max_digits=18, decimal_places=2, default=0)
     # Set to whoever decided the group. Any approver linked to the school or
     # shop may decide (see ``catalogue_workflow.group_approvers``).

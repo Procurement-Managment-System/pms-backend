@@ -45,6 +45,13 @@ and mirrored with the same command plus `--apply`; applying requires a school na
 Existing catalogue pools are never overwritten. Legacy allocation records remain
 unchanged. Shop budgets continue to use the organisation-budget flow.
 
+A budget is optional. When the school or shop has an approved budget for the
+current financial year, submission reserves the request against it and refuses
+a request the budget cannot cover. Without one, the request is submitted and
+approved without a budget check or reservation (its approval groups have no
+budget). Lines need no estimate: a missing estimate counts as zero; an entered
+estimate must be positive.
+
 Submission and corrections lock request/budget before changing reservations.
 Historic scoped commitments/payments consume the same pool. Historic funded
 requests without a school/shop must be reconciled before activation/use. Legacy
