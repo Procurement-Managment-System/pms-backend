@@ -17,6 +17,8 @@ from core.permissions import (
     IsStrictSystemAdmin,
 )
 
+from rest_framework import serializers
+from shared_auth.auth_admin import AuthAdminError, auth_roles, save_auth_user, users_managed_by_auth
 from .serializers import RoleSerializer, UserSerializer, PersonalProfileSerializer
 
 User = get_user_model()
@@ -81,6 +83,55 @@ class UserBase:
         return queryset
 
 
+class AuthUserInput(serializers.Serializer):
+    """A user as the System Admin enters them when accounts live in GreenHill Auth."""
+
+    email = serializers.EmailField(required=False)
+    first_name = serializers.CharField(max_length=150)
+    last_name = serializers.CharField(max_length=150, required=False, allow_blank=True, default="")
+    role_ids = serializers.ListField(child=serializers.IntegerField(min_value=1), allow_empty=False)
+    school = serializers.IntegerField(min_value=1, required=False, allow_null=True)
+
+    def validate_school(self, value):
+        if value is None:
+            return None
+        from departments.models import School
+        school = School.objects.filter(pk=value, is_active=True).first()
+        if school is None:
+            raise serializers.ValidationError("Choose an active school.")
+        return school.name
+
+
+def save_through_auth(request, *, email, data):
+    """Create or update the person in GreenHill Auth and PMS; ``(error_response, user, created)``."""
+    name = f"{data['first_name']} {data['last_name']}".strip()
+    try:
+        user, created = save_auth_user(email=email, name=name, role_ids=data["role_ids"], school=data.get("school"))
+    except AuthAdminError as error:
+        return Response({"detail": error.message}, status=error.status), None, False
+    from audit.services import record_audit
+    record_audit(action="create" if created else "update", module="users", request=request, instance=user,
+                 details="Saved in GreenHill Auth from PMS user management.")
+    return None, user, created
+
+
+class UserManagementView(GenericAPIView):
+    """Where PMS accounts are managed, and the roles the System Admin can give."""
+
+    permission_classes = [IsStrictSystemAdmin]
+
+    @extend_schema(summary="How users are managed", responses=OpenApiTypes.OBJECT, tags=["USERS"])
+    def get(self, request):
+        if not users_managed_by_auth():
+            roles = [{"id": group.pk, "name": group.name, "description": ""} for group in Group.objects.order_by("name")]
+            return Response({"managed_by": "pms", "roles": roles})
+        try:
+            return Response({"managed_by": "greenhill_auth", "roles": auth_roles()})
+        except AuthAdminError as error:
+            return Response({"managed_by": "greenhill_auth", "roles": [], "detail": error.message},
+                            status=error.status)
+
+
 class UserListCreateView(UserBase, GenericAPIView):
     @extend_schema(
         summary="List users",
@@ -125,6 +176,20 @@ class UserListCreateView(UserBase, GenericAPIView):
         tags=["USERS"],
     )
     def post(self, request):
+        if users_managed_by_auth():
+            form = AuthUserInput(data=request.data)
+            form.is_valid(raise_exception=True)
+            email = (form.validated_data.get("email") or "").strip().lower()
+            if not email:
+                return Response({"email": ["Email is required."]}, status=status.HTTP_400_BAD_REQUEST)
+            if User.objects.filter(email__iexact=email).exists():
+                return Response({"email": ["A user with this email already exists. Edit them instead."]},
+                                status=status.HTTP_400_BAD_REQUEST)
+            error, user, created = save_through_auth(request, email=email, data=form.validated_data)
+            if error is not None:
+                return error
+            return Response(self.get_serializer(user).data,
+                            status=status.HTTP_201_CREATED if created else status.HTTP_200_OK)
         serializer = self.get_serializer(data=request.data)
         if not serializer.is_valid():
             return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
@@ -150,23 +215,25 @@ class UserDetailView(UserBase, GenericAPIView):
     )
     def patch(self, request, pk):
         instance = get_object_or_404(self.get_queryset(), pk=pk)
+        if users_managed_by_auth():
+            # The email is the person's identity in Auth, so it is not changed here.
+            if not instance.email:
+                return Response({"detail": "This account has no email address to find in GreenHill Auth."},
+                                status=status.HTTP_400_BAD_REQUEST)
+            form = AuthUserInput(data=request.data)
+            form.is_valid(raise_exception=True)
+            error, user, _created = save_through_auth(request, email=instance.email, data=form.validated_data)
+            if error is not None:
+                return error
+            return Response(self.get_serializer(user).data, status=status.HTTP_200_OK)
         serializer = self.get_serializer(instance, data=request.data, partial=True)
         if not serializer.is_valid():
             return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
         audited_update(serializer, request, "users", notify=False)
         return Response(serializer.data, status=status.HTTP_200_OK)
 
-    @extend_schema(
-        summary="Deactivate a user (set is_active=False instead of deleting the row)",
-        responses={204: None},
-        tags=["USERS"],
-    )
-    def delete(self, request, pk):
-        instance = get_object_or_404(self.get_queryset(), pk=pk)
-        serializer = self.get_serializer(instance, data={"is_active": False}, partial=True)
-        serializer.is_valid(raise_exception=True)
-        audited_update(serializer, request, "users", notify=False)
-        return Response(status=status.HTTP_204_NO_CONTENT)
+    # Users are never deleted from PMS (nor through it from GreenHill Auth), so
+    # there is no DELETE: the request answers 405 Method Not Allowed.
 
 
 class RoleListCreateView(GenericAPIView):

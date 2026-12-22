@@ -158,18 +158,18 @@ class UserAPITests(APITestCase):
         self.assertEqual(user.last_name, "Changed")
         self.assertEqual(response.data["role"], self.group.name)
 
-    def test_delete_deactivates_user_instead_ofDeleting_row(self):
+    def test_users_cannot_be_deleted(self):
         self.client.force_authenticate(self.admin)
         user = User.objects.create_user(
-            username="deactivate-user",
-            email="deactivate@example.com",
+            username="keep-user",
+            email="keep@example.com",
             password="Pass12345!",
         )
 
         response = self.client.delete(f"/api/users/{user.pk}/")
-        self.assertEqual(response.status_code, status.HTTP_204_NO_CONTENT)
+        self.assertEqual(response.status_code, status.HTTP_405_METHOD_NOT_ALLOWED)
         user.refresh_from_db()
-        self.assertFalse(user.is_active)
+        self.assertTrue(user.is_active)
         self.assertEqual(User.objects.filter(pk=user.pk).count(), 1)
 
     def test_list_filters_users(self):
