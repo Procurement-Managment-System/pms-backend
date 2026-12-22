@@ -450,6 +450,40 @@ class CatalogueWorkflowTests(APITestCase):
         self.assertFalse(req.approval_groups.exists())
         self.assertFalse(req.items.exclude(procurement_class='').exists())
 
+    def test_request_submits_and_is_approved_without_a_school_budget(self):
+        # No approved budget (and so no estimating prices) for the school.
+        self.budget.delete()
+        req = self.submitted()
+        groups = list(req.approval_groups.all())
+        self.assertEqual(len(groups), 2)
+        self.assertTrue(all(group.budget is None for group in groups))
+        # Lines without an estimate count as zero rather than blocking.
+        self.assertFalse(req.items.exclude(estimated_unit_cost=None).exists())
+        academic = req.approval_groups.get(procurement_class='academic')
+        self.review(academic.review_tasks.get())
+        response = self.decide_group_as(self.academic, academic.pk, {'action': 'approve', 'revision': academic.revision})
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(req.fulfilment_requests.get().status, 'APPROVED')
+
+    def test_lines_take_the_catalogue_item_price(self):
+        self.budget.delete()  # no school budget prices: the item's own price applies
+        self.book.unit_price = Decimal('120.00')
+        self.book.save()
+        req = self.submitted()
+        line = req.items.get(catalogue_item=self.book)
+        self.assertEqual(line.estimated_unit_cost, Decimal('120.00'))
+        self.assertIsNone(req.items.get(catalogue_item=self.service).estimated_unit_cost)  # no price anywhere
+        self.client.force_authenticate(self.expert)  # the reviewer sees it while in review
+        row = next(entry for entry in self.client.get(reverse('catalogue-workflow-queue')).data['results'] if entry['id'] == req.pk)
+        self.assertEqual(row['total'], '240.00')
+
+    def test_entered_estimate_must_be_positive(self):
+        req = self.draft()
+        req.items.filter(catalogue_item=self.book).update(estimated_unit_cost=0)
+        response = self.call(self.requester, reverse('requisition-submit', args=[req.pk]))
+        self.assertEqual(response.status_code, 400, response.data)
+        self.assertIn('An estimated price must be more than zero.', str(response.data))
+
     def test_higher_limit_uses_whole_request_not_each_group(self):
         cfo = get_user_model().objects.create_user('catalogue-cfo')
         cfo.groups.add(Group.objects.get_or_create(name='CFO')[0])

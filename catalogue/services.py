@@ -154,7 +154,7 @@ def prepare_import_rows(rows, upload):
         from .identity import name_key
         from core.procurement_policy import is_payroll
         saved = {}
-        items = list(CatalogueItem.objects.only('id', 'name', 'code', 'unit', 'description', 'is_active', 'review_status', 'category', 'type', 'school_types').prefetch_related('categories'))
+        items = list(CatalogueItem.objects.only('id', 'name', 'code', 'unit', 'unit_price', 'description', 'is_active', 'review_status', 'category', 'type', 'school_types').prefetch_related('categories'))
         for item in items:
             saved.setdefault(name_key(item.name), []).append(item)
         result, updates = [], 0
@@ -168,7 +168,8 @@ def prepare_import_rows(rows, upload):
                     report.append(f'Skipped {item.name}: already under review.')
                     continue
                 row = {**row, 'item_id': item.pk, 'code': item.code, 'is_active': item.is_active,
-                       'unit': row.get('unit') or item.unit}
+                       'unit': row.get('unit') or item.unit,
+                       'unit_price': row.get('unit_price') or (str(item.unit_price) if item.unit_price is not None else '')}
                 updates += 1
             result.append(row)
         rows = result
@@ -179,6 +180,7 @@ def prepare_import_rows(rows, upload):
             payroll_only = is_payroll(item.name) or labels and all(is_payroll(label) for label in labels)
             if item.pk not in proposed_ids and item.is_active and item.review_status == 'Approved' and payroll_only:
                 rows.append({'item_id': item.pk, 'name': item.name, 'code': item.code, 'unit': item.unit,
+                             'unit_price': str(item.unit_price) if item.unit_price is not None else '',
                              'description': item.description,
                              'type': item.type, 'category': item.category or labels[0], 'categories': labels,
                              'school_types': item.school_types, 'is_active': False})
@@ -209,6 +211,12 @@ def extract_rows(upload):
         "unit of measure": "unit",
         "unit measure": "unit",
         "uom": "unit",
+        "unit price": "unit_price",
+        "unit price (ugx)": "unit_price",
+        "price": "unit_price",
+        "price (ugx)": "unit_price",
+        "unit cost": "unit_price",
+        "unit cost (ugx)": "unit_price",
     }
     headers = [
         aliases.get(str(cell or "").strip().lower(), str(cell or "").strip().lower())
@@ -234,6 +242,21 @@ def extract_rows(upload):
             != headers
         ], upload
     )
+
+
+def parse_unit_price(value, index):
+    """A row's unit price as a string of two decimals, or None when left blank."""
+    from decimal import Decimal, InvalidOperation
+    text = str(value if value is not None else '').replace(',', '').replace('UGX', '').strip()
+    if not text:
+        return None
+    try:
+        price = Decimal(text)
+    except InvalidOperation:
+        raise ValidationError({'rows': f'Row {index}: enter the unit price as a number, for example 25000.'})
+    if not price.is_finite() or price <= 0 or price >= Decimal('1e12'):
+        raise ValidationError({'rows': f'Row {index}: the unit price must be more than zero.'})
+    return str(price.quantize(Decimal('0.01')))
 
 
 def normalize_rows(rows, *, skip_existing=False, report=None, require_routing=False):
@@ -374,6 +397,7 @@ def normalize_rows(rows, *, skip_existing=False, report=None, require_routing=Fa
         }
         from .units import normalize_unit
         clean['unit'] = normalize_unit(clean['unit'])
+        clean['unit_price'] = parse_unit_price(row.get('unit_price'), index)
         item_id = row.get("item_id")
         if skip_existing and (
             clean['name'].casefold() in by_name
@@ -413,6 +437,8 @@ def normalize_rows(rows, *, skip_existing=False, report=None, require_routing=Fa
             clean["code"] = clean["code"] or target.code
             if 'unit' not in row:
                 clean['unit'] = target.unit
+            if 'unit_price' not in row:
+                clean['unit_price'] = str(target.unit_price) if target.unit_price is not None else None
             if 'procurement_class' not in row:
                 clean['procurement_class'] = target.procurement_class
             if 'classification_depends_on_use' not in row:
@@ -942,6 +968,7 @@ def review_catalogue(request, pk, decision, note, submitted_rows=None):
                     name=row["name"],
                     description=row["description"],
                     unit=row['unit'],
+                    unit_price=row.get('unit_price') or None,
                     school_types=row['school_types'],
                     code=row["code"],
                     type=row["type"],
@@ -972,6 +999,7 @@ def review_catalogue(request, pk, decision, note, submitted_rows=None):
                     "name",
                     "description",
                     "unit",
+                    "unit_price",
                     "school_types",
                     "code",
                     "type",

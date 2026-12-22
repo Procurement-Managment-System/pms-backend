@@ -250,7 +250,10 @@ def resolve_lines(req, rows=None, budget=None):
                 errors.append('Assign an eligible department reviewer other than the requester.')
             if (line.item_type or item.type) != item.type:
                 errors.append('Goods/services type must match the catalogue item.')
+        # The line's own estimate, else the school budget's price, else the catalogue item's price.
         cost = line.estimated_unit_cost if line.estimated_unit_cost is not None else prices.get(line.catalogue_item_id)
+        if cost is None and item is not None:
+            cost = item.unit_price
         # A line without an estimate is allowed and counts as zero.
         if cost is not None and cost <= 0:
             errors.append('An estimated price must be more than zero.')

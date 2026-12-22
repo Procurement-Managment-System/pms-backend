@@ -551,6 +551,9 @@ class RequisitionItemSerializer(serializers.ModelSerializer):
             plan = matching_budget_items(instance.requisition).get(instance.pk)
             if plan is not None:
                 data['estimated_unit_cost'] = str(plan.unit_cost)
+            elif instance.catalogue_item.unit_price is not None:
+                # Until submission records it, show the catalogue item's price.
+                data['estimated_unit_cost'] = str(instance.catalogue_item.unit_price)
         return data
 
     def validate_catalogue_item(self, item):
