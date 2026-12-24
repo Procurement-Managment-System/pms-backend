@@ -169,13 +169,17 @@ class CatalogueWorkflowTests(APITestCase):
         self.assertEqual(response.status_code, 400, response.data)
         self.assertFalse(req.approval_groups.exists())
 
-    def test_preview_blocks_missing_higher_approver(self):
+    def test_missing_higher_approver_warns_but_does_not_block(self):
         level = ApprovalLevel.objects.create(name='CFO', role='CFO', order=5)
         ApprovalRule.objects.create(name='Above 225', min_amount=225, level=level)
         req = self.draft()
         preview = self.call(self.requester, reverse('catalogue-routing-preview', args=[req.pk]), method='get')
-        self.assertFalse(preview.data['ready'])
-        self.assertFalse(req.catalogue_escalations.exists())
+        self.assertTrue(preview.data['ready'], preview.data)
+        self.assertIn('higher approval role', str(preview.data['warnings']))
+        response = self.call(self.requester, reverse('requisition-submit', args=[req.pk]))
+        self.assertEqual(response.status_code, 200, response.data)
+        # The CFO stage waits for someone to hold the role.
+        self.assertTrue(req.catalogue_escalations.filter(level=level).exists())
 
     def test_submission_and_correction_need_a_specification_for_every_line(self):
         req = self.draft()
@@ -324,24 +328,39 @@ class CatalogueWorkflowTests(APITestCase):
         self.assertEqual(submitted.status_code, 400, submitted.data)
         self.assertIn('academic or non-academic use', str(submitted.data))
 
-    def test_submission_is_blocked_when_nobody_can_review_items_without_category(self):
+    def test_missing_reviewers_warn_but_do_not_block_submission(self):
         self.book.reviewer_category = None
         self.book.save()
         other_school = School.objects.create(name='Other school', code='CAT-OTHER')
         for user in (self.expert, self.other_expert):
             DepartmentMembership.objects.create(user=user, school=other_school)
         req = self.draft()
-        # The requester is the school's only reviewer: said once, for the request.
-        response = self.call(self.requester, reverse('requisition-submit', args=[req.pk]))
-        self.assertEqual(response.status_code, 400, response.data)
-        text = str(response.data)
+        # The requester is the school's only reviewer: said once, as a warning.
+        preview = self.call(self.requester, reverse('catalogue-routing-preview', args=[req.pk]), method='get').data
+        self.assertTrue(preview['ready'], preview)
+        text = str(preview['warnings'])
         self.assertEqual(text.count('You are the only reviewer for Catalogue school'), 1, text)
-        self.assertFalse(req.approval_groups.exists())
-        # Without any reviewer at the school, the message says so.
-        self.requester.auth_identity.can_review_requests = False
-        self.requester.auth_identity.save()
-        text = str(self.call(self.requester, reverse('requisition-submit', args=[req.pk])).data)
-        self.assertEqual(text.count('No reviewer is assigned to Catalogue school'), 1, text)
+        response = self.call(self.requester, reverse('requisition-submit', args=[req.pk]))
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertTrue(req.approval_groups.exists())
+        # A reviewer attached to no school takes the waiting review.
+        anywhere = self.reviewer_without_department('late-reviewer')
+        task = req.approval_groups.get(procurement_class='academic').review_tasks.get()
+        self.assertEqual(self.call(anywhere, reverse('catalogue-review-task', args=[task.pk, 'claim'])).status_code, 200)
+
+    def test_missing_approvers_warn_but_do_not_block_submission(self):
+        DepartmentMembership.objects.filter(user__in=[self.academic, self.admin]).delete()
+        self.school.owner = None
+        self.school.save()
+        for approver in (self.academic, self.admin):
+            DepartmentMembership.objects.create(user=approver, school=School.objects.create(
+                name=f'Elsewhere {approver.pk}', code=f'CAT-E{approver.pk}'))
+        req = self.draft()
+        preview = self.call(self.requester, reverse('catalogue-routing-preview', args=[req.pk]), method='get').data
+        self.assertTrue(preview['ready'], preview)
+        self.assertIn('No approver other than you', str(preview['warnings']))
+        response = self.call(self.requester, reverse('requisition-submit', args=[req.pk]))
+        self.assertEqual(response.status_code, 200, response.data)
 
     def test_reviewer_dashboard_lists_pending_reviews_and_view_only_requests(self):
         req = self.submitted()

@@ -207,7 +207,6 @@ def resolve_lines(req, rows=None, budget=None):
         allowed = set(items_for(published_items(), []).values_list('pk', flat=True))
     prices = dict(budget.prices.values_list('catalogue_item_id', 'unit_cost')) if budget else {}
     results, issues = [], []
-    needs_general_review = False
     for line_index, line in enumerate(rows):
         errors = []
         item = line.catalogue_item
@@ -220,7 +219,6 @@ def resolve_lines(req, rows=None, budget=None):
             classification = 'shop_services' if req.shop_id else line.requested_classification
             if classification not in ('academic', 'non_academic', 'shop_services'):
                 errors.append('Choose whether this item is for academic or non-academic use.')
-            needs_general_review = True
         elif item.pk not in allowed:
             errors.append('This catalogue item is unavailable for the selected school or shop.')
         else:
@@ -242,12 +240,8 @@ def resolve_lines(req, rows=None, budget=None):
                 errors.append('The classification of this item is fixed by the catalogue.')
             # Every line is reviewed before the approver: by its reviewer
             # category's department, or, without one, by a general review.
-            if not category:
-                needs_general_review = True
-            elif not category.department.is_active or category.department.activation_pending:
+            if category and (not category.department.is_active or category.department.activation_pending):
                 errors.append('The reviewer category of this item needs an active shared department.')
-            elif category and not grant_users(REVIEW_PERMISSION).filter(task_reviewer_q(category.department_id, req.school, req.shop)).exclude(pk=req.requester_id).exists():
-                errors.append('Assign an eligible department reviewer other than the requester.')
             if (line.item_type or item.type) != item.type:
                 errors.append('Goods/services type must match the catalogue item.')
         # The line's own estimate, else the school budget's price, else the catalogue item's price.
@@ -262,9 +256,6 @@ def resolve_lines(req, rows=None, budget=None):
                 check_classification(req, classification)
             except ValidationError as exc:
                 errors.extend(str(message) for message in exc.detail)
-            if not scope_approvers(req).exclude(pk=req.requester_id).exists():
-                errors.append('No approver other than the requester is linked to this school/shop. '
-                              'Give someone the Approver role and link them to it in GreenHill Auth.')
         if line.quantity < 1:
             errors.append('Quantity or service duration must be positive.')
         results.append({'line': line, 'classification': classification, 'category': category,
@@ -272,12 +263,35 @@ def resolve_lines(req, rows=None, budget=None):
                         'amount': (cost if cost and cost > 0 else ZERO) * line.quantity})
         if errors:
             issues.append({'line_id': line.pk, 'line_index': line_index, 'messages': errors})
-    if needs_general_review and not general_review_available(req):
-        # Said once for the request, not on every item that needs the general review.
-        issues.append({'line_id': None, 'messages': [general_review_missing_message(req)]})
     if not rows:
         issues.append({'line_id': None, 'messages': ['Add at least one item.']})
     return results, issues
+
+
+def staffing_gaps(req, resolved, levels=()):
+    """Who is missing to review or approve this request, as warnings.
+
+    Missing staff never block a request: it is submitted and waits until
+    someone holds the role. Reviewers and approvers attached to no school or
+    shop act for all of them, so they fill any gap.
+    """
+    gaps = []
+    others = lambda users: users.exclude(pk=req.requester_id).exists()
+    departments = {row['category'].department_id for row in resolved if row['category']}
+    for department_id in sorted(departments):
+        if not others(grant_users(REVIEW_PERMISSION).filter(task_reviewer_q(department_id, req.school, req.shop))):
+            name = next(row['category'].name for row in resolved if row['category'] and row['category'].department_id == department_id)
+            gaps.append(f'No reviewer other than you can review {name} yet. The request waits until one is assigned.')
+    if any(row['category'] is None and row['classification'] for row in resolved) and not general_review_available(req):
+        gaps.append(general_review_missing_message(req))
+    if any(row['classification'] for row in resolved) and not others(scope_approvers(req)):
+        gaps.append('No approver other than you covers this school/shop yet. The request waits until '
+                    'someone has the Approver role in GreenHill Auth, linked to it or to no school or shop.')
+    try:
+        validate_escalation_candidates(req, levels)
+    except ValidationError:
+        gaps.append('Not enough approvers hold the higher approval role yet. The request waits until they are assigned.')
+    return gaps
 
 
 def required_escalations(req, total):
@@ -324,7 +338,6 @@ def preview(req, user):
     total = sum((row['amount'] for row in rows), ZERO)
     try:
         levels = required_escalations(req, total)
-        validate_escalation_candidates(req, levels)
     except ValidationError as exc:
         setup_issues.append(exc.detail)
         levels = {}
@@ -332,6 +345,7 @@ def preview(req, user):
         setup_issues.append({'budget': 'The school/shop budget cannot cover this request.'})
     return {'ready': not issues and not setup_issues, 'revision': req.catalogue_revision,
         'total': str(total), 'issues': issues, 'setup_issues': setup_issues,
+        'warnings': staffing_gaps(req, rows, levels),
         'lines': [{'line_id': row['line'].pk, 'procurement_class': row['classification'],
                    'reviewer_category': row['category'].pk if row['category'] else None,
                    'reviewer_department': row['category'].department_id if row['category'] else None,
@@ -365,8 +379,8 @@ def validate_escalation_candidates(req, levels):
 
 
 def set_escalations(req, total):
+    # Missing higher approvers do not block: the stage waits for them.
     levels = required_escalations(req, total)
-    validate_escalation_candidates(req, levels)
     for level, count in levels.items():
         CatalogueEscalation.objects.create(requisition=req, revision=req.catalogue_revision,
                                           level_id=level, required_approvals=count)

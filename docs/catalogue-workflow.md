@@ -9,7 +9,10 @@ A request targets one authorised school or shop, optionally a school section,
 without a requester department. Each submitted line snapshots classification,
 reviewer category, reviewing department, estimating price, approval group and task.
 Use-dependent intended use is stored separately from specifications. Incomplete
-setup permits a draft but blocks submission with line-specific errors.
+item setup permits a draft but blocks submission with line-specific errors.
+Missing staff never block: when no reviewer, approver or higher approver covers
+the request yet, the routing preview returns `warnings` and the request is
+submitted and waits at that step until someone holds the role.
 
 Groups are divided by destination/classification. Each configured reviewer
 category needs review by its department's members. A reviewer attached to no
@@ -17,7 +20,7 @@ department may review every category, but only on requests for the schools or
 shops they are attached to (all of them if attached to none). Items without a
 reviewer category get one general review by any reviewer whose schools/shops
 cover the request. Review is mandatory: when no reviewer covers the school or
-shop, submission is blocked. A group reaches its approver only after all of its
+shop yet, the review waits for one. A group reaches its approver only after all of its
 reviews are approved.
 Eligible staff inherit categories from their shared department and need fresh,
 issuer-matched Auth Reviewer grants across schools and shops. Claiming a category
