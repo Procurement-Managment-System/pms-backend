@@ -1,4 +1,6 @@
 """Authenticated queues and decisions for category tasks and scope budgets."""
+from django.conf import settings
+from django.contrib.auth import get_user_model
 from django.db import transaction
 from django.db.models import Q, Sum
 from django.shortcuts import get_object_or_404
@@ -8,24 +10,44 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from core.permissions import IsRequester, IsNotStoreManager, acts_as_admin
-from shared_auth.grants import APPROVE_PERMISSION, organisation_approvers
+from shared_auth.grants import (APPROVE_PERMISSION, organisation_approvers, CFO_PERMISSION, FINANCE_PERMISSION,
+                                PROCUREMENT_MANAGER_PERMISSION, permission_codes_for_user)
 from .models import Requisition, OrganisationBudget, OrganisationBudgetPrice, CatalogueReviewTask, CatalogueApprovalGroup, CatalogueEscalation
 from . import catalogue_workflow as workflow
 
 
-def higher_actor(level, user):
-    if not user or not user.is_active:
-        return False
-    role = level.role.casefold()
+def higher_candidates(level):
+    """Match configured higher-stage role AND its own fresh Auth permission.
+
+    Finance and Procurement are not school Approvers. Preserve the existing
+    generic approval grant check for all other levels, including board levels.
+    """
+    import re
+    role = level.role.strip().casefold()
+    permission = None
     if 'cfo' in role or 'chief financial' in role:
-        pattern = r'^(cfo|chief financial officer)$'
+        pattern, permission = r'^(cfo|chief financial officer)$', CFO_PERMISSION
+    elif role in ('finance', 'finance officer'):
+        pattern, permission = r'^(finance|finance officer)$', FINANCE_PERMISSION
+    elif role in ('procurement', 'procurement officer', 'procurement manager'):
+        pattern, permission = r'^(procurement|procurement officer|procurement manager)$', PROCUREMENT_MANAGER_PERMISSION
     elif 'board' in role or 'committee' in role:
         from evaluations.board_access import BOARD_ROLES
         pattern = BOARD_ROLES
     else:
-        import re
         pattern = '^' + re.escape(level.role) + '$'
-    return workflow.grant_users(APPROVE_PERMISSION).filter(pk=user.pk, groups__name__iregex=pattern).exists()
+    legacy = workflow.grant_users(APPROVE_PERMISSION).filter(groups__name__iregex=pattern).distinct()
+    if permission is None or not settings.PMS_SSO_ENABLED:
+        return legacy
+    candidates = get_user_model().objects.filter(is_active=True, groups__name__iregex=pattern).distinct()
+    # The local group's name alone never authorizes a linked Auth identity.
+    ids = [user.pk for user in candidates.select_related('auth_identity')
+           if permission in permission_codes_for_user(user)]
+    return candidates.filter(pk__in=ids)
+
+
+def higher_actor(level, user):
+    return bool(user and user.is_active and higher_candidates(level).filter(pk=user.pk).exists())
 
 
 def reviews_without_task(req, user):

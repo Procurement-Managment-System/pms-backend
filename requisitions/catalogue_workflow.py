@@ -357,10 +357,10 @@ def record(req, actor, action, *, group=None, task=None, escalation=None, reason
 def validate_escalation_candidates(req, levels):
     for level, count in levels.items():
         from approvals.models import ApprovalLevel
-        from .catalogue_workflow_api import higher_actor
+        from .catalogue_workflow_api import higher_candidates
         approval_level = ApprovalLevel.objects.get(pk=level)
-        candidates = grant_users(APPROVE_PERMISSION).exclude(pk=req.requester_id)
-        if sum(higher_actor(approval_level, user) for user in candidates) < count:
+        candidates = higher_candidates(approval_level).exclude(pk=req.requester_id)
+        if candidates.count() < count:
             raise ValidationError({'higher_approvals': 'Assign enough eligible independent approvers for the configured higher approval stage.'})
 
 
@@ -552,14 +552,15 @@ def refresh_request(req):
     else:
         from notifications.services import notify_user
         from notifications.models import NotificationEvent
-        from .catalogue_workflow_api import higher_actor
+        from .catalogue_workflow_api import higher_candidates
         if any(group.status == 'APPROVED' for group in groups):
             for escalation in req.catalogue_escalations.filter(revision=req.catalogue_revision, status='PENDING').select_related('level'):
-                for user in grant_users(APPROVE_PERMISSION).exclude(pk=req.requester_id):
-                    if higher_actor(escalation.level, user):
-                        notify_user(user, event=NotificationEvent.APPROVAL_REQUEST, title='Higher catalogue approval required',
-                            message=f'{req.title}: review the whole-request total for {escalation.level.name}.', related=req,
-                            deduplication_key=f'catalogue-higher:{escalation.pk}:{req.catalogue_revision}')
+                if req.catalogue_escalations.filter(revision=req.catalogue_revision, level__order__lt=escalation.level.order).exclude(status='APPROVED').exists():
+                    continue
+                for user in higher_candidates(escalation.level).exclude(pk=req.requester_id):
+                    notify_user(user, event=NotificationEvent.APPROVAL_REQUEST, title='Higher catalogue approval required',
+                        message=f'{req.title}: review the whole-request total for {escalation.level.name}.', related=req,
+                        deduplication_key=f'catalogue-higher:{escalation.pk}:{req.catalogue_revision}')
 
 
 def fulfil_group(group):

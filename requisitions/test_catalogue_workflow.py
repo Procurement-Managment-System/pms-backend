@@ -94,6 +94,33 @@ class CatalogueWorkflowTests(APITestCase):
             {'action': action, 'reason': 'Correct the scope' if action != 'approve' else '', 'revision': task.revision})
         self.assertEqual(result.status_code, 200, result.data)
 
+    def test_sso_higher_stages_require_their_own_fresh_role_permissions(self):
+        from types import SimpleNamespace
+        from shared_auth.grants import FINANCE_PERMISSION, PROCUREMENT_MANAGER_PERMISSION, REQUEST_PERMISSION
+        from .catalogue_workflow_api import higher_candidates, higher_actor
+        from .catalogue_workflow import validate_escalation_candidates
+        users = get_user_model().objects
+        proc = users.create_user('catalogue-uat-procurement')
+        proc.groups.add(Group.objects.get_or_create(name='Procurement Officer')[0])
+        stale = users.create_user('catalogue-uat-stale-finance')
+        stale.groups.add(Group.objects.get_or_create(name='Finance')[0])
+        wrong = users.create_user('catalogue-uat-wrong-role')
+        wrong.groups.add(Group.objects.get_or_create(name='Reviewer')[0])
+        for actor, perm, checked in [(self.finance, FINANCE_PERMISSION, timezone.now()), (proc, PROCUREMENT_MANAGER_PERMISSION, timezone.now()), (stale, FINANCE_PERMISSION, timezone.now()-timedelta(days=2)), (wrong, FINANCE_PERMISSION, timezone.now())]:
+            AuthIdentity.objects.create(user=actor, issuer='https://auth.example.test', subject=actor.username, permission_codes=[REQUEST_PERMISSION, perm], grants_checked_at=checked)
+        fin = ApprovalLevel.objects.create(name='Finance', role='Finance', order=3)
+        sourcing = ApprovalLevel.objects.create(name='Procurement', role='Procurement Officer', order=4)
+        with override_settings(PMS_SSO_ENABLED=True):
+            self.assertEqual(set(higher_candidates(fin).values_list('pk',flat=True)), {self.finance.pk})
+            self.assertEqual(set(higher_candidates(sourcing).values_list('pk',flat=True)), {proc.pk})
+            self.assertFalse(higher_actor(fin, stale))
+            self.assertFalse(higher_actor(fin, wrong))
+            self.assertFalse(higher_actor(fin, self.academic))
+            validate_escalation_candidates(SimpleNamespace(requester_id=self.requester.pk), {fin.pk:1,sourcing.pk:1})
+            from rest_framework.exceptions import ValidationError
+            with self.assertRaises(ValidationError):
+                validate_escalation_candidates(SimpleNamespace(requester_id=self.finance.pk), {fin.pk:1})
+
     def test_mixed_request_submits_without_department_and_reserves_one_budget(self):
         req = self.submitted()
         self.assertIsNone(req.department_id)
