@@ -30,14 +30,15 @@ def finance_users():
     return candidates.filter(pk__in=ids)
 
 
-def finance_cover(submitter_id):
+def finance_cover(submitter_id, *, excluded=()):
     from approvals.routing import covered_assignments
-    eligible = list(finance_users().exclude(pk=submitter_id))
+    excluded_ids = {submitter_id, *excluded}
+    eligible = list(finance_users().exclude(pk__in=excluded_ids))
     ids = {actor.pk for actor in eligible}
     # Invalid cover leaves the eligible Finance principal responsible.
     return [(principal, actor, rule) if actor.pk in ids else (principal, principal, None)
             for principal, actor, rule in covered_assignments(
-                eligible, area='catalogue', excluded=[submitter_id])]
+                eligible, area='catalogue', excluded=excluded_ids)]
 
 
 def finance_reviewer_list(submitter_id):

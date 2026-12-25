@@ -116,3 +116,51 @@ class LegacyRoleAlertTests(notification_fixtures.FinanceNotificationTests):
         for suffix in ('', 'read/', 'open/'):
             method = self.client.get if suffix == '' else self.client.post
             self.assertEqual(method(f'/api/notifications/{alert.pk}/{suffix}').status_code, 404)
+
+@override_settings(PMS_SSO_ENABLED=True, OIDC_ISSUER='https://auth.example.test')
+class CatalogueConfigurationNoticeTests(APITestCase):
+    def test_stale_assignments_and_revoked_finance_cannot_read_or_decide(self):
+        from configuration.models import ConfigurationChange
+        from configuration.services import can_review_configuration
+        from shared_auth.grants import FINANCE_PERMISSION, REQUEST_PERMISSION
+        users = get_user_model().objects
+        actors = {}
+        for role in ('General User', 'Approver', 'Finance', 'CFO'):
+            actor = users.create_user('config-' + role.lower().replace(' ', '-'))
+            actor.groups.add(Group.objects.get_or_create(name=role)[0])
+            grants = [REQUEST_PERMISSION] + ([FINANCE_PERMISSION] if role in ('Finance', 'CFO') else [])
+            AuthIdentity.objects.create(user=actor, issuer='https://auth.example.test',
+                subject=actor.username, permission_codes=grants, grants_checked_at=timezone.now())
+            actors[role] = actor
+        owner = users.create_user('config-owner')
+        change = ConfigurationChange.objects.create(tab='Catalogue & categories',
+            record={'id':'new-paper-category','name':'Paper category','scope':'All schools','owner':'Finance','value':'Dummy test','status':'Active','code':'PAPER-TEST','details':{'type':'goods'}}, reason='Dummy test', effective=timezone.localdate(),
+            status='Pending review', proposed_by=owner)
+        change.required_reviewers.set(actors.values())
+        for role, actor in actors.items():
+            alert = notify_user(actor, event=NotificationEvent.APPROVAL_REQUEST,
+                title='Category approval required', message='Review paper group', related=change)
+            self.client.force_authenticate(actor)
+            expected = role == 'Finance'
+            self.assertEqual(can_review_configuration(change, actor), expected)
+            inbox = self.client.get('/api/notifications/')
+            self.assertEqual(inbox.status_code, 200, inbox.data)
+            self.assertEqual(bool(inbox.data['results']), expected)
+            self.assertEqual(self.client.get(f'/api/notifications/{alert.pk}/').status_code, 200 if expected else 404)
+            queue = self.client.get('/api/configuration/changes/?assigned=true')
+            self.assertEqual(queue.status_code, 200, queue.data)
+            self.assertEqual(str(change.pk) in [row['id'] for row in queue.data['results']], expected, queue.data)
+            if not expected:
+                self.assertEqual(self.client.post(f'/api/configuration/changes/{change.pk}/review/',
+                    {'action':'reject', 'note':'Unauthorized dummy test'}).status_code, 403)
+        finance = actors['Finance']
+        AuthIdentity.objects.filter(user=finance).update(grants_checked_at=timezone.now()-timedelta(days=2))
+        finance = users.get(pk=finance.pk)
+        self.client.force_authenticate(finance)
+        self.assertFalse(can_review_configuration(change, finance))
+        self.assertEqual(self.client.get('/api/notifications/').data['results'], [])
+        AuthIdentity.objects.filter(user=finance).update(grants_checked_at=timezone.now())
+        finance = users.get(pk=finance.pk)
+        self.client.force_authenticate(finance)
+        self.assertEqual(self.client.post(f'/api/configuration/changes/{change.pk}/review/',
+            {'action':'reject', 'note':'Authorized dummy test'}).status_code, 200)

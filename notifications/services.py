@@ -89,6 +89,20 @@ def approval_notice_visible(notification, req, user):
         return bool(item and is_finance(user) and user.pk != item.submitted_by_id
                     and (can_review_catalogue(user, item) or
                          (notification.resolved_at and item.reviewed_by_id == user.pk)))
+    if notification.related_type == 'configuration.ConfigurationChange':
+        from configuration.models import ConfigurationChange
+        from configuration.services import can_review_configuration
+        from catalogue.services import is_finance
+        if not notification.related_id.isdecimal() or len(notification.related_id) > 19 or int(notification.related_id) > 9223372036854775807:
+            return False
+        change = ConfigurationChange.objects.filter(pk=notification.related_id).first()
+        if not change:
+            return False
+        if change.tab != "Catalogue & categories":
+            return True
+        return bool(is_finance(user) and user.pk != change.proposed_by_id
+                    and (can_review_configuration(change, user) or
+                         (notification.resolved_at and change.reviewed_by_id == user.pk)))
     if notification.related_type == 'requisitions.Requisition':
         if req is None or req.requester_id == user.pk:
             return False
@@ -149,6 +163,10 @@ def notification_action_required(notification, requisition, user, decisions):
     if notification.event == NotificationEvent.APPROVAL_REQUEST and not notification.resolved_at:
         if notification.related_type == 'catalogue.CatalogueSubmission':
             return approval_notice_visible(notification, requisition, user)
+        if notification.related_type == 'configuration.ConfigurationChange':
+            from configuration.models import ConfigurationChange
+            if ConfigurationChange.objects.filter(pk=notification.related_id if notification.related_id.isdecimal() and len(notification.related_id) <= 18 else None, tab='Catalogue & categories').exists():
+                return approval_notice_visible(notification, requisition, user)
         if requisition and requisition.routing_mode == 'catalogue':
             return catalogue_notice_matches(notification, requisition, user)
 
