@@ -4,6 +4,7 @@ import re
 import json
 from pathlib import Path
 
+from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.db import transaction
 from django.db.models import Q
@@ -17,11 +18,30 @@ from .models import CatalogueCategory, CatalogueItem, CatalogueSubmission
 
 
 def finance_users():
-    return (
-        get_user_model()
-        .objects.filter(is_active=True, groups__name__iregex=FINANCE_ROLE_PATTERN)
-        .distinct()
-    )
+    """Catalogue publication is Finance-only, not CFO or a broad local group."""
+    candidates = get_user_model().objects.filter(
+        is_active=True, groups__name__iregex=r"^(finance|finance officer)$"
+    ).distinct()
+    if not settings.PMS_SSO_ENABLED:
+        return candidates
+    from shared_auth.grants import FINANCE_PERMISSION, permission_codes_for_user
+    ids = [user.pk for user in candidates.select_related('auth_identity')
+           if FINANCE_PERMISSION in permission_codes_for_user(user)]
+    return candidates.filter(pk__in=ids)
+
+
+def finance_cover(submitter_id):
+    from approvals.routing import covered_assignments
+    eligible = list(finance_users().exclude(pk=submitter_id))
+    ids = {actor.pk for actor in eligible}
+    # Invalid cover leaves the eligible Finance principal responsible.
+    return [(principal, actor, rule) if actor.pk in ids else (principal, principal, None)
+            for principal, actor, rule in covered_assignments(
+                eligible, area='catalogue', excluded=[submitter_id])]
+
+
+def finance_reviewer_list(submitter_id):
+    return list({actor.pk: actor for _, actor, _ in finance_cover(submitter_id)}.values())
 
 
 def is_finance(user):
@@ -112,8 +132,7 @@ def delete_category(request, pk):
 
 
 def catalogue_cover(submission):
-    from approvals.routing import covered_assignments
-    return covered_assignments(finance_users(), area='catalogue', excluded=[submission.submitted_by_id])
+    return finance_cover(submission.submitted_by_id)
 
 
 def can_review_catalogue(user, submission):
@@ -652,9 +671,7 @@ def submit_catalogue_suggestion(request, category, items, revision_of=None):
         raise ValidationError({"items": "An item with that name is already awaiting Finance review."})
     normalized = normalize_rows(rows, require_routing=False)
 
-    finance_reviewers = covered_reviewers(
-        finance_users(), area="catalogue", excluded=[user.pk],
-    )
+    finance_reviewers = finance_reviewer_list(user.pk)
     if not finance_reviewers:
         raise ValidationError({
             "detail": "No independent Finance reviewer is assigned to catalogue submissions yet.",
@@ -718,7 +735,7 @@ def submit_catalogue(request, rows, upload=None, revision_of=None):
             "Only an active system administrator can submit catalogue changes."
         )
     from approvals.routing import covered_reviewers
-    reviewers = covered_reviewers(finance_users(), area='catalogue', excluded=[user.pk])
+    reviewers = finance_reviewer_list(user.pk)
     if not reviewers:
         raise ValidationError(
             {
