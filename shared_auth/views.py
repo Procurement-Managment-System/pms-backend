@@ -34,7 +34,7 @@ from .sessions import (
     google_picture_from_claims,
     has_pms_access,
 )
-from .organisation_directory import sync_auth_organisation_directory
+from .organisation_directory import sync_auth_organisation_directory_if_changed
 
 logger = logging.getLogger(__name__)
 
@@ -156,7 +156,7 @@ def callback_view(request):
     # Read the same client-scoped permissions at sign-in and on session recheck.
     # Some providers return only identity claims in the ID token.
     remember_assignment_grants(issuer=identity.issuer, subject=subject, claims=claims)
-    sync_auth_organisation_directory(claims)
+    sync_auth_organisation_directory_if_changed(claims)
     sync_auth_organisation_assignments(identity.user, claims)
     sync_auth_shop_assignments(identity.user, claims)
     login(request, identity.user, backend="django.contrib.auth.backends.ModelBackend")

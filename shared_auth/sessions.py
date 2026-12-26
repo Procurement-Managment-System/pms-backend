@@ -17,7 +17,7 @@ from .organisation_assignments import (
     sync_auth_organisation_assignments,
     sync_auth_shop_assignments,
 )
-from .organisation_directory import sync_auth_organisation_directory
+from .organisation_directory import sync_auth_organisation_directory_if_changed
 
 logger = logging.getLogger(__name__)
 
@@ -149,7 +149,7 @@ class GreenHillSessionMiddleware(MiddlewareMixin):
             logout(request)
         else:
             remember_assignment_grants(issuer=sso["issuer"], subject=sso["subject"], claims=claims)
-            sync_auth_organisation_directory(claims)
+            sync_auth_organisation_directory_if_changed(claims)
             sync_auth_organisation_assignments(request.user, claims)
             sync_auth_shop_assignments(request.user, claims)
             request.session[SSO_SESSION_KEY] = {**sso, "checked_at": now, "google_picture": google_picture_from_claims(claims)}

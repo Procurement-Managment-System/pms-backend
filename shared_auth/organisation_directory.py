@@ -7,6 +7,11 @@ ambiguous school-name match.
 """
 
 import logging
+import hashlib
+import json
+
+from django.conf import settings
+from django.core.cache import cache
 
 from django.db import transaction
 
@@ -370,3 +375,33 @@ def sync_auth_organisation_directory(claims):
         # prevent an otherwise valid user from signing in to PMS.
         logger.exception("Could not sync GreenHill Auth's PMS organization directory")
         return False
+
+
+# The directory is the same organization metadata for every PMS-scoped
+# identity. Reapplying an identical verified snapshot during parallel session
+# refreshes creates avoidable database writes and locks. A changed snapshot is
+# always processed immediately; an unsuccessful sync is never cached.
+DIRECTORY_SYNC_TTL = 60
+
+
+def sync_auth_organisation_directory_if_changed(claims):
+    rows = _directory_rows(claims) if isinstance(claims, dict) else None
+    if rows is None:
+        return False
+    fingerprint = hashlib.sha256(
+        json.dumps(rows, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+    issuer_key = hashlib.sha256(settings.OIDC_ISSUER.encode()).hexdigest()
+    key = f"greenhill:directory-sync:v1:{issuer_key}"
+    try:
+        if cache.get(key) == fingerprint:
+            return True
+    except Exception:
+        logger.debug("Auth directory cache unavailable; syncing normally")
+    success = sync_auth_organisation_directory(claims)
+    if success:
+        try:
+            cache.set(key, fingerprint, DIRECTORY_SYNC_TTL)
+        except Exception:
+            logger.debug("Could not cache Auth directory synchronization")
+    return success

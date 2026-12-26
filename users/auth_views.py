@@ -38,9 +38,9 @@ def _user_data(user, *, from_sso=False, google_picture=""):
     ):
         data["roles"].append("Budget Holder")
     from departments.reviewers import reviewer_scopes
-    if reviewer_scopes(user).exists() or reviewed_shop_ids(user):
+    if "Reviewer" not in data["roles"] and (reviewer_scopes(user).exists() or reviewed_shop_ids(user)):
         data["roles"].append("Reviewer")
-    if user.groups.filter(name__iexact="Supplier").exists():
+    if any(role.casefold() == "supplier" for role in data["roles"]):
         from suppliers.services import get_supplier_for_user
 
         supplier = get_supplier_for_user(user)
