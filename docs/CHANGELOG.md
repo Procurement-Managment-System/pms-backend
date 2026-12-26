@@ -2,6 +2,8 @@
 
 ## 2026-12-26 (EAT)
 
+- Use the verified Green Hill Auth `google_picture` claim for SSO profile images at sign-in and periodic recheck; do not reuse PMS-local or uploaded Auth avatars for staff. Keep supplier/local account photos unchanged; absence of a verified Google picture yields initials.
+
 - Include the authenticated account’s stored profile image URL in its session identity response, including restrictive roles. No permissions or account-editing access changed.
 
 - Documentation refresh: reconcile the backend handoff with current SSO routes, disabled-by-default open access and role-scoped notification reconciliation. Use current URL registrations, permissions and tests as the integration source of truth. No runtime or deployment changes.

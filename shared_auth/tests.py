@@ -184,6 +184,30 @@ class StaffSingleSignOnTests(TestCase):
             HTTP_X_CSRFTOKEN=csrf,
         )
 
+    def test_sso_photo_comes_only_from_verified_google_claim_and_refreshes(self):
+        self.staff.photo_url = "https://example.test/not-the-google-account.png"
+        self.staff.save(update_fields=["photo_url"])
+        photo = "https://lh3.googleusercontent.com/a/current-user"
+        self.token_claims["google_picture"] = photo
+        self.token_claims["picture"] = "https://example.test/uploaded-avatar"
+        self.sign_in()
+        self.assertEqual(self.session().json()["user"]["photo_url"], photo)
+        self.userinfo["google_picture"] = "https://lh3.googleusercontent.com/a/refreshed"
+        self.expire_recheck()
+        self.assertEqual(self.session().json()["user"]["photo_url"], self.userinfo["google_picture"])
+        self.userinfo["google_picture"] = "https://googleusercontent.com.example.test/wrong"
+        self.expire_recheck()
+        self.assertEqual(self.session().json()["user"]["photo_url"], "")
+        self.staff.refresh_from_db()
+        self.assertEqual(self.staff.photo_url, "https://example.test/not-the-google-account.png")
+
+    def test_sso_does_not_fall_back_to_local_or_uploaded_picture(self):
+        self.staff.photo_url = "https://example.test/local-photo.png"
+        self.staff.save(update_fields=["photo_url"])
+        self.token_claims["picture"] = "https://example.test/uploaded-avatar.png"
+        self.sign_in()
+        self.assertEqual(self.session().json()["user"]["photo_url"], "")
+
     def test_signed_callback_preserves_user_and_roles_and_logout_clears_session(self):
         self.sign_in()
         session = self.session()

@@ -31,6 +31,7 @@ from .sessions import (
     SSO_SESSION_KEY,
     describe_auth_failure,
     fetch_greenhill_userinfo,
+    google_picture_from_claims,
     has_pms_access,
 )
 from .organisation_directory import sync_auth_organisation_directory
@@ -164,5 +165,6 @@ def callback_view(request):
         "subject": subject,
         "access_token": access_token,
         "checked_at": time(),
+        "google_picture": google_picture_from_claims(claims),
     }
     return redirect(settings.FRONTEND_URL)
