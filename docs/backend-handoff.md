@@ -1,15 +1,15 @@
 # PMS backend handoff
 
-This document is for the team that will run and extend the PMS backend. Every statement comes from the code on `feature/production-readiness`. Anything that could not be checked from the repository is marked **(not verified)**.
+This document is for the team that will run and extend the PMS backend. The original handoff was prepared on `feature/production-readiness`. The authentication, health, catalogue notification and integration entry points were rechecked on 26 December 2026 against dev `1bdeb58`. Verify detailed historical notes against current routes, serializers and tests before changing a contract. Local verification is not hosted deployment evidence.
 
 ## 1. Architecture
 
 - **Stack:** Django 6.1 with Django REST framework, drf-spectacular for OpenAPI, PostgreSQL, Gunicorn and WhiteNoise for static files.
 - **Settings and routing:** settings live in `core/settings.py` and are read with `python-decouple`. URLs are in `core/urls.py`.
-- **Authentication:** session authentication through `POST /api/auth/login/` and `GET /api/auth/session/` (users/auth_views.py). Default DRF permissions are `IsInternalUser` and `IsNotStoreManager`, so a new view is internal-only unless it says otherwise.
+- **Authentication:** session authentication through `POST /api/auth/login/` and `GET /api/auth/session/` (users/auth_views.py), with shared Green Hill staff SSO via `/api/auth/sso/login/` and `/api/auth/callback/` when enabled. `PMS_OPEN_ACCESS` defaults to false and must remain false with SSO. Default DRF permissions are `IsInternalUser` and `IsNotStoreManager`, so a new view is internal-only unless it says otherwise.
 - **View style:** plain `APIView` and `GenericAPIView` classes with explicit `get`/`post`/`patch` methods. Some older views use mixins.
 - **Audit:** recorded through `audit.services` (`record_audit`, `audited_update`, `audited_delete`).
-- **Notifications:** sent through `notifications.services.notify_user`.
+- **Notifications:** sent through `notifications.services.notify_user`; role-scoped visibility and `reconcile_catalogue_alerts` support current eligible recipients and deduplicated late-staffing handoffs via the existing periodic worker. This does not establish external email delivery or new reminder policy.
 - **Time zone:** Django runs in UTC. Business dates use the Africa/Kampala date: `configuration.services.organisation_today()` and `organisation_date()`.
 - **Private files:** stored under `PRIVATE_MEDIA_ROOT` and served only through authorised views that use `core.files.private_file_response` or the older equivalents. Nothing serves `MEDIA_URL`.
 
@@ -32,7 +32,7 @@ This document is for the team that will run and extend the PMS backend. Every st
 | `notifications` | Notifications, templates, rules, Finance notification worker |
 | `audit` | Append-only audit log and Finance or Procurement scoped audit views |
 | `dashboard` | Admin, department, Finance and Procurement dashboards, Finance review queue |
-| `shared_auth` | Legacy shared-auth views. Only `FrontendAdminDashboardView` is routed. |
+| `shared_auth` | Green Hill SSO login and callback; session and access rely on verified staff grants. |
 
 ## 2. Roles and permission classes
 
@@ -46,7 +46,7 @@ Roles are Django groups. Shared classes are in `core/permissions.py`. Evaluation
 | `StoreManagerOwnRequisitionOnly` | Store Managers only on requisitions they raised; others answer 404 |
 | `StoreManagerRequesterLookupsOnly` | Store Managers only on the `requester`, `schools`, `departments` and `cost-centers` lookups |
 | `CanAccessProcurement` | Procurement roles or staff, never Suppliers or Store Managers |
-| `CanAccessFinance` | Finance, Finance Officer, CFO or Chief Financial Officer, or staff |
+| `CanAccessFinance` | General Finance permission. Catalogue publication and catalogue configuration decisions additionally enforce current eligible Finance/Finance Officer access rather than relying solely on this broader permission. |
 | `IsBudgetHolder` | Active internal Budget Holders (not Store Managers) |
 | `IsStoreManager`, `IsStoreManagerReadOnly`, `IsReceivingStoreManager` (stores/views.py) | Store Manager access; the receiving variant requires the group even for staff |
 | `IsSupplier`, `IsActiveSupplier` | Supplier group with an active linked account; the active variant requires ACTIVE status |
