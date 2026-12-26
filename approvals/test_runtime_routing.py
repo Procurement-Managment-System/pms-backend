@@ -110,16 +110,18 @@ class RuntimeRoutingTests(APITestCase):
         self.assertTrue(Department.objects.filter(name='Catering').exists())
         self.assertEqual(ConfigurationChange.objects.get(pk=change_id).reviewed_by, self.cover)
 
-    def test_catalogue_finance_cover_can_review_without_permanent_finance_role(self):
+    def test_catalogue_finance_cover_requires_finance_role(self):
         self.head.groups.add(Group.objects.get_or_create(name='Finance')[0])
         self.delegate(scope='All schools')
         item = CatalogueSubmission.objects.create(submitted_by=self.admin, rows=[])
         self.client.force_authenticate(self.cover)
         queue = self.client.get('/api/catalogue/submissions/')
         self.assertEqual(queue.status_code, 200, queue.data)
-        self.assertTrue(next(row for row in queue.data['results'] if row['id'] == item.pk)['can_review'])
+        self.assertNotIn(item.pk, [row['id'] for row in queue.data['results']])
         result = self.client.post(f'/api/catalogue/submissions/{item.pk}/review/', {'decision': 'reject', 'note': 'Needs details'}, format='json')
-        self.assertEqual(result.status_code, 200, result.data)
+        self.assertEqual(result.status_code, 403, result.data)
+        self.client.force_authenticate(self.head)
+        self.assertEqual(self.client.post(f'/api/catalogue/submissions/{item.pk}/review/', {'decision':'reject','note':'Needs details'}).status_code, 200)
 
     def test_overdue_rules_notify_selected_role_for_non_finance_stage_once(self):
         rule = EscalationRule.objects.create(name='Department deadline', approval_level=self.level,
