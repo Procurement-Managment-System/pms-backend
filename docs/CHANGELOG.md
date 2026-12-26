@@ -2,6 +2,8 @@
 
 ## 2026-12-26 (EAT)
 
+- Include the authenticated account’s stored profile image URL in its session identity response, including restrictive roles. No permissions or account-editing access changed.
+
 - Documentation refresh: reconcile the backend handoff with current SSO routes, disabled-by-default open access and role-scoped notification reconciliation. Use current URL registrations, permissions and tests as the integration source of truth. No runtime or deployment changes.
 
 - #36: Catalogue publication and suggestion decisions are restricted to eligible Finance/Finance Officer accounts; SSO requires a current Finance grant. CFO legacy requisition work is unchanged. Non-Finance catalogue delegates cannot receive or act on publication requests.
