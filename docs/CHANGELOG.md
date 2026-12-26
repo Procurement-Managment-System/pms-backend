@@ -2,6 +2,8 @@
 
 ## 2026-12-26 (EAT)
 
+- Use the verified Green Hill Auth `google_picture` claim for SSO profile images at sign-in and periodic recheck; do not reuse PMS-local or uploaded Auth avatars for staff. Keep supplier/local account photos unchanged; absence of a verified Google picture yields initials.
+
 - Include the authenticated account’s stored profile image URL in its session identity response, including restrictive roles. No permissions or account-editing access changed.
 
 - Documentation refresh: reconcile the backend handoff with current SSO routes, disabled-by-default open access and role-scoped notification reconciliation. Use current URL registrations, permissions and tests as the integration source of truth. No runtime or deployment changes.
@@ -12,3 +14,8 @@
 - Tested on isolated PostgreSQL with dummy records: 151 tests passed (notification, catalogue, routing, catalogue workflow, lifecycle and queue serializer regression). External Auth propagation and hosted browser UAT remain unverified.
 - Workflow queue responses now include the existing requisition `is_emergency` and `request_type` fields, without broadening queue visibility or modifying procurement behavior. Authorized and unrelated-user API access covered by the same passing suite.
 - #36: Catalogue & categories configuration proposals now resolve current independent Finance reviewers instead of trusting stale stored reviewer assignments. The existing cover rules for school/department, cost centre, and budget approvals are unchanged. Catalogue configuration inbox, assigned queue and review endpoint reject revoked grants and wrong roles. The 262-test expanded regression run had only a test fixture ID-type mismatch; after correcting that assertion, the dedicated configuration regression passed. The earlier full-suite attempt was stopped after 526 passing tests to add this security correction.
+
+
+## 2026-12-26
+
+- Avoid repeating identical successful directory snapshots within 60 seconds; preserve user-specific authorization and membership checks.

@@ -31,9 +31,10 @@ from .sessions import (
     SSO_SESSION_KEY,
     describe_auth_failure,
     fetch_greenhill_userinfo,
+    google_picture_from_claims,
     has_pms_access,
 )
-from .organisation_directory import sync_auth_organisation_directory
+from .organisation_directory import sync_auth_organisation_directory_if_changed
 
 logger = logging.getLogger(__name__)
 
@@ -155,7 +156,7 @@ def callback_view(request):
     # Read the same client-scoped permissions at sign-in and on session recheck.
     # Some providers return only identity claims in the ID token.
     remember_assignment_grants(issuer=identity.issuer, subject=subject, claims=claims)
-    sync_auth_organisation_directory(claims)
+    sync_auth_organisation_directory_if_changed(claims)
     sync_auth_organisation_assignments(identity.user, claims)
     sync_auth_shop_assignments(identity.user, claims)
     login(request, identity.user, backend="django.contrib.auth.backends.ModelBackend")
@@ -164,5 +165,6 @@ def callback_view(request):
         "subject": subject,
         "access_token": access_token,
         "checked_at": time(),
+        "google_picture": google_picture_from_claims(claims),
     }
     return redirect(settings.FRONTEND_URL)

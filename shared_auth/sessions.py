@@ -17,7 +17,7 @@ from .organisation_assignments import (
     sync_auth_organisation_assignments,
     sync_auth_shop_assignments,
 )
-from .organisation_directory import sync_auth_organisation_directory
+from .organisation_directory import sync_auth_organisation_directory_if_changed
 
 logger = logging.getLogger(__name__)
 
@@ -42,6 +42,22 @@ def fetch_greenhill_userinfo(access_token, registry):
         timeout=5,
         allow_redirects=False,
     )
+
+
+def google_picture_from_claims(claims):
+    """Accept only the explicit Google photo of the verified Auth subject."""
+    value = claims.get("google_picture")
+    if claims.get("email_verified") is not True or not isinstance(value, str) or len(value) > 2048:
+        return ""
+    try:
+        url = urlsplit(value)
+        host = url.hostname or ""
+        if (url.scheme == "https" and (host == "googleusercontent.com" or host.endswith(".googleusercontent.com"))
+                and not url.username and not url.password and url.port in (None, 443)):
+            return value
+    except ValueError:
+        pass
+    return ""
 
 
 def has_pms_access(claims):
@@ -133,10 +149,10 @@ class GreenHillSessionMiddleware(MiddlewareMixin):
             logout(request)
         else:
             remember_assignment_grants(issuer=sso["issuer"], subject=sso["subject"], claims=claims)
-            sync_auth_organisation_directory(claims)
+            sync_auth_organisation_directory_if_changed(claims)
             sync_auth_organisation_assignments(request.user, claims)
             sync_auth_shop_assignments(request.user, claims)
-            request.session[SSO_SESSION_KEY] = {**sso, "checked_at": now}
+            request.session[SSO_SESSION_KEY] = {**sso, "checked_at": now, "google_picture": google_picture_from_claims(claims)}
         return None
 
     @staticmethod
