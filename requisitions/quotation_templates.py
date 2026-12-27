@@ -158,6 +158,8 @@ def word_document(document):
     heading = "REQUEST FOR PROPOSAL" if content.get("kind") == "RFP" else "REQUEST FOR QUOTATION"
     body = [paragraph("GREENHILL SCHOOLS", True, 36), *[paragraph(value, index == 0) for index, value in enumerate(school_header(content)) if value],
             paragraph(heading, True, 32, "FFFFFF", shaded=True), paragraph(f"Reference: {document.reference}     Date issued: {display_date(content['issued_on'])}"),
+            paragraph("Submission deadline: " + (format_kampala_datetime(content["closing_at"]) if content.get("closing_at") else "see your invitation"), True, 24),
+            paragraph("Deliver to: " + (content.get("location") or ", ".join(s.get("name", "") for s in content.get("schools", [])) or "as stated by Procurement")),
             paragraph("Supplier / business name: __________________________________________", True),
             paragraph("Required delivery date: " + display_date(content.get("required_delivery_date")), True),
             paragraph("Supplier's proposed delivery date: _________________________________")]
@@ -174,8 +176,18 @@ def word_document(document):
     for label in ["Subtotal", "Discount", "VAT / tax", "Delivery / other charges", "TOTAL COST · UGX"]:
         table.append('<w:tr>' + cell(label, sum(widths[:5]), span=5) + cell("", widths[5]) + '</w:tr>')
     body.append(''.join(table) + '</w:tbl>')
-    body.extend(paragraph(text) for text in ["Prices to be completed by the supplier in Uganda shillings (UGX).", "Payment terms: _____________________     Offer valid until: _____________________",
-                "Authorised supplier representative: _________________________________________", "Signature / stamp: _____________________________________________________", content.get("instructions", ""), "Return the completed file to Procurement."])
+    body.extend(paragraph(text) for text in ["Prices to be completed by the supplier in Uganda shillings (UGX), including all taxes and delivery unless shown separately.",
+                "Payment terms: _____________________     Offer valid until: _____________________"])
+    body.append(paragraph("How to respond", True))
+    body.extend(paragraph(text) for text in [
+        "1. Submit your quotation in the GreenHill supplier portal (the link in your invitation email) before the deadline.",
+        '2. Enter a unit cost for every item you can supply; write "Not quoted" for any you cannot.',
+        "3. Attach this form signed and stamped, with any brochures or certificates asked for.",
+        "4. Ask questions through Clarifications in the portal; late quotations are not considered."])
+    if content.get("instructions"):
+        body.extend([paragraph("Instructions from Procurement", True), paragraph(content["instructions"])])
+    body.extend(paragraph(text, True) for text in ["Authorised supplier representative: _________________________________________",
+                "Signature and stamp: ______________________________     Date: ____________________"])
     output = BytesIO()
     with ZipFile(output, "w", ZIP_DEFLATED) as archive:
         archive.writestr("[Content_Types].xml", '<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>')
@@ -214,12 +226,20 @@ def pdf_document(document):
         stream.set_data('\n'.join(commands).encode('cp1252', errors='replace'))
         page[NameObject('/Contents')] = writer._add_object(stream)
 
+    def continuation():
+        text(42, 797, 'GREENHILL SCHOOLS', 20, True)
+        text(468, 797, 'PROCUREMENT', 9, True)
+        text(468, 783, 'SUPPLIER COPY', 8)
+        text(42, 770, f"{'Request for proposal' if content.get('kind') == 'RFP' else 'Request for quotation'} {document.reference} (continued)", 9, True)
+        return 745
+
     def start():
         text(42, 797, 'GREENHILL SCHOOLS', 20, True)
         for index, line in enumerate(filter(None, school_header(content))):
             text(42, 778 - index * 12, line, 9)
         text(468, 797, 'PROCUREMENT', 9, True)
         text(468, 783, 'SUPPLIER COPY', 8)
+        text(468, 771, 'SENT' if content.get('sent') else 'PREPARED', 8, True)
         rect(42, 690, 511, 58, '0.09 0.16 0.27')
         rect(42, 690, 4, 58, '0.77 0.60 0.29')
         text(56, 726, 'REQUEST FOR', 11, True, '1 1 1')
@@ -227,24 +247,27 @@ def pdf_document(document):
         text(375, 726, 'REFERENCE NUMBER', 8, True, '1 1 1')
         text(375, 710, document.reference, 10, True, '1 1 1')
         text(375, 698, 'Issued ' + display_date(content.get('issued_on')), 8, color='1 1 1')
-        text(42, 676, "SENT" if content.get("sent") else "PREPARED", 8, True)
-        if content.get("closing_at"):
-            text(270, 676, "Closing: " + format_kampala_datetime(content["closing_at"]), 8)
+        # UAT 22 Dec: the deadline, where to deliver and who is asking come first.
+        text(42, 672, 'SUBMISSION DEADLINE', 8, True)
+        text(42, 659, format_kampala_datetime(content["closing_at"]) if content.get("closing_at") else 'See your invitation', 11, True, '0.62 0.16 0.12')
         if content.get("opening_at"):
-            text(270, 662, "Opening: " + format_kampala_datetime(content["opening_at"]), 8)
-        text(42, 665, 'REQUESTING SCHOOL / BUSINESS UNIT', 8, True)
-        text(42, 650, ', '.join(s.get('name', '') for s in content.get('schools', [])) or 'Not specified', 9)
-        text(42, 628, 'SUPPLIER / BUSINESS NAME: __________________________________________', 9, True)
-        rect(42, 585, 511, 29, '0.93 0.95 0.97')
-        text(50, 602, 'REQUIRED DELIVERY DATE', 8, True)
-        text(50, 590, display_date(content.get('required_delivery_date')) or 'Not specified', 9)
-        text(300, 602, 'SUPPLIER PROPOSED DATE', 8, True)
-        text(300, 590, '_________________________', 9)
-        text(42, 565, 'ITEMS & SPECIFICATIONS', 10, True)
-        rect(42, 540, 511, 18, '0.09 0.16 0.27')
+            text(300, 672, 'BIDS OPENED', 8, True)
+            text(300, 659, format_kampala_datetime(content["opening_at"]), 9)
+        text(42, 638, 'REQUESTING SCHOOL / BUSINESS UNIT', 8, True)
+        text(42, 626, ', '.join(s.get('name', '') for s in content.get('schools', [])) or 'Greenhill Schools', 9)
+        text(300, 638, 'DELIVER TO', 8, True)
+        text(300, 626, content.get('location') or ', '.join(s.get('name', '') for s in content.get('schools', [])) or 'As stated by Procurement', 9)
+        text(42, 604, 'SUPPLIER / BUSINESS NAME: __________________________________________', 9, True)
+        rect(42, 563, 511, 29, '0.93 0.95 0.97')
+        text(50, 580, 'REQUIRED DELIVERY DATE', 8, True)
+        text(50, 568, display_date(content.get('required_delivery_date')) or 'Not specified', 9)
+        text(300, 580, 'SUPPLIER PROPOSED DATE', 8, True)
+        text(300, 568, '_________________________', 9)
+        text(42, 543, 'ITEMS & SPECIFICATIONS', 10, True)
+        rect(42, 518, 511, 18, '0.09 0.16 0.27')
         for x, label in ((48, 'NO.'), (75, 'ITEM / SPECIFICATION'), (330, 'UOM'), (380, 'QTY'), (420, 'UNIT COST'), (485, 'TOTAL COST')):
-            text(x, 546, label, 7, True, '1 1 1')
-        return 540
+            text(x, 524, label, 7, True, '1 1 1')
+        return 518
 
     y = start()
     for number, item in enumerate(content['items'], 1):
@@ -270,19 +293,33 @@ def pdf_document(document):
         y -= 18
         rect(300, y, 253, 17, '0.09 0.16 0.27' if label.startswith('TOTAL') else '0.94 0.96 0.98')
         text(308, y + 5, label, 8, label.startswith('TOTAL'), '1 1 1' if label.startswith('TOTAL') else '0.10 0.17 0.29')
-    y -= 24
-    terms = content.get("payment_terms") or "Supplier to provide"
+    y -= 26
+    terms = content.get("payment_terms") or "Supplier to state"
     validity = content.get("price_valid_days")
-    text(42, y, f"Payment terms: {terms}", 9, True)
-    text(42, y - 12, f"Offer validity: {validity} days" if validity else "Offer valid until: Supplier to provide", 9)
-    text(42, y - 20, 'Authorised supplier representative: ________________________________________', 9, True)
-    y -= 42
+    closing = format_kampala_datetime(content["closing_at"]) if content.get("closing_at") else "the deadline"
+    lines = [
+        ("TERMS", True),
+        (f"Payment terms: {terms}", False),
+        (f"Offer validity: {validity} days" if validity else "Offer valid until: ______________________ (supplier to state)", False),
+        ("Prices in Uganda shillings (UGX), including all taxes and delivery unless shown separately above.", False),
+        ("", False),
+        ("HOW TO RESPOND", True),
+        (f"1. Submit your quotation in the GreenHill supplier portal (the link in your invitation email) before {closing}.", False),
+        ("2. Enter a unit cost for every item you can supply; write \"Not quoted\" for any you cannot.", False),
+        ("3. Attach this form signed and stamped, with any brochures or certificates asked for.", False),
+        ("4. Ask questions through Clarifications in the portal; late quotations are not considered.", False),
+    ]
     if content.get('instructions'):
-        for line in ['Instructions:'] + [part for original in content['instructions'].splitlines() for part in (wrap(original, width=88) or [''])]:
+        lines += [("", False), ("INSTRUCTIONS FROM PROCUREMENT", True)]
+        lines += [(part, False) for original in content['instructions'].splitlines() for part in (wrap(original, width=92) or [''])]
+    lines += [("", False), ("Authorised supplier representative: ____________________________________", True),
+              ("Signature and stamp: ______________________________     Date: ____________________", True)]
+    for line, bold in lines:
+        for part in (wrap(line, width=96) or ['']) if not bold else [line]:
             if y < 55:
-                finish(); page_number += 1; commands.clear(); y = start() - 20
-            text(42, y, line, 9, line == 'Instructions:')
-            y -= 12
+                finish(); page_number += 1; commands.clear(); y = continuation()
+            text(42, y, part, 9, bold)
+            y -= 14 if bold else 12
     finish()
     output = BytesIO()
     writer.write(output)

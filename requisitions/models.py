@@ -964,6 +964,35 @@ class Award(models.Model):
     )
     reference = models.CharField(max_length=32, unique=True)
 
+    class BudgetRevision(models.TextChoices):
+        NOT_REQUIRED = "NOT_REQUIRED", "Not required"
+        PENDING = "PENDING", "Waiting for Finance"
+        APPROVED = "APPROVED", "Approved by Finance"
+        REJECTED = "REJECTED", "Rejected by Finance"
+
+    # An award above the approved amount waits for Finance to approve the
+    # higher amount before it can be finalized (see award_budget.py).
+    budget_revision_status = models.CharField(
+        max_length=16, choices=BudgetRevision.choices, default=BudgetRevision.NOT_REQUIRED,
+    )
+    budget_revision_amount = models.DecimalField(max_digits=14, decimal_places=2, null=True, blank=True)
+    budget_revision_note = models.TextField(blank=True)
+    budget_revision_decided_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL,
+        related_name="award_budget_decisions",
+    )
+    budget_revision_decided_at = models.DateTimeField(null=True, blank=True)
+
+    class NextDocument(models.TextChoices):
+        PURCHASE_ORDER = "PURCHASE_ORDER", "Purchase order"
+        CONTRACT = "CONTRACT", "Contract"
+
+    # UAT 22 Dec: one post-award stage. Procurement chooses a purchase order
+    # (e.g. books) or a contract (e.g. construction or a service), and that one
+    # document covers every line. Blank on older awards: a mixed request then
+    # still gets a contract for its services and an order for its goods.
+    next_document = models.CharField(max_length=16, choices=NextDocument.choices, blank=True, default="")
+
 
 class SingleSourcePurchase(models.Model):
     """An immutable sourcing decision following the existing requisition approvals."""

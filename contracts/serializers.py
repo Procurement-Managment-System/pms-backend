@@ -108,7 +108,13 @@ class ContractSerializer(RecordActivityMixin, serializers.ModelSerializer):
 
     def validate_service_requisition(self, attrs, requisition):
         from requisitions.catalogue_workflow import validate_fulfilment
-        validate_fulfilment(requisition, attrs.get('value', getattr(self.instance, 'value', None)), 'services')
+        from requisitions.models import Award
+        from requisitions.orders import chosen_document
+        chosen = chosen_document(requisition)
+        if chosen == Award.NextDocument.PURCHASE_ORDER:
+            raise serializers.ValidationError({"requisition": "This award goes to a purchase order, not a contract."})
+        whole = chosen == Award.NextDocument.CONTRACT
+        validate_fulfilment(requisition, attrs.get('value', getattr(self.instance, 'value', None)), None if whole else 'services')
         from requisitions.models import PurchaseOrder, Requisition, SingleSourcePurchase
         from requisitions.orders import (
             _check_order_access, awarded_line_prices, finalized_purchase_order_award,
@@ -129,14 +135,14 @@ class ContractSerializer(RecordActivityMixin, serializers.ModelSerializer):
         request = self.context.get("request")
         if self.instance is None and request:
             _check_order_access(request, requisition)
-        from requisitions.services import requisition_total
+        from requisitions.award_budget import approved_amount
 
-        approved = requisition.budget_reserved_amount or requisition_total(requisition)
+        approved = approved_amount(requisition)
         goods_commitment = 0
-        if requisition.request_type == Requisition.RequestType.MIXED:
+        if requisition.request_type == Requisition.RequestType.MIXED and not whole:
             goods_commitment = PurchaseOrder.objects.filter(requisition=requisition).values_list("total", flat=True).first() or 0
         if value is None or value + goods_commitment > approved:
-            raise serializers.ValidationError({"value": "The contract exceeds the approved requisition amount."})
+            raise serializers.ValidationError({"value": "The contract exceeds the approved requisition amount. If the award is above it, ask Finance to approve the higher award amount first."})
         solicitation = purchase_order_solicitation(requisition)
         if solicitation:
             award = finalized_purchase_order_award(solicitation)
@@ -147,7 +153,7 @@ class ContractSerializer(RecordActivityMixin, serializers.ModelSerializer):
             prices = awarded_line_prices(requisition, solicitation, quote, items)
             service_items = (
                 [item for item in items if item.item_type == Requisition.RequestType.SERVICES]
-                if requisition.request_type == Requisition.RequestType.MIXED else items
+                if requisition.request_type == Requisition.RequestType.MIXED and not whole else items
             )
             if prices and service_items:
                 expected = sum(prices[item.pk] * item.quantity for item in service_items)
@@ -169,7 +175,7 @@ class ContractSerializer(RecordActivityMixin, serializers.ModelSerializer):
             if not SingleSourcePurchase.objects.filter(requisition=requisition, supplier=supplier).exists():
                 raise serializers.ValidationError({"supplier": "Use the supplier on an approved sourcing decision."})
             items = requisition.items.select_related("catalogue_item")
-            if requisition.request_type == Requisition.RequestType.MIXED:
+            if requisition.request_type == Requisition.RequestType.MIXED and not whole:
                 items = items.filter(item_type=Requisition.RequestType.SERVICES)
             items = list(items)
             if not items or any(not item.estimated_unit_cost or item.estimated_unit_cost <= 0 for item in items):

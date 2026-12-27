@@ -8,6 +8,8 @@ from .views import (
     ContractFileView,
     ContractExtractView,
     ContractLookupView,
+    ContractTemplateView,
+    ContractExportView,
 )
 
 urlpatterns = [
@@ -16,7 +18,9 @@ urlpatterns = [
     path("extract/", ContractExtractView.as_view(), name="contract-extract"),
     path("lookups/suppliers/", ContractLookupView.as_view(), {"resource": "suppliers"}, name="contract-supplier-lookup"),
     path("lookups/departments/", ContractLookupView.as_view(), {"resource": "departments"}, name="contract-department-lookup"),
+    path("templates/", ContractTemplateView.as_view(), name="contract-template"),
     path("<int:pk>/", ContractView.as_view(), name="contract-detail"),
+    path("<int:pk>/export/", ContractExportView.as_view(), name="contract-export"),
     path("<int:pk>/actions/", ContractActionView.as_view(), name="contract-action"),
     path(
         "<int:pk>/<str:resource>/",

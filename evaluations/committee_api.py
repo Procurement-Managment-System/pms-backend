@@ -659,6 +659,9 @@ class CommitteeMemberSubmitView(APIView):
             present = set(assignment.scores.filter(quote=quote).values_list("criterion_id", flat=True))
             if present != {c.pk for c in criteria}:
                 return _error("scores_incomplete", "Score every criterion for every quote before submission.", 409)
+        # UAT 22 Dec: quality is judged by people, who justify each technical score.
+        if assignment.scores.filter(criterion__section=EvaluationCriterion.Section.TECHNICAL, comment__regex=r"^\s*$").exists():
+            return _error("justification_required", "Justify every technical (quality) score with a comment before submission.", 409)
         decision = request.data.get("recommendation", {})
         choice = decision.get("decision")
         quote_id = decision.get("quote")

@@ -385,6 +385,10 @@ if PMS_SSO_ENABLED and not all((
     raise ImproperlyConfigured('PMS SSO requires complete OIDC configuration.')
 
 SUPPLIER_INVITATION_VALID_DAYS = config("SUPPLIER_INVITATION_VALID_DAYS", default=14, cast=int)
+# UAT 22 Dec: catalogue requests go to Finance for a budget check after the
+# school/shop approver and before Procurement.
+CATALOGUE_FINANCE_STEP = config('CATALOGUE_FINANCE_STEP', default=True, cast=bool)
+
 SUPPLIER_REGISTRATION_INVITATION_REQUIRED = config(
     "SUPPLIER_REGISTRATION_INVITATION_REQUIRED", default=True, cast=bool,
 )

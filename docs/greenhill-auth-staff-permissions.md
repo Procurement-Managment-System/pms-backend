@@ -30,6 +30,8 @@ The tables below are those defaults.
 | Code | PMS capability |
 | --- | --- |
 | `pms.request.create` | Create and track a staff requisition |
+| `pms.request.all_schools` | Raise requests for any school, not only linked schools (Head of Admin, Rector, Finance, CFO) |
+| `pms.request.all_shops` | Raise requests for any shop, not only linked shops (General Manager, Operations Manager) |
 | `pms.requisition.review` | Be assigned as a catalogue/request reviewer |
 | `pms.requisition.approve` | Be assigned as a school or shop approver |
 | `pms.finance.access` | Open Finance workspaces and finance endpoints |
@@ -59,6 +61,10 @@ scope remain PMS configuration data.
 | Store Manager | `pms.request.create`, `pms.store.manage` |
 | System Administrator | `pms.request.create`, `pms.system.admin`, `pms.finance.access`, `pms.procurement.manage` |
 | Internal Auditor | `pms.audit.read` |
+
+`pms.request.all_schools` and `pms.request.all_shops` are role defaults pushed by
+`python manage.py sync_authorization`. A role is still recognised at sign-in
+without them, so they can be granted or removed per role in Auth at any time.
 
 Auth UserInfo also exposes placement name arrays `campuses`, `schools`, and
 `departments`; it does not currently send placement IDs or a `sections` claim.

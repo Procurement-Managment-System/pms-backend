@@ -3210,6 +3210,8 @@ class SolicitationAwardListCreateView(generics.GenericAPIView):
                 instance=award,
                 details=f"Award draft {award.reference} created.",
             )
+            from .award_budget import flag_if_over_budget
+            flag_if_over_budget(award)
         return Response(AwardSerializer(award).data, status=status.HTTP_201_CREATED)
 
 
@@ -3227,7 +3229,7 @@ class SolicitationAwardFinalizeView(generics.GenericAPIView):
     permission_classes = [CanManageSupplierAwards, AuditorReadOnly]
     serializer_class = AwardSerializer
 
-    @extend_schema(tags=["AWARDS"], summary="Finalize an award", request=None, responses={200: AwardSerializer, 409: OpenApiTypes.OBJECT})
+    @extend_schema(tags=["AWARDS"], summary="Finalize an award and choose its one follow-on document", request=OpenApiTypes.OBJECT, responses={200: AwardSerializer, 409: OpenApiTypes.OBJECT})
     def post(self, request, pk, award_id):
         from .sourcing import transition_quote_status
         from notifications.models import NotificationEvent
@@ -3235,10 +3237,19 @@ class SolicitationAwardFinalizeView(generics.GenericAPIView):
             award = Award.objects.select_for_update().select_related("winning_quote", "solicitation").get(pk=award_id, solicitation_id=pk)
             if award.status == Award.Status.FINALIZED:
                 raise AwardConflict("Award has already been finalized.")
+            if award.budget_revision_status == Award.BudgetRevision.PENDING:
+                raise AwardConflict("This award is above the approved amount. Finance must approve the higher amount before it is finalized.")
+            if award.budget_revision_status == Award.BudgetRevision.REJECTED:
+                raise AwardConflict("Finance rejected the higher amount for this award. Revise the request or choose another quote.")
+            from .orders import allowed_documents, default_document
+            document = request.data.get("next_document") or default_document(award.requisition)
+            if document and document not in allowed_documents(award.requisition):
+                raise ValidationError({"next_document": "Goods are ordered on a purchase order. Choose a purchase order."})
+            award.next_document = document
             award.status = Award.Status.FINALIZED
             award.finalized_at = timezone.now()
             award.finalized_by = request.user
-            award.save(update_fields=["status", "finalized_at", "finalized_by"])
+            award.save(update_fields=["status", "finalized_at", "finalized_by", "next_document"])
             transition_quote_status(award.winning_quote, SupplierQuote.Status.AWARDED, request)
             winning_user_ids = set(
                 award.winning_quote.invitation.supplier.accounts.values_list("user_id", flat=True)
@@ -3270,6 +3281,8 @@ class SolicitationAwardFinalizeView(generics.GenericAPIView):
                 related=award,
                 deduplication_key=f"award-winner:{award.pk}",
             )
+        from .award_emails import send_award_outcome_emails
+        transaction.on_commit(lambda: send_award_outcome_emails(award))
         procurement_users = users_with_permission(PROCUREMENT_OFFICER_PERMISSION).distinct()
         notify_users(
             procurement_users,
@@ -3279,6 +3292,74 @@ class SolicitationAwardFinalizeView(generics.GenericAPIView):
                 f"Award {award.reference} for {award.winning_quote.invitation.supplier.name} "
                 f"was approved by {request.user.get_full_name() or request.user.get_username()}. "
                 "Create the purchase order for this requisition."
+            ),
+            related=award,
+        )
+        return Response(AwardSerializer(award).data)
+
+
+class AwardBudgetRevisionQueueView(generics.GenericAPIView):
+    """Awards above the approved amount that wait for Finance."""
+
+    serializer_class = AwardSerializer
+
+    @extend_schema(tags=["AWARDS"], summary="List awards waiting for Finance to approve a higher amount",
+        responses={200: AwardSerializer(many=True)})
+    def get(self, request):
+        from shared_auth.grants import has_pms_permission
+        if not has_pms_permission(request.user, FINANCE_REVIEW_PERMISSION):
+            raise PermissionDenied("Only Finance can see awards waiting for a higher amount.")
+        awards = Award.objects.filter(budget_revision_status=Award.BudgetRevision.PENDING).select_related(
+            "requisition", "winning_quote__invitation__supplier", "finalized_by", "budget_revision_decided_by",
+        ).order_by("awarded_at")
+        return Response(AwardSerializer(awards, many=True).data)
+
+
+class SolicitationAwardBudgetRevisionView(generics.GenericAPIView):
+    """Finance approves or rejects an award that is above the approved amount."""
+
+    serializer_class = AwardSerializer
+
+    @extend_schema(tags=["AWARDS"], summary="Approve or reject an award above the approved amount",
+        request=OpenApiTypes.OBJECT, responses={200: AwardSerializer, 403: OpenApiTypes.OBJECT, 409: OpenApiTypes.OBJECT})
+    def post(self, request, pk, award_id):
+        from shared_auth.grants import FINANCE_REVIEW_PERMISSION, has_pms_permission
+        if not has_pms_permission(request.user, FINANCE_REVIEW_PERMISSION):
+            raise PermissionDenied("Only Finance can approve a higher award amount.")
+        decision = request.data.get("decision")
+        note = (request.data.get("note") or "").strip()
+        if decision not in ("approve", "reject"):
+            raise ValidationError({"decision": "Choose approve or reject."})
+        if decision == "reject" and not note:
+            raise ValidationError({"note": "Give a reason for rejecting the higher amount."})
+        with transaction.atomic():
+            award = get_object_or_404(Award.objects.select_for_update(), pk=award_id, solicitation_id=pk)
+            if award.budget_revision_status != Award.BudgetRevision.PENDING:
+                raise AwardConflict("This award is not waiting for a Finance decision.")
+            if award.awarded_by_id == request.user.pk:
+                raise PermissionDenied("You cannot approve the amount of an award you created.")
+            award.budget_revision_status = (
+                Award.BudgetRevision.APPROVED if decision == "approve" else Award.BudgetRevision.REJECTED
+            )
+            award.budget_revision_note = note
+            award.budget_revision_decided_by = request.user
+            award.budget_revision_decided_at = timezone.now()
+            award.save(update_fields=[
+                "budget_revision_status", "budget_revision_note",
+                "budget_revision_decided_by", "budget_revision_decided_at",
+            ])
+            record_audit(
+                action=AuditLog.Action.UPDATE, module="requisitions", request=request, instance=award,
+                details=f"Finance {'approved' if decision == 'approve' else 'rejected'} the higher amount "
+                        f"UGX {award.budget_revision_amount:,.0f} for {award.reference}. {note}".strip(),
+            )
+        notify_users(
+            users_with_permission(PROCUREMENT_OFFICER_PERMISSION).distinct(),
+            event="general",
+            title="Higher award amount " + ("approved" if decision == "approve" else "rejected"),
+            message=(
+                f"Finance {'approved' if decision == 'approve' else 'rejected'} UGX {award.budget_revision_amount:,.0f} "
+                f"for {award.reference}." + (" You can finalize the award." if decision == "approve" else f" Reason: {note}")
             ),
             related=award,
         )

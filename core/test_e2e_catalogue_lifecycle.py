@@ -39,7 +39,7 @@ def grant(user, *, review=False, approve=False):
     return user
 
 
-@override_settings(OIDC_ISSUER=ISSUER)
+@override_settings(OIDC_ISSUER=ISSUER, CATALOGUE_FINANCE_STEP=False)
 class CatalogueLifecycleTests(legacy.P8LifecycleTests):
     # The legacy lifecycle runs in its own class; this one runs the catalogue lifecycle.
     test_p8_purchase_request_runs_from_request_to_payment = None

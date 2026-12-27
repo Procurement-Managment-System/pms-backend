@@ -1997,6 +1997,8 @@ class SupplierAwardAcceptanceTests(APITestCase):
             title="Awarded supply",
             status=Requisition.Status.APPROVED,
             request_type=Requisition.RequestType.GOODS,
+            # Approved above both quotes, so the award needs no Finance step.
+            budget_reserved_amount="1000.00",
         )
         self.solicitation = Solicitation.objects.create(
             requisition=self.requisition,

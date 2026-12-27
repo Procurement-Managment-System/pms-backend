@@ -19,7 +19,6 @@ from notifications.services import notify_user, notify_users
 from suppliers.models import Supplier
 
 from .models import Award, BidEvaluation, ConflictOfInterestDeclaration, PurchaseOrder, Requisition, SingleSourcePurchase, SupplierQuote
-from .services import requisition_total
 
 
 def _check_order_access(request, requisition, *, allow_cfo=False):
@@ -64,7 +63,34 @@ def finalized_purchase_order_award(solicitation):
     ).select_related("winning_quote__invitation").first()
 
 
+def chosen_document(requisition):
+    """The one document the finalized award leads to, or '' for older awards."""
+    award = Award.objects.filter(requisition=requisition, status=Award.Status.FINALIZED).exclude(
+        next_document="").order_by("-pk").values_list("next_document", flat=True).first()
+    return award or ""
+
+
+def allowed_documents(requisition):
+    """Goods go on a purchase order; services and mixed requests may use either."""
+    if requisition.request_type == Requisition.RequestType.GOODS:
+        return [Award.NextDocument.PURCHASE_ORDER]
+    return [Award.NextDocument.PURCHASE_ORDER, Award.NextDocument.CONTRACT]
+
+
+def default_document(requisition):
+    if requisition.request_type == Requisition.RequestType.SERVICES:
+        return Award.NextDocument.CONTRACT
+    if requisition.request_type == Requisition.RequestType.GOODS:
+        return Award.NextDocument.PURCHASE_ORDER
+    return ""
+
+
 def purchase_order_items(requisition, items):
+    chosen = chosen_document(requisition)
+    if chosen == Award.NextDocument.CONTRACT:
+        raise ValidationError({"requisition": "This award goes to a contract, not a purchase order."})
+    if chosen == Award.NextDocument.PURCHASE_ORDER:
+        return items
     if requisition.request_type == Requisition.RequestType.MIXED:
         return [item for item in items if item.item_type == Requisition.RequestType.GOODS]
     return items
@@ -174,8 +200,10 @@ def generate_purchase_order(data, request):
             "item_type": item.item_type or requisition.request_type, "unit_price": str(price), "total": str(line_total),
         })
     from .catalogue_workflow import validate_fulfilment
-    validate_fulfilment(requisition, total, 'goods' if any(item.item_type == 'goods' for item in items) else 'services')
-    approved = requisition.budget_reserved_amount or requisition_total(requisition)
+    validate_fulfilment(requisition, total, None if chosen_document(requisition) else (
+        'goods' if any(item.item_type == 'goods' for item in items) else 'services'))
+    from .award_budget import approved_amount
+    approved = approved_amount(requisition)
     service_commitment = 0
     if requisition.request_type == Requisition.RequestType.MIXED:
         contract = getattr(requisition, "service_contract", None)
@@ -274,7 +302,8 @@ def edit_purchase_order(order_id, data, request):
         order.lines = lines
         order.total = sum((Decimal(line["total"]) for line in lines), Decimal("0.00"))
 
-    approved = requisition.budget_reserved_amount or requisition_total(requisition)
+    from .award_budget import approved_amount
+    approved = approved_amount(requisition)
     service_commitment = 0
     if requisition.request_type == Requisition.RequestType.MIXED:
         contract = getattr(requisition, "service_contract", None)

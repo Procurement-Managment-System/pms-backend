@@ -13,7 +13,7 @@ from .issues_api import (
     AuditIssueListCreateView,
     AuditIssueReplyView,
 )
-from .requests_api import AuditRequestHistoryView, AuditRequestPanelView
+from .requests_api import AuditRequestHistoryExportView, AuditRequestHistoryView, AuditRequestPanelView
 from .views import (
     AuditLogDetailView,
     AuditLogListView,
@@ -35,6 +35,7 @@ urlpatterns = [
     path("audit/documents/<int:pk>/download/", AuditDocumentDownloadView.as_view(), name="audit-document-download"),
     path("audit/requests/<int:pk>/", AuditRequestPanelView.as_view(), name="audit-request-panel"),
     path("audit/requests/<int:pk>/history/", AuditRequestHistoryView.as_view(), name="audit-request-history"),
+    path("audit/requests/<int:pk>/history/export/", AuditRequestHistoryExportView.as_view(), name="audit-request-history-export"),
     path("audit/issues/", AuditIssueListCreateView.as_view(), name="audit-issue-list"),
     path("audit/issues/<int:pk>/", AuditIssueDetailView.as_view(), name="audit-issue-detail"),
     path("audit/issues/<int:pk>/reply/", AuditIssueReplyView.as_view(), name="audit-issue-reply"),

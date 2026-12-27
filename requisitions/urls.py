@@ -47,6 +47,8 @@ from .views import (
     SolicitationAwardListCreateView,
     SolicitationAwardDetailView,
     SolicitationAwardFinalizeView,
+    SolicitationAwardBudgetRevisionView,
+    AwardBudgetRevisionQueueView,
 )
 
 
@@ -85,6 +87,8 @@ urlpatterns = [
     path("solicitations/<int:pk>/awards/", SolicitationAwardListCreateView.as_view(), name="solicitation-award-list"),
     path("solicitations/<int:pk>/awards/<int:award_id>/", SolicitationAwardDetailView.as_view(), name="solicitation-award-detail"),
     path("solicitations/<int:pk>/awards/<int:award_id>/finalize/", SolicitationAwardFinalizeView.as_view(), name="solicitation-award-finalize"),
+    path("awards/budget-revisions/", AwardBudgetRevisionQueueView.as_view(), name="award-budget-revision-queue"),
+    path("solicitations/<int:pk>/awards/<int:award_id>/budget-revision/", SolicitationAwardBudgetRevisionView.as_view(), name="solicitation-award-budget-revision"),
     path("solicitations/<int:pk>/clarifications/", SolicitationClarificationListView.as_view(), name="solicitation-clarification-list"),
     path("solicitations/<int:pk>/clarifications/<int:cid>/respond/", SolicitationClarificationRespondView.as_view(), name="solicitation-clarification-respond"),
     path("<int:pk>/purchase-order/generate/", RequisitionPurchaseOrderGenerateView.as_view(), name="requisition-purchase-order-generate"),
