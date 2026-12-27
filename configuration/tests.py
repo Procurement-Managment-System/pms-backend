@@ -25,6 +25,7 @@ from .models import (
     ProcurementRule,
     SystemSetting,
     WorkflowRoute,
+    WorkflowRouteStage,
     FinancialYear,
     BudgetAllocation,
     ConfigurationChange,
@@ -545,6 +546,35 @@ class ProcurementConfigurationAPITests(APITestCase):
         )
         emergency = next(route for route in response.data["results"] if route["code"] == "EMERGENCY")
         self.assertFalse(any(stage["is_parallel"] for stage in emergency["stages"]))
+
+    def test_admin_deletes_a_route_unless_requests_are_waiting_on_it(self):
+        call_command("seed_procurement_config", verbosity=0)
+        goods = WorkflowRoute.objects.get(code="GOODS")
+        services = WorkflowRoute.objects.get(code="SERVICES")
+        waiting = Requisition.objects.create(title="Waiting", requester=self.user, request_type="goods",
+                                             status="SUBMITTED", workflow_route=goods)
+        done = Requisition.objects.create(title="Done", requester=self.user, request_type="services",
+                                          status="COMPLETED", workflow_route=services)
+
+        self.client.force_authenticate(self.user)
+        self.assertEqual(self.client.delete(f"/api/workflow-routes/{services.pk}/").status_code,
+                         status.HTTP_403_FORBIDDEN)
+
+        self.client.force_authenticate(self.admin)
+        response = self.client.delete(f"/api/workflow-routes/{goods.pk}/")
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("requests in progress", str(response.data))
+        self.assertTrue(WorkflowRoute.objects.filter(pk=goods.pk).exists())
+
+        response = self.client.delete(f"/api/workflow-routes/{services.pk}/")
+        self.assertEqual(response.status_code, status.HTTP_204_NO_CONTENT)
+        self.assertFalse(WorkflowRoute.objects.filter(pk=services.pk).exists())
+        self.assertFalse(WorkflowRouteStage.objects.filter(route_id=services.pk).exists())
+        done.refresh_from_db()
+        self.assertIsNone(done.workflow_route_id)  # the request itself is kept
+        self.assertTrue(AuditLog.objects.filter(action=AuditLog.Action.DELETE, object_id=str(services.pk)).exists())
+        waiting.refresh_from_db()
+        self.assertEqual(waiting.workflow_route_id, goods.pk)
 
 
 class ConfigurationWorkspaceTests(APITestCase):
