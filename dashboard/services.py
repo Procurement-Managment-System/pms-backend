@@ -126,7 +126,9 @@ def stats_summary():
     pending_q = Q(is_active=False, last_login__isnull=True)
     inactive_q = Q(is_active=False, last_login__isnull=False)
 
-    counts = User.objects.aggregate(
+    from shared_auth.auth_admin import listed_users
+
+    counts = listed_users(User.objects.all()).aggregate(
         total=Count("id"),
         active=Count("id", filter=active_q),
         pending=Count("id", filter=pending_q),
@@ -209,8 +211,10 @@ def system_activity(days=ACTIVITY_DAYS, start=None, end=None, actor_ids=None, mo
 
 def user_activity():
     User = get_user_model()
+    from shared_auth.auth_admin import listed_users
+
     users = (
-        User.objects.annotate(last_seen=Coalesce("last_login", "date_joined"))
+        listed_users(User.objects.all()).annotate(last_seen=Coalesce("last_login", "date_joined"))
         .prefetch_related("groups")
         .order_by("-last_seen", "pk")[:USER_ACTIVITY_LIMIT]
     )

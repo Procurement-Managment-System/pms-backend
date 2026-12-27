@@ -28,6 +28,17 @@ def users_managed_by_auth():
     return bool(settings.PMS_SSO_ENABLED)
 
 
+def listed_users(queryset):
+    """``queryset`` without the accounts PMS screens do not list.
+
+    With GreenHill Auth an account is identified by its email, so one with no
+    email cannot be managed from PMS and is hidden.
+    """
+    if users_managed_by_auth():
+        return queryset.exclude(email__isnull=True).exclude(email="")
+    return queryset
+
+
 def _system_url(path):
     snapshot = snapshot_url()
     base = snapshot[: -len("access/")] if snapshot.endswith("/access/") else snapshot.rstrip("/") + "/"

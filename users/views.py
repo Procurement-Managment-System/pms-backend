@@ -18,7 +18,7 @@ from core.permissions import (
 )
 
 from rest_framework import serializers
-from shared_auth.auth_admin import AuthAdminError, auth_roles, save_auth_user, users_managed_by_auth
+from shared_auth.auth_admin import AuthAdminError, auth_roles, listed_users, save_auth_user, users_managed_by_auth
 from .serializers import RoleSerializer, UserSerializer, PersonalProfileSerializer
 
 User = get_user_model()
@@ -44,7 +44,7 @@ class UserBase:
     permission_classes = [IsStrictSystemAdmin]
 
     def get_queryset(self):
-        queryset = super().get_queryset()
+        queryset = listed_users(super().get_queryset())
         search = self.request.query_params.get("search", "").strip()
         if search:
             queryset = queryset.filter(
