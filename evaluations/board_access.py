@@ -10,7 +10,12 @@ from requisitions.services import pending_approval_levels
 
 from .models import BoardInvitation, BoardBallot
 
-INVITED_ROLE = "Board member (invited)"
+from shared_auth.authorization import INVITED_BOARD_MEMBER
+from shared_auth.grants import BOARD_INVITED_PERMISSION, BOARD_PERMISSION, has_pms_permission, users_with_permission
+
+#: The local role an invitation gives (it holds ``BOARD_INVITED_PERMISSION``).
+INVITED_ROLE = INVITED_BOARD_MEMBER
+#: The role names a Board approval step may carry (workflow configuration).
 BOARD_ROLES = r"^board([ _-]members?)?$"
 
 
@@ -35,7 +40,7 @@ def uses_collective_board(requisition, level):
     return bool(is_board_level(level) and (
         requisition.board_invitations.exists()
         or BoardBallot.objects.filter(requisition=requisition, submitted_at=requisition.submitted_at).exists()
-        or get_user_model().objects.filter(is_active=True, groups__name__iregex=BOARD_ROLES).exists()
+        or users_with_permission(BOARD_PERMISSION).exists()
     ))
 
 
@@ -44,7 +49,7 @@ def board_levels(requisition):
 
 
 def is_invited_only(user):
-    return user.is_authenticated and user.groups.filter(name=INVITED_ROLE).exists()
+    return user.is_authenticated and has_pms_permission(user, BOARD_INVITED_PERMISSION)
 
 
 def accepted_invitations(user):

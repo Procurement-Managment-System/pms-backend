@@ -21,7 +21,8 @@ from audit.models import AuditLog
 from audit.services import record_audit
 from configuration.services import format_kampala_datetime
 from core.email import email_transport_configured, send_procurement_mail as send_mail
-from core.permissions import CanAccessProcurement, PROCUREMENT_ROLE_PATTERN
+from core.permissions import CanAccessProcurement
+from shared_auth.grants import PROCUREMENT_MANAGER_PERMISSION, non_approver_ids, users_with_permission
 from notifications.models import NotificationEvent
 from notifications.services import notify_users
 from requisitions.models import BidEvaluation, Solicitation, SupplierQuote
@@ -47,15 +48,7 @@ def _audit(request, action, obj, detail):
 
 
 def _procurement_users():
-    User = get_user_model()
-    return User.objects.filter(is_active=True).filter(models_q_procurement()).exclude(
-        groups__name__iregex=r"^(supplier|store manager)$"
-    ).exclude(supplier_account__isnull=False).distinct()
-
-
-def models_q_procurement():
-    from django.db.models import Q
-    return Q(is_staff=True) | Q(is_superuser=True) | Q(groups__name__iregex=PROCUREMENT_ROLE_PATTERN)
+    return users_with_permission(PROCUREMENT_MANAGER_PERMISSION).exclude(pk__in=non_approver_ids()).distinct()
 
 
 def _notify_procurement(event, title, message, related):

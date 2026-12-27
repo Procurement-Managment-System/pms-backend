@@ -87,7 +87,7 @@ class LateCatalogueAlertsTests(APITestCase):
         cfo = get_user_model().objects.create_user('late-cfo')
         cfo.groups.add(Group.objects.get_or_create(name='CFO')[0])
         AuthIdentity.objects.create(user=cfo, issuer='https://auth.example.test', subject='late-cfo',
-            can_approve_requests=True, grants_checked_at=timezone.now())
+            can_approve_requests=True, permission_codes=['pms.cfo.approve'], grants_checked_at=timezone.now())
         process_finance_notifications()
         cfo_alerts = Notification.objects.filter(recipient=cfo, related_id=str(req.pk), title='Higher catalogue approval required')
         self.assertEqual(cfo_alerts.count(), 1)
@@ -122,13 +122,15 @@ class CatalogueConfigurationNoticeTests(APITestCase):
     def test_stale_assignments_and_revoked_finance_cannot_read_or_decide(self):
         from configuration.models import ConfigurationChange
         from configuration.services import can_review_configuration
-        from shared_auth.grants import FINANCE_PERMISSION, REQUEST_PERMISSION
+        from shared_auth.grants import FINANCE_PERMISSION, FINANCE_REVIEW_PERMISSION, REQUEST_PERMISSION
         users = get_user_model().objects
         actors = {}
         for role in ('General User', 'Approver', 'Finance', 'CFO'):
             actor = users.create_user('config-' + role.lower().replace(' ', '-'))
             actor.groups.add(Group.objects.get_or_create(name=role)[0])
+            # As Auth's roles grant them: Finance officers also hold Finance review.
             grants = [REQUEST_PERMISSION] + ([FINANCE_PERMISSION] if role in ('Finance', 'CFO') else [])
+            grants += [FINANCE_REVIEW_PERMISSION] if role == 'Finance' else []
             AuthIdentity.objects.create(user=actor, issuer='https://auth.example.test',
                 subject=actor.username, permission_codes=grants, grants_checked_at=timezone.now())
             actors[role] = actor

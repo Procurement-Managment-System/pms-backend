@@ -1,27 +1,34 @@
 from rest_framework.permissions import SAFE_METHODS, BasePermission
 from rest_framework.exceptions import NotFound
-from django.conf import settings
 
 from shared_auth.grants import (
     AUDIT_PERMISSION,
+    BOARD_PERMISSION,
+    BUDGET_HOLDER_PERMISSION,
     CFO_PERMISSION,
     CONTRACT_PERMISSION,
+    DEPARTMENT_HEAD_PERMISSION,
     FINANCE_PERMISSION,
     PROCUREMENT_MANAGER_PERMISSION,
     REQUEST_PERMISSION,
+    SHOP_BUDGET_PERMISSION,
     STORE_PERMISSION,
     SYSTEM_ADMIN_PERMISSION,
+    has_any_pms_permission,
     has_pms_permission,
+    is_supplier_account,
+    users_with_permission,
 )
-from core.workspace import INTERNAL_AUDITOR, STORE_MANAGER, SYSTEM_ADMIN, working_in, working_outside
+from core.workspace import INTERNAL_AUDITOR, STORE_MANAGER, working_outside
 
-
+# Every access decision here tests a PMS permission (``has_pms_permission``),
+# never a group name or an account flag. The patterns below match the *role
+# names written on approval steps* (``ApprovalLevel.role``), which are workflow
+# configuration, not a person's access.
 FINANCE_ROLE_PATTERN = r"^(finance|finance officer|cfo|chief financial officer)$"
 CFO_ROLE_PATTERN = r"^(cfo|chief financial officer)$"
 BOARD_ROLE_PATTERN = r"^board([ _-]members?)?$"
 PROCUREMENT_ROLE_PATTERN = r"^(procurement|procurement officer|procurement manager)$"
-CONTRACT_OFFICER_ROLE_PATTERN = r"^(contract officer|contracts officer|contract manager)$"
-AUDITOR_ROLE_PATTERN = r"^(auditor|internal auditor)$"
 
 
 def _is_active_internal(user):
@@ -29,13 +36,8 @@ def _is_active_internal(user):
 
 
 def holds_auditor_role(user):
-    """Whether ``user`` holds an auditor role, whatever workspace they work in."""
-    if settings.PMS_SSO_ENABLED:
-        return _is_active_internal(user) and has_pms_permission(user, AUDIT_PERMISSION)
-    return bool(
-        _is_active_internal(user)
-        and user.groups.filter(name__iregex=AUDITOR_ROLE_PATTERN).exists()
-    )
+    """Whether ``user`` holds the audit permission, whatever workspace they work in."""
+    return _is_active_internal(user) and has_pms_permission(user, AUDIT_PERMISSION)
 
 
 def is_auditor(user):
@@ -48,12 +50,8 @@ def is_auditor(user):
 
 
 def holds_store_manager_role(user):
-    """Whether ``user`` is in the Store Manager group, whatever workspace they work in."""
-    return bool(
-        user
-        and user.is_authenticated
-        and user.groups.filter(name__iexact="Store Manager").exists()
-    )
+    """Whether ``user`` holds the store permission, whatever workspace they work in."""
+    return bool(user and user.is_authenticated and has_pms_permission(user, STORE_PERMISSION))
 
 
 def is_store_manager(user):
@@ -62,28 +60,28 @@ def is_store_manager(user):
 
 
 def is_cfo(user):
-    if settings.PMS_SSO_ENABLED:
-        return _is_active_internal(user) and has_pms_permission(user, CFO_PERMISSION)
-    return bool(
-        _is_active_internal(user)
-        and user.groups.filter(name__iregex=CFO_ROLE_PATTERN).exists()
-    )
+    return _is_active_internal(user) and has_pms_permission(user, CFO_PERMISSION)
+
+
+def is_finance(user):
+    """Finance access (the CFO role holds it too)."""
+    return _is_active_internal(user) and has_pms_permission(user, FINANCE_PERMISSION)
+
+
+def is_procurement(user):
+    return _is_active_internal(user) and has_pms_permission(user, PROCUREMENT_MANAGER_PERMISSION)
 
 
 def is_board_member(user):
-    return bool(
-        _is_active_internal(user)
-        and user.groups.filter(name__iregex=BOARD_ROLE_PATTERN).exists()
-    )
+    return _is_active_internal(user) and has_pms_permission(user, BOARD_PERMISSION)
 
 
 def is_contract_officer(user):
-    if settings.PMS_SSO_ENABLED:
-        return _is_active_internal(user) and has_pms_permission(user, CONTRACT_PERMISSION)
-    return bool(
-        _is_active_internal(user)
-        and user.groups.filter(name__iregex=CONTRACT_OFFICER_ROLE_PATTERN).exists()
-    )
+    return _is_active_internal(user) and has_pms_permission(user, CONTRACT_PERMISSION)
+
+
+def holds_department_head_role(user):
+    return _is_active_internal(user) and has_pms_permission(user, DEPARTMENT_HEAD_PERMISSION)
 
 
 def is_department_head(user):
@@ -93,24 +91,11 @@ def is_department_head(user):
 
 
 def acts_as_admin(user):
-    """Staff and superusers, or a System Administrator working in that workspace.
-
-    For checks that read the local account flags. With SSO, ``is_staff`` mirrors
-    the Auth administrator grant and the workspace requires that same grant.
-    """
-    return bool(
-        _is_active_internal(user)
-        and (user.is_staff or user.is_superuser or working_in(user, SYSTEM_ADMIN))
-    )
+    """Whether ``user`` holds the PMS System Admin permission."""
+    return _is_active_internal(user) and has_pms_permission(user, SYSTEM_ADMIN_PERMISSION)
 
 
-def is_admin(user):
-    if settings.PMS_SSO_ENABLED:
-        return bool(
-            user and user.is_authenticated and user.is_active
-            and has_pms_permission(user, SYSTEM_ADMIN_PERMISSION)
-        )
-    return acts_as_admin(user)
+is_admin = acts_as_admin
 
 
 class CanAccessProcurement(BasePermission):
@@ -126,14 +111,7 @@ class CanAccessProcurement(BasePermission):
             return False
         if is_auditor(user):
             return request.method in SAFE_METHODS
-        if settings.PMS_SSO_ENABLED:
-            return (
-                has_pms_permission(user, PROCUREMENT_MANAGER_PERMISSION)
-                or is_admin(user)
-            )
-        return bool(acts_as_admin(user) or user.groups.filter(
-            name__iregex=PROCUREMENT_ROLE_PATTERN
-        ).exists())
+        return has_any_pms_permission(user, PROCUREMENT_MANAGER_PERMISSION, SYSTEM_ADMIN_PERMISSION)
 
 
 class CanAccessProcurementOrCFOReadOnly(BasePermission):
@@ -186,13 +164,7 @@ class IsInternalUser(BasePermission):
         user = request.user
         if not user or not user.is_authenticated:
             return False
-        if user.groups.filter(name__iexact="Supplier").exists():
-            return False
-        if not user.pk:
-            return True
-        from suppliers.models import SupplierAccount
-
-        return not SupplierAccount.objects.filter(user_id=user.pk).exists()
+        return not is_supplier_account(user)
 
 
 class IsNotAuditor(BasePermission):
@@ -213,13 +185,7 @@ class IsNotSupplier(BasePermission):
         user = request.user
         if not user or not user.is_authenticated:
             return True
-        if user.groups.filter(name__iexact="Supplier").exists():
-            return False
-        if not user.pk:
-            return True
-        from suppliers.models import SupplierAccount
-
-        return not SupplierAccount.objects.filter(user_id=user.pk).exists()
+        return not is_supplier_account(user)
 
 
 class IsNotStoreManager(BasePermission):
@@ -243,7 +209,6 @@ class IsSupplier(BasePermission):
             not user
             or not user.is_authenticated
             or not user.is_active
-            or not user.groups.filter(name__iexact="Supplier").exists()
         ):
             return False
 
@@ -278,12 +243,7 @@ class IsStoreManager(BasePermission):
             return False
         if not IsInternalUser().has_permission(request, view):
             return False
-        if settings.PMS_SSO_ENABLED:
-            return has_pms_permission(user, STORE_PERMISSION)
-        return bool(
-            acts_as_admin(user)
-            or is_store_manager(user)
-        )
+        return has_any_pms_permission(user, STORE_PERMISSION, SYSTEM_ADMIN_PERMISSION)
 
 
 class IsSystemAdmin(BasePermission):
@@ -297,8 +257,6 @@ class IsSystemAdmin(BasePermission):
             return False
         if is_auditor(user):
             return request.method in SAFE_METHODS
-        if settings.PMS_SSO_ENABLED:
-            return has_pms_permission(user, SYSTEM_ADMIN_PERMISSION)
         return acts_as_admin(user)
 
 
@@ -316,11 +274,7 @@ class IsStrictSystemAdmin(BasePermission):
             and IsInternalUser().has_permission(request, view)
             and IsNotStoreManager().has_permission(request, view)
             and IsNotAuditor().has_permission(request, view)
-            and (
-                has_pms_permission(user, SYSTEM_ADMIN_PERMISSION)
-                if settings.PMS_SSO_ENABLED
-                else acts_as_admin(user)
-            )
+            and acts_as_admin(user)
         )
 
 
@@ -344,8 +298,6 @@ class IsAdminOrReadOnly(BasePermission):
             return False
         if request.method in SAFE_METHODS:
             return True
-        if settings.PMS_SSO_ENABLED:
-            return has_pms_permission(user, SYSTEM_ADMIN_PERMISSION)
         return acts_as_admin(user)
 
 
@@ -385,11 +337,7 @@ class CanAccessFinance(BasePermission):
             return False
         if is_auditor(user):
             return request.method in SAFE_METHODS
-        if settings.PMS_SSO_ENABLED:
-            return has_pms_permission(user, FINANCE_PERMISSION) or is_admin(user)
-        return bool(acts_as_admin(user) or user.groups.filter(
-            name__iregex=FINANCE_ROLE_PATTERN
-        ).exists())
+        return has_any_pms_permission(user, FINANCE_PERMISSION, SYSTEM_ADMIN_PERMISSION)
 
 
 class CanAccessAudit(BasePermission):
@@ -408,24 +356,22 @@ class CanAccessAudit(BasePermission):
 
 
 class IsRequester(BasePermission):
-    """Any active staff member may raise and track their own purchase requests.
+    """Staff holding the request permission raise and track their own purchase requests.
 
-    Allows exactly the users ``IsInternalUser`` allows, which includes Store
-    Managers; suppliers and linked supplier accounts stay denied. Views keep
-    their own owner and visibility scoping.
+    Store Managers hold it too; supplier accounts never do. Views keep their own
+    owner and visibility scoping.
     """
 
     message = "Internal staff access is required."
 
     def has_permission(self, request, view):
         user = request.user
-        if settings.PMS_SSO_ENABLED and not has_pms_permission(user, REQUEST_PERMISSION):
-            return False
         return bool(
             user
             and user.is_authenticated
             and user.is_active
             and IsInternalUser().has_permission(request, view)
+            and has_pms_permission(user, REQUEST_PERMISSION)
         )
 
 

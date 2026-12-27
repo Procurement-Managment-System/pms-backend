@@ -3,8 +3,8 @@ from django.db.models import Q
 from rest_framework import serializers
 
 from departments.models import Department, School
-from .models import CatalogueCategory, CategoryAvailability, ItemAvailability
-from core.permissions import FINANCE_ROLE_PATTERN, PROCUREMENT_ROLE_PATTERN, acts_as_admin
+from .models import CatalogueCategory, ItemAvailability
+from shared_auth.grants import FINANCE_PERMISSION, PROCUREMENT_MANAGER_PERMISSION, SYSTEM_ADMIN_PERMISSION, has_any_pms_permission
 
 
 def validate_availability(value):
@@ -36,12 +36,11 @@ def validate_availability(value):
     return result
 
 
-def replace_availability(instance, rows):
-    model, field = ((ItemAvailability, 'item') if instance._meta.model_name == 'catalogueitem'
-                    else (CategoryAvailability, 'category'))
-    instance.availability.all().delete()
-    model.objects.bulk_create([model(**{field: instance, 'school_id': row['school'],
-                                       'department_id': row.get('department')}) for row in rows])
+def replace_availability(item, rows):
+    """Replace a catalogue item's school/department assignments."""
+    item.availability.all().delete()
+    ItemAvailability.objects.bulk_create([ItemAvailability(item=item, school_id=row['school'],
+                                          department_id=row.get('department')) for row in rows])
 
 
 def availability_data(instance):
@@ -83,6 +82,7 @@ def organisation_pairs(user):
 
 
 def _scope_filter(pairs):
+    """Items available to ``pairs``: by their own assignments and school types."""
     condition = Q(availability__isnull=True, school_types=[])
     types = dict(School.objects.filter(pk__in={school for school, _ in pairs}).values_list('pk', 'school_type'))
     for school, department in pairs:
@@ -97,7 +97,9 @@ def _scope_filter(pairs):
 
 
 def categories_for(pairs):
-    return CatalogueCategory.objects.filter(is_active=True).filter(_scope_filter(pairs)).distinct()
+    """Categories open to ``pairs``: every active category (categories carry no
+    school, campus or department restrictions; only items do)."""
+    return CatalogueCategory.objects.filter(is_active=True)
 
 
 def items_for(items, pairs):
@@ -110,13 +112,9 @@ def items_for(items, pairs):
         | (Q(categories__isnull=True, category_record__isnull=True)
            & ~Q(category__in=CatalogueCategory.objects.values('name')))
         )
-    # An item's school and its category's school must match the same
-    # assignment; two unrelated assignments must not grant cross-school access.
-    scopes = Q(pk__in=[])
-    for pair in pairs or [None]:
-        scope = [pair] if pair else []
-        scopes |= _scope_filter(scope) & category_scope(categories_for(scope))
-    eligible = items.filter(scopes)
+    # An item is visible when one of the assignments reaches it and its
+    # category (if any) is active.
+    eligible = items.filter(_scope_filter(pairs or [])).filter(category_scope(categories_for(pairs)))
     return items.filter(pk__in=eligible.values('pk'))
 
 
@@ -125,9 +123,9 @@ def manages_catalogue(request):
     if request.query_params.get('for_request', '').lower() in {'1', 'true'}:
         return False
     if not hasattr(request, '_catalogue_management_access'):
-        has_management_role = bool(acts_as_admin(user) or user.groups.filter(
-            Q(name__iregex=FINANCE_ROLE_PATTERN) | Q(name__iregex=PROCUREMENT_ROLE_PATTERN),
-        ).exists())
+        has_management_role = has_any_pms_permission(
+            user, SYSTEM_ADMIN_PERMISSION, FINANCE_PERMISSION, PROCUREMENT_MANAGER_PERMISSION,
+        )
         request._catalogue_management_access = has_management_role and not organisation_pairs(user)
     return request._catalogue_management_access
 

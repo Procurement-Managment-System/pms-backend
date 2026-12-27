@@ -14,8 +14,8 @@ from .models import Requisition, RequisitionItem, RequisitionMessage
 class ClarificationTests(APITestCase):
     def setUp(self):
         self.requester = self.person("asker", "General User")
-        self.expert = self.person("expert", "Reviewer")
-        self.other_reviewer = self.person("other-reviewer", "Reviewer")
+        self.expert = self.person("expert", "Head of Department")
+        self.other_reviewer = self.person("other-reviewer", "Head of Department")
         self.officer = self.person("officer", "Procurement Officer")
         self.store = self.person("store", "Store Manager")
         self.outsider = self.person("outsider", "General User")

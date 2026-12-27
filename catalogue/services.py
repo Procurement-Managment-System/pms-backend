@@ -4,7 +4,6 @@ import re
 import json
 from pathlib import Path
 
-from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.db import transaction
 from django.db.models import Q
@@ -12,22 +11,16 @@ from django.db.models.functions import Lower
 from django.utils import timezone
 from rest_framework.exceptions import PermissionDenied, ValidationError
 
-from core.permissions import FINANCE_ROLE_PATTERN, acts_as_admin
+from core.permissions import acts_as_admin
 from core.record_codes import reserve_record_codes
 from .models import CatalogueCategory, CatalogueItem, CatalogueSubmission
 
 
 def finance_users():
-    """Catalogue publication is Finance-only, not CFO or a broad local group."""
-    candidates = get_user_model().objects.filter(
-        is_active=True, groups__name__iregex=r"^(finance|finance officer)$"
-    ).distinct()
-    if not settings.PMS_SSO_ENABLED:
-        return candidates
-    from shared_auth.grants import FINANCE_PERMISSION, permission_codes_for_user
-    ids = [user.pk for user in candidates.select_related('auth_identity')
-           if FINANCE_PERMISSION in permission_codes_for_user(user)]
-    return candidates.filter(pk__in=ids)
+    """Catalogue publication is Finance-only: Finance officers, not the CFO."""
+    from shared_auth.grants import FINANCE_REVIEW_PERMISSION, users_with_permission
+
+    return users_with_permission(FINANCE_REVIEW_PERMISSION).distinct()
 
 
 def finance_cover(submitter_id, *, excluded=()):
@@ -46,10 +39,12 @@ def finance_reviewer_list(submitter_id):
 
 
 def is_finance(user):
+    from requisitions.services import is_finance_user
+
     return bool(
         user.is_authenticated
         and user.is_active
-        and finance_users().filter(pk=user.pk).exists()
+        and is_finance_user(user)
     )
 
 
@@ -945,10 +940,7 @@ def review_catalogue(request, pk, decision, note, submitted_rows=None):
             for name in row.get('categories', [row['category']]):
                 key = name.casefold()
                 if key not in categories and key not in new_categories:
-                    new_categories[key] = CatalogueCategory(name=name, type=row['type'], school_types=row['school_types'])
-                elif key in new_categories:
-                    from .school_types import merge_school_types
-                    new_categories[key].school_types = merge_school_types(new_categories[key].school_types, row['school_types'])
+                    new_categories[key] = CatalogueCategory(name=name, type=row['type'])
                 if key in new_categories and not row['name']:
                     new_categories[key].description = row['description']
         codes = reserve_record_codes("category", len(new_categories))
@@ -958,17 +950,6 @@ def review_catalogue(request, pk, decision, note, submitted_rows=None):
             list(new_categories.values()), batch_size=500
         )
         categories.update(new_categories)
-        from .models import CategoryAvailability
-        category_assignments = []
-        for row in rows:
-            if not row['name'] and row.get('availability'):
-                category = new_categories.get(row['category'].casefold())
-                if category is None:
-                    raise ValidationError({'rows': 'Use Edit category to change existing category availability.'})
-                category_assignments.extend(CategoryAvailability(category=category,
-                    school_id=scope['school'], department_id=scope.get('department'))
-                    for scope in row['availability'])
-        CategoryAvailability.objects.bulk_create(category_assignments, batch_size=500)
         new_items, edited_items, memberships = [], [], []
         for row in rows:
             linked = [categories[name.casefold()] for name in row.get('categories', [row['category']])]

@@ -146,44 +146,62 @@ def validate_budget_cutover(budget):
 def eligible_reviewers(task):
     req = task.group.requisition
     return grant_users(REVIEW_PERMISSION).filter(
-        task_reviewer_q(task.department_id, req.school, req.shop),
+        task_reviewer_q(task.department_id, task.group.procurement_class, req.school, req.shop),
     ).exclude(pk=req.requester_id)
 
 
-def general_review_missing_message(req):
+CLASS_LABELS = {'academic': 'academic', 'non_academic': 'non-academic', 'shop_services': 'shop'}
+
+
+def general_review_missing_message(req, classification):
     place = req.shop.name if req.shop_id else (req.school.name if req.school_id else 'this school or shop')
-    covering = grant_users(REVIEW_PERMISSION).filter(task_reviewer_q(None, req.school, req.shop))
+    kind = CLASS_LABELS.get(classification, classification)
+    covering = grant_users(REVIEW_PERMISSION).filter(task_reviewer_q(None, classification, req.school, req.shop))
     if covering.filter(pk=req.requester_id).exists():
-        return (f"You are the only reviewer for {place}, and you can't review your own request. "
-                f"Ask an administrator to place another reviewer at {place} in GreenHill Auth, "
+        return (f"You are the only reviewer of {kind} requests for {place}, and you can't review your own request. "
+                f"Ask an administrator to place another reviewer of {kind} requests at {place} in GreenHill Auth, "
                 "or to give these items' catalogue categories a reviewer category.")
-    return (f"No reviewer is assigned to {place}, so the items without a reviewer category can't be reviewed. "
-            f"Ask an administrator to place a reviewer at {place} in GreenHill Auth, "
+    return (f"No reviewer of {kind} requests is assigned to {place}, so the items without a reviewer category can't be reviewed. "
+            f"Ask an administrator to place a reviewer of {kind} requests at {place} in GreenHill Auth, "
             "or to give these items' catalogue categories a reviewer category.")
 
 
-def general_review_available(req):
-    """Whether someone other than the requester can review items without a category."""
+def general_review_available(req, classification):
+    """Whether someone other than the requester can review this class's items without a category."""
     return grant_users(REVIEW_PERMISSION).filter(
-        task_reviewer_q(None, req.school, req.shop),
+        task_reviewer_q(None, classification, req.school, req.shop),
     ).exclude(pk=req.requester_id).exists()
 
 
-def scope_approvers(req):
+def request_classifications(req):
+    """The classes of request ``req`` holds: one per approval group, else its own."""
+    classes = set(req.approval_groups.values_list('procurement_class', flat=True))
+    if not classes:
+        classes = {'shop_services'} if req.shop_id else ({req.classification} if req.classification else set())
+    return sorted(classes)
+
+
+def scope_approvers(req, classifications=None):
     """Approvers for the request's school or shop (Approver role + linked there),
-    and approvers linked to no school or shop, who approve for all of them."""
+    and approvers linked to no school or shop, who approve for all of them.
+
+    Only those who approve its class of request (academic, non-academic or
+    shop) count: ``classifications``, or the request's own.
+    """
     from shared_auth.grants import requisition_approvers
+    if classifications is None:
+        classifications = request_classifications(req)
     if req.shop_id:
-        return requisition_approvers(shop=req.shop)
+        return requisition_approvers(shop=req.shop, classifications=classifications)
     if req.school_id:
-        return requisition_approvers(school=req.school)
+        return requisition_approvers(school=req.school, classifications=classifications)
     return get_user_model().objects.none()
 
 
 def group_approvers(group):
-    """Everyone who may decide ``group``: the scope's approvers except the requester."""
+    """Everyone who may decide ``group``: approvers of its class for the scope, except the requester."""
     req = group.requisition
-    return scope_approvers(req).exclude(pk=req.requester_id)
+    return scope_approvers(req, [group.procurement_class]).exclude(pk=req.requester_id)
 
 
 def check_classification(req, classification):
@@ -206,6 +224,8 @@ def resolve_lines(req, rows=None, budget=None):
     if req.shop_id:
         allowed = set(items_for(published_items(), []).values_list('pk', flat=True))
     prices = dict(budget.prices.values_list('catalogue_item_id', 'unit_cost')) if budget else {}
+    # The requisition's own classification decides every line of a school request.
+    request_class = '' if req.shop_id else req.classification
     results, issues = [], []
     for line_index, line in enumerate(rows):
         errors = []
@@ -216,13 +236,18 @@ def resolve_lines(req, rows=None, budget=None):
             # is used; it gets the general review, like an item without a category.
             if not line.custom_name.strip():
                 errors.append('Name the item or service you need.')
-            classification = 'shop_services' if req.shop_id else line.requested_classification
+            classification = 'shop_services' if req.shop_id else request_class or line.requested_classification
             if classification not in ('academic', 'non_academic', 'shop_services'):
-                errors.append('Choose whether this item is for academic or non-academic use.')
+                errors.append('Choose whether this request is academic or non-academic.')
         elif item.pk not in allowed:
             errors.append('This catalogue item is unavailable for the selected school or shop.')
         else:
-            classification = line.requested_classification if item.classification_depends_on_use else item.procurement_class
+            if request_class:
+                classification = request_class
+            elif item.classification_depends_on_use:
+                classification = line.requested_classification
+            else:
+                classification = item.procurement_class
             catalogue_category = item.category_record
             category = (
                 catalogue_category.reviewer_category
@@ -235,8 +260,10 @@ def resolve_lines(req, rows=None, budget=None):
             if item.classification_depends_on_use and not line.purpose.strip():
                 errors.append('Explain the intended use of this item or service.')
             if classification not in ('academic', 'non_academic', 'shop_services'):
-                errors.append('Choose a valid classification for the intended use, or configure the item classification.')
-            elif not item.classification_depends_on_use and line.requested_classification and line.requested_classification != classification:
+                errors.append('Choose whether this request is academic or non-academic.' if not req.shop_id
+                              else 'Choose a valid classification for the intended use, or configure the item classification.')
+            elif (not request_class and not item.classification_depends_on_use
+                  and line.requested_classification and line.requested_classification != classification):
                 errors.append('The classification of this item is fixed by the catalogue.')
             # Every line is reviewed before the approver: by its reviewer
             # category's department, or, without one, by a general review.
@@ -279,14 +306,19 @@ def staffing_gaps(req, resolved, levels=()):
     others = lambda users: users.exclude(pk=req.requester_id).exists()
     departments = {row['category'].department_id for row in resolved if row['category']}
     for department_id in sorted(departments):
-        if not others(grant_users(REVIEW_PERMISSION).filter(task_reviewer_q(department_id, req.school, req.shop))):
-            name = next(row['category'].name for row in resolved if row['category'] and row['category'].department_id == department_id)
-            gaps.append(f'No reviewer other than you can review {name} yet. The request waits until one is assigned.')
-    if any(row['category'] is None and row['classification'] for row in resolved) and not general_review_available(req):
-        gaps.append(general_review_missing_message(req))
-    if any(row['classification'] for row in resolved) and not others(scope_approvers(req)):
-        gaps.append('No approver other than you covers this school/shop yet. The request waits until '
-                    'someone has the Approver role in GreenHill Auth, linked to it or to no school or shop.')
+        rows = [row for row in resolved if row['category'] and row['category'].department_id == department_id]
+        classes = sorted({row['classification'] for row in rows if row['classification']}) or ['']
+        if not any(others(grant_users(REVIEW_PERMISSION).filter(task_reviewer_q(department_id, value, req.school, req.shop)))
+                   for value in classes):
+            gaps.append(f'No reviewer other than you can review {rows[0]["category"].name} yet. The request waits until one is assigned.')
+    for classification in sorted({row['classification'] for row in resolved if row['category'] is None and row['classification']}):
+        if not general_review_available(req, classification):
+            gaps.append(general_review_missing_message(req, classification))
+    for classification in sorted({row['classification'] for row in resolved if row['classification']}):
+        if not others(scope_approvers(req, [classification])):
+            kind = CLASS_LABELS.get(classification, classification)
+            gaps.append(f'No approver of {kind} requests other than you covers this school/shop yet. The request waits until '
+                        'someone has that approval role in GreenHill Auth, linked to it or to no school or shop.')
     try:
         validate_escalation_candidates(req, levels)
     except ValidationError:
@@ -587,6 +619,7 @@ def fulfil_group(group):
     suffix = f" ({group.procurement_class.replace('_', '-', 1).replace('shop-', 'shop ').capitalize()})"
     child = Requisition.objects.create(requester=parent.requester, title=f'{parent.title[:255-len(suffix)]}{suffix}',
         catalogue_parent=parent, fulfilment_group=group, school=parent.school, shop=parent.shop,
+        classification=parent.classification,
         section=parent.section, department=None, request_type=next(iter(types)) if len(types) == 1 else 'mixed',
         required_date=parent.required_date, justification=parent.justification,
         is_emergency=parent.is_emergency, emergency_justification=parent.emergency_justification,

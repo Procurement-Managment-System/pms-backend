@@ -16,8 +16,6 @@ as before this header existed. It never grants a role.
 from contextvars import ContextVar
 import re
 
-from django.conf import settings
-
 WORKSPACE_HEADER = "HTTP_X_PMS_WORKSPACE"
 
 # Workspace ids as the frontend names them (src/access/roleProfiles.ts).
@@ -26,19 +24,23 @@ STORE_MANAGER = "store-manager"
 SUPPLIER = "supplier"
 SYSTEM_ADMIN = "system-admin"
 
-# Group-name patterns that give each non-restrictive workspace. They mirror
-# ``accessProfileForRoles`` in the frontend.
-WORKSPACE_GROUP_PATTERNS = {
-    "system-admin": r"^(system administrator|system admin|administrator|admin)$",
-    "cfo": r"^(cfo|chief financial officer|executive)$",
-    "finance": r"^(finance|finance officer)$",
-    "procurement-officer": r"^(procurement|procurement officer|procurement manager)$",
-    "budget-holder": r"^(approver|budget holder|budget_holder|budget-holder)$",
-    "reviewer": r"^(reviewer|department head|department_head|department-head|hod|head of department)$",
-    "contract-officer": r"^(contract officer|contracts officer|contract manager)$",
-    "general-user": r"^(general user|general-user|requester|staff)$",
-    "board-member": r"^(board|board members?|board-member|board_member)$",
-}
+# The permissions that give each non-restrictive workspace (any one of them).
+# They mirror the workspaces the frontend offers (src/access/roleProfiles.ts).
+def _workspace_permissions():
+    from shared_auth import authorization as a
+
+    return {
+        "system-admin": (a.SYSTEM_ADMIN_PERMISSION,),
+        "cfo": (a.CFO_PERMISSION,),
+        "finance": (a.FINANCE_REVIEW_PERMISSION,),
+        "procurement-officer": (a.PROCUREMENT_OFFICER_PERMISSION,),
+        "budget-holder": (a.APPROVE_PERMISSION, a.BUDGET_HOLDER_PERMISSION, a.SHOP_BUDGET_PERMISSION),
+        "reviewer": (a.REVIEW_PERMISSION, a.DEPARTMENT_HEAD_PERMISSION),
+        "contract-officer": (a.CONTRACT_PERMISSION,),
+        "general-user": (a.REQUEST_PERMISSION,),
+        "board-member": (a.BOARD_PERMISSION,),
+    }
+
 
 # Workspaces that never lift a restriction. General User is in the list because
 # GreenHill Auth adds it to everyone who may raise requests, Store Managers
@@ -82,17 +84,14 @@ def makes_current_request(user):
 
 
 def holds_workspace(user, workspace):
-    """Whether ``user`` holds a role that opens ``workspace`` (never a restrictive one)."""
-    pattern = WORKSPACE_GROUP_PATTERNS.get(workspace)
-    if pattern is None or not (user and user.is_authenticated and user.is_active):
+    """Whether ``user`` holds a permission that opens ``workspace`` (never a restrictive one)."""
+    from shared_auth.grants import has_any_pms_permission
+
+    permissions = _workspace_permissions().get(workspace)
+    if permissions is None or not (user and user.is_authenticated and user.is_active):
         return False
     # A staff flag alone does not count: an auditor marked staff stays an auditor.
-    # With SSO the administrator grant comes only from the Administrator role.
-    if workspace == "system-admin" and settings.PMS_SSO_ENABLED:
-        from shared_auth.grants import SYSTEM_ADMIN_PERMISSION, has_pms_permission
-
-        return has_pms_permission(user, SYSTEM_ADMIN_PERMISSION)
-    return user.groups.filter(name__iregex=pattern).exists()
+    return has_any_pms_permission(user, *permissions, account_flags=False, any_workspace=True)
 
 
 def working_in(user, workspace):
@@ -113,3 +112,47 @@ def working_outside(user, restrictive_workspace):
     if not workspace or workspace in NEVER_LIFTS or workspace == restrictive_workspace:
         return False
     return makes_current_request(user) and holds_workspace(user, workspace)
+
+
+#: The order workspaces are offered in: the first is where a person lands.
+WORKSPACE_ORDER = (
+    "system-admin", "budget-holder", "reviewer", "procurement-officer", "contract-officer",
+    "cfo", "finance", "board-member", INTERNAL_AUDITOR, "general-user",
+)
+#: A Board member invited for particular requests sees only those.
+INVITED_BOARD = "board-invited"
+
+
+def assigned_workspaces(user):
+    """The workspaces ``user`` may open, worked out from their permissions.
+
+    A supplier, an invited Board member and a Store Manager get only their own
+    workspace. Owning a school or reviewing for a school or shop also opens the
+    Budget Holder or Reviewer workspace.
+    """
+    from shared_auth import authorization as a
+    from shared_auth.grants import has_pms_permission, is_supplier_account, reviewed_shop_ids
+
+    if not (user and user.is_authenticated and user.is_active):
+        return []
+    if is_supplier_account(user):
+        return [SUPPLIER]
+    if has_pms_permission(user, a.BOARD_INVITED_PERMISSION):
+        return [INVITED_BOARD]
+    if has_pms_permission(user, a.STORE_PERMISSION):
+        return [STORE_MANAGER]
+
+    def holds(workspace):
+        if workspace == INTERNAL_AUDITOR:
+            return has_pms_permission(user, a.AUDIT_PERMISSION)
+        if holds_workspace(user, workspace):
+            return True
+        if workspace == "budget-holder":
+            return user.owned_campuses.filter(is_active=True, activation_pending=False).exists()
+        if workspace == "reviewer":
+            from departments.reviewers import reviewer_scopes
+
+            return reviewer_scopes(user).exists() or bool(reviewed_shop_ids(user))
+        return False
+
+    return [workspace for workspace in WORKSPACE_ORDER if holds(workspace)]

@@ -26,7 +26,11 @@ from rest_framework.views import APIView
 
 from approvals.routing import escalation_recipients
 from core.email import send_procurement_mail as send_mail
-from core.permissions import IsInternalUser, IsNotStoreManager, PROCUREMENT_ROLE_PATTERN
+from core.permissions import IsInternalUser, IsNotStoreManager, is_cfo
+from shared_auth.grants import (
+    BOARD_INVITED_PERMISSION, BOARD_PERMISSION, CFO_PERMISSION, PROCUREMENT_OFFICER_PERMISSION,
+    non_approver_ids, users_with_permission,
+)
 from notifications.models import NotificationEvent
 from notifications.services import notify_users
 from requisitions.models import Requisition
@@ -48,9 +52,9 @@ def display_name(user):
 
 
 def board_members():
-    return User.objects.filter(is_active=True, groups__name__iregex=BOARD_ROLES).exclude(
-        groups__name__in=[INVITED_ROLE, "Supplier", "Store Manager"],
-    ).exclude(email="").filter(Q(board_member__isnull=True) | Q(board_member__is_active=True)).distinct()
+    return users_with_permission(BOARD_PERMISSION).exclude(
+        pk__in=users_with_permission(BOARD_INVITED_PERMISSION).values("pk"),
+    ).exclude(pk__in=non_approver_ids()).exclude(email="").filter(Q(board_member__isnull=True) | Q(board_member__is_active=True)).distinct()
 
 
 def request_summary(requisition):
@@ -231,7 +235,7 @@ class IsCFO(BasePermission):
         user = request.user
         return (
             user.is_authenticated and user.is_active and not is_invited_only(user)
-            and user.groups.filter(name__iregex=r"^(cfo|chief financial officer)$").exists()
+            and is_cfo(user)
         )
 
 
@@ -593,9 +597,7 @@ class BoardDecisionView(APIView):
             ballot.outcome = outcome
             ballot.save(update_fields=["closed_at", "outcome"])
             if requisition.status == Requisition.Status.APPROVED:
-                procurement = User.objects.filter(
-                    is_active=True, groups__name__iregex=PROCUREMENT_ROLE_PATTERN,
-                ).exclude(pk=requisition.requester_id).distinct()
+                procurement = users_with_permission(PROCUREMENT_OFFICER_PERMISSION).exclude(pk=requisition.requester_id).distinct()
                 notify_users(
                     procurement, event=NotificationEvent.GENERAL,
                     title="Board-approved requisition ready for procurement",
@@ -632,7 +634,7 @@ class BoardClarificationView(APIView):
         question = form.run_validation(request.data.get("question", ""))
         entry = BoardClarification.objects.create(requisition=requisition, level=level,
             submitted_at=requisition.submitted_at, member=request.user, question=question)
-        notify_users(User.objects.filter(is_active=True, groups__name__iregex=r"^(cfo|chief financial officer)$").distinct(),
+        notify_users(users_with_permission(CFO_PERMISSION).distinct(),
             event=NotificationEvent.GENERAL, title="Board clarification requested",
             message=f"Additional information requested for {requisition.title}.", related=requisition)
         return Response(clarification_data(entry), status=201)

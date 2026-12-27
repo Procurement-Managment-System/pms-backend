@@ -14,7 +14,9 @@ from notifications.models import NotificationEvent
 from notifications.services import notify_users
 
 from .finance_escalation_serializers import FinanceEscalationInputSerializer, FinanceEscalationSerializer
-from .finance_escalations import CFO_ROLE_PATTERN, escalation_level, is_cfo
+from shared_auth.grants import CFO_PERMISSION, non_approver_ids, users_with_permission
+
+from .finance_escalations import escalation_level, is_cfo
 from .models import FinanceEscalation, Requisition
 from .serializers import RequisitionErrorSerializer, RequisitionReviewDetailSerializer
 
@@ -75,11 +77,7 @@ class FinanceEscalationView(GenericAPIView):
             instance=requisition, details="Finance escalated purchase request to CFO.",
             changes={"finance_escalation": {"from": None, "to": escalation.pk}},
         )
-        recipients = get_user_model().objects.filter(
-            is_active=True, groups__name__iregex=CFO_ROLE_PATTERN, supplier_account__isnull=True,
-        ).exclude(groups__name__iexact="Supplier").exclude(
-            groups__name__iexact="Store Manager",
-        ).distinct()
+        recipients = users_with_permission(CFO_PERMISSION).exclude(pk__in=non_approver_ids()).distinct()
         reference = f"REQ-{requisition.pk:04d}"
         department = requisition.department.name if requisition.department_id else "Department unavailable"
         amount = RequisitionReviewDetailSerializer(requisition).get_estimated_total(requisition)

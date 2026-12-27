@@ -53,8 +53,10 @@ class AssignmentGrantsTests(SimpleTestCase):
             ("pms.system_administrator", [
                 "pmsrequestcreate", "pmssystemadmin", "pmsfinanceaccess", "pmsprocurementmanage",
             ], "System Administrator"),
-            ("pms.reviewer", ["pmsrequestcreate", "requisitionreview"], "Reviewer"),
-            ("pms.approver", ["pmsrequestcreate", "requisitionapprove"], "Approver"),
+            ("pms.head_of_department", ["pmsrequestcreate", "requisitionreview"], "Head of Department"),
+            ("pms.operations_manager", ["pmsrequestcreate", "requisitionreview"], "Operations Manager"),
+            ("pms.head_of_school", ["pmsrequestcreate", "requisitionapprove"], "Head of School"),
+            ("pms.general_manager", ["pmsrequestcreate", "requisitionapprove"], "General Manager"),
         ):
             with self.subTest(role=role):
                 codes = assignment_permissions({"permissions": {"pms": permissions}})
@@ -79,9 +81,9 @@ class AssignmentGrantsTests(SimpleTestCase):
     def test_pms_role_codes_are_mapped_to_pms_groups(self):
         self.assertEqual(
             roles_for_permissions(
-                {REQUEST_PERMISSION, APPROVE_PERMISSION}, ["pms.approver"],
+                {REQUEST_PERMISSION, APPROVE_PERMISSION}, ["pms.rector", "pms.approver"],
             ),
-            {"Approver"},
+            {"Rector"},
         )
 
     def test_role_is_not_mirrored_without_all_of_its_required_codes(self):
@@ -126,7 +128,8 @@ class AuthRoleSyncTests(TestCase):
         identity = self.user.auth_identity
         self.assertEqual(
             set(self.user.groups.values_list("name", flat=True)),
-            {"General User", "System Administrator", "Budget Holder"},
+            # General User is not added: only the roles Auth gives, plus PMS's own.
+            {"System Administrator", "Budget Holder"},
         )
         self.assertTrue(self.user.is_staff)
         self.assertFalse(self.user.is_superuser)

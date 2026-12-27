@@ -86,15 +86,21 @@ def destination_scope_q(school=None, shop=None):
     return unattached
 
 
-def task_reviewer_q(department_id, school=None, shop=None):
-    """Who may review a catalogue task for this department and destination.
+def task_reviewer_q(department_id, classification, school=None, shop=None):
+    """Who may review a catalogue task for this department, request class and destination.
 
-    A category task: members of its department, plus reviewers with no
-    department whose schools/shops cover the request. A general task
-    (no department): any reviewer whose schools/shops cover the request.
+    A general task (no department): reviewers who review this class of request
+    (academic, non-academic or shop; ``request_class_staff``) and whose
+    schools/shops cover the request. A category task: members of its
+    department, whatever the class (they review their own category's items),
+    plus those general reviewers when they belong to no department.
     Callers add the current Reviewer grant check.
     """
-    scope = destination_scope_q(school, shop)
+    from shared_auth.grants import request_class_staff
+
+    scope = destination_scope_q(school, shop) & Q(
+        pk__in=request_class_staff(REVIEW_PERMISSION, classification).values("pk"),
+    )
     if department_id is None:
         return scope
     return department_reviewer_q(pk=department_id) | (~has_department_q() & scope)
@@ -130,12 +136,10 @@ def reviewer_assignments_for_request(requisition):
 
 def organisational_reviewers(requisition):
     if requisition.shop_id:
-        from requisitions.services import SHOP_BUDGET_HOLDER_ROLE
+        from requisitions.services import shop_budget_holders
 
         reviewers = shop_reviewers(requisition.shop).exclude(pk=requisition.requester_id)
-        holders = list(reviewers.model.objects.filter(
-            is_active=True, groups__name__iexact=SHOP_BUDGET_HOLDER_ROLE,
-        ).exclude(pk=requisition.requester_id).values_list("pk", flat=True)[:2])
+        holders = list(shop_budget_holders().exclude(pk=requisition.requester_id).values_list("pk", flat=True)[:2])
         if len(holders) == 1:
             reviewers = reviewers.exclude(pk=holders[0])
         return list(reviewers)

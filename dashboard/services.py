@@ -262,8 +262,10 @@ def recent_admin_activity():
     if model is None:
         return {"available": False, "items": [], "list_url": _url("auditlog-list")}
 
+    from shared_auth.grants import SYSTEM_ADMIN_PERMISSION, users_with_permission
+
     logs = model.objects.filter(
-        Q(actor__is_staff=True) | Q(actor__is_superuser=True),
+        actor__in=users_with_permission(SYSTEM_ADMIN_PERMISSION, account_flags=True),
     ).exclude(action__in=["view", "login", "logout"]).select_related("actor").order_by(
         "-created_at", "-pk",
     )[:RECENT_ADMIN_LIMIT]

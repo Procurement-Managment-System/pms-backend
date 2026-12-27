@@ -18,7 +18,10 @@ from rest_framework.views import APIView
 
 from audit.models import AuditLog
 from audit.services import record_audit
-from core.permissions import CanAccessFinance, CanAccessProcurement, IsInternalUser, IsStoreManager
+from core.permissions import CanAccessFinance, CanAccessProcurement, IsInternalUser, IsStoreManager, is_cfo
+from shared_auth.grants import (
+    CFO_PERMISSION, FINANCE_REVIEW_PERMISSION, STORE_PERMISSION, has_pms_permission, users_with_permission,
+)
 from notifications.services import notify_user, notify_users
 from .models import PurchaseOrder, StaffSignature
 from .purchase_order_template import purchase_order_workbook
@@ -27,7 +30,12 @@ from .serializers import PurchaseOrderSerializer
 
 def cfo(user):
     return bool(user.is_authenticated and user.is_active and IsInternalUser().has_permission(type('Request', (), {'user': user})(), None)
-                and user.groups.filter(name__iregex=r'^(cfo|chief financial officer)$').exists())
+                and is_cfo(user))
+
+
+def order_copy_users():
+    """Store Managers and Finance officers, who may receive a purchase-order copy."""
+    return users_with_permission(STORE_PERMISSION, FINANCE_REVIEW_PERMISSION)
 
 
 def can_read(user, order, request):
@@ -41,8 +49,8 @@ def can_read(user, order, request):
                 and (order.signing_state == 'UNSIGNED' or user.pk in order.distribution_recipient_ids)))
 
 
-def notify_roles(roles, title, message, order):
-    users = get_user_model().objects.filter(is_active=True, groups__name__iregex=roles).distinct()
+def notify_permission_holders(permission, title, message, order):
+    users = users_with_permission(permission).distinct()
     notify_users(users, event='general', title=title, message=message, related=order)
 
 
@@ -77,11 +85,11 @@ class PurchaseOrderRecipientsView(APIView):
     permission_classes = [CanAccessProcurement]
 
     def get(self, request):
-        users = get_user_model().objects.filter(is_active=True, groups__name__iregex=r'^(store manager|finance|finance officer)$').exclude(email='').prefetch_related('groups').distinct().order_by('username')
+        users = order_copy_users().exclude(email='').distinct().order_by('username')
         results = []
         for user in users:
-            groups = {group.name.lower() for group in user.groups.all()}
-            roles = [role for role, names in (('store', {'store manager'}), ('finance', {'finance', 'finance officer'})) if groups & names]
+            roles = [role for role, permission in (('store', STORE_PERMISSION), ('finance', FINANCE_REVIEW_PERMISSION))
+                     if has_pms_permission(user, permission)]
             results.append({'id': user.pk, 'name': user.get_full_name() or user.get_username(), 'email': user.email, 'roles': roles})
         return Response(results)
 
@@ -190,16 +198,13 @@ class PurchaseOrderSigningView(APIView):
                 raise PermissionDenied()
             if order.signing_state != 'UNSIGNED' or order.delivery_status == 'SENT':
                 raise ValidationError('This order cannot be sent for signing.')
-            if not get_user_model().objects.filter(is_active=True, groups__name__iregex=r'^(cfo|chief financial officer)$').exists():
+            if not users_with_permission(CFO_PERMISSION).exists():
                 raise ValidationError('No active CFO account is available to sign this order.')
             if order.award_id:
                 from .orders import purchase_order_copy_recipients
 
                 recipient_ids = list(
-                    get_user_model().objects.filter(
-                        is_active=True,
-                        groups__name__iregex=r'^(store manager|finance|finance officer)$',
-                    ).exclude(email='').values_list('pk', flat=True).distinct()
+                    order_copy_users().exclude(email='').values_list('pk', flat=True).distinct()
                 )
                 # Award-backed orders are dispatched automatically after the CFO signs.
                 # Validate and save the Store and Finance copies before sending the PO
@@ -211,7 +216,7 @@ class PurchaseOrderSigningView(APIView):
             if order.award_id:
                 update_fields.append('distribution_recipient_ids')
             order.save(update_fields=update_fields)
-            notify_roles(r'^(cfo|chief financial officer)$', 'Purchase order requires your signature', f'{order.reference} is awaiting your signature.', order)
+            notify_permission_holders(CFO_PERMISSION, 'Purchase order requires your signature', f'{order.reference} is awaiting your signature.', order)
         elif action == 'sign':
             if order.award_id and procurement and order.signing_state == 'UNSIGNED':
                 raise ValidationError('Award-backed purchase orders must be sent to the CFO before signing.')
@@ -244,7 +249,7 @@ class PurchaseOrderSigningView(APIView):
                 )
             else:
                 notify_user(order.generated_by, title='Purchase order signed', message=f'{order.reference} has been signed and is ready for distribution.', related=order)
-            notify_roles(r'^(cfo|chief financial officer)$', 'Purchase order signed', f'{order.reference} has been signed.', order)
+            notify_permission_holders(CFO_PERMISSION, 'Purchase order signed', f'{order.reference} has been signed.', order)
         else:
             raise ValidationError({'action': 'Choose request_cfo or sign.'})
         record_audit(action=AuditLog.Action.UPDATE, module='requisitions', request=request, instance=order, details=f'Purchase-order signing action: {action}.')

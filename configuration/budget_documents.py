@@ -21,21 +21,24 @@ from rest_framework.views import APIView
 
 from core.document_tables import read_document_table
 from core.permissions import IsActiveUser, IsInternalUser, IsNotStoreManager, acts_as_admin
+from shared_auth.grants import CFO_PERMISSION, FINANCE_REVIEW_PERMISSION, has_pms_permission, users_with_permission
 from departments.models import CostCenter, School, Section
 from notifications.models import Notification
 from audit.services import record_audit
 from .models import BudgetSubmission, BudgetAllocation, BudgetLine, FinancialYear
 
-FINANCE = r"^(finance|finance officer)$"
-CFO = r"^(cfo|chief financial officer)$"
+# Budget documents go to Finance review, then to the CFO.
+FINANCE = FINANCE_REVIEW_PERMISSION
+CFO = CFO_PERMISSION
 
 
-def has_role(user, pattern):
-    return user.is_active and user.groups.filter(name__iregex=pattern).exists()
+def has_role(user, permission):
+    """Whether ``user`` holds ``permission`` (``FINANCE`` or ``CFO``)."""
+    return bool(user.is_active and has_pms_permission(user, permission))
 
 
-def reviewers(pattern):
-    return get_user_model().objects.filter(is_active=True, groups__name__iregex=pattern).distinct()
+def reviewers(permission):
+    return users_with_permission(permission).distinct()
 
 
 def can_decide(user, item):
@@ -69,10 +72,11 @@ def visible(user):
 
 
 def holder_upload_scope(user, centers):
-    from requisitions.services import BUDGET_HOLDER_ROLE_PATTERN
+    from requisitions.services import BUDGET_HOLDER_PERMISSIONS
+    from shared_auth.grants import has_any_pms_permission
 
     schools = School.objects.filter(is_active=True, activation_pending=False)
-    if has_role(user, BUDGET_HOLDER_ROLE_PATTERN):
+    if has_any_pms_permission(user, *BUDGET_HOLDER_PERMISSIONS):
         return centers, schools
     schools = schools.filter(owner=user)
     school_names = schools.values("name")
