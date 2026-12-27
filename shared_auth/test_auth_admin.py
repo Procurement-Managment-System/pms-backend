@@ -33,6 +33,25 @@ class AuthManagedUserTests(APITestCase):
         self.client.force_authenticate(self.admin)
         self.school = School.objects.create(name="Kibuli Primary", code="KIB", auth_id=1)
 
+    def test_accounts_without_an_email_are_hidden(self):
+        from dashboard.services import stats_summary, user_activity
+
+        hidden = User.objects.create_user("seeded-local")
+        shown = User.objects.create_user("listed", email="listed@greenhillacademy.ac.ug")
+        listing = self.client.get("/api/users/", {"page_size": 100})
+        self.assertEqual(listing.status_code, 200, listing.data)
+        rows = listing.data.get("results", listing.data)
+        ids = {row["id"] for row in rows}
+        self.assertIn(shown.pk, ids)
+        self.assertNotIn(hidden.pk, ids)
+        self.assertEqual(self.client.get(f"/api/users/{hidden.pk}/").status_code, 404)
+        self.assertEqual(stats_summary()["total_users"], User.objects.exclude(email="").count())
+        self.assertNotIn(hidden.pk, {item["id"] for item in user_activity()["items"]})
+        # Without GreenHill sign-in, local accounts may have no email and stay listed.
+        with self.settings(PMS_SSO_ENABLED=False):
+            from shared_auth.auth_admin import listed_users
+            self.assertIn(hidden, listed_users(User.objects.all()))
+
     def test_roles_to_choose_from_come_from_auth(self):
         roles = [{"id": 4, "name": "Approver", "description": ""}, {"id": 7, "name": "Reviewer", "description": ""}]
         with patch("shared_auth.auth_admin.requests.request", return_value=auth_reply(200, {"roles": roles})) as call:
