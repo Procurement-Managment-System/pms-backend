@@ -1237,7 +1237,12 @@ class ConfigurationChangeListView(ConfigurationActorMixin, GenericAPIView):
         if request.query_params.get("assigned") == "true" or not acts_as_admin(actor):
             from .services import can_review_configuration
             covered_ids = [change.pk for change in queryset.filter(status='Pending review') if can_review_configuration(change, actor)]
-            queryset = queryset.filter(Q(required_reviewers=actor) | Q(pk__in=covered_ids) | Q(reviewed_by=actor)).distinct()
+            # Catalogue assignments are live Finance eligibility, not a
+            # historical M2M entry retained after role revocation.
+            from catalogue.services import is_finance
+            ordinary = ~Q(tab="Catalogue & categories") & (Q(required_reviewers=actor) | Q(reviewed_by=actor))
+            catalogue_history = Q(tab="Catalogue & categories", reviewed_by=actor) if is_finance(actor) else Q(pk__in=[])
+            queryset = queryset.filter(ordinary | Q(pk__in=covered_ids) | catalogue_history).distinct()
             if request.query_params.get("include_reviewed") != "true":
                 queryset = queryset.exclude(approvals=actor)
         if request.query_params.get("kind") == "School":

@@ -26,3 +26,19 @@ class PersonalProfileTests(APITestCase):
         self.client.force_authenticate(self.user)
         result = self.client.patch('/api/users/me/', {'photo_url': 'data:text/html;base64,abcd'}, format='json')
         self.assertEqual(result.status_code, 400)
+
+    def test_session_returns_only_the_signed_in_accounts_profile_photo(self):
+        from django.contrib.auth.models import Group
+        other = get_user_model().objects.create_user(username='other', photo_url='https://example.test/other.png')
+        self.user.photo_url = 'https://example.test/grace.png'
+        self.user.save(update_fields=['photo_url'])
+        self.user.groups.add(Group.objects.get_or_create(name='Store Manager')[0])
+        self.client.force_login(self.user)
+        session = self.client.get('/api/auth/session/').json()
+        self.assertEqual(session['user']['id'], str(self.user.pk))
+        self.assertEqual(session['user']['photo_url'], self.user.photo_url)
+        self.assertNotEqual(session['user']['photo_url'], other.photo_url)
+        self.client.force_login(other)
+        self.assertEqual(self.client.get('/api/auth/session/').json()['user']['photo_url'], other.photo_url)
+        self.client.logout()
+        self.assertIsNone(self.client.get('/api/auth/session/').json()['user'])

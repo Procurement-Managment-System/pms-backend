@@ -154,6 +154,7 @@ class WorkflowQueueView(APIView):
                                'requester_name': req.requester.get_full_name() or req.requester.get_username(),
                                'destination': req.shop.name if req.shop_id else (req.school.name if req.school_id else ''),
                                'required_date': req.required_date, 'submitted_at': req.submitted_at,
+                               'is_emergency': req.is_emergency, 'request_type': req.request_type,
                                'total': str(total),
                                'status': req.status, **workflow_data(req, request.user)})
         from rest_framework.pagination import PageNumberPagination

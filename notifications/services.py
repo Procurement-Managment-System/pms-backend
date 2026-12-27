@@ -27,9 +27,147 @@ def notification_requisitions(notifications):
     )}
 
 
+def catalogue_action_recipients(req):
+    """Current actionable stages; preserve the original deduplication keys."""
+    from requisitions import catalogue_workflow as workflow
+    from requisitions.catalogue_workflow_api import higher_candidates
+    if req.status != 'SUBMITTED' or req.routing_mode != 'catalogue':
+        return
+    for group in req.approval_groups.all():
+        if group.status == 'REVIEW':
+            for task in group.review_tasks.filter(status__in=['OPEN', 'CLAIMED']):
+                users = workflow.eligible_reviewers(task)
+                if task.claimed_by_id and users.filter(pk=task.claimed_by_id).exists():
+                    users = users.filter(pk=task.claimed_by_id)
+                message = (f'{req.title}: review category {task.reviewer_category.name}.'
+                           if task.reviewer_category_id else f'{req.title}: review the items that have no reviewer category.')
+                yield 'Catalogue category review required', message, f'catalogue-review:{task.pk}:{task.revision}', users
+        elif group.status == 'PENDING':
+            users = workflow.group_approvers(group)
+            if group.claimed_by_id and users.filter(pk=group.claimed_by_id).exists():
+                users = users.filter(pk=group.claimed_by_id)
+            yield ('School/shop group ready for approval',
+                   f'{req.title}: category reviews are complete for {group.procurement_class}.',
+                   f'catalogue-group:{group.pk}:{group.revision}', users)
+    if req.approval_groups.filter(status='APPROVED').exists():
+        escalations = req.catalogue_escalations.filter(revision=req.catalogue_revision)
+        for stage in escalations.filter(status='PENDING').select_related('level'):
+            if escalations.filter(level__order__lt=stage.level.order).exclude(status='APPROVED').exists():
+                continue
+            users = higher_candidates(stage.level).exclude(pk=req.requester_id).exclude(
+                pk__in=req.catalogue_decisions.filter(escalation=stage).values('actor_id'))
+            yield ('Higher catalogue approval required',
+                   f'{req.title}: review the whole-request total for {stage.level.name}.',
+                   f'catalogue-higher:{stage.pk}:{req.catalogue_revision}', users)
+
+
+def catalogue_notice_matches(notification, req, user):
+    if req is None:
+        return False
+    for title, _, key, users in catalogue_action_recipients(req):
+        if title != notification.title or not users.filter(pk=user.pk).exists():
+            continue
+        if key.startswith('catalogue-group:'):
+            key += f':{user.pk}'
+        expected = hashlib.sha256(f'{user.pk}:{notification.channel}:{key}'.encode()).hexdigest()
+        if notification.deduplication_key in (None, expected):
+            return True
+    return False
+
+
+def approval_notice_visible(notification, req, user):
+    """Keep catalogue action notifications scoped to current eligibility."""
+    if notification.event not in (NotificationEvent.APPROVAL_REQUEST, NotificationEvent.APPROVAL_OVERDUE):
+        return True
+    if notification.related_type == 'catalogue.CatalogueSubmission':
+        from catalogue.models import CatalogueSubmission
+        from catalogue.services import can_review_catalogue, is_finance
+        if not notification.related_id.isdecimal() or len(notification.related_id) > 19 or int(notification.related_id) > 9223372036854775807:
+            return False
+        item = CatalogueSubmission.objects.filter(pk=notification.related_id).first()
+        return bool(item and is_finance(user) and user.pk != item.submitted_by_id
+                    and (can_review_catalogue(user, item) or
+                         (notification.resolved_at and item.reviewed_by_id == user.pk)))
+    if notification.related_type == 'configuration.ConfigurationChange':
+        from configuration.models import ConfigurationChange
+        from configuration.services import can_review_configuration
+        from catalogue.services import is_finance
+        if not notification.related_id.isdecimal() or len(notification.related_id) > 19 or int(notification.related_id) > 9223372036854775807:
+            return False
+        change = ConfigurationChange.objects.filter(pk=notification.related_id).first()
+        if not change:
+            return False
+        if change.tab != "Catalogue & categories":
+            return True
+        return bool(is_finance(user) and user.pk != change.proposed_by_id
+                    and (can_review_configuration(change, user) or
+                         (notification.resolved_at and change.reviewed_by_id == user.pk)))
+    if notification.related_type == 'requisitions.Requisition':
+        if req is None or req.requester_id == user.pk:
+            return False
+        if req.routing_mode == 'catalogue':
+            return catalogue_notice_matches(notification, req, user)
+        # Preserve valid resolved history for actual decision-makers; keep
+        # current legacy stage/cover and explicit escalation authorities.
+        if not notification.approval_level_id:
+            return False
+        if notification.resolved_at:
+            from requisitions.services import get_approvers
+            return (req.reviews.filter(reviewer=user, level=notification.approval_level).exists()
+                    or user in get_approvers(notification.approval_level, req))
+        if notification_action_required(notification, req, user, {}):
+            return True
+        from requisitions.services import get_approvers, pending_approval_levels, is_finance_level, is_finance_user
+        level = notification.approval_level
+        if level not in pending_approval_levels(req):
+            return False
+        # Preserve the existing legacy Finance workspace's CFO alias policy;
+        # catalogue publication is governed separately by its exact role.
+        if is_finance_level(level) and is_finance_user(user):
+            return True
+        if notification.event == NotificationEvent.APPROVAL_OVERDUE:
+            from approvals.routing import escalation_recipients
+            _, recipients = escalation_recipients(req, level)
+            if user in recipients:
+                return True
+        if notification.title.endswith('(no approver available)'):
+            return (user.is_staff or user.is_superuser) and not get_approvers(level, req)
+        return False
+    # Document-cover policies are separate from catalogue publication.
+    return notification.related_type in ('configuration.ConfigurationChange', 'configuration.BudgetSubmission')
+
+
+def reconcile_catalogue_alerts(req):
+    """Refresh late staffing and retire no-longer-actionable catalogue alerts."""
+    inbox = Notification.objects.filter(
+        related_type=req._meta.label, related_id=str(req.pk),
+        event=NotificationEvent.APPROVAL_REQUEST, resolved_at__isnull=True)
+    for alert in inbox.select_related('recipient'):
+        if not catalogue_notice_matches(alert, req, alert.recipient):
+            inbox.filter(pk=alert.pk).update(resolved_at=timezone.now())
+    for title, message, key, users in catalogue_action_recipients(req):
+        for user in users:
+            stage_key = key + f':{user.pk}' if key.startswith('catalogue-group:') else key
+            alert = notify_user(user, event=NotificationEvent.APPROVAL_REQUEST,
+                title=title, message=message, related=req, deduplication_key=stage_key)
+            if alert.resolved_at:
+                Notification.objects.filter(pk=alert.pk).update(
+                    resolved_at=None, is_read=False, read_at=None)
+
+
 def notification_action_required(notification, requisition, user, decisions):
     from rest_framework.exceptions import ValidationError
     from requisitions.services import approval_level_for_user
+
+    if notification.event == NotificationEvent.APPROVAL_REQUEST and not notification.resolved_at:
+        if notification.related_type == 'catalogue.CatalogueSubmission':
+            return approval_notice_visible(notification, requisition, user)
+        if notification.related_type == 'configuration.ConfigurationChange':
+            from configuration.models import ConfigurationChange
+            if ConfigurationChange.objects.filter(pk=notification.related_id if notification.related_id.isdecimal() and len(notification.related_id) <= 18 else None, tab='Catalogue & categories').exists():
+                return approval_notice_visible(notification, requisition, user)
+        if requisition and requisition.routing_mode == 'catalogue':
+            return catalogue_notice_matches(notification, requisition, user)
 
     if notification.event == NotificationEvent.BOARD_ATTENTION_REQUIRED:
         if requisition is None or notification.resolved_at or not user or not user.is_active:
@@ -292,9 +430,13 @@ def process_finance_notifications(*, now=None, max_attempts=3):
         try:
             with transaction.atomic():
                 requisition = Requisition.objects.select_for_update().get(pk=pk)
+                before = Notification.objects.filter(related_type=requisition._meta.label, related_id=str(pk)).count()
+                if requisition.routing_mode == 'catalogue':
+                    reconcile_catalogue_alerts(requisition)
+                    result["created"] += Notification.objects.filter(related_type=requisition._meta.label, related_id=str(pk)).count() - before
+                    continue
                 levels = pending_approval_levels(requisition)
                 resolve_approval_notifications(requisition)
-                before = Notification.objects.filter(related_type=requisition._meta.label, related_id=str(pk)).count()
                 for level in levels:
                     active_ids = [actor.pk for actor in get_approvers(level, requisition)]
                     stage_inbox = Notification.objects.filter(

@@ -1434,16 +1434,17 @@ def can_review_configuration(change, user):
         return False
     if not configuration_requires_approval(change.tab):
         return False
-    if change.required_reviewers.exists():
+    if change.tab == "Catalogue & categories" or change.required_reviewers.exists():
         return any(actor.pk == user.pk for _, actor, _ in configuration_cover(change))
-    if change.tab == "Catalogue & categories":
-        from catalogue.services import finance_users
-        from approvals.routing import covered_reviewers
-        return user in covered_reviewers(finance_users(), area='catalogue', excluded=[change.proposed_by_id])
     return False
 
 
 def configuration_cover(change):
+    if change.tab == "Catalogue & categories":
+        # Do not trust stale required_reviewers or transfer this Finance-only
+        # decision to an account without current Finance authority.
+        from catalogue.services import finance_cover
+        return finance_cover(change.proposed_by_id, excluded=change.approvals.values_list('pk', flat=True))
     from approvals.routing import covered_assignments
     return covered_assignments(change.required_reviewers.exclude(pk__in=change.approvals.values_list('pk', flat=True)),
         school=change.record.get('scope', ''), area='configuration', excluded=[change.proposed_by_id])
@@ -1458,7 +1459,11 @@ def assign_configuration_reviewers(change):
         raise ValidationError({"approval": f"No active {route} is assigned. Configure the approver before sending."})
     change.required_reviewers.set(reviewers)
     from approvals.routing import covered_reviewers
-    for reviewer in covered_reviewers(reviewers, school=change.record.get('scope', ''), area='configuration', excluded=[change.proposed_by_id]):
+    if change.tab == "Catalogue & categories":
+        recipients = {actor.pk: actor for _, actor, _ in configuration_cover(change)}.values()
+    else:
+        recipients = covered_reviewers(reviewers, school=change.record.get('scope', ''), area='configuration', excluded=[change.proposed_by_id])
+    for reviewer in recipients:
         notify_user(reviewer, event=NotificationEvent.APPROVAL_REQUEST,
                     title=f"{change.record.get('kind', 'Configuration')} approval required",
                     message=f"{change.record['name']} has been sent for your approval. Effective date: {change.effective}.",

@@ -17,10 +17,25 @@ from .models import CatalogueCategory, CatalogueItem, CatalogueSubmission
 
 
 def finance_users():
-    """Finance officers and the CFO, who review catalogue submissions."""
-    from requisitions.services import finance_users as holders
+    """Catalogue publication is Finance-only: Finance officers, not the CFO."""
+    from shared_auth.grants import FINANCE_REVIEW_PERMISSION, users_with_permission
 
-    return holders().distinct()
+    return users_with_permission(FINANCE_REVIEW_PERMISSION).distinct()
+
+
+def finance_cover(submitter_id, *, excluded=()):
+    from approvals.routing import covered_assignments
+    excluded_ids = {submitter_id, *excluded}
+    eligible = list(finance_users().exclude(pk__in=excluded_ids))
+    ids = {actor.pk for actor in eligible}
+    # Invalid cover leaves the eligible Finance principal responsible.
+    return [(principal, actor, rule) if actor.pk in ids else (principal, principal, None)
+            for principal, actor, rule in covered_assignments(
+                eligible, area='catalogue', excluded=excluded_ids)]
+
+
+def finance_reviewer_list(submitter_id):
+    return list({actor.pk: actor for _, actor, _ in finance_cover(submitter_id)}.values())
 
 
 def is_finance(user):
@@ -113,8 +128,7 @@ def delete_category(request, pk):
 
 
 def catalogue_cover(submission):
-    from approvals.routing import covered_assignments
-    return covered_assignments(finance_users(), area='catalogue', excluded=[submission.submitted_by_id])
+    return finance_cover(submission.submitted_by_id)
 
 
 def can_review_catalogue(user, submission):
@@ -653,9 +667,7 @@ def submit_catalogue_suggestion(request, category, items, revision_of=None):
         raise ValidationError({"items": "An item with that name is already awaiting Finance review."})
     normalized = normalize_rows(rows, require_routing=False)
 
-    finance_reviewers = covered_reviewers(
-        finance_users(), area="catalogue", excluded=[user.pk],
-    )
+    finance_reviewers = finance_reviewer_list(user.pk)
     if not finance_reviewers:
         raise ValidationError({
             "detail": "No independent Finance reviewer is assigned to catalogue submissions yet.",
@@ -719,7 +731,7 @@ def submit_catalogue(request, rows, upload=None, revision_of=None):
             "Only an active system administrator can submit catalogue changes."
         )
     from approvals.routing import covered_reviewers
-    reviewers = covered_reviewers(finance_users(), area='catalogue', excluded=[user.pk])
+    reviewers = finance_reviewer_list(user.pk)
     if not reviewers:
         raise ValidationError(
             {

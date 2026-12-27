@@ -25,7 +25,7 @@ from .serializers import (
     NotificationTemplateSerializer,
 )
 
-from .services import mark_notification_read, notification_action_required, notification_requisitions
+from .services import approval_notice_visible, mark_notification_read, notification_action_required, notification_requisitions
 
 
 # ---------------------------------------------------------------- templates
@@ -227,9 +227,14 @@ class NotificationAccessMixin:
         if not self.request.user.is_authenticated:
             return Notification.objects.none()
         queryset = Notification.objects.filter(recipient=self.request.user).select_related("approval_level")
+        candidates = list(queryset.filter(event__in=[NotificationEvent.APPROVAL_REQUEST, NotificationEvent.APPROVAL_OVERDUE]))
+        requests = notification_requisitions(candidates)
+        denied = [alert.pk for alert in candidates
+                  if not approval_notice_visible(alert, requests.get(alert.related_id), self.request.user)]
+        queryset = queryset.exclude(pk__in=denied)
         if self.finance_only:
             queryset = queryset.filter(
-                Q(approval_level__role__iregex=FINANCE_ROLE_PATTERN) | Q(event=NotificationEvent.FINANCE_ESCALATION),
+                Q(approval_level__role__iregex=FINANCE_ROLE_PATTERN) | Q(event=NotificationEvent.FINANCE_ESCALATION) | Q(related_type="catalogue.CatalogueSubmission", event=NotificationEvent.APPROVAL_REQUEST),
             )
         elif not CanAccessFinance().has_permission(self.request, self):
             candidates = list(queryset.filter(approval_level__role__iregex=FINANCE_ROLE_PATTERN))

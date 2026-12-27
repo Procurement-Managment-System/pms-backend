@@ -228,6 +228,19 @@ class CatalogueWorkflowTests(APITestCase):
         self.assertEqual(list(child.items.values_list('catalogue_item_id', flat=True)), [self.book.pk])
         self.assertFalse(req.fulfilment_requests.filter(items__catalogue_item=self.service).exists())
 
+    def test_queue_exposes_request_type_and_emergency_only_to_visible_users(self):
+        req = self.submitted()
+        req.is_emergency = True
+        req.save(update_fields=['is_emergency'])
+        for actor in (self.requester, self.expert):
+            self.client.force_authenticate(actor)
+            row = next(row for row in self.client.get(reverse('catalogue-workflow-queue')).data['results'] if row['id'] == req.pk)
+            self.assertTrue(row['is_emergency'])
+            self.assertEqual(row['request_type'], 'mixed')
+        outsider = get_user_model().objects.create_user('unrelated-queue-user')
+        self.client.force_authenticate(outsider)
+        self.assertNotIn(req.pk, [row['id'] for row in self.client.get(reverse('catalogue-workflow-queue')).data['results']])
+
     def test_fulfilment_preserves_emergency_context_and_accepts_maximum_title(self):
         req = self.submitted()
         req.title = 'A' * 255

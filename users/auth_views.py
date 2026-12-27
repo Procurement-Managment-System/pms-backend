@@ -20,11 +20,12 @@ from .login_throttle import THROTTLED_MESSAGE, check_login_attempt
 User = get_user_model()
 
 
-def _user_data(user, *, from_sso=False):
+def _user_data(user, *, from_sso=False, google_picture=""):
     data = {
         "id": str(user.pk),
         "email": user.email,
         "name": user.get_full_name().strip() or user.username,
+        "photo_url": google_picture if from_sso else (user.photo_url or ""),
         "roles": list(
             user.groups.order_by("name").values_list("name", flat=True)
         ),
@@ -39,7 +40,7 @@ def _user_data(user, *, from_sso=False):
     ):
         data["roles"].append("Budget Holder")
     from departments.reviewers import reviewer_scopes
-    if reviewer_scopes(user).exists() or reviewed_shop_ids(user):
+    if "Reviewer" not in data["roles"] and (reviewer_scopes(user).exists() or reviewed_shop_ids(user)):
         data["roles"].append("Reviewer")
     if is_supplier_account(user):
         from suppliers.services import get_supplier_for_user
@@ -64,6 +65,7 @@ def _session_data(request):
         "user": _user_data(
             request.user,
             from_sso=SSO_SESSION_KEY in request.session,
+            google_picture=request.session.get(SSO_SESSION_KEY, {}).get("google_picture", ""),
         ) if authenticated else None,
         "csrfToken": get_token(request),
     }
