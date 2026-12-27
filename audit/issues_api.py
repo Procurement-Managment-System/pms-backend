@@ -17,8 +17,6 @@ from rest_framework.views import APIView
 
 from configuration.services import organisation_today
 from core.permissions import (
-    BOARD_ROLE_PATTERN,
-    CFO_ROLE_PATTERN,
     IsActiveUser,
     IsInternalUser,
     IsNotStoreManager,
@@ -273,15 +271,9 @@ def _notify(issue, user, event, title, message, action_id):
 
 
 def _escalation_recipients():
-    User = get_user_model()
-    return list(
-        User.objects.filter(is_active=True)
-        .filter(
-            Q(groups__name__iregex=CFO_ROLE_PATTERN)
-            | Q(groups__name__iregex=BOARD_ROLE_PATTERN)
-        )
-        .distinct()
-    )
+    from shared_auth.grants import BOARD_PERMISSION, CFO_PERMISSION, users_with_permission
+
+    return list(users_with_permission(CFO_PERMISSION, BOARD_PERMISSION).distinct())
 
 
 def _escalate(issue):

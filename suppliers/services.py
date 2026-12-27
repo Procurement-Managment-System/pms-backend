@@ -39,11 +39,10 @@ User = get_user_model()
 
 
 def procurement_notification_recipients():
-    return User.objects.filter(is_active=True).filter(
-        Q(is_staff=True)
-        | Q(is_superuser=True)
-        | Q(groups__name__iregex=r"^(procurement|procurement officer|procurement manager)$")
-    ).distinct()
+    """Everyone who manages procurement (Procurement Officers and administrators)."""
+    from shared_auth.grants import PROCUREMENT_MANAGER_PERMISSION, users_with_permission
+
+    return users_with_permission(PROCUREMENT_MANAGER_PERMISSION).distinct()
 
 
 def get_supplier_for_user(user):

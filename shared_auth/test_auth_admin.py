@@ -45,7 +45,7 @@ class AuthManagedUserTests(APITestCase):
     def test_adding_a_user_creates_them_in_auth_and_applies_their_access_at_once(self):
         # Auth's Approver role carries both of these PMS permissions.
         row = claims("41", "new.approver@greenhillacademy.ac.ug", permissions=["pms_request_create", "requisition_approve"],
-                     roles=["pms.approver"], schools=[self.school])
+                     roles=["pms.head_of_school"], schools=[self.school])
         with patch("shared_auth.auth_admin.requests.request",
                    return_value=auth_reply(201, {"created": True, "user": row})) as call:
             response = self.client.post("/api/users/", {
@@ -66,7 +66,7 @@ class AuthManagedUserTests(APITestCase):
         person = User.objects.create_user("staff", email="staff@greenhillacademy.ac.ug")
         AuthIdentity.objects.create(user=person, issuer=ISSUER, subject="42")
         row = claims("42", "staff@greenhillacademy.ac.ug", permissions=["requisition_approve"],
-                     roles=["pms.approver"], schools=[self.school])
+                     roles=["pms.head_of_school"], schools=[self.school])
         with patch("shared_auth.auth_admin.requests.request",
                    return_value=auth_reply(200, {"created": False, "user": row})) as call:
             response = self.client.patch(f"/api/users/{person.pk}/", {

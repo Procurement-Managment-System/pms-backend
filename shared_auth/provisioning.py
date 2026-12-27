@@ -83,12 +83,9 @@ def resolve_or_provision_identity(*, issuer, subject, claims):
 
 
 def _is_supplier(user):
-    from suppliers.models import SupplierAccount
+    from .grants import is_supplier_account
 
-    return (
-        user.groups.filter(name__iexact="Supplier").exists()
-        or SupplierAccount.objects.filter(user=user).exists()
-    )
+    return is_supplier_account(user)
 
 
 def _sync_profile(user, claims, email):

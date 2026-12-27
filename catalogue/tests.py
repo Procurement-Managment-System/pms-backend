@@ -598,6 +598,50 @@ class CataloguePublicationTests(APITestCase):
             CatalogueCategory.objects.filter(name="New shared category").exists()
         )
 
+    def test_category_change_needs_no_effective_date_scope_or_school_limits(self):
+        from core.record_codes import preview_record_code
+        from configuration.services import organisation_today
+        from .models import CatalogueCategory
+
+        response = self.client.post(
+            "/api/configuration/changes/",
+            {
+                "tab": "Catalogue & categories",
+                "reason": "New category",
+                "record": {
+                    "id": "new-category",
+                    "name": "Open category",
+                    "code": preview_record_code("category"),
+                    "scope": "Some school",
+                    "owner": "Unassigned",
+                    "value": "",
+                    "status": "Active",
+                    "details": {"type": "goods", "school_types": ["primary"], "availability": [{"school": 1}]},
+                },
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertEqual(response.data["effective"], organisation_today().isoformat())
+        self.assertEqual(response.data["record"]["scope"], "All schools")
+        self.assertNotIn("school_types", response.data["record"]["details"])
+        self.assertNotIn("availability", response.data["record"]["details"])
+        self.client.force_authenticate(self.finance)
+        url = f"/api/configuration/changes/{response.data['id']}/review/"
+        self.assertEqual(self.client.post(url, {"action": "approve"}).status_code, 200)
+        self.assertTrue(CatalogueCategory.objects.get(name="Open category").is_active)
+
+    def test_other_changes_still_need_an_effective_date(self):
+        response = self.client.post(
+            "/api/configuration/changes/",
+            {"tab": "Sourcing thresholds", "reason": "New rule",
+             "record": {"id": "new-rule", "name": "Rule", "scope": "All schools", "owner": "Admin",
+                        "value": "", "status": "Active", "min": 0, "quotes": 1}},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 400, response.data)
+        self.assertIn("effective", response.data)
+
     def test_large_upload_publishes_all_items_with_bounded_queries(self):
         from django.db import connection
         from django.test.utils import CaptureQueriesContext

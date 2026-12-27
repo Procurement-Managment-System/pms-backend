@@ -125,7 +125,9 @@ def issue_stock(request, data):
         )
         if item.reorder_level is not None and balance_before > item.reorder_level >= item.quantity_on_hand:
             if recipients is None:
-                recipients = list(get_user_model().objects.filter(is_active=True, groups__name="Store Manager"))
+                from shared_auth.grants import STORE_PERMISSION, users_with_permission
+
+                recipients = list(users_with_permission(STORE_PERMISSION).distinct())
             notify_users(
                 recipients, event=NotificationEvent.LOW_STOCK, title="Low stock",
                 message=f"{item.item_name} has {item.quantity_on_hand} {item.unit} remaining.",

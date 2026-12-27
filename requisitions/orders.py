@@ -339,9 +339,11 @@ def purchase_order_copy_recipients(recipient_ids):
     cfos = users.none()
     if not recipient_ids:
         return [], []
+    from .purchase_order_signing import order_copy_users
+
     selected = users.filter(
-        pk__in=recipient_ids, groups__name__iregex=r"^(store manager|finance|finance officer)$",
-    ).distinct()
+        pk__in=recipient_ids,
+    ).filter(pk__in=order_copy_users().values("pk")).distinct()
     valid_ids = set(selected.values_list("pk", flat=True))
     if valid_ids != set(recipient_ids):
         raise ValidationError({"recipients": "Choose active store or finance users with email addresses."})

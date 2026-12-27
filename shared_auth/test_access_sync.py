@@ -40,8 +40,8 @@ class AccessSyncTests(TestCase):
     def test_role_and_shop_added_in_auth_apply_without_the_person_signing_in(self):
         row = claims(
             "4", "approver@example.com",
-            permissions=["requisition_approve", "requisition_review"],
-            roles=["pms.approver", "pms.reviewer"], schools=[self.school], shops=[self.shop],
+            permissions=["requisition_approve", "requisition_review", "requisition_review_shop"],
+            roles=["pms.head_of_school", "pms.operations_manager"], schools=[self.school], shops=[self.shop],
         )
         result = apply_snapshot({"complete": True, "users": [row]})
         self.assertEqual((result.refreshed, result.revoked, result.failed), (1, 0, []))
@@ -59,7 +59,7 @@ class AccessSyncTests(TestCase):
     def test_never_signed_in_staff_are_linked_from_the_snapshot(self):
         row = claims(
             "9", "new.approver@example.com", permissions=["pms_request_create", "requisition_approve"],
-            roles=["pms.approver"], schools=[self.school],
+            roles=["pms.head_of_school"], schools=[self.school],
         )
         result = apply_snapshot({"complete": True, "users": [row]})
         self.assertEqual(result.provisioned, 1)

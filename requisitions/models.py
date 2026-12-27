@@ -38,6 +38,11 @@ class Requisition(models.Model):
         PAID = "PAID", "Paid"
 
     shop = models.ForeignKey("departments.Shop", null=True, blank=True, on_delete=models.PROTECT)
+    # Academic or non-academic: routes every line of a school request to that
+    # approver. Shop requests are always Shop services. Blank on older requests,
+    # whose lines carry their own classification.
+    classification = models.CharField(max_length=24, blank=True, default="",
+        choices=[("academic", "Academic"), ("non_academic", "Non-academic")])
     routing_mode = models.CharField(max_length=16, default="legacy", choices=[("legacy", "Legacy"), ("catalogue", "Catalogue")])
     # The catalogue category the requester chose to browse by. Only a form
     # filter: the request's real categories come from its items.

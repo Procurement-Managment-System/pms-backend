@@ -6,7 +6,8 @@ from rest_framework.views import APIView
 
 from audit.models import AuditLog
 from audit.services import record_audit
-from core.permissions import CanAccessProcurement, PROCUREMENT_ROLE_PATTERN, is_auditor
+from core.permissions import CanAccessProcurement, is_auditor
+from shared_auth.grants import PROCUREMENT_OFFICER_PERMISSION, has_pms_permission
 from core.sage_300 import Sage300Error, read_collection
 
 from .models import SageSupplierLink, Supplier
@@ -38,9 +39,7 @@ class SageSupplierPreviewView(APIView):
     permission_classes = [CanAccessProcurement]
 
     def is_operator(self, user):
-        return not is_auditor(user) and user.groups.filter(
-            name__iregex=PROCUREMENT_ROLE_PATTERN
-        ).exists()
+        return not is_auditor(user) and has_pms_permission(user, PROCUREMENT_OFFICER_PERMISSION)
 
     def get(self, request):
         can_sync = self.is_operator(request.user)

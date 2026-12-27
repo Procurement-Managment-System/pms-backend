@@ -569,7 +569,6 @@ def activate_due_organisations(today=None):
 def workspace_data(financial_year_id=None, user=None):
     from audit.models import AuditLog
     from catalogue.models import CatalogueCategory
-    from catalogue.availability import availability_data
     from departments.models import Campus, CostCenter, Department
     from .models import RetentionPolicy
     from notifications.models import (
@@ -731,12 +730,10 @@ def workspace_data(financial_year_id=None, user=None):
             value=category.description,
             details={
                 "type": category.type,
-                "availability": availability_data(category),
-                "school_types": category.school_types,
                 "reviewer_category": category.reviewer_category_id,
             },
         )
-        for category in CatalogueCategory.objects.prefetch_related('availability')
+        for category in CatalogueCategory.objects.all()
     ]
     from catalogue.models import ReviewerCategory
     records["Reviewer category options"] = [
@@ -1128,8 +1125,6 @@ def _payload(tab, record, target):
             "status": "Active" if base["is_active"] else "Inactive",
             "code": record.get("code", ""),
             "type": details.get("type", "goods").title(),
-            **({'availability': details['availability']} if 'availability' in details else {}),
-            **({'school_types': details['school_types']} if 'school_types' in details else {}),
             "reviewer_category": details.get("reviewer_category") or None,
             "description": record["value"],
         }
@@ -1418,9 +1413,9 @@ def configuration_reviewers(change):
     if change.tab != "Schools & departments":
         return User.objects.none()
     if change.record.get("kind") == "School":
-        return User.objects.filter(
-            is_active=True, groups__name__iregex=r"^(cfo|chief financial officer)$"
-        ).exclude(pk=change.proposed_by_id).distinct()
+        from shared_auth.grants import CFO_PERMISSION, users_with_permission
+
+        return users_with_permission(CFO_PERMISSION).exclude(pk=change.proposed_by_id).distinct()
     from departments.models import School
     details = change.record.get("details", {})
     school_ids = details.get("campus_ids", [])
@@ -1509,7 +1504,7 @@ def review_configuration_change(change_id, action, request, note=""):
     if action == "submit":
         if change.status != ConfigurationChange.Status.DRAFT:
             raise ValidationError("Only a draft can be submitted.")
-        if change.proposed_by_id != user.pk and not user.is_superuser:
+        if change.proposed_by_id != user.pk and not acts_as_admin(user):
             raise PermissionDenied("Only the proposer may submit this draft.")
         prepare_workspace_change(change.tab, change.record)
         change.status = ConfigurationChange.Status.PENDING

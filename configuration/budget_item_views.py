@@ -10,7 +10,7 @@ from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.generics import GenericAPIView
 from rest_framework.response import Response
 
-from core.permissions import IsActiveUser, IsInternalUser, IsNotStoreManager, acts_as_admin
+from core.permissions import IsActiveUser, IsInternalUser, IsNotStoreManager, acts_as_admin, holds_department_head_role
 from .models import BudgetItem, FinancialPeriod
 from audit.services import record_audit
 
@@ -37,7 +37,7 @@ def visible_items(user):
 
     from departments.reviewers import reviewer_scopes
     assignments = list(reviewer_scopes(user))
-    headed = user.groups.filter(name__iregex=r"^department[ _-]head$").exists()
+    headed = holds_department_head_role(user)
     if assignments or headed:
         scope = reviewer_budget_scope(assignments)
         if headed:

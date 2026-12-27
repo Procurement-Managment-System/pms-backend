@@ -19,6 +19,9 @@ from .models import DepartmentMembership, School, Shop
 from .structure import OrganisationApproversView, OrganisationStructureView
 
 
+from shared_auth.authorization import REVIEW_SHOP_PERMISSION
+
+
 @override_settings(OIDC_ISSUER="https://auth.example.test")
 class AuthManagedApproverTests(TestCase):
     def setUp(self):
@@ -35,6 +38,7 @@ class AuthManagedApproverTests(TestCase):
                 subject=person.username,
                 can_approve_requests=person != self.reviewer,
                 can_review_requests=True,
+                permission_codes=[REVIEW_SHOP_PERMISSION],
                 grants_checked_at=timezone.now() - (timedelta(days=2) if person == self.expired else timedelta()),
             )
         self.school = School.objects.create(name="Primary", code="PRI", owner=self.admin)

@@ -118,6 +118,7 @@ class UserSerializer(serializers.ModelSerializer):
     )
     full_name = serializers.SerializerMethodField()
     status = serializers.SerializerMethodField()
+    permissions = serializers.SerializerMethodField()
     is_staff = serializers.BooleanField(write_only=True, required=False, default=False)
     is_superuser = serializers.BooleanField(write_only=True, required=False, default=False)
 
@@ -133,6 +134,7 @@ class UserSerializer(serializers.ModelSerializer):
             "password",
             "role",
             "roles",
+            "permissions",
             "status",
             "is_active",
             "date_joined",
@@ -140,7 +142,13 @@ class UserSerializer(serializers.ModelSerializer):
             "is_staff",
             "is_superuser",
         )
-        read_only_fields = ("id", "date_joined", "last_login", "full_name", "status")
+        read_only_fields = ("id", "date_joined", "last_login", "full_name", "status", "permissions")
+
+    def get_permissions(self, obj: User) -> list[str]:
+        """The PMS permissions the account holds (what the roles amount to)."""
+        from shared_auth.grants import pms_permissions
+
+        return sorted(pms_permissions(obj))
 
     def get_full_name(self, obj: User) -> str:
         return obj.get_full_name() or obj.get_username()

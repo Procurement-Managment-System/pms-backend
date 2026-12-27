@@ -2,7 +2,7 @@ from decimal import Decimal
 
 from django.contrib.contenttypes.models import ContentType
 from django.db import transaction
-from django.db.models import Sum
+from django.db.models import Q, Sum
 from django.http import FileResponse, Http404
 from django.shortcuts import get_object_or_404
 from django.utils.dateparse import parse_date
@@ -22,6 +22,10 @@ from core.permissions import (
     is_cfo,
 )
 
+from shared_auth.grants import (
+    CONTRACT_PERMISSION, DEPARTMENT_HEAD_PERMISSION, PROCUREMENT_OFFICER_PERMISSION, SHOP_BUDGET_PERMISSION,
+    users_with_permission,
+)
 from .models import AuditException, AuditEvidence, AuditFinding, AuditLog
 from .services import eligible_issue_owners, primary_role, record_audit, snapshot
 
@@ -238,12 +242,22 @@ class AuditFinancialRecordsView(APIView):
         return Response({"results": [json_record(row) for row in model.objects.all()[:500]]})
 
 
+#: Who may be named the manager responsible for an audit issue: people who
+#: run a function (department and shop heads, procurement and contracts).
+RESPONSIBLE_MANAGER_PERMISSIONS = (
+    DEPARTMENT_HEAD_PERMISSION, SHOP_BUDGET_PERMISSION, PROCUREMENT_OFFICER_PERMISSION, CONTRACT_PERMISSION,
+)
+
+
 class AuditFormOptionsView(APIView):
     permission_classes = [CanAccessAudit]
 
     def get(self, request):
         owners = eligible_issue_owners().order_by("first_name", "last_name", "username")
-        managers = owners.filter(groups__name__iregex=r"(manager|head|director)").distinct()
+        managers = owners.filter(
+            Q(pk__in=users_with_permission(*RESPONSIBLE_MANAGER_PERMISSIONS).values("pk"))
+            | Q(headed_department__isnull=False)
+        ).distinct()
         return Response({
             "exception_types": ["budget", "procurement", "approval", "documentation", "delivery", "payment", "other"],
             "finding_areas": ["procurement", "finance", "approvals", "contracts", "suppliers", "records", "other"],

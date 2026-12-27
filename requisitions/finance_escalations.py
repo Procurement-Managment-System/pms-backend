@@ -3,13 +3,7 @@
 from .services import approval_level_for_user, is_finance_level, pending_approval_levels
 
 
-CFO_ROLE_PATTERN = r"^(cfo|chief financial officer)$"
-
-
-def is_cfo(user):
-    return bool(user and user.is_authenticated and user.groups.filter(
-        name__iregex=CFO_ROLE_PATTERN,
-    ).exists())
+from core.permissions import is_cfo  # noqa: F401  (re-exported)
 
 
 def escalation_level(user, requisition):

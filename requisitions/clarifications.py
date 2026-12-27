@@ -15,10 +15,12 @@ from rest_framework.views import APIView
 
 from audit.models import AuditLog
 from audit.services import record_audit
-from core.permissions import PROCUREMENT_ROLE_PATTERN, IsRequester
+from core.permissions import IsRequester
 from departments.reviewers import department_reviewer_q
 from notifications.services import notify_user
-from shared_auth.grants import REVIEW_PERMISSION, assignable_staff
+from shared_auth.grants import (
+    PROCUREMENT_OFFICER_PERMISSION, REVIEW_PERMISSION, STORE_PERMISSION, assignable_staff, users_with_permission,
+)
 
 from .models import ClarificationTeam, Requisition, RequisitionMessage
 from .services import is_editable
@@ -36,8 +38,8 @@ def team_members(team, requisition):
         relevant = reviewers.filter(department_reviewer_q(pk__in=departments)).exclude(pk=requisition.requester_id)
         members = relevant if relevant.exists() else reviewers
     else:
-        pattern = PROCUREMENT_ROLE_PATTERN if team == ClarificationTeam.PROCUREMENT else r"^store manager$"
-        members = get_user_model().objects.filter(is_active=True, groups__name__iregex=pattern)
+        permission = PROCUREMENT_OFFICER_PERMISSION if team == ClarificationTeam.PROCUREMENT else STORE_PERMISSION
+        members = users_with_permission(permission)
     return members.exclude(pk=requisition.requester_id).distinct()
 
 

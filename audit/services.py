@@ -35,8 +35,7 @@ def primary_role(user):
         return "system"
 
     from core.permissions import (
-        FINANCE_ROLE_PATTERN,
-        PROCUREMENT_ROLE_PATTERN,
+        holds_store_manager_role,
         is_admin,
         is_auditor,
         is_board_member,
@@ -44,6 +43,7 @@ def primary_role(user):
         is_contract_officer,
         is_department_head,
     )
+    from shared_auth.grants import FINANCE_REVIEW_PERMISSION, PROCUREMENT_OFFICER_PERMISSION, has_pms_permission
 
     if is_admin(user):
         return "admin"
@@ -51,13 +51,13 @@ def primary_role(user):
         return "cfo"
     if is_board_member(user):
         return "board"
-    if user.groups.filter(name__iregex=FINANCE_ROLE_PATTERN).exists():
+    if has_pms_permission(user, FINANCE_REVIEW_PERMISSION):
         return "finance"
-    if user.groups.filter(name__iregex=PROCUREMENT_ROLE_PATTERN).exists():
+    if has_pms_permission(user, PROCUREMENT_OFFICER_PERMISSION):
         return "procurement"
     if is_contract_officer(user):
         return "contract_officer"
-    if user.groups.filter(name__iexact="Store Manager").exists():
+    if holds_store_manager_role(user):
         return "store_manager"
     from requisitions.services import is_budget_holder
 
@@ -73,15 +73,12 @@ def primary_role(user):
 def eligible_issue_owners():
     from django.contrib.auth import get_user_model
 
-    from core.permissions import AUDITOR_ROLE_PATTERN
-    from suppliers.models import SupplierAccount
+    from shared_auth.grants import AUDIT_PERMISSION, STORE_PERMISSION, supplier_account_ids, users_with_permission
 
     return (
         get_user_model().objects.filter(is_active=True)
-        .exclude(groups__name__iexact="Supplier")
-        .exclude(groups__name__iexact="Store Manager")
-        .exclude(groups__name__iregex=AUDITOR_ROLE_PATTERN)
-        .exclude(pk__in=SupplierAccount.objects.values("user_id"))
+        .exclude(pk__in=users_with_permission(STORE_PERMISSION, AUDIT_PERMISSION).values("pk"))
+        .exclude(pk__in=supplier_account_ids())
     )
 
 

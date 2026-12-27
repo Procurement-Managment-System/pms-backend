@@ -8,7 +8,7 @@ from configuration.services import organisation_date
 
 from notifications.models import Notification, NotificationEvent
 from requisitions.budget_ledger import usage_totals
-from requisitions.services import BUDGET_HOLDER_ROLE_PATTERN
+from requisitions.services import budget_holder_users
 from .budget_alert_settings import REPEAT_DAYS, configured_budget_alert_value
 from .models import BudgetItem, BudgetUsageAlert
 
@@ -22,7 +22,7 @@ def process_budget_alerts():
         line__allocation__cost_center__is_active=True,
         line__allocation__cost_center__department__is_active=True,
         line__allocation__cost_center__owner__is_active=True,
-        line__allocation__cost_center__owner__groups__name__iregex=BUDGET_HOLDER_ROLE_PATTERN,
+        line__allocation__cost_center__owner__in=budget_holder_users(),
         # Only the head of the item's school hears about that school's budget.
         school__owner=F("line__allocation__cost_center__owner")).select_related(
             "line__allocation__cost_center__owner", "catalogue_item", "school").distinct()

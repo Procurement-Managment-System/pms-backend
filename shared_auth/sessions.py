@@ -68,16 +68,9 @@ def has_pms_access(claims):
 
 
 def is_supplier_password_user(user):
-    from suppliers.models import SupplierAccount
+    from .grants import is_supplier_account
 
-    if user.is_staff or user.is_superuser:
-        return False
-    groups = list(user.groups.values_list("name", flat=True))
-    return (
-        len(groups) == 1
-        and groups[0].casefold() == "supplier"
-        and SupplierAccount.objects.filter(user=user).exists()
-    )
+    return is_supplier_account(user)
 
 
 class GreenHillSessionMiddleware(MiddlewareMixin):

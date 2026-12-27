@@ -7,17 +7,31 @@ revalidation. Auth must return the staff `roles` list and the PMS-client-scoped
 `permissions` list. Those groups are a compatibility cache for older PMS
 endpoints, not an independent way to grant staff access.
 
-## Permission codes to register in GreenHill Auth
+## Defaults live in PMS, the roles live in Auth
 
-These are PMS application permissions. Register them against the PMS client,
-then grant the codes to the roles below. Existing `requisition.review` and
-`requisition.approve` codes remain in use.
+PMS's default permissions, roles and role grants are written in
+`shared_auth/authorization.py` (groups, permissions with the roles `allowed`
+them, roles, the default role and the permissions the System Administrator role
+always keeps). `python manage.py sync_authorization` pushes them to GreenHill
+Auth: it creates what is missing and keeps changes administrators made since.
+`--reset` puts every default role back to exactly its default permissions.
+Run it on each deploy, after Auth is reachable.
+
+After that, PMS's System Administrator manages the roles under
+Users & Permissions → Roles & permissions (API: `roles/permissions/`). Changes
+are saved in Auth and reach people at their next session recheck or the
+scheduled `sync_greenhill_access`. A role an administrator adds works through
+its permission codes; PMS's workspaces still follow the built-in role names.
+
+The tables below are those defaults.
+
+## Permission codes
 
 | Code | PMS capability |
 | --- | --- |
 | `pms.request.create` | Create and track a staff requisition |
-| `requisition.review` | Be assigned as a catalogue/request reviewer |
-| `requisition.approve` | Be assigned as a school or shop approver |
+| `pms.requisition.review` | Be assigned as a catalogue/request reviewer |
+| `pms.requisition.approve` | Be assigned as a school or shop approver |
 | `pms.finance.access` | Open Finance workspaces and finance endpoints |
 | `pms.cfo.approve` | CFO-only approval and award actions |
 | `pms.procurement.manage` | Open and manage Procurement workspaces |
@@ -36,8 +50,8 @@ scope remain PMS configuration data.
 | Auth staff role | PMS permission codes |
 | --- | --- |
 | General User | `pms.request.create` |
-| Reviewer (`pms.reviewer`) | `pms.request.create`, `requisition.review` |
-| Approver (`pms.approver`) | `pms.request.create`, `requisition.approve` |
+| Deputy Head Teacher, Head of Department, Operations Manager (reviewers) | `pms.request.create`, `pms.requisition.review` |
+| Head of School, Head of Admin, Rector, General Manager (approvers) | `pms.request.create`, `pms.requisition.approve` |
 | Chief Financial Officer | `pms.request.create`, `pms.finance.access`, `pms.cfo.approve` |
 | Finance | `pms.request.create`, `pms.finance.access` |
 | Procurement Officer | `pms.request.create`, `pms.procurement.manage` |

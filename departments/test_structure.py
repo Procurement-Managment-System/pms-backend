@@ -16,7 +16,7 @@ class OrganisationScopeTests(TestCase):
         self.requester = users.create_user("requester")
         self.reviewer = users.create_user("section-reviewer")
         from django.contrib.auth.models import Group
-        self.reviewer.groups.add(Group.objects.get_or_create(name="Reviewer")[0])
+        self.reviewer.groups.add(Group.objects.get_or_create(name="Head of Department")[0])
         self.head = users.create_user("school-head")
         self.school = School.objects.create(name="School One", code="S1", owner=self.head)
         self.other_school = School.objects.create(name="School Two", code="S2")
@@ -228,9 +228,11 @@ class OrganisationScopeTests(TestCase):
 
         shop = Shop.objects.create(name="Shop A")
         other_shop = Shop.objects.create(name="Shop B")
-        # Shop reviewers: the Reviewer role plus an (Auth-synced) shop link.
+        # Shop reviewers: a role that reviews shop requests (Operations
+        # Manager) plus an (Auth-synced) shop link.
         from departments.models import DepartmentMembership
-        self.head.groups.add(Group.objects.get_or_create(name="Reviewer")[0])
+        self.reviewer.groups.add(Group.objects.get_or_create(name="Operations Manager")[0])
+        self.head.groups.add(Group.objects.get_or_create(name="Operations Manager")[0])
         DepartmentMembership.objects.create(user=self.reviewer, shop=shop)
         DepartmentMembership.objects.create(user=self.head, shop=other_shop)
         holder_one = get_user_model().objects.create_user("shop-holder-one")
