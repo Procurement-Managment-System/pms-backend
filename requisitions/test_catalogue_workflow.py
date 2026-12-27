@@ -1067,3 +1067,61 @@ class CatalogueHolderTests(APITestCase):
         holder = self.holder(req)
         self.assertEqual((holder['stage'], holder['label']), ('Sourcing', 'Procurement Officer – Paul'))
         self.assertTrue(Notification.objects.filter(recipient=self.requester, title='Request approved').exists())
+
+
+@override_settings(OIDC_ISSUER='https://auth.example.test', PMS_SSO_ENABLED=True)
+class RequestAnyPlacePermissionTests(APITestCase):
+    """Head of Admin, Rector, Finance and the CFO request for any school; the GM and Operations Manager for any shop."""
+
+    def setUp(self):
+        from shared_auth.grants import REQUEST_ALL_SCHOOLS_PERMISSION, REQUEST_ALL_SHOPS_PERMISSION, REQUEST_PERMISSION
+        users = get_user_model().objects
+        self.linked = School.objects.create(name='Linked school', code='ANY-LINKED')
+        self.other = School.objects.create(name='Other school', code='ANY-OTHER')
+        self.shop = Shop.objects.create(name='Any shop')
+        self.people = {}
+        for name, codes in [('plain', []), ('schools', [REQUEST_ALL_SCHOOLS_PERMISSION]), ('shops', [REQUEST_ALL_SHOPS_PERMISSION])]:
+            user = users.create_user(f'any-{name}')
+            AuthIdentity.objects.create(user=user, issuer='https://auth.example.test', subject=user.username,
+                                        grants_checked_at=timezone.now(), permission_codes=[REQUEST_PERMISSION, *codes])
+            DepartmentMembership.objects.create(user=user, school=self.linked, is_primary=True)
+            self.people[name] = user
+
+    def destinations(self, user):
+        self.client.force_authenticate(user)
+        response = self.client.get('/api/requisition-lookups/requester/?workflow=catalogue')
+        self.assertEqual(response.status_code, 200, response.data)
+        return response.data
+
+    def test_default_roles(self):
+        from shared_auth.authorization import role_permissions
+        granted = role_permissions()
+        self.assertEqual({role for role, codes in granted.items() if 'pms.request.all_schools' in codes},
+                         {'Head of Admin', 'Rector', 'Finance', 'Chief Financial Officer'})
+        self.assertEqual({role for role, codes in granted.items() if 'pms.request.all_shops' in codes},
+                         {'General Manager', 'Operations Manager'})
+
+    def test_all_schools_lists_and_allows_every_school_but_no_other_shop(self):
+        from .catalogue_workflow import destination_allowed
+        data = self.destinations(self.people['schools'])
+        self.assertEqual(data['school'], self.linked.pk, 'the linked school stays the default')
+        schools = {row['school'] for row in data['assignments'] if row['school']}
+        self.assertEqual(schools, {self.linked.pk, self.other.pk})
+        self.assertFalse(any(row['shop'] for row in data['assignments']))
+        self.assertTrue(destination_allowed(self.people['schools'], school=self.other))
+        self.assertFalse(destination_allowed(self.people['schools'], shop=self.shop))
+
+    def test_all_shops_lists_and_allows_every_shop_but_no_other_school(self):
+        from .catalogue_workflow import destination_allowed
+        data = self.destinations(self.people['shops'])
+        self.assertIn(self.shop.pk, {row['shop'] for row in data['assignments']})
+        self.assertNotIn(self.other.pk, {row['school'] for row in data['assignments']})
+        self.assertTrue(destination_allowed(self.people['shops'], shop=self.shop))
+        self.assertFalse(destination_allowed(self.people['shops'], school=self.other))
+
+    def test_without_the_permission_only_linked_places(self):
+        from .catalogue_workflow import destination_allowed
+        data = self.destinations(self.people['plain'])
+        self.assertEqual({row['school'] for row in data['assignments']}, {self.linked.pk})
+        self.assertFalse(destination_allowed(self.people['plain'], school=self.other))
+        self.assertFalse(destination_allowed(self.people['plain'], shop=self.shop))

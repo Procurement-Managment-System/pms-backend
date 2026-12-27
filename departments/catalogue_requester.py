@@ -1,5 +1,7 @@
 """Destination choices for the catalogue workflow, independent of reviewer departments."""
-from .models import DepartmentMembership, School
+from shared_auth.grants import REQUEST_ALL_SCHOOLS_PERMISSION, REQUEST_ALL_SHOPS_PERMISSION, has_pms_permission
+
+from .models import DepartmentMembership, School, Shop
 
 
 def requester_destinations(user):
@@ -35,6 +37,14 @@ def requester_destinations(user):
                 add(school=school)
     for school in School.objects.filter(owner=user).select_related('physical_campus'):
         add(school=school)
+    # Linked places come first; these permissions then add every other school or shop.
+    if has_pms_permission(user, REQUEST_ALL_SCHOOLS_PERMISSION):
+        for school in School.objects.filter(is_active=True, activation_pending=False).select_related(
+                'physical_campus').order_by('name'):
+            add(school=school)
+    if has_pms_permission(user, REQUEST_ALL_SHOPS_PERMISSION):
+        for shop in Shop.objects.select_related('physical_campus').order_by('name'):
+            add(shop=shop)
     records = list(choices.values())
     return {**(records[0] if records else {'school': None, 'shop': None, 'campus': '', 'department': '', 'department_name': ''}),
         'assignments': records, 'routing_mode': 'catalogue',

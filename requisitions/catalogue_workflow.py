@@ -14,7 +14,10 @@ from configuration.models import FinancialYear
 from configuration.services import organisation_today
 from departments.models import DepartmentMembership
 from departments.reviewers import task_reviewer_q
-from shared_auth.grants import assignable_staff, organisation_approvers, REVIEW_PERMISSION, APPROVE_PERMISSION
+from shared_auth.grants import (
+    APPROVE_PERMISSION, REQUEST_ALL_SCHOOLS_PERMISSION, REQUEST_ALL_SHOPS_PERMISSION, REVIEW_PERMISSION,
+    assignable_staff, has_pms_permission, organisation_approvers,
+)
 from .models import (
     Requisition, RequisitionItem, OrganisationBudget, CatalogueApprovalGroup,
     CatalogueReviewTask, CatalogueEscalation, CatalogueWorkflowDecision,
@@ -41,8 +44,10 @@ def destination_allowed(user, school=None, shop=None, section=None):
         return False
     memberships = DepartmentMembership.objects.filter(user=user, is_active=True)
     if shop:
-        return memberships.filter(shop=shop).exists()
+        return memberships.filter(shop=shop).exists() or has_pms_permission(user, REQUEST_ALL_SHOPS_PERMISSION)
     if school and school.is_active and not school.activation_pending:
+        if has_pms_permission(user, REQUEST_ALL_SCHOOLS_PERMISSION):
+            return True
         scope = Q(school=school)
         if school.physical_campus_id:
             scope |= Q(school__isnull=True, physical_campus_id=school.physical_campus_id)
