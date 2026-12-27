@@ -484,9 +484,9 @@ def _pending_approvers(requisition):
     for level in pending_approval_levels(requisition):
         users = get_approvers(level, requisition)
         if not users:
-            users = User.objects.filter(is_active=True).filter(
-                Q(is_staff=True) | Q(is_superuser=True)
-            ).exclude(pk__in=excluded_approver_ids(level, requisition)).order_by("id")
+            from shared_auth.grants import SYSTEM_ADMIN_PERMISSION, users_with_permission
+
+            users = users_with_permission(SYSTEM_ADMIN_PERMISSION).exclude(pk__in=excluded_approver_ids(level, requisition)).order_by("id")
         approvers.update({user.pk: user for user in users})
     return [
         {
@@ -858,6 +858,7 @@ class RequisitionSerializer(serializers.ModelSerializer):
             "department_name",
             "section",
             "section_name",
+            "classification",
             "shop",
             "shop_name",
             "physical_campus_name",
@@ -968,6 +969,9 @@ class RequisitionSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError({'department': 'Catalogue requests belong to a school or shop, not a requester department.'})
         if mode == 'catalogue':
             attrs['department'] = None
+        # Shop requests are always Shop services: they carry no academic class.
+        if attrs.get('shop', getattr(self.instance, 'shop', None)):
+            attrs['classification'] = ''
         school = attrs.get('school', getattr(self.instance, 'school', None))
         department = attrs.get('department', getattr(self.instance, 'department', None))
         if school and department:

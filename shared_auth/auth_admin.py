@@ -99,3 +99,49 @@ def save_auth_user(*, email, name, role_ids, school=None):
             "Saved in GreenHill Auth, but the chosen roles do not open PMS yet. Give the person a PMS role.", 400,
         )
     return user, bool(data.get("created"))
+
+
+# ---------------------------------------------------------------------------
+# PMS's roles and permissions in GreenHill Auth (defaults in authorization.py)
+# ---------------------------------------------------------------------------
+
+
+def _with_actor(payload, actor):
+    email = getattr(actor, "email", "") or ""
+    return {**payload, "actor": email} if email else payload
+
+
+def auth_catalogue():
+    """PMS's permissions and roles as Auth stores them."""
+    data = _call("get", "catalogue/")
+    if not isinstance(data.get("roles"), list) or not isinstance(data.get("permissions"), list):
+        raise AuthAdminError("GreenHill Auth did not return PMS's roles and permissions.")
+    return data
+
+
+def sync_catalogue(*, reset=False, actor=None):
+    """Push the defaults in ``authorization.py`` to Auth; returns Auth's answer."""
+    from .authorization import catalogue_defaults
+
+    return _call("post", "catalogue/", _with_actor({**catalogue_defaults(), "reset": reset}, actor))
+
+
+def create_auth_role(*, name, description, permissions, actor=None):
+    return _call("post", "catalogue/roles/", _with_actor(
+        {"name": name, "description": description, "permissions": permissions}, actor,
+    ))
+
+
+def set_auth_role_permissions(role_id, *, permissions, actor=None):
+    return _call("post", f"catalogue/roles/{int(role_id)}/", _with_actor({"permissions": permissions}, actor))
+
+
+def delete_auth_role(role_id, *, reassign_to=None, actor=None):
+    from urllib.parse import urlencode
+
+    query = {"reassign_to": int(reassign_to)} if reassign_to else {}
+    email = getattr(actor, "email", "") or ""
+    if email:
+        query["actor"] = email
+    suffix = f"?{urlencode(query)}" if query else ""
+    return _call("delete", f"catalogue/roles/{int(role_id)}/{suffix}")

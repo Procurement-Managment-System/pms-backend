@@ -30,8 +30,12 @@ ISSUER = "https://auth.example.test"
 
 
 def grant(user, *, review=False, approve=False):
+    from shared_auth.authorization import APPROVE_PERMISSION, REQUEST_CLASS_PERMISSIONS, REVIEW_PERMISSION
+    duties = {REVIEW_PERMISSION} if review else set()
+    duties |= {APPROVE_PERMISSION} if approve else set()
+    classes = [code for (duty, _), code in REQUEST_CLASS_PERMISSIONS.items() if duty in duties]
     AuthIdentity.objects.create(user=user, issuer=ISSUER, subject=user.username, can_review_requests=review,
-                                can_approve_requests=approve, grants_checked_at=timezone.now())
+                                can_approve_requests=approve, grants_checked_at=timezone.now(), permission_codes=classes)
     return user
 
 
@@ -50,7 +54,7 @@ class CatalogueLifecycleTests(legacy.P8LifecycleTests):
         grant(self.user)
         self.reviewer = grant(make_user("lifecycle-reviewer"), review=True)
         self.approver = grant(make_user("lifecycle-approver"), approve=True)
-        self.approver.groups.add(Group.objects.get_or_create(name="Approver")[0])
+        self.approver.groups.add(Group.objects.get_or_create(name="Head of School")[0])
         goods = CatalogueCategory.objects.create(name="Furniture", code="LIFE-F", type="goods")
         self.chair = CatalogueItem.objects.create(
             name="Lab chair", code="LIFE-CHAIR", unit="Each", type="goods", category=goods.name,

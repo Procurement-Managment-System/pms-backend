@@ -37,7 +37,9 @@ def escalation_recipients(requisition, level, *, now=None):
     due_at = approval_deadline(requisition, level)
     if not rule or not rule.escalate_to_role or not due_at or due_at > (now or timezone.now()):
         return rule, []
-    principals = get_user_model().objects.filter(is_active=True, groups__name__iexact=rule.escalate_to_role).distinct()
+    from shared_auth.grants import step_role_approvers
+
+    principals = step_role_approvers(rule.escalate_to_role).distinct()
     if is_budget_holder_role(rule.escalate_to_role):
         # A role alone spans every school; keep the heads of this request's school.
         principals = budget_holders_for_request(principals, requisition)

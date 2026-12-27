@@ -1,6 +1,7 @@
 from django.urls import path
 
 from .auth_views import login_view, logout_view, session_view
+from .catalogue_views import RoleCatalogueDetailView, RoleCatalogueSyncView, RoleCatalogueView
 from .views import (
     PersonalProfileView,
     RoleDetailView,
@@ -18,6 +19,10 @@ urlpatterns = [
 
     # User and role management
     path("users/me/", PersonalProfileView.as_view(), name="personal-profile"),
+    # PMS's roles and permissions as GreenHill Auth stores them.
+    path("roles/permissions/", RoleCatalogueView.as_view(), name="role-catalogue"),
+    path("roles/permissions/sync/", RoleCatalogueSyncView.as_view(), name="role-catalogue-sync"),
+    path("roles/permissions/<int:role_id>/", RoleCatalogueDetailView.as_view(), name="role-catalogue-detail"),
     path("roles/", RoleListCreateView.as_view(), name="role-list"),
     path("roles/<int:pk>/", RoleDetailView.as_view(), name="role-detail"),
     path("users/management/", UserManagementView.as_view(), name="user-management"),

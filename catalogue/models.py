@@ -79,7 +79,8 @@ class CatalogueItem(models.Model):
 
 
 class CatalogueCategory(models.Model):
-    school_types = models.JSONField(default=list, blank=True)
+    """Groups items. Which schools and departments see an item is set on the item."""
+
     name = models.CharField(max_length=100, unique=True)
     code = models.CharField(max_length=50, unique=True)
     type = models.CharField(max_length=20, choices=CatalogueItem.ItemType.choices)
@@ -129,14 +130,6 @@ class ItemAvailability(CatalogueAvailability):
     class Meta:
         constraints = [models.UniqueConstraint(fields=['item', 'school', 'department'],
             nulls_distinct=False, name='unique_catalogue_item_availability')]
-
-
-class CategoryAvailability(CatalogueAvailability):
-    category = models.ForeignKey(CatalogueCategory, on_delete=models.CASCADE, related_name='availability')
-
-    class Meta:
-        constraints = [models.UniqueConstraint(fields=['category', 'school', 'department'],
-            nulls_distinct=False, name='unique_catalogue_category_availability')]
 
 
 class CatalogueSubmission(models.Model):

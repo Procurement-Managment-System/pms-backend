@@ -19,6 +19,13 @@ from departments.models import Department, DepartmentMembership, School, Shop
 from shared_auth.models import AuthIdentity
 from .models import Requisition, OrganisationBudget, OrganisationBudgetPrice
 
+from shared_auth.authorization import REQUEST_CLASS_PERMISSIONS, REVIEW_PERMISSION, APPROVE_PERMISSION
+
+# Reviewers and approvers in these tests act on every class of request unless a
+# test narrows them (see CatalogueRequestClassTests).
+ALL_REVIEW_CLASSES = [code for (duty, _), code in REQUEST_CLASS_PERMISSIONS.items() if duty == REVIEW_PERMISSION]
+ALL_APPROVE_CLASSES = [code for (duty, _), code in REQUEST_CLASS_PERMISSIONS.items() if duty == APPROVE_PERMISSION]
+
 
 @override_settings(OIDC_ISSUER='https://auth.example.test')
 class CatalogueWorkflowTests(APITestCase):
@@ -34,7 +41,8 @@ class CatalogueWorkflowTests(APITestCase):
         for user in [self.requester, self.expert, self.other_expert, self.academic, self.admin]:
             AuthIdentity.objects.create(user=user, issuer='https://auth.example.test', subject=user.username,
                 can_review_requests=user in [self.requester, self.expert, self.other_expert],
-                can_approve_requests=user in [self.academic, self.admin], grants_checked_at=timezone.now())
+                can_approve_requests=user in [self.academic, self.admin], grants_checked_at=timezone.now(),
+                permission_codes=(ALL_REVIEW_CLASSES if user in [self.requester, self.expert, self.other_expert] else ALL_APPROVE_CLASSES))
         self.school = School.objects.create(name='Catalogue school', code='CAT-SCHOOL', owner=self.academic)
         DepartmentMembership.objects.create(user=self.requester, school=self.school, is_primary=True)
         # Approvers: the Approver grant plus a link to the school (as Auth placements sync it).
@@ -96,7 +104,8 @@ class CatalogueWorkflowTests(APITestCase):
 
     def test_sso_higher_stages_require_their_own_fresh_role_permissions(self):
         from types import SimpleNamespace
-        from shared_auth.grants import FINANCE_PERMISSION, PROCUREMENT_MANAGER_PERMISSION, REQUEST_PERMISSION
+        from shared_auth.grants import (FINANCE_PERMISSION, FINANCE_REVIEW_PERMISSION, PROCUREMENT_OFFICER_PERMISSION,
+                                        REQUEST_PERMISSION)
         from .catalogue_workflow_api import higher_candidates, higher_actor
         from .catalogue_workflow import validate_escalation_candidates
         users = get_user_model().objects
@@ -105,8 +114,9 @@ class CatalogueWorkflowTests(APITestCase):
         stale = users.create_user('catalogue-uat-stale-finance')
         stale.groups.add(Group.objects.get_or_create(name='Finance')[0])
         wrong = users.create_user('catalogue-uat-wrong-role')
-        wrong.groups.add(Group.objects.get_or_create(name='Reviewer')[0])
-        for actor, perm, checked in [(self.finance, FINANCE_PERMISSION, timezone.now()), (proc, PROCUREMENT_MANAGER_PERMISSION, timezone.now()), (stale, FINANCE_PERMISSION, timezone.now()-timedelta(days=2)), (wrong, FINANCE_PERMISSION, timezone.now())]:
+        wrong.groups.add(Group.objects.get_or_create(name='Head of Department')[0])
+        # A stage is decided by its role's duty permission; finance access alone is not enough.
+        for actor, perm, checked in [(self.finance, FINANCE_REVIEW_PERMISSION, timezone.now()), (proc, PROCUREMENT_OFFICER_PERMISSION, timezone.now()), (stale, FINANCE_REVIEW_PERMISSION, timezone.now()-timedelta(days=2)), (wrong, FINANCE_PERMISSION, timezone.now())]:
             AuthIdentity.objects.create(user=actor, issuer='https://auth.example.test', subject=actor.username, permission_codes=[REQUEST_PERMISSION, perm], grants_checked_at=checked)
         fin = ApprovalLevel.objects.create(name='Finance', role='Finance', order=3)
         sourcing = ApprovalLevel.objects.create(name='Procurement', role='Procurement Officer', order=4)
@@ -256,7 +266,7 @@ class CatalogueWorkflowTests(APITestCase):
     def reviewer_without_department(self, username, school=None):
         user = get_user_model().objects.create_user(username)
         AuthIdentity.objects.create(user=user, issuer='https://auth.example.test', subject=username,
-            can_review_requests=True, grants_checked_at=timezone.now())
+            can_review_requests=True, grants_checked_at=timezone.now(), permission_codes=ALL_REVIEW_CLASSES)
         if school:
             DepartmentMembership.objects.create(user=user, school=school)
         return user
@@ -326,7 +336,7 @@ class CatalogueWorkflowTests(APITestCase):
         self.assertEqual(response.status_code, 201, response.data)
         submitted = self.call(self.requester, reverse('requisition-submit', args=[response.data['id']]))
         self.assertEqual(submitted.status_code, 400, submitted.data)
-        self.assertIn('academic or non-academic use', str(submitted.data))
+        self.assertIn('academic or non-academic', str(submitted.data))
 
     def test_missing_reviewers_warn_but_do_not_block_submission(self):
         self.book.reviewer_category = None
@@ -339,7 +349,7 @@ class CatalogueWorkflowTests(APITestCase):
         preview = self.call(self.requester, reverse('catalogue-routing-preview', args=[req.pk]), method='get').data
         self.assertTrue(preview['ready'], preview)
         text = str(preview['warnings'])
-        self.assertEqual(text.count('You are the only reviewer for Catalogue school'), 1, text)
+        self.assertEqual(text.count('You are the only reviewer of academic requests for Catalogue school'), 1, text)
         response = self.call(self.requester, reverse('requisition-submit', args=[req.pk]))
         self.assertEqual(response.status_code, 200, response.data)
         self.assertTrue(req.approval_groups.exists())
@@ -358,7 +368,7 @@ class CatalogueWorkflowTests(APITestCase):
         req = self.draft()
         preview = self.call(self.requester, reverse('catalogue-routing-preview', args=[req.pk]), method='get').data
         self.assertTrue(preview['ready'], preview)
-        self.assertIn('No approver other than you', str(preview['warnings']))
+        self.assertIn('No approver of academic requests other than you', str(preview['warnings']))
         response = self.call(self.requester, reverse('requisition-submit', args=[req.pk]))
         self.assertEqual(response.status_code, 200, response.data)
 
@@ -423,10 +433,10 @@ class CatalogueWorkflowTests(APITestCase):
     def test_approver_attached_to_no_school_or_shop_approves_for_all_of_them(self):
         anywhere = get_user_model().objects.create_user('anywhere-approver')
         AuthIdentity.objects.create(user=anywhere, issuer='https://auth.example.test', subject='anywhere-approver',
-            can_approve_requests=True, grants_checked_at=timezone.now())
+            can_approve_requests=True, grants_checked_at=timezone.now(), permission_codes=ALL_APPROVE_CLASSES)
         elsewhere = get_user_model().objects.create_user('elsewhere-approver')
         AuthIdentity.objects.create(user=elsewhere, issuer='https://auth.example.test', subject='elsewhere-approver',
-            can_approve_requests=True, grants_checked_at=timezone.now())
+            can_approve_requests=True, grants_checked_at=timezone.now(), permission_codes=ALL_APPROVE_CLASSES)
         DepartmentMembership.objects.create(user=elsewhere, school=School.objects.create(name='Other school', code='CAT-OTHER'))
         req = self.submitted()
         academic = req.approval_groups.get(procurement_class='academic')
@@ -444,7 +454,7 @@ class CatalogueWorkflowTests(APITestCase):
         DepartmentMembership.objects.create(user=shop_reviewer, shop=shop)
         shop_approver = get_user_model().objects.create_user('shop-approver')
         AuthIdentity.objects.create(user=shop_approver, issuer='https://auth.example.test', subject='shop-approver',
-            can_approve_requests=True, grants_checked_at=timezone.now())
+            can_approve_requests=True, grants_checked_at=timezone.now(), permission_codes=ALL_APPROVE_CLASSES)
         DepartmentMembership.objects.create(user=shop_approver, shop=shop)
         req = self.submitted()
         academic = req.approval_groups.get(procurement_class='academic')
@@ -472,6 +482,23 @@ class CatalogueWorkflowTests(APITestCase):
         self.assertEqual(response.status_code, 400, response.data)
         self.assertIn('routing_issues', response.data)
         self.assertFalse(req.approval_groups.exists())
+
+    def test_request_classification_routes_every_line_to_one_approver(self):
+        req = self.draft()
+        req.classification = 'non_academic'
+        req.save(update_fields=['classification'])
+        response = self.call(self.requester, reverse('requisition-submit', args=[req.pk]))
+        self.assertEqual(response.status_code, 200, response.data)
+        # The learning device is academic in the catalogue; the request's class wins.
+        self.assertEqual(list(req.approval_groups.values_list('procurement_class', flat=True)), ['non_academic'])
+        self.assertEqual(set(req.items.values_list('procurement_class', flat=True)), {'non_academic'})
+
+    def test_request_classification_is_saved(self):
+        response = self.call(self.requester, reverse('requisition-list'), {
+            'routing_mode': 'catalogue', 'school': self.school.pk, 'classification': 'academic',
+            'title': 'Lesson devices', 'request_type': 'goods', 'items': []})
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertEqual(response.data['classification'], 'academic')
 
     def test_use_dependent_classification_and_purpose_round_trip(self):
         self.book.procurement_class = ''
@@ -533,7 +560,8 @@ class CatalogueWorkflowTests(APITestCase):
     def test_higher_limit_uses_whole_request_not_each_group(self):
         cfo = get_user_model().objects.create_user('catalogue-cfo')
         cfo.groups.add(Group.objects.get_or_create(name='CFO')[0])
-        AuthIdentity.objects.create(user=cfo, issuer='https://auth.example.test', subject='cfo', can_approve_requests=True, grants_checked_at=timezone.now())
+        AuthIdentity.objects.create(user=cfo, issuer='https://auth.example.test', subject='cfo', can_approve_requests=True,
+            permission_codes=['pms.cfo.approve'], grants_checked_at=timezone.now())
         level = ApprovalLevel.objects.create(name='CFO', role='CFO', order=5)
         ApprovalRule.objects.create(name='Above 225', min_amount=225, level=level)
         req = self.submitted()
@@ -741,9 +769,10 @@ class CatalogueWorkflowTests(APITestCase):
         self.service.procurement_class = 'shop_services'
         self.service.save()
         result = self.call(self.requester, reverse('requisition-list'), {'routing_mode': 'catalogue', 'shop': shop.pk,
-            'title': 'Shop service', 'request_type': 'services', 'required_date': (timezone.localdate()+timedelta(days=40)).isoformat(),
+            'classification': 'academic', 'title': 'Shop service', 'request_type': 'services', 'required_date': (timezone.localdate()+timedelta(days=40)).isoformat(),
             'items': [{'catalogue_item': self.service.pk, 'quantity': 1, 'unit': 'Day', 'notes': 'Fit the shop counter', 'estimated_unit_cost': '50.00'}]})
         self.assertEqual(result.status_code, 201, result.data)
+        self.assertEqual(result.data['classification'], '')  # shops carry no academic class
         result = self.call(self.requester, reverse('requisition-submit', args=[result.data['id']]))
         self.assertEqual(result.status_code, 200, result.data)
         group = Requisition.objects.get(pk=result.data['id']).approval_groups.get()
@@ -798,3 +827,111 @@ class ConcurrentCatalogueWorkflowTests(APITransactionTestCase):
         reserved = self.budget.catalogueapprovalgroup_set.aggregate(total=Sum('reserved_amount'))['total']
         self.assertEqual(reserved, Decimal('250'))
         self.assertEqual(Requisition.objects.filter(pk__in=[req.pk for req in requests], status='DRAFT').count(), 1)
+
+
+@override_settings(OIDC_ISSUER='https://auth.example.test')
+class CatalogueRequestClassTests(APITestCase):
+    """Reviewers and approvers act only on their classes of request: academic,
+    non-academic or shop (``pms.requisition.review.*`` / ``.approve.*``)."""
+
+    setUp = CatalogueWorkflowTests.setUp
+    call = CatalogueWorkflowTests.call
+    draft = CatalogueWorkflowTests.draft
+    submitted = CatalogueWorkflowTests.submitted
+
+    def person(self, username, *codes, review=False, approve=False, school=None, shop=None):
+        user = get_user_model().objects.create_user(username)
+        AuthIdentity.objects.create(user=user, issuer='https://auth.example.test', subject=username,
+            can_review_requests=review, can_approve_requests=approve, permission_codes=list(codes),
+            grants_checked_at=timezone.now())
+        if school or shop:
+            DepartmentMembership.objects.create(user=user, school=school, shop=shop)
+        return user
+
+    def general_tasks(self):
+        CatalogueItem.objects.filter(pk__in=[self.book.pk, self.service.pk]).update(reviewer_category=None)
+        req = self.submitted()
+        return (req.approval_groups.get(procurement_class='academic').review_tasks.get(),
+                req.approval_groups.get(procurement_class='non_academic').review_tasks.get())
+
+    def test_role_defaults_follow_the_organogram(self):
+        from shared_auth import authorization as a
+        defaults = a.role_permissions()
+        expected = {
+            a.DEPUTY_HEAD_TEACHER: {a.REVIEW_ACADEMIC_PERMISSION, a.REVIEW_NON_ACADEMIC_PERMISSION},
+            a.HEAD_OF_DEPARTMENT: {a.REVIEW_NON_ACADEMIC_PERMISSION},
+            a.OPERATIONS_MANAGER: {a.REVIEW_SHOP_PERMISSION},
+            a.HEAD_OF_SCHOOL: {a.APPROVE_ACADEMIC_PERMISSION, a.APPROVE_NON_ACADEMIC_PERMISSION},
+            a.HEAD_OF_ADMIN: {a.APPROVE_NON_ACADEMIC_PERMISSION},
+            a.RECTOR: {a.APPROVE_ACADEMIC_PERMISSION, a.APPROVE_NON_ACADEMIC_PERMISSION},
+            a.GENERAL_MANAGER: {a.APPROVE_SHOP_PERMISSION},
+        }
+        class_codes = set(a.REQUEST_CLASS_PERMISSIONS.values())
+        for role in a.ROLES:
+            self.assertEqual(defaults[role] & class_codes, expected.get(role, set()), role)
+        # Auth derives each code from the permission's name; every one maps back.
+        aliases = a.auth_code_aliases()
+        for code in class_codes:
+            self.assertEqual(aliases[a._snake(a.auth_name(code))], code)
+
+    def test_general_reviews_go_to_reviewers_of_that_class(self):
+        from . import catalogue_workflow as workflow
+        from shared_auth.authorization import REVIEW_ACADEMIC_PERMISSION, REVIEW_NON_ACADEMIC_PERMISSION
+        deputy = self.person('deputy', REVIEW_ACADEMIC_PERMISSION, REVIEW_NON_ACADEMIC_PERMISSION,
+                             review=True, school=self.school)
+        hod = self.person('hod', REVIEW_NON_ACADEMIC_PERMISSION, review=True, school=self.school)
+        bare = self.person('bare-reviewer', review=True, school=self.school)
+        academic, non_academic = self.general_tasks()
+        self.assertTrue(workflow.eligible_reviewers(academic).filter(pk=deputy.pk).exists())
+        self.assertFalse(workflow.eligible_reviewers(academic).filter(pk=hod.pk).exists())
+        self.assertTrue(workflow.eligible_reviewers(non_academic).filter(pk=hod.pk).exists())
+        # The review grant alone, without a class, reviews nothing.
+        for task in (academic, non_academic):
+            self.assertFalse(workflow.eligible_reviewers(task).filter(pk=bare.pk).exists())
+        refused = self.call(hod, reverse('catalogue-review-task', args=[academic.pk, 'claim']))
+        self.assertEqual(refused.status_code, 403)
+        self.assertEqual(self.call(hod, reverse('catalogue-review-task', args=[non_academic.pk, 'claim'])).status_code, 200)
+
+    def test_department_members_review_their_category_on_any_class(self):
+        from . import catalogue_workflow as workflow
+        from shared_auth.authorization import REVIEW_NON_ACADEMIC_PERMISSION
+        it_hod = self.person('it-hod', REVIEW_NON_ACADEMIC_PERMISSION, review=True, school=self.school)
+        self.department.reviewer_staff.add(it_hod)
+        req = self.submitted()
+        task = req.approval_groups.get(procurement_class='academic').review_tasks.get()
+        self.assertEqual(task.department_id, self.department.pk)
+        self.assertTrue(workflow.eligible_reviewers(task).filter(pk=it_hod.pk).exists())
+
+    def test_approvers_decide_only_their_classes(self):
+        from . import catalogue_workflow as workflow
+        from shared_auth import authorization as a
+        # Linked to no school or shop: they approve everywhere, for their classes only.
+        rector = self.person('rector', a.APPROVE_ACADEMIC_PERMISSION, a.APPROVE_NON_ACADEMIC_PERMISSION, approve=True)
+        head_of_admin = self.person('head-of-admin', a.APPROVE_NON_ACADEMIC_PERMISSION, approve=True)
+        gm = self.person('gm', a.APPROVE_SHOP_PERMISSION, approve=True)
+        head_of_school = self.person('head-of-school', a.APPROVE_ACADEMIC_PERMISSION, a.APPROVE_NON_ACADEMIC_PERMISSION,
+                                     approve=True, school=self.school)
+        req = self.submitted()
+        academic = req.approval_groups.get(procurement_class='academic')
+        non_academic = req.approval_groups.get(procurement_class='non_academic')
+        approvers = lambda group: set(workflow.group_approvers(group).values_list('pk', flat=True))
+        self.assertTrue({rector.pk, head_of_school.pk} <= approvers(academic))
+        self.assertNotIn(head_of_admin.pk, approvers(academic))
+        self.assertTrue({rector.pk, head_of_admin.pk, head_of_school.pk} <= approvers(non_academic))
+        self.assertFalse({gm.pk} & (approvers(academic) | approvers(non_academic)))
+
+    def test_shop_requests_go_to_shop_reviewers_and_approvers(self):
+        from shared_auth import authorization as a
+        from shared_auth.grants import requisition_approvers, reviewed_shop_ids, shop_reviewers
+        shop = Shop.objects.create(name='Class shop')
+        ops = self.person('ops-manager', a.REVIEW_SHOP_PERMISSION, review=True, shop=shop)
+        deputy = self.person('shop-deputy', a.REVIEW_ACADEMIC_PERMISSION, a.REVIEW_NON_ACADEMIC_PERMISSION,
+                             review=True, shop=shop)
+        gm = self.person('shop-gm', a.APPROVE_SHOP_PERMISSION, approve=True)
+        rector = self.person('shop-rector', a.APPROVE_ACADEMIC_PERMISSION, a.APPROVE_NON_ACADEMIC_PERMISSION, approve=True)
+        self.assertEqual(list(shop_reviewers(shop)), [ops])
+        self.assertEqual(reviewed_shop_ids(ops), [shop.pk])
+        self.assertEqual(reviewed_shop_ids(deputy), [])
+        approvers = requisition_approvers(shop=shop, classifications=['shop_services'])
+        self.assertIn(gm, approvers)
+        self.assertNotIn(rector, approvers)

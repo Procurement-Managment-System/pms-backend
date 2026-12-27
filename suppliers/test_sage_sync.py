@@ -133,7 +133,7 @@ class SageSupplierSyncTests(SimpleTestCase):
     @patch("suppliers.sage_sync.is_auditor", return_value=False)
     def test_non_procurement_user_cannot_start_preview(self, auditor, fetch):
         request = Mock(user=Mock(pk=43))
-        request.user.groups.filter.return_value.exists.return_value = False
+        self.enterContext(patch("suppliers.sage_sync.has_pms_permission", return_value=False))
         view = SageSupplierPreviewView()
         view.authenticators = []
 
@@ -150,7 +150,7 @@ class SageSupplierSyncTests(SimpleTestCase):
         links.return_value.select_related.return_value = []
         fetch.return_value = [{"VendorNumber": "001", "VendorName": "EXAMPLE SUPPLIES"}]
         request = Mock(user=Mock(pk=43))
-        request.user.groups.filter.return_value.exists.return_value = True
+        self.enterContext(patch("suppliers.sage_sync.has_pms_permission", return_value=True))
         request.data = {}
 
         result = SageSupplierPreviewView().post(request)
@@ -168,7 +168,7 @@ class SageSupplierSyncTests(SimpleTestCase):
     def test_preview_reports_accounts_with_only_recognised_fields(self, auditor, read):
         read.return_value = [{"AccountNumber": "6000", "AccountSegmentCode1": "S01", "Balance": 123}]
         request = Mock(user=Mock(pk=43), data={"dataset": "accounts"})
-        request.user.groups.filter.return_value.exists.return_value = True
+        self.enterContext(patch("suppliers.sage_sync.has_pms_permission", return_value=True))
 
         result = SageSupplierPreviewView().post(request)
 
@@ -182,7 +182,7 @@ class SageSupplierSyncTests(SimpleTestCase):
     def test_procurement_invoice_preview_preserves_finance_access(self, auditor, read, finance):
         read.return_value = [{"DocumentNumber": "INV-1", "AmountDue": "123.00"}]
         request = Mock(user=Mock(pk=43), data={"dataset": "invoices"})
-        request.user.groups.filter.return_value.exists.return_value = True
+        self.enterContext(patch("suppliers.sage_sync.has_pms_permission", return_value=True))
 
         result = SageSupplierPreviewView().post(request)
 
@@ -194,7 +194,7 @@ class SageSupplierSyncTests(SimpleTestCase):
     @patch("suppliers.sage_sync.is_auditor", return_value=False)
     def test_dataset_error_is_reported_for_that_request(self, auditor, read):
         request = Mock(user=Mock(pk=43), data={"dataset": "receipts"})
-        request.user.groups.filter.return_value.exists.return_value = True
+        self.enterContext(patch("suppliers.sage_sync.has_pms_permission", return_value=True))
 
         result = SageSupplierPreviewView().post(request)
 
@@ -213,7 +213,7 @@ class SageSupplierLinkTests(TestCase):
             {"ItemNumber": "002", "Description": "Unmatched item"},
         ]
         request = Mock(user=Mock(pk=43), data={"dataset": "items"})
-        request.user.groups.filter.return_value.exists.return_value = True
+        self.enterContext(patch("suppliers.sage_sync.has_pms_permission", return_value=True))
 
         result = SageSupplierPreviewView().post(request)
 
@@ -225,7 +225,7 @@ class SageSupplierLinkTests(TestCase):
     def test_confirmation_is_repeatable_and_cannot_replace_an_existing_link(self, auditor, audit):
         supplier = Supplier.objects.create(name="Example Supplies", email="supplier@example.test")
         request = Mock(user=Mock(pk=42))
-        request.user.groups.filter.return_value.exists.return_value = True
+        self.enterContext(patch("suppliers.sage_sync.has_pms_permission", return_value=True))
         view = SageSupplierPreviewView()
 
         def confirm(vendor):

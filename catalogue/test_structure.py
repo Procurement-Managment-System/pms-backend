@@ -11,7 +11,7 @@ from departments.models import Department, DepartmentMembership, School
 from requisitions.models import Requisition, RequisitionItem
 from requisitions.services import submittable_errors
 from .availability import items_for, request_pairs, validate_availability
-from .models import CatalogueCategory, CatalogueItem, CategoryAvailability, ItemAvailability, ReviewerCategory
+from .models import CatalogueCategory, CatalogueItem, ItemAvailability, ReviewerCategory
 from .services import extract_rows, published_items
 from .usage import with_usage
 from .testing_helpers import route_test_rows
@@ -47,15 +47,15 @@ class CatalogueStructureTests(APITestCase):
         self.assertEqual(self.client.get('/api/catalogue/items/').data['count'], 1)
         self.assertEqual(self.client.get('/api/catalogue/items/?for_request=true').data['count'], 0)
 
-    def test_category_restrictions_inherit_and_shared_categories_are_not_hidden(self):
-        CategoryAvailability.objects.create(category=self.category, school=self.other)
+    def test_categories_carry_no_school_limits_only_items_do(self):
+        # The item is limited to another school; its category stays open to everyone.
+        ItemAvailability.objects.create(item=self.item, school=self.other)
         self.assertEqual(self.client.get('/api/catalogue/items/').data['count'], 0)
-        self.assertEqual(self.client.get('/api/frontend/categories/').data['count'], 0)
-        shared = CatalogueCategory.objects.create(name='Shared', code='CAT-0002', type='goods')
-        self.item.categories.add(shared)
-        response = self.client.get('/api/catalogue/items/')
-        self.assertEqual(response.data['count'], 1)
-        self.assertEqual(response.data['results'][0]['categories'], ['Shared'])
+        names = {row['name'] for row in self.client.get('/api/frontend/categories/').data['results']}
+        self.assertIn(self.category.name, names)
+        detail = self.client.get(f'/api/frontend/categories/{self.category.pk}/').data
+        self.assertNotIn('availability', detail)
+        self.assertNotIn('school_types', detail)
 
     def test_school_scoped_finance_user_sees_only_their_school_and_shared_items(self):
         from django.contrib.auth.models import Group
@@ -68,10 +68,10 @@ class CatalogueStructureTests(APITestCase):
         self.assertNotIn('Other school only', names)
         self.assertEqual(self.client.get(f'/api/catalogue/items/{restricted.pk}/').status_code, 404)
 
-    def test_item_and_category_must_match_the_same_school(self):
-        ItemAvailability.objects.create(item=self.item, school=self.school)
-        CategoryAvailability.objects.create(category=self.category, school=self.other)
-        self.assertFalse(items_for(published_items(), [(self.school.pk, self.department.pk), (self.other.pk, self.department.pk)]).exists())
+    def test_an_inactive_category_hides_its_items(self):
+        self.category.is_active = False
+        self.category.save(update_fields=['is_active'])
+        self.assertFalse(items_for(published_items(), [(self.school.pk, self.department.pk)]).exists())
 
     def test_nursery_user_sees_nursery_and_shared_but_not_primary(self):
         self.school.school_type = 'nursery'
@@ -94,20 +94,16 @@ class CatalogueStructureTests(APITestCase):
         DepartmentMembership.objects.create(user=self.user, school=international)
         nursery = CatalogueItem.objects.create(name='Nursery', code='ITM-N', unit='Piece', category_record=self.category, school_types=['nursery'])
         nursery.categories.add(self.category)
-        nursery_only = CatalogueCategory.objects.create(name='Nursery only', code='CAT-N', type='goods', school_types=['nursery'])
 
         def names(url):
             data = self.client.get(url).data
             return {row['name'] for row in (data.get('results', data) if isinstance(data, dict) else data)}
 
         items = '/api/catalogue/items/?for_request=true'
-        categories = '/api/frontend/categories/?for_request=true'
         # Without a school: everything any of the user's schools may order.
         self.assertEqual(names(items), {'Beaker', 'Nursery'})
         self.assertEqual(names(f'{items}&school={self.school.pk}'), {'Beaker', 'Nursery'})
         self.assertEqual(names(f'{items}&school={international.pk}'), {'Beaker'})
-        self.assertIn(nursery_only.name, names(f'{categories}&school={self.school.pk}'))
-        self.assertNotIn(nursery_only.name, names(f'{categories}&school={international.pk}'))
         # A school the user is not assigned to, or a malformed value, shows nothing.
         self.assertEqual(names(f'{items}&school={self.other.pk}'), set())
         self.assertEqual(names(f'{items}&school=abc'), set())
@@ -116,14 +112,14 @@ class CatalogueStructureTests(APITestCase):
         DepartmentMembership.objects.create(user=self.user, shop=shop)
         self.assertEqual(names(f'{items}&shop={shop.pk}'), {'Beaker'})
 
-    def test_nursery_user_cannot_list_or_open_primary_categories(self):
+    def test_every_school_lists_and_opens_every_active_category(self):
         self.school.school_type = 'nursery'
         self.school.save(update_fields=['school_type'])
-        primary = CatalogueCategory.objects.create(name='Primary only', code='CAT-PRIMARY', type='goods', school_types=['primary'])
+        other = CatalogueCategory.objects.create(name='Science', code='CAT-SCIENCE', type='goods')
         names = {row['name'] for row in self.client.get('/api/frontend/categories/?for_request=true').data['results']}
         self.assertIn(self.category.name, names)
-        self.assertNotIn(primary.name, names)
-        self.assertEqual(self.client.get(f'/api/frontend/categories/{primary.pk}/?for_request=true').status_code, 404)
+        self.assertIn(other.name, names)
+        self.assertEqual(self.client.get(f'/api/frontend/categories/{other.pk}/?for_request=true').status_code, 200)
 
     def test_direct_request_and_stale_draft_cannot_bypass_availability(self):
         request = Requisition.objects.create(requester=self.user, department=self.department,
@@ -194,9 +190,8 @@ class CatalogueStructureTests(APITestCase):
         self.assertTrue(item.code.startswith('ITM-'))
         self.assertEqual(list(item.availability.values_list('school_id', 'department_id')),
                          [(self.school.pk, self.department.pk)])
-        category = CatalogueCategory.objects.get(name='School resources')
-        self.assertEqual(list(category.availability.values_list('school_id', 'department_id')),
-                         [(self.school.pk, None)])
+        # A category row's availability is not kept: categories carry no school limits.
+        self.assertTrue(CatalogueCategory.objects.filter(name='School resources').exists())
 
     def test_excel_school_columns_keep_multiple_assignments(self):
         book = Workbook()

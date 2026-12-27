@@ -221,16 +221,13 @@ class CategoryStatusField(serializers.ChoiceField):
         return "Active" if value else "Inactive"
 
 
-class CatalogueCategorySerializer(AutomaticCodeMixin, AvailabilityMixin, serializers.ModelSerializer):
-    def validate_school_types(self, value):
-        from .school_types import validate_school_types
-        return validate_school_types(value)
+class CatalogueCategorySerializer(AutomaticCodeMixin, serializers.ModelSerializer):
+    """A category groups items; it carries no school, campus or department limits."""
     code_kind = "category"
     id = serializers.CharField(read_only=True)
     type = serializers.ChoiceField(choices=["Goods", "Services"])
     status = CategoryStatusField(source="is_active")
     itemCount = serializers.SerializerMethodField()
-    availability = AvailabilityField(required=False)
     reviewer_category_name = serializers.CharField(
         source="reviewer_category.name", read_only=True, allow_null=True,
     )
@@ -239,7 +236,7 @@ class CatalogueCategorySerializer(AutomaticCodeMixin, AvailabilityMixin, seriali
         model = CatalogueCategory
         fields = [
             "id", "name", "code", "type", "status", "description", "itemCount",
-            "availability", "school_types", "reviewer_category", "reviewer_category_name",
+            "reviewer_category", "reviewer_category_name",
         ]
 
     def validate_name(self, value):

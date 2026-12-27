@@ -30,8 +30,14 @@ from .serializers import (
     MilestoneSerializer,
 )
 from .services import extract_contract
-from core.permissions import acts_as_admin, is_store_manager
-from core.workspace import SYSTEM_ADMIN, working_in
+from core.permissions import acts_as_admin, is_contract_officer, is_store_manager
+from shared_auth.grants import (
+    CFO_PERMISSION, CONTRACT_PERMISSION, PROCUREMENT_MANAGER_PERMISSION, SYSTEM_ADMIN_PERMISSION,
+    has_any_pms_permission, users_with_permission,
+)
+
+#: Contract officers, the CFO and administrators work with contracts.
+CONTRACT_ACCESS_PERMISSIONS = (SYSTEM_ADMIN_PERMISSION, CONTRACT_PERMISSION, CFO_PERMISSION)
 
 
 class ContractAccess(BasePermission):
@@ -63,12 +69,7 @@ class ContractAccess(BasePermission):
             and user.is_active
             and IsNotSupplier().has_permission(request, view)
             and IsNotStoreManager().has_permission(request, view)
-            and (
-                acts_as_admin(user)
-                or user.groups.filter(
-                    name__iregex=r"^(contract officer|contracts officer|contract manager|chief financial officer|cfo)$"
-                ).exists()
-            )
+            and has_any_pms_permission(user, *CONTRACT_ACCESS_PERMISSIONS)
         )
 
 
@@ -103,18 +104,7 @@ def notify(contract, title, message):
     from django.contrib.auth import get_user_model
     from notifications.services import notify_users
 
-    recipients = (
-        get_user_model()
-        .objects.filter(is_active=True)
-        .filter(
-            Q(is_staff=True)
-            | Q(is_superuser=True)
-            | Q(
-                groups__name__iregex=r"^(contract officer|contracts officer|contract manager|chief financial officer|cfo)$"
-            )
-        )
-        .distinct()
-    )
+    recipients = users_with_permission(*CONTRACT_ACCESS_PERMISSIONS).distinct()
     notify_users(
         recipients,
         event="general",
@@ -198,9 +188,8 @@ class ContractView(APIView):
     def create_contract(self, request, data):
         user = request.user
         if (user.is_authenticated
-            and user.groups.filter(name__iregex=r"^(contract officer|contracts officer|contract manager)$").exists()
-            and not (user.is_superuser or working_in(user, SYSTEM_ADMIN))
-            and not user.groups.filter(name__iregex=r"^(procurement|procurement officer|procurement manager)$").exists()):
+            and is_contract_officer(user)
+            and not has_any_pms_permission(user, SYSTEM_ADMIN_PERMISSION, PROCUREMENT_MANAGER_PERMISSION)):
             raise PermissionDenied("Contracts must be registered by procurement.")
         serializer = ContractSerializer(data=data, context={"request": request})
         serializer.is_valid(raise_exception=True)

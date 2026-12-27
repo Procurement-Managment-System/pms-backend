@@ -50,7 +50,6 @@ from core.permissions import (
     CanAccessProcurementOrCFOReadOnly,
     CanManageSupplierAwards,
     FINANCE_ROLE_PATTERN,
-    PROCUREMENT_ROLE_PATTERN,
     IsInternalUser,
     IsNotAuditor,
     IsNotStoreManager,
@@ -59,6 +58,13 @@ from core.permissions import (
     IsStoreManager,
     StoreManagerOwnRequisitionOnly,
     is_auditor,
+    is_cfo,
+)
+from shared_auth.grants import (
+    FINANCE_REVIEW_PERMISSION,
+    PROCUREMENT_OFFICER_PERMISSION,
+    has_any_pms_permission,
+    users_with_permission,
 )
 from departments.models import Department, DepartmentMembership
 from notifications.services import notify_user, notify_users
@@ -461,8 +467,8 @@ class RequisitionAccessMixin:
             return include_catalogue(queryset.exclude(status=Requisition.Status.DRAFT))
         # A CFO should not receive every submitted request through the shared
         # endpoint before their configured approval stage is reached.
-        if (user.groups.filter(name__iregex=r'^(cfo|chief financial officer)$').exists()
-                and not user.groups.filter(name__iregex=r'^(finance|finance officer|procurement|procurement officer)$').exists()):
+        if (is_cfo(user)
+                and not has_any_pms_permission(user, FINANCE_REVIEW_PERMISSION, PROCUREMENT_OFFICER_PERMISSION)):
             pending = queryset.filter(status=Requisition.Status.SUBMITTED).exclude(requester=user)
             eligible = [item.pk for item in pending if approval_level_for_user(user, item) is not None]
             reviewed = RequisitionReview.objects.filter(reviewer=user).values('requisition_id')
@@ -3264,9 +3270,7 @@ class SolicitationAwardFinalizeView(generics.GenericAPIView):
                 related=award,
                 deduplication_key=f"award-winner:{award.pk}",
             )
-        procurement_users = get_user_model().objects.filter(
-            is_active=True, groups__name__iregex=PROCUREMENT_ROLE_PATTERN,
-        ).distinct()
+        procurement_users = users_with_permission(PROCUREMENT_OFFICER_PERMISSION).distinct()
         notify_users(
             procurement_users,
             event="general",
@@ -3406,7 +3410,7 @@ class PurchaseOrderListView(generics.GenericAPIView):
             to_attr="_latest_delivery_updates",
         ))
         if not CanAccessProcurement().has_permission(request, self):
-            if request.user.groups.filter(name__iregex=r"^(cfo|chief financial officer)$").exists():
+            if is_cfo(request.user):
                 orders = orders.filter(delivery_status=PurchaseOrder.DeliveryStatus.SENT)
             elif CanAccessFinance().has_permission(request, self):
                 orders = orders.filter(signing_state="SIGNED", delivery_status="SENT", distribution_recipient_ids__contains=[request.user.pk])
@@ -3503,8 +3507,8 @@ class PurchaseOrderDetailView(generics.GenericAPIView):
             pk=pk,
         )
         if not CanAccessProcurement().has_permission(request, self) and CanAccessFinance().has_permission(request, self):
-            is_cfo = request.user.groups.filter(name__iregex=r"^(cfo|chief financial officer)$").exists()
-            if not ((is_cfo and order.delivery_status == "SENT") or (order.signing_state == "SIGNED" and order.delivery_status == "SENT" and request.user.pk in order.distribution_recipient_ids)):
+            cfo = is_cfo(request.user)
+            if not ((cfo and order.delivery_status == "SENT") or (order.signing_state == "SIGNED" and order.delivery_status == "SENT" and request.user.pk in order.distribution_recipient_ids)):
                 raise PermissionDenied("This purchase order has not been shared with you.")
         elif not CanAccessProcurement().has_permission(request, self) and IsStoreManager().has_permission(request, self):
             if order.delivery_status != "SENT" or (order.signing_state == "SIGNED" and request.user.pk not in order.distribution_recipient_ids):

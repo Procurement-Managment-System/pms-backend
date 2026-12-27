@@ -595,12 +595,17 @@ class WorkspaceStageSerializer(serializers.Serializer):
     is_required = serializers.BooleanField(default=True)
 
 
+CATALOGUE_TAB = "Catalogue & categories"
+
+
 class ConfigurationChangeSerializer(serializers.ModelSerializer):
     reason = serializers.CharField(required=False, allow_blank=True)
     can_review = serializers.SerializerMethodField()
     approval_route = serializers.SerializerMethodField()
     id = serializers.CharField(read_only=True)
     record = WorkspaceRecordSerializer()
+    # Catalogue categories have no effective date: they apply when approved.
+    effective = serializers.DateField(required=False)
     proposed_by_name = serializers.SerializerMethodField()
     reviewed_by_name = serializers.SerializerMethodField()
 
@@ -676,6 +681,16 @@ class ConfigurationChangeSerializer(serializers.ModelSerializer):
         record = json.loads(json.dumps(record, cls=DjangoJSONEncoder))
         from .services import _binding, organisation_today
         from core.record_codes import CODE_MODELS, reserve_record_code
+        if tab == CATALOGUE_TAB:
+            # A category has no effective date or scope: it applies everywhere once approved.
+            attrs["effective"] = organisation_today()
+            record["scope"] = "All schools"
+            details = record.get("details")
+            if isinstance(details, dict):
+                for key in ("availability", "school_types"):
+                    details.pop(key, None)
+        elif "effective" not in attrs and not self.instance:
+            raise serializers.ValidationError({"effective": "Enter the date this change takes effect."})
         prefix, _ = _binding(tab, record)
         code_kind = "school" if prefix == "campus" else prefix
         import re

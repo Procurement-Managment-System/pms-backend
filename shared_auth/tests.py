@@ -191,7 +191,7 @@ class StaffSingleSignOnTests(TestCase):
         self.assertEqual(data["user"]["id"], str(self.staff.pk))
         self.assertEqual(
             data["user"]["roles"],
-            ["General User", "Procurement Officer"],
+            ["Procurement Officer"],
         )
         self.assertEqual(
             data["user"]["permissions"],
@@ -282,7 +282,7 @@ class StaffSingleSignOnTests(TestCase):
         self.assertEqual(session["user"]["email"], "newstaff@example.test")
         self.assertEqual(
             set(session["user"]["roles"]),
-            {"General User", "Procurement Officer"},
+            {"Procurement Officer"},
         )
         self.assertTrue(
             AuthIdentity.objects.filter(
@@ -300,7 +300,7 @@ class StaffSingleSignOnTests(TestCase):
             "email_verified": True,
             "authorized_systems": ["PMS"],
             "permissions": {"pms": ["pms_request_create", "requisition_approve"]},
-            "roles": ["pms.approver"],
+            "roles": ["pms.head_of_school"],
             "sub": "existing-staff-subject",
         }
         self.token_claims = dict(claims)

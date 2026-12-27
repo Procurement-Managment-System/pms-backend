@@ -20,7 +20,13 @@ from django.utils import timezone
 from approvals.models import ApprovalLevel, ApprovalRule
 from configuration.models import WorkflowRoute
 from departments.models import CostCenter, Department
-from core.permissions import CanAccessFinance, CanAccessProcurement, FINANCE_ROLE_PATTERN, acts_as_admin
+from core.permissions import CanAccessFinance, CanAccessProcurement, acts_as_admin
+from shared_auth import authorization
+from shared_auth.grants import (
+    APPROVE_PERMISSION, BOARD_INVITED_PERMISSION, BOARD_PERMISSION, BUDGET_HOLDER_PERMISSION, CFO_PERMISSION,
+    FINANCE_REVIEW_PERMISSION, SHOP_BUDGET_PERMISSION, has_any_pms_permission, has_pms_permission,
+    acts_for_role, non_approver_ids, step_role_approvers, users_with_permission,
+)
 from audit.models import AuditLog
 from audit.services import diff, record_audit, snapshot
 from notifications.models import Notification, NotificationEvent
@@ -255,7 +261,10 @@ def pending_approval_levels(requisition):
     return [level for level in current_approval_levels(requisition) if level.pk not in decided]
 
 
+# The role names an approval step may carry for the Budget Holder stage.
 BUDGET_HOLDER_ROLE_PATTERN = r"^(?:budget[ _-]holder|approver)$"
+#: The permissions that make someone a Budget Holder.
+BUDGET_HOLDER_PERMISSIONS = (APPROVE_PERMISSION, BUDGET_HOLDER_PERMISSION)
 
 
 def is_budget_holder_role(role):
@@ -295,12 +304,13 @@ def is_finance_level(level):
 
 
 def is_finance_user(user):
-    return bool(
-        user
-        and user.is_authenticated
-        and user.is_active
-        and user.groups.filter(name__iregex=FINANCE_ROLE_PATTERN).exists()
-    )
+    """Whether ``user`` does Finance approval work (a Finance officer or the CFO)."""
+    return bool(user and user.is_authenticated and user.is_active
+                and has_any_pms_permission(user, FINANCE_REVIEW_PERMISSION, CFO_PERMISSION))
+
+
+def finance_users():
+    return users_with_permission(FINANCE_REVIEW_PERMISSION, CFO_PERMISSION)
 
 
 def finance_budget_validated(requisition):
@@ -317,18 +327,27 @@ def finance_budget_validated(requisition):
     )
 
 
-SHOP_BUDGET_HOLDER_ROLE = "Head of Shops"
+#: The local role that holds the shops' budget (it gives ``SHOP_BUDGET_PERMISSION``).
+SHOP_BUDGET_HOLDER_ROLE = authorization.SHOP_BUDGET_HOLDER
 
 
 def is_shop_budget_holder(user):
     return bool(user and user.is_authenticated and user.is_active
-                and user.groups.filter(name__iexact=SHOP_BUDGET_HOLDER_ROLE).exists())
+                and has_pms_permission(user, SHOP_BUDGET_PERMISSION))
+
+
+def shop_budget_holders():
+    return users_with_permission(SHOP_BUDGET_PERMISSION)
+
+
+def budget_holder_users():
+    return users_with_permission(*BUDGET_HOLDER_PERMISSIONS)
 
 
 def is_budget_holder(user):
     return bool(
         user and user.is_authenticated and user.is_active
-        and (user.groups.filter(name__iregex=BUDGET_HOLDER_ROLE_PATTERN).exists()
+        and (has_any_pms_permission(user, *BUDGET_HOLDER_PERMISSIONS)
              or user.owned_campuses.filter(is_active=True, activation_pending=False).exists()
              or is_shop_budget_holder(user))
     )
@@ -518,15 +537,15 @@ def base_approvers(level, requisition):
     """
     if level is None or not level.is_active:
         return []
-    from evaluations.board_access import BOARD_ROLES, INVITED_ROLE, is_board_level
+    from evaluations.board_access import is_board_level
     if is_board_level(level):
-        members = User.objects.filter(is_active=True, groups__name__iregex=BOARD_ROLES).exclude(
-            groups__name__in=[INVITED_ROLE, "Supplier", "Store Manager"],
-        ).exclude(email="").filter(Q(board_member__isnull=True) | Q(board_member__is_active=True))
+        members = users_with_permission(BOARD_PERMISSION).exclude(
+            pk__in=users_with_permission(BOARD_INVITED_PERMISSION).values("pk"),
+        ).exclude(pk__in=non_approver_ids()).exclude(email="").filter(Q(board_member__isnull=True) | Q(board_member__is_active=True))
         if members.exists():
             return list(members.exclude(pk__in=excluded_approver_ids(level, requisition)).distinct())
     if requisition.shop_id and is_budget_holder_level(level):
-        return list(User.objects.filter(groups__name__iexact=SHOP_BUDGET_HOLDER_ROLE, is_active=True)
+        return list(shop_budget_holders()
                     .exclude(pk__in=excluded_approver_ids(level, requisition)).distinct())
     first_level = get_first_level(requisition)
     if is_budget_holder_level(level) and (
@@ -538,7 +557,7 @@ def base_approvers(level, requisition):
     ):
         # Unconfigured legacy departments retain the established head fallback.
         return list(User.objects.filter(
-            Q(groups__name__iregex=BUDGET_HOLDER_ROLE_PATTERN, owned_cost_centers__department_id=requisition.department_id,
+            Q(pk__in=budget_holder_users().values("pk"), owned_cost_centers__department_id=requisition.department_id,
               owned_cost_centers__is_active=True, owned_cost_centers__department__is_active=True)
             | Q(owned_campuses=requisition.school_id, owned_campuses__is_active=True,
                 owned_campuses__activation_pending=False),
@@ -552,14 +571,17 @@ def base_approvers(level, requisition):
     if requisition.workflow_route_id or is_finance_level(level) or level.pk != first_level.pk or (
         requisition.workflow_route_id and requisition.workflow_route.is_emergency_path
     ):
+        # The step names a role; its approvers hold that role's duty permission.
         role = level.role.strip().lower()
         if requisition.workflow_route_id and role in {'finance', 'finance officer'}:
-            role_filter = Q(groups__name__iregex=r'^(finance|finance officer)$')
+            approvers = users_with_permission(FINANCE_REVIEW_PERMISSION)
         elif requisition.workflow_route_id and role in {'cfo', 'chief financial officer'}:
-            role_filter = Q(groups__name__iregex=r'^(cfo|chief financial officer)$')
+            approvers = users_with_permission(CFO_PERMISSION)
+        elif is_finance_level(level):
+            approvers = finance_users()
         else:
-            role_filter = Q(groups__name__iregex=FINANCE_ROLE_PATTERN) if is_finance_level(level) else Q(groups__name__iexact=level.role)
-        return list(User.objects.filter(role_filter, is_active=True).exclude(
+            approvers = step_role_approvers(level.role)
+        return list(approvers.exclude(
             pk__in=excluded_approver_ids(level, requisition),
         ).distinct())
     from departments.reviewers import organisational_reviewers
@@ -1172,14 +1194,13 @@ def receive_requisition(requisition, *, notify_requester=True):
 def resolve_workflow_route(requisition, *, scenario_amount=None):
     """Return the route; simulations provide an amount before a request is saved."""
     request_type = (requisition.request_type or "").lower()
-    roles = {name.casefold() for name in requisition.requester.groups.values_list('name', flat=True)}
     queryset = WorkflowRoute.objects.all()
     if transaction.get_connection().in_atomic_block:
         queryset = queryset.select_for_update()
     candidates = [route for route in queryset.filter(
         is_active=True, is_exception_path=False, is_emergency_path=requisition.is_emergency,
         requisition_type__in=[request_type, 'any'],
-    ) if (not route.requester_role or route.requester_role.strip().casefold() in roles)
+    ) if (not route.requester_role or acts_for_role(requisition.requester, route.requester_role))
         and (not route.requester_department_id or route.requester_department_id == requisition.department_id)]
     # Honor active Board-required procurement value bands without altering ordinary
     # request selection. An administrator must configure a matching Board route.
@@ -1244,12 +1265,14 @@ def approver_recipients(route, requisition=None):
         return User.objects.none()
 
     holder_roles = [role for role in roles if is_budget_holder_role(role)]
-    users = User.objects.filter(
-        is_active=True, groups__name__in=[role for role in roles if role not in holder_roles],
-    )
+    step_users = Q(pk__in=[])
+    for role in roles:
+        if role not in holder_roles:
+            step_users |= Q(pk__in=step_role_approvers(role).values("pk"))
+    users = User.objects.filter(step_users, is_active=True)
     if not holder_roles:
         return users.distinct()
-    holders = User.objects.filter(is_active=True, groups__name__in=holder_roles).distinct()
+    holders = budget_holder_users().distinct()
     if requisition is not None:
         holders = User.objects.filter(pk__in=[user.pk for user in budget_holders_for_request(holders, requisition)])
     return User.objects.filter(Q(pk__in=users.values("pk")) | Q(pk__in=holders.values("pk"))).distinct()
@@ -1314,7 +1337,7 @@ def validate_shop_review_route(requisition):
     from departments.reviewers import organisational_reviewers
 
     reviewers = {reviewer.pk for reviewer in organisational_reviewers(requisition)}
-    holders = set(User.objects.filter(groups__name__iexact=SHOP_BUDGET_HOLDER_ROLE, is_active=True)
+    holders = set(shop_budget_holders()
                   .exclude(pk=requisition.requester_id).values_list("pk", flat=True))
     if not reviewers or not holders or len(reviewers | holders) == 1:
         raise ValidationError({"workflow_route": "Assign a shop reviewer and an independent Head of Shops for this request."})

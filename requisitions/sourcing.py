@@ -453,13 +453,8 @@ def submit_supplier_quote(invitation, data, request):
         related=solicitation.requisition, deduplication_key=f"supplier-quote:{quote.pk}",
     )
     from notifications.models import NotificationEvent
-    from django.contrib.auth import get_user_model
-    User = get_user_model()
-    procurement_users = User.objects.filter(is_active=True).filter(
-        Q(is_staff=True)
-        | Q(is_superuser=True)
-        | Q(groups__name__iregex=r"^(procurement|procurement officer|procurement manager)$")
-    ).distinct()
+    from suppliers.services import procurement_notification_recipients
+    procurement_users = procurement_notification_recipients()
     from notifications.services import notify_users
     notify_users(
         procurement_users,

@@ -10,40 +10,32 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from core.permissions import IsRequester, IsNotStoreManager, acts_as_admin
-from shared_auth.grants import (APPROVE_PERMISSION, organisation_approvers, CFO_PERMISSION, FINANCE_PERMISSION,
-                                PROCUREMENT_MANAGER_PERMISSION, permission_codes_for_user)
+from shared_auth.grants import (APPROVE_PERMISSION, BOARD_PERMISSION, CFO_PERMISSION, FINANCE_REVIEW_PERMISSION,
+                                PROCUREMENT_OFFICER_PERMISSION, has_pms_permission, organisation_approvers,
+                                step_role_approvers, users_with_permission)
 from .models import Requisition, OrganisationBudget, OrganisationBudgetPrice, CatalogueReviewTask, CatalogueApprovalGroup, CatalogueEscalation
 from . import catalogue_workflow as workflow
 
 
 def higher_candidates(level):
-    """Match configured higher-stage role AND its own fresh Auth permission.
+    """Who may decide a configured higher stage: the holders of its role's permission.
 
-    Finance and Procurement are not school Approvers. Preserve the existing
-    generic approval grant check for all other levels, including board levels.
+    Finance, CFO, Procurement and Board stages have their own duty permission
+    (they are not school Approvers). Any other stage needs the approval grant
+    and its configured role.
     """
-    import re
     role = level.role.strip().casefold()
-    permission = None
     if 'cfo' in role or 'chief financial' in role:
-        pattern, permission = r'^(cfo|chief financial officer)$', CFO_PERMISSION
-    elif role in ('finance', 'finance officer'):
-        pattern, permission = r'^(finance|finance officer)$', FINANCE_PERMISSION
-    elif role in ('procurement', 'procurement officer', 'procurement manager'):
-        pattern, permission = r'^(procurement|procurement officer|procurement manager)$', PROCUREMENT_MANAGER_PERMISSION
-    elif 'board' in role or 'committee' in role:
-        from evaluations.board_access import BOARD_ROLES
-        pattern = BOARD_ROLES
-    else:
-        pattern = '^' + re.escape(level.role) + '$'
-    legacy = workflow.grant_users(APPROVE_PERMISSION).filter(groups__name__iregex=pattern).distinct()
-    if permission is None or not settings.PMS_SSO_ENABLED:
-        return legacy
-    candidates = get_user_model().objects.filter(is_active=True, groups__name__iregex=pattern).distinct()
-    # The local group's name alone never authorizes a linked Auth identity.
-    ids = [user.pk for user in candidates.select_related('auth_identity')
-           if permission in permission_codes_for_user(user)]
-    return candidates.filter(pk__in=ids)
+        return users_with_permission(CFO_PERMISSION).distinct()
+    if role in ('finance', 'finance officer'):
+        return users_with_permission(FINANCE_REVIEW_PERMISSION).distinct()
+    if role in ('procurement', 'procurement officer', 'procurement manager'):
+        return users_with_permission(PROCUREMENT_OFFICER_PERMISSION).distinct()
+    if 'board' in role or 'committee' in role:
+        return users_with_permission(BOARD_PERMISSION).distinct()
+    return workflow.grant_users(APPROVE_PERMISSION).filter(
+        pk__in=step_role_approvers(level.role).values('pk'),
+    ).distinct()
 
 
 def higher_actor(level, user):
@@ -57,12 +49,14 @@ def reviews_without_task(req, user):
     schools/shops cover the request may follow them.
     """
     from departments.reviewers import destination_scope_q
-    from shared_auth.grants import REVIEW_PERMISSION
+    from shared_auth.grants import REVIEW_PERMISSION, request_class_staff
     if req.requester_id == user.pk:
         return False
-    if not req.items.filter(approval_group__isnull=False, review_task__isnull=True).exists():
+    skipped = req.items.filter(approval_group__isnull=False, review_task__isnull=True)
+    classes = set(skipped.values_list('approval_group__procurement_class', flat=True))
+    if not classes:
         return False
-    return workflow.grant_users(REVIEW_PERMISSION).filter(
+    return request_class_staff(REVIEW_PERMISSION, *sorted(classes)).filter(
         destination_scope_q(req.school, req.shop), pk=user.pk,
     ).exists()
 
@@ -82,10 +76,10 @@ def can_read(req, user):
         return True
     if req.status == 'DRAFT':
         return False
-    from core.permissions import is_auditor, PROCUREMENT_ROLE_PATTERN
+    from core.permissions import is_auditor
     if is_auditor(user):
         return True
-    if req.fulfilment_requests.exists() and user.groups.filter(name__iregex=PROCUREMENT_ROLE_PATTERN).exists():
+    if req.fulfilment_requests.exists() and has_pms_permission(user, PROCUREMENT_OFFICER_PERMISSION):
         return True
     if req.catalogue_decisions.filter(actor=user).exists():
         return True

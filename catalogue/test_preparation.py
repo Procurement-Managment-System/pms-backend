@@ -175,7 +175,7 @@ class CataloguePreparationTests(TestCase):
         self.assertEqual(salary.code, 'OLD-1')
         paper = CatalogueItem.objects.get(name='Paper')
         self.assertEqual(paper.school_types, ['primary'])
-        self.assertEqual(paper.category_record.school_types, ['primary'])
+        self.assertFalse(hasattr(paper.category_record, 'school_types'))
 
     def test_csv_template_retains_extra_categories_and_types(self):
         upload = SimpleUploadedFile('source.csv', b'Category,Item,Categories,School types,Unit\nOffice,Paper,Office | Classroom,"primary,nursery",Ream\n')
@@ -184,7 +184,7 @@ class CataloguePreparationTests(TestCase):
         self.assertEqual(row['school_types'], ['nursery', 'primary'])
 
     def test_new_schools_automatically_receive_type_items_once(self):
-        category = CatalogueCategory.objects.create(name='Stationery', code='CAT-1', type='goods', school_types=['primary'])
+        category = CatalogueCategory.objects.create(name='Stationery', code='CAT-1', type='goods')
         item = CatalogueItem.objects.create(name='Paper', category_record=category, school_types=['primary'])
         item.categories.add(category)
         school = School.objects.create(name='New school', code='SCH-1', school_type='primary')

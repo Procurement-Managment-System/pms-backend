@@ -54,7 +54,9 @@ from .services import (
     create_supplier_user,
     issue_supplier_onboarding_code,
     verify_supplier_onboarding_code,
+    procurement_notification_recipients,
 )
+from shared_auth.grants import PROCUREMENT_MANAGER_PERMISSION, STORE_PERMISSION, users_with_permission
 User = get_user_model()
 
 from requisitions.serializers import (
@@ -520,11 +522,7 @@ class SupplierRFQClarificationListView(generics.GenericAPIView):
             instance=clarification,
             details=f"{solicitation.reference} clarification asked.",
         )
-        procurement_users = User.objects.filter(is_active=True).filter(
-            Q(is_staff=True)
-            | Q(is_superuser=True)
-            | Q(groups__name__iregex=r"^(procurement|procurement officer|procurement manager)$")
-        ).distinct()
+        procurement_users = procurement_notification_recipients()
         notify_users(
             procurement_users,
             event=NotificationEvent.RFQ_CLARIFICATION_QUESTION,
@@ -851,11 +849,7 @@ class SupplierPurchaseOrderAcknowledgeView(generics.GenericAPIView):
         from notifications.models import NotificationEvent
         from notifications.services import notify_users
         notify_users(
-            User.objects.filter(is_active=True).filter(
-                Q(is_staff=True)
-                | Q(is_superuser=True)
-                | Q(groups__name__iregex=r"^(procurement|procurement officer|procurement manager)$")
-            ).distinct(),
+            procurement_notification_recipients(),
             event=NotificationEvent.PO_ACKNOWLEDGED,
             title="Purchase Order acknowledged",
             message=f"{order.reference} was acknowledged by {request.supplier.name}.",
@@ -918,11 +912,7 @@ class SupplierPurchaseOrderDisputeView(generics.GenericAPIView):
         from notifications.models import NotificationEvent
         from notifications.services import notify_users
         notify_users(
-            User.objects.filter(is_active=True).filter(
-                Q(is_staff=True)
-                | Q(is_superuser=True)
-                | Q(groups__name__iregex=r"^(procurement|procurement officer|procurement manager)$")
-            ).distinct(),
+            procurement_notification_recipients(),
             event=NotificationEvent.PO_DISPUTED,
             title="Purchase Order disputed",
             message=f"{order.reference} was disputed by {request.supplier.name}: {order.dispute_reason}",
@@ -981,12 +971,7 @@ class SupplierPurchaseOrderDeliveryUpdateListView(generics.GenericAPIView):
         )
         from notifications.models import NotificationEvent
         from notifications.services import notify_users
-        recipients = User.objects.filter(is_active=True).filter(
-            Q(is_staff=True)
-            | Q(is_superuser=True)
-            | Q(groups__name__iexact="Store Manager")
-            | Q(groups__name__iregex=r"^(procurement|procurement officer|procurement manager)$")
-        ).distinct()
+        recipients = users_with_permission(PROCUREMENT_MANAGER_PERMISSION, STORE_PERMISSION).distinct()
         event = (
             NotificationEvent.DELIVERY_DELAYED
             if update.status == PurchaseOrderDeliveryUpdate.Status.DELAYED

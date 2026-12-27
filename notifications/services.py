@@ -8,7 +8,6 @@ from django.db.models import F, Q
 from django.db.models import CharField
 from django.db.models.functions import Cast
 from django.utils import timezone
-from core.permissions import FINANCE_ROLE_PATTERN
 
 from .models import Notification, NotificationChannel, NotificationEvent
 
@@ -168,10 +167,9 @@ def notify_users(users, *, event, title, message, channel=NotificationChannel.IN
 def notify_staff(*, event, title, message, related=None, exclude_user=None, exclude_user_ids=(), **workflow):
     """Notify all active administrators (in-app)."""
 
-    User = get_user_model()
-    admins = User.objects.filter(is_active=True).filter(
-        Q(is_staff=True) | Q(is_superuser=True)
-    )
+    from shared_auth.grants import SYSTEM_ADMIN_PERMISSION, users_with_permission
+
+    admins = users_with_permission(SYSTEM_ADMIN_PERMISSION)
     if exclude_user is not None:
         admins = admins.exclude(pk=exclude_user.pk)
     admins = admins.exclude(pk__in=exclude_user_ids)
