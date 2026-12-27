@@ -27,7 +27,7 @@ ALL_REVIEW_CLASSES = [code for (duty, _), code in REQUEST_CLASS_PERMISSIONS.item
 ALL_APPROVE_CLASSES = [code for (duty, _), code in REQUEST_CLASS_PERMISSIONS.items() if duty == APPROVE_PERMISSION]
 
 
-@override_settings(OIDC_ISSUER='https://auth.example.test')
+@override_settings(OIDC_ISSUER='https://auth.example.test', CATALOGUE_FINANCE_STEP=False)
 class CatalogueWorkflowTests(APITestCase):
     def setUp(self):
         users = get_user_model().objects
@@ -559,9 +559,16 @@ class CatalogueWorkflowTests(APITestCase):
         line = req.items.get(catalogue_item=self.book)
         self.assertEqual(line.estimated_unit_cost, Decimal('120.00'))
         self.assertIsNone(req.items.get(catalogue_item=self.service).estimated_unit_cost)  # no price anywhere
-        self.client.force_authenticate(self.expert)  # the reviewer sees it while in review
+        # UAT 22 Dec: reviewers check specifications only and get no prices.
+        self.client.force_authenticate(self.expert)
         row = next(entry for entry in self.client.get(reverse('catalogue-workflow-queue')).data['results'] if entry['id'] == req.pk)
-        self.assertEqual(row['total'], '240.00')
+        self.assertIsNone(row['total'])
+        detail = self.client.get(reverse('requisition-detail', args=[req.pk])).data
+        self.assertTrue(detail['prices_hidden'])
+        self.assertTrue(all(item['estimated_unit_cost'] is None for item in detail['items']))
+        # The requester still sees their own request's amounts.
+        self.client.force_authenticate(self.requester)
+        self.assertEqual(self.client.get(reverse('requisition-detail', args=[req.pk])).data['items'][0]['estimated_unit_cost'], '120.00')
 
     def test_entered_estimate_must_be_positive(self):
         req = self.draft()
@@ -718,6 +725,20 @@ class CatalogueWorkflowTests(APITestCase):
         self.assertEqual((row['requester_name'], row['destination'], row['total']),
                          ('catalogue-requester', 'Catalogue school', '250.00'))
 
+    def test_approver_reads_the_cost_against_the_budget_available(self):
+        req = self.submitted()
+        academic = req.approval_groups.get(procurement_class='academic')
+        self.review(academic.review_tasks.get())
+        self.client.force_authenticate(self.academic)
+        row = next(r for r in self.client.get(reverse('catalogue-workflow-queue')).data['results'] if r['id'] == req.pk)
+        self.assertEqual(row['total'], '250.00')
+        self.assertEqual((row['budget']['amount'], row['budget']['available']), ('1000.00', '750.00'))
+        self.assertIn('Catalogue school', row['budget']['name'])
+        # Reviewers get neither the cost nor the budget.
+        self.client.force_authenticate(self.expert)
+        row = next(r for r in self.client.get(reverse('catalogue-workflow-queue')).data['results'] if r['id'] == req.pk)
+        self.assertIsNone(row['budget'])
+
     def test_decision_history_lists_own_reviews_and_approvals(self):
         req = self.submitted()
         academic = req.approval_groups.get(procurement_class='academic')
@@ -796,7 +817,7 @@ class CatalogueWorkflowTests(APITestCase):
 
 
 @skipUnless(connection.vendor == 'postgresql', 'Requires PostgreSQL row locks')
-@override_settings(OIDC_ISSUER='https://auth.example.test')
+@override_settings(OIDC_ISSUER='https://auth.example.test', CATALOGUE_FINANCE_STEP=False)
 class ConcurrentCatalogueWorkflowTests(APITransactionTestCase):
     setUp = CatalogueWorkflowTests.setUp
     call = CatalogueWorkflowTests.call
@@ -948,3 +969,101 @@ class CatalogueRequestClassTests(APITestCase):
         approvers = requisition_approvers(shop=shop, classifications=['shop_services'])
         self.assertIn(gm, approvers)
         self.assertNotIn(rector, approvers)
+
+
+@override_settings(OIDC_ISSUER='https://auth.example.test')
+class CatalogueFinanceStepTests(APITestCase):
+    """UAT 22 Dec: Reviewer -> Approver -> Finance -> Procurement by default."""
+
+    setUp = CatalogueWorkflowTests.setUp
+    call = CatalogueWorkflowTests.call
+    draft = CatalogueWorkflowTests.draft
+    submitted = CatalogueWorkflowTests.submitted
+    decide_group_as = CatalogueWorkflowTests.decide_group_as
+    review = CatalogueWorkflowTests.review
+
+    def school_approved(self):
+        req = self.submitted()
+        for group, approver in ((req.approval_groups.get(procurement_class='academic'), self.academic),
+                                (req.approval_groups.get(procurement_class='non_academic'), self.admin)):
+            for task in group.review_tasks.all():
+                self.review(task)
+            group.refresh_from_db()
+            response = self.decide_group_as(approver, group.pk, {'action': 'approve', 'revision': group.revision})
+            self.assertEqual(response.status_code, 200, response.data)
+        req.refresh_from_db()
+        return req
+
+    def test_school_approval_hands_the_request_to_finance_then_procurement(self):
+        from notifications.models import Notification
+        procurement = get_user_model().objects.create_user('catalogue-procurement')
+        procurement.groups.add(Group.objects.get_or_create(name='Procurement Officer')[0])
+        req = self.school_approved()
+        self.assertEqual(req.status, 'SUBMITTED')
+        self.assertFalse(req.fulfilment_requests.exists())
+        escalation = req.catalogue_escalations.get()
+        self.assertEqual(escalation.level.role, 'Finance')
+
+        self.client.force_authenticate(self.finance)
+        row = next(r for r in self.client.get(reverse('catalogue-workflow-queue')).data['results'] if r['id'] == req.pk)
+        self.assertTrue(row['higher_approvals'][0]['can_decide'])
+
+        with self.captureOnCommitCallbacks(execute=True):
+            decided = self.call(self.finance, reverse('catalogue-escalation-decision', args=[escalation.pk]),
+                {'action': 'approve', 'reason': '', 'revision': req.catalogue_revision})
+        self.assertEqual(decided.status_code, 200, decided.data)
+        req.refresh_from_db()
+        self.assertEqual(req.status, 'COMPLETED')
+        self.assertEqual(req.fulfilment_requests.count(), 2)
+        self.assertEqual(Notification.objects.filter(recipient=procurement, title='Approved request ready for sourcing').count(), 2)
+
+    def test_an_existing_finance_level_is_reused_and_can_be_switched_off(self):
+        level = ApprovalLevel.objects.create(name='Finance check', role='Finance officer', order=2)
+        req = self.school_approved()
+        self.assertEqual(req.catalogue_escalations.get().level, level)
+        level.is_active = False
+        level.save()
+        other = self.school_approved()
+        self.assertFalse(other.catalogue_escalations.exists())
+        self.assertEqual(other.status, 'COMPLETED')
+
+
+@override_settings(OIDC_ISSUER='https://auth.example.test')
+class CatalogueHolderTests(APITestCase):
+    """UAT 22 Dec: show who holds the request ("Finance – Martha") and the next action."""
+
+    setUp = CatalogueWorkflowTests.setUp
+    call = CatalogueWorkflowTests.call
+    draft = CatalogueWorkflowTests.draft
+    submitted = CatalogueWorkflowTests.submitted
+    decide_group_as = CatalogueWorkflowTests.decide_group_as
+    review = CatalogueWorkflowTests.review
+    school_approved = CatalogueFinanceStepTests.school_approved
+
+    def holder(self, req):
+        self.client.force_authenticate(self.requester)
+        return self.client.get(reverse('requisition-detail', args=[req.pk])).data['current_holder']
+
+    def test_holder_follows_the_request_from_review_to_procurement(self):
+        from notifications.models import Notification
+        self.finance.first_name, self.finance.last_name = 'Martha', 'Finance'
+        self.finance.save()
+        procurement = get_user_model().objects.create_user('catalogue-buyer', first_name='Paul')
+        procurement.groups.add(Group.objects.get_or_create(name='Procurement Officer')[0])
+        req = self.submitted()
+        holder = self.holder(req)
+        self.assertEqual(holder['stage'], 'Review')
+        self.assertIn('catalogue-expert', [person['name'] for person in holder['people']])
+
+        req = self.school_approved()
+        holder = self.holder(req)
+        self.assertEqual((holder['stage'], holder['label']), ('Finance budget check', 'Finance – Martha Finance'))
+        self.assertIn('budget', holder['next_action'])
+
+        escalation = req.catalogue_escalations.get()
+        with self.captureOnCommitCallbacks(execute=True):
+            self.call(self.finance, reverse('catalogue-escalation-decision', args=[escalation.pk]),
+                {'action': 'approve', 'reason': '', 'revision': req.catalogue_revision})
+        holder = self.holder(req)
+        self.assertEqual((holder['stage'], holder['label']), ('Sourcing', 'Procurement Officer – Paul'))
+        self.assertTrue(Notification.objects.filter(recipient=self.requester, title='Request approved').exists())

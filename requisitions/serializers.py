@@ -348,6 +348,25 @@ class AwardSerializer(serializers.ModelSerializer):
     member_count = serializers.IntegerField(source="bid_evaluation.member_count", read_only=True, allow_null=True)
     winning_quote_reference = serializers.CharField(source="winning_quote.reference", read_only=True)
     finalized_by_name = serializers.CharField(source="finalized_by.get_full_name", read_only=True, allow_null=True)
+    budget_revision_decided_by_name = serializers.CharField(
+        source="budget_revision_decided_by.get_full_name", read_only=True, allow_null=True)
+    approved_amount = serializers.SerializerMethodField()
+    requisition_title = serializers.CharField(source="requisition.title", read_only=True)
+    supplier_name = serializers.CharField(source="winning_quote.invitation.supplier.name", read_only=True)
+    award_amount = serializers.DecimalField(source="winning_quote.amount", max_digits=14, decimal_places=2, read_only=True)
+
+    next_document = serializers.SerializerMethodField()
+
+    def get_next_document(self, obj):
+        """PURCHASE_ORDER or CONTRACT; BOTH for an older mixed award (contract and order)."""
+        if obj.next_document:
+            return obj.next_document
+        from .orders import default_document
+        return default_document(obj.requisition) or "BOTH"
+
+    def get_approved_amount(self, obj):
+        from .award_budget import base_approved_amount
+        return str(base_approved_amount(obj.requisition))
 
     class Meta:
         model = Award
@@ -355,6 +374,9 @@ class AwardSerializer(serializers.ModelSerializer):
             "id", "reference", "solicitation", "requisition", "winning_quote",
             "winning_quote_reference", "bid_evaluation", "source", "member_count", "justification",
             "awarded_by", "awarded_at", "status", "finalized_at", "finalized_by", "finalized_by_name",
+            "budget_revision_status", "budget_revision_amount", "budget_revision_note",
+            "budget_revision_decided_by", "budget_revision_decided_by_name", "budget_revision_decided_at",
+            "approved_amount", "requisition_title", "supplier_name", "award_amount", "next_document",
         ]
         read_only_fields = fields
 
@@ -622,6 +644,22 @@ class RequestSchoolField(serializers.Field):
         return school
 
 
+PRICE_FIELDS = ("estimated_unit_cost", "line_total", "estimated_total", "budget_reserved_amount", "total")
+
+
+def hide_prices(data):
+    """UAT 22 Dec: reviewers check specifications only, so they get no prices."""
+    for field in PRICE_FIELDS:
+        if field in data:
+            data[field] = None
+    for item in data.get("items") or []:
+        for field in PRICE_FIELDS:
+            if field in item:
+                item[field] = None
+    data["prices_hidden"] = True
+    return data
+
+
 class RequisitionSerializer(serializers.ModelSerializer):
     """Serializer for a requisition in any state.
 
@@ -775,6 +813,24 @@ class RequisitionSerializer(serializers.ModelSerializer):
     selected_category = serializers.CharField(required=False, allow_blank=True, max_length=150)
     catalogue_workflow = serializers.SerializerMethodField()
 
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        if instance.routing_mode == 'catalogue':
+            from .catalogue_workflow_api import sees_prices
+            user = getattr(self.context.get('request'), 'user', None)
+            if not sees_prices(instance, user):
+                hide_prices(data)
+        return data
+
+    current_holder = serializers.SerializerMethodField()
+
+    def get_current_holder(self, obj):
+        """Who has the request now and what they must do next (UAT 22 Dec)."""
+        if isinstance(self.parent, serializers.ListSerializer):
+            return None  # Lists stay fast; the detail and the catalogue queue carry it.
+        from .holder import current_holder
+        return current_holder(obj)
+
     def get_catalogue_workflow(self, obj):
         if obj.routing_mode != 'catalogue':
             return None
@@ -851,7 +907,7 @@ class RequisitionSerializer(serializers.ModelSerializer):
             "budget_line_name",
             "category",
             "selected_category",
-            "school", "routing_mode", "catalogue_revision", "catalogue_parent", "catalogue_workflow",
+            "school", "routing_mode", "catalogue_revision", "catalogue_parent", "catalogue_workflow", "current_holder",
             "title",
             "justification",
             "department",

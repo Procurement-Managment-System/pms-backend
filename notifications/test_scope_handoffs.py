@@ -41,7 +41,7 @@ class PublicationNoticeTests(APITestCase):
         self.assertEqual(self.client.get('/api/notifications/').data['results'], [])
 
 
-@override_settings(OIDC_ISSUER='https://auth.example.test')
+@override_settings(OIDC_ISSUER='https://auth.example.test', CATALOGUE_FINANCE_STEP=False)
 class LateCatalogueAlertsTests(APITestCase):
     setUp = catalogue_fixtures.CatalogueWorkflowTests.setUp
     call = catalogue_fixtures.CatalogueWorkflowTests.call

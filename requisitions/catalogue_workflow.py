@@ -326,6 +326,31 @@ def staffing_gaps(req, resolved, levels=()):
     return gaps
 
 
+FINANCE_LEVEL_ROLE = r'^\s*finance( officer)?\s*$'
+
+
+def default_finance_level():
+    """The Finance check every catalogue request passes after school approval.
+
+    UAT 22 Dec: the default route is Reviewer -> Approver -> Finance ->
+    Procurement. Finance confirms the budget before Procurement sources the
+    items. Set CATALOGUE_FINANCE_STEP=False to skip it.
+    """
+    from django.conf import settings
+    from approvals.models import ApprovalLevel
+    if not getattr(settings, 'CATALOGUE_FINANCE_STEP', True):
+        return None
+    level = ApprovalLevel.objects.filter(is_active=True, role__iregex=FINANCE_LEVEL_ROLE).order_by('order', 'pk').first()
+    if level:
+        return level
+    if ApprovalLevel.objects.filter(role__iregex=FINANCE_LEVEL_ROLE).exists():
+        return None  # An administrator switched the Finance level off.
+    return ApprovalLevel.objects.create(
+        name='Finance budget check', role='Finance', order=0,
+        description='Finance confirms the budget before Procurement sources a catalogue request.',
+    )
+
+
 def required_escalations(req, total):
     """Use the configured matrix and route; never apply thresholds to split totals."""
     from approvals.models import ApprovalRule, ApprovalLevel
@@ -353,6 +378,9 @@ def required_escalations(req, total):
         final_order = required[-1].order
         if any(level.order == final_order and level.approval_limit is not None and total > level.approval_limit for level in required):
             raise ValidationError({'approval_limits': 'The configured higher approval stages do not cover the whole request total.'})
+    finance = default_finance_level()
+    if finance and not ApprovalLevel.objects.filter(pk__in=levels, role__iregex=FINANCE_LEVEL_ROLE).exists():
+        levels[finance.pk] = 1
     return levels
 
 
@@ -592,9 +620,9 @@ def refresh_request(req):
         req.status = 'SUBMITTED'
     req.save(update_fields=['budget_reserved_amount', 'status', 'updated_at'])
     if escalations_done:
-        for group in groups:
-            if group.status == 'APPROVED':
-                fulfil_group(group)
+        created = [child for child in (fulfil_group(group) for group in groups if group.status == 'APPROVED') if child]
+        if created:
+            notify_procurement(req, created)
     else:
         from notifications.services import notify_user
         from notifications.models import NotificationEvent
@@ -612,7 +640,7 @@ def refresh_request(req):
 def fulfil_group(group):
     """Approved subrequests let existing sourcing/order/contract APIs consume only eligible lines."""
     if Requisition.objects.filter(fulfilment_group=group).exists():
-        return
+        return None
     parent = group.requisition
     rows = list(group.lines.all())
     types = {row.item_type for row in rows}
@@ -631,6 +659,28 @@ def fulfil_group(group):
             procurement_class=row.procurement_class, reviewer_category=row.reviewer_category,
             reviewer_department=row.reviewer_department, quantity=row.quantity,
             estimated_unit_cost=row.estimated_unit_cost, unit=row.unit, notes=row.notes)
+    return child
+
+
+def notify_procurement(req, children):
+    """Approved (and Finance-checked) requests reach Procurement at once."""
+    from django.db import transaction as db_transaction
+    from notifications.services import notify_users
+    from notifications.models import NotificationEvent
+    from shared_auth.grants import PROCUREMENT_OFFICER_PERMISSION, users_with_permission
+
+    def send():
+        recipients = users_with_permission(PROCUREMENT_OFFICER_PERMISSION).exclude(pk=req.requester_id).distinct()
+        for child in children:
+            notify_users(recipients, event=NotificationEvent.APPROVAL_REQUEST,
+                title='Approved request ready for sourcing',
+                message=f'{child.title} is approved and waiting for Procurement to choose how to source it.',
+                related=child)
+        from notifications.services import notify_user
+        notify_user(req.requester, event=NotificationEvent.GENERAL, title='Request approved',
+            message=f'{req.title} is approved and with Procurement, who will source the items.',
+            related=req, deduplication_key=f'catalogue-approved:{req.pk}:{req.catalogue_revision}')
+    db_transaction.on_commit(send)
 
 
 def validate_fulfilment(req, amount=None, kind=None):
@@ -643,8 +693,12 @@ def validate_fulfilment(req, amount=None, kind=None):
     ceiling = sum(((row.estimated_unit_cost or ZERO) * row.quantity for row in approved_lines), ZERO)
     if amount is None:
         amount = sum(((row.estimated_unit_cost or ZERO) * row.quantity for row in req.items.all()), ZERO)
+    from .award_budget import revised_amount
+    revised = revised_amount(req)
+    if revised:
+        ceiling = max(ceiling, revised)
     if amount > ceiling:
-        raise ValidationError('The procurement value exceeds the approved lines. Return it for a new budget and authority check.')
+        raise ValidationError('The procurement value exceeds the approved lines. If the award is above them, ask Finance to approve the higher award amount first.')
 
 
 @transaction.atomic
