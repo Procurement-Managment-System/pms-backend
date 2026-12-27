@@ -311,3 +311,54 @@ class AuditRequestHistoryView(APIView):
         return paginator.get_paginated_response(
             AuditLogSerializer(page, many=True).data
         )
+
+
+def full_history(requisition):
+    """The trail of a request and of the follow-on requests made from it."""
+    query = _history_queryset(requisition)
+    for child in requisition.fulfilment_requests.all():
+        query = query | _history_queryset(child)
+    return query.distinct()
+
+
+class AuditRequestHistoryExportView(APIView):
+    """The whole audit trail of a request as one CSV file (UAT 22 Dec, section 10).
+
+    Request, reviews and approvals, sourcing, award, order or contract, delivery
+    and payment, oldest first, so it reads as the story of the request.
+    """
+
+    permission_classes = [CanAccessAudit]
+
+    def get(self, request, pk):
+        import csv
+        from io import StringIO
+        from django.http import HttpResponse
+        from django.utils import timezone
+
+        from audit.services import record_audit
+
+        requisition = visible_requisition(request, pk)
+        reference = f"REQ-{requisition.pk:04d}"
+        buffer = StringIO()
+        writer = csv.writer(buffer)
+        writer.writerow(["Request", reference, requisition.title])
+        writer.writerow(["Requester", requisition.requester.get_full_name() or requisition.requester.get_username()])
+        writer.writerow(["Status", requisition.get_status_display()])
+        writer.writerow(["Exported", timezone.localtime().strftime("%d %b %Y %H:%M"),
+                         request.user.get_full_name() or request.user.get_username()])
+        writer.writerow([])
+        writer.writerow(["When", "Who", "Role", "Action", "Record", "Record id", "Details"])
+        for row in full_history(requisition).order_by("created_at", "pk"):
+            who = row.actor_name_snapshot or (
+                (row.actor.get_full_name() or row.actor.get_username()) if row.actor_id else "System")
+            writer.writerow([
+                timezone.localtime(row.created_at).strftime("%d %b %Y %H:%M"), who, row.actor_role,
+                row.get_action_display() if hasattr(row, "get_action_display") else row.action,
+                row.object_type, row.object_id, row.details,
+            ])
+        record_audit(action="view", module="audit", request=request, instance=requisition,
+                     details=f"Audit trail of {reference} exported.")
+        response = HttpResponse(buffer.getvalue(), content_type="text/csv; charset=utf-8")
+        response["Content-Disposition"] = f'attachment; filename="{reference}-audit-trail.csv"'
+        return response

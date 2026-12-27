@@ -220,3 +220,20 @@ class ContractChange(models.Model):
 
     class Meta:
         ordering = ["-created_at", "-pk"]
+
+
+class ContractTemplate(models.Model):
+    """GreenHill's Word contract with ``{{placeholders}}`` (see contracts/templates.py)."""
+
+    name = models.CharField(max_length=200)
+    file = models.FileField(upload_to="contracts/templates/", storage=contract_file_storage)
+    placeholders = models.JSONField(default=list, blank=True)
+    is_active = models.BooleanField(default=True)
+    uploaded_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL)
+    uploaded_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-uploaded_at", "-pk"]
+
+    def __str__(self):
+        return self.name
