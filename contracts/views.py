@@ -487,3 +487,66 @@ class ContractFileView(APIView):
         )
 
 
+
+
+class ContractTemplateView(APIView):
+    """GreenHill's Word contract template: see it, or upload a new one (UAT 22 Dec)."""
+
+    permission_classes = [ContractAccess, AuditorReadOnly]
+
+    def get(self, request):
+        from .models import ContractTemplate
+        from .templates import PLACEHOLDERS
+        current = ContractTemplate.objects.filter(is_active=True).select_related("uploaded_by").first()
+        return Response({
+            "template": None if current is None else {
+                "id": current.pk, "name": current.name, "placeholders": current.placeholders,
+                "uploaded_at": current.uploaded_at,
+                "uploaded_by_name": (current.uploaded_by.get_full_name() or current.uploaded_by.get_username())
+                if current.uploaded_by else None,
+            },
+            "placeholders": [{"name": name, "description": text} for name, text in PLACEHOLDERS.items()],
+        })
+
+    @transaction.atomic
+    def post(self, request):
+        from django.core.files.base import ContentFile
+        from rest_framework.exceptions import ValidationError
+        from .models import ContractTemplate
+        from .templates import validate_template
+        upload = request.FILES.get("file")
+        if upload is None:
+            raise ValidationError({"file": "Choose the Word (.docx) contract template."})
+        data = upload.read()
+        try:
+            placeholders = validate_template(data)
+        except ValueError as exc:
+            raise ValidationError({"file": str(exc)})
+        if not placeholders:
+            raise ValidationError({"file": "The template has no placeholders, such as {{supplier_name}}, to fill."})
+        ContractTemplate.objects.filter(is_active=True).update(is_active=False)
+        name = (request.data.get("name") or upload.name).strip()[:200]
+        template = ContractTemplate(name=name, placeholders=placeholders, uploaded_by=actor(request))
+        template.file.save(upload.name.rsplit("/", 1)[-1], ContentFile(data), save=False)
+        template.save()
+        record_audit(request=request, instance=template, module="contracts", action="configure",
+                     details=f"Contract template {name} uploaded.")
+        return Response({"id": template.pk, "name": template.name, "placeholders": placeholders}, status=201)
+
+
+class ContractExportView(APIView):
+    """The contract filled into GreenHill's template, as Word, to review before dispatch."""
+
+    permission_classes = [ContractAccess, AuditorReadOnly]
+
+    def get(self, request, pk):
+        from django.http import HttpResponse
+        from .templates import DOCX, export_contract
+        contract = get_object_or_404(Contract.objects.select_related(
+            "supplier", "department", "requisition__school", "requisition__shop", "award"), pk=pk)
+        content, template = export_contract(contract)
+        event(contract, request, "EXPORTED",
+              f"Exported with {'template ' + template.name if template else 'the default GreenHill contract'}.")
+        response = HttpResponse(content, content_type=DOCX)
+        response["Content-Disposition"] = f'attachment; filename="{contract.reference}.docx"'
+        return response

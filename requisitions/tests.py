@@ -7461,7 +7461,7 @@ class CombinedSourcingTests(SolicitationSetup, RequisitionTestBase):
         self.assertIn("Second approved request", text)
         self.assertIn("UNIT COST", text)
         self.assertIn("TOTAL COST", text)
-        self.assertIn("Closing:", text)
+        self.assertIn("SUBMISSION DEADLINE", text)
         word = self.client.get(f"{self.url}{pk}/document/?file_format=docx")
         self.assertEqual(word.status_code, 200)
         with ZipFile(BytesIO(b"".join(word.streaming_content))) as archive:

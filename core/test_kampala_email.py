@@ -52,7 +52,7 @@ class KampalaEmailTests(TestCase):
         self.assertIn("View RFQ and submit quote", html)
         self.assertEqual(mail.outbox[0].attachments[0].filename, "RFQ-SAMPLE.pdf")
         pdf, _ = generate_document(solicitation)
-        self.assertIn(f"Closing: {self.local_closing}", PdfReader(BytesIO(pdf)).pages[0].extract_text())
+        self.assertIn(f"SUBMISSION DEADLINE\n{self.local_closing}", PdfReader(BytesIO(pdf)).pages[0].extract_text())
 
     def test_committee_invitation_and_reminder_show_kampala_time(self):
         assignment = SimpleNamespace(

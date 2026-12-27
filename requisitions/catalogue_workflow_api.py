@@ -15,6 +15,7 @@ from shared_auth.grants import (APPROVE_PERMISSION, BOARD_PERMISSION, CFO_PERMIS
                                 step_role_approvers, users_with_permission)
 from .models import Requisition, OrganisationBudget, OrganisationBudgetPrice, CatalogueReviewTask, CatalogueApprovalGroup, CatalogueEscalation
 from . import catalogue_workflow as workflow
+from .holder import current_holder
 
 
 def higher_candidates(level):
@@ -94,8 +95,48 @@ def can_read(req, user):
     return req.approval_groups.filter(status='APPROVED').exists() and any(higher_actor(item.level, user) for item in req.catalogue_escalations.select_related('level').filter(revision=req.catalogue_revision))
 
 
+PRICE_PERMISSIONS = (
+    APPROVE_PERMISSION, BOARD_PERMISSION, CFO_PERMISSION, FINANCE_REVIEW_PERMISSION,
+    'pms.finance.access', PROCUREMENT_OFFICER_PERMISSION, 'pms.procurement.manage', 'pms.contract.manage',
+    'pms.audit.read', 'pms.budget.hold', 'pms.shops.budget', 'pms.department.head', 'pms.store.manage',
+    'pms.system.admin',
+)
+
+
+def sees_prices(req, user):
+    """Who sees a catalogue request's prices (UAT 22 Dec, section 1).
+
+    Reviewers check specifications only, so they see no prices. The requester
+    sees their own request; approvers see the cost against the budget, and
+    Finance, Procurement, the CFO, auditors and administrators need amounts
+    for their work.
+    """
+    from shared_auth.grants import has_any_pms_permission
+    if not user or not user.is_authenticated:
+        return False
+    if req.requester_id == user.pk or acts_as_admin(user):
+        return True
+    if has_any_pms_permission(user, *PRICE_PERMISSIONS):
+        return True
+    # Approvers of this request's school or shop, and its higher stages.
+    if workflow.scope_approvers(req).filter(pk=user.pk).exists():
+        return True
+    return any(higher_actor(item.level, user) for item in req.catalogue_escalations.select_related('level'))
+
+
+def request_budget_summary(req):
+    """UAT 22 Dec: approvers read the request cost against the budget available."""
+    group = req.approval_groups.select_related('budget__financial_year', 'budget__school', 'budget__shop').exclude(budget=None).first()
+    if not group:
+        return None
+    budget = group.budget
+    owner = budget.shop.name if budget.shop_id else (budget.school.name if budget.school_id else '')
+    return {'id': budget.pk, 'name': f'{owner} · {budget.financial_year.name}'.strip(' ·'), **workflow.budget_figures(budget)}
+
+
 def workflow_data(req, user):
     groups, tasks, higher = [], [], []
+    prices = sees_prices(req, user)
     is_approver = bool(user and req.requester_id != user.pk
                        and workflow.scope_approvers(req).filter(pk=user.pk).exists())
     for group in req.approval_groups.select_related('claimed_by').order_by('pk'):
@@ -106,7 +147,7 @@ def workflow_data(req, user):
         groups.append({'id': group.pk, 'revision': group.revision, 'procurement_class': group.procurement_class,
             'status': group.status, 'line_ids': list(group.lines.values_list('pk', flat=True)),
             'approver': group.approver_id, 'reason': group.reason,
-            'reserved_amount': str(group.reserved_amount), 'fulfilment_request': child,
+            'reserved_amount': str(group.reserved_amount) if prices else None, 'fulfilment_request': child,
             'can_correct': bool(user and req.requester_id == user.pk and group.status == 'RETURNED'),
             'claimed_by': group.claimed_by_id if claimant_active else None,
             'claimed_by_name': (group.claimed_by.get_full_name() or group.claimed_by.get_username()) if claimant_active else None,
@@ -130,6 +171,7 @@ def workflow_data(req, user):
                 and not req.catalogue_escalations.filter(revision=req.catalogue_revision, level__order__lt=escalation.level.order).exclude(status='APPROVED').exists()
                 and not req.catalogue_decisions.filter(escalation=escalation, actor=user).exists())})
     return {'revision': req.catalogue_revision, 'groups': groups, 'review_tasks': tasks, 'higher_approvals': higher,
+            'budget': request_budget_summary(req) if prices and req.status == 'SUBMITTED' else None,
             'decisions': list(req.catalogue_decisions.order_by('created_at', 'pk').values('id', 'actor_id', 'group_id', 'task_id', 'escalation_id', 'revision', 'action', 'reason', 'created_at'))}
 
 
@@ -155,8 +197,9 @@ class WorkflowQueueView(APIView):
                                'destination': req.shop.name if req.shop_id else (req.school.name if req.school_id else ''),
                                'required_date': req.required_date, 'submitted_at': req.submitted_at,
                                'is_emergency': req.is_emergency, 'request_type': req.request_type,
-                               'total': str(total),
-                               'status': req.status, **workflow_data(req, request.user)})
+                               'total': str(total) if sees_prices(req, request.user) else None,
+                               'status': req.status, 'current_holder': current_holder(req),
+                               **workflow_data(req, request.user)})
         from rest_framework.pagination import PageNumberPagination
         paginator = PageNumberPagination()
         return paginator.get_paginated_response(paginator.paginate_queryset(result, request, view=self))

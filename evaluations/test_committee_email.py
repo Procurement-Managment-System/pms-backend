@@ -19,8 +19,7 @@ LOCMEM = "django.core.mail.backends.locmem.EmailBackend"
 NOT_SET_UP = "Email is not set up on this server."
 
 
-@override_settings(EMAIL_BACKEND=LOCMEM, FRONTEND_URL="https://pms.example.test/")
-class CommitteeEmailTests(SolicitationSetup, RequisitionTestBase):
+class CommitteeSetup(SolicitationSetup):
     def setUp(self):
         super().setUp()
         self.solicitation = self.published()
@@ -41,6 +40,10 @@ class CommitteeEmailTests(SolicitationSetup, RequisitionTestBase):
         return self.client.post(f"{self.base}assignments/", {
             "full_name": "Grace Member", "email": "grace.member@example.test",
         }, format="json")
+
+
+@override_settings(EMAIL_BACKEND=LOCMEM, FRONTEND_URL="https://pms.example.test/")
+class CommitteeEmailTests(CommitteeSetup, RequisitionTestBase):
 
     def test_member_sees_bidder_names_and_request_dates_before_declaration(self):
         self.requisition.required_date = date(2027, 1, 18)
@@ -215,3 +218,27 @@ class CommitteeEmailTests(SolicitationSetup, RequisitionTestBase):
             "If you cannot find your invitation email, ask the procurement office to resend it.",
         )
         self.assertEqual(mail.outbox[0].subject, f"Reminder: committee evaluation due {reference}")
+
+
+@override_settings(EMAIL_BACKEND=LOCMEM, FRONTEND_URL="https://pms.example.test/")
+class CommitteeJustificationTests(CommitteeSetup, RequisitionTestBase):
+    """UAT 22 Dec: members score quality by hand and justify each technical score."""
+
+    def test_technical_scores_need_a_justification_before_submission(self):
+        quote = SupplierQuote.objects.create(invitation=self.solicitation.invitations.first(), amount=100, response="Offer")
+        self.assertEqual(self.invite().status_code, 201)
+        token = mail.outbox[0].body.split("/committee-evaluation/")[1].split()[0]
+        url = f"/api/evaluations/committee/{token}/"
+        self.client.force_authenticate(user=None)
+        self.assertEqual(self.client.post(f"{url}declaration/", {"status": "none"}, format="json").status_code, 200)
+        criterion = self.solicitation.evaluation_committee.criteria.get()
+        recommendation = {"recommendation": {"decision": "award", "quote": quote.pk, "justification": "Best quality"}}
+
+        saved = self.client.put(f"{url}scores/", {"scores": [{"quote": quote.pk, "criterion": criterion.pk, "score": 80, "comment": " "}]}, format="json")
+        self.assertEqual(saved.status_code, 200, saved.data)
+        refused = self.client.post(f"{url}submit/", recommendation, format="json")
+        self.assertEqual((refused.status_code, refused.data["code"]), (409, "justification_required"))
+
+        self.client.put(f"{url}scores/", {"scores": [{"quote": quote.pk, "criterion": criterion.pk, "score": 80,
+                                                     "comment": "Sturdy frames, matches the sample."}]}, format="json")
+        self.assertEqual(self.client.post(f"{url}submit/", recommendation, format="json").status_code, 200)

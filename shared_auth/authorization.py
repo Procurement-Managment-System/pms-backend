@@ -27,6 +27,9 @@ from Users & Permissions.
 """
 
 REQUEST_PERMISSION = "pms.request.create"
+# Raise requests for any school or shop, not only the ones the person is linked to.
+REQUEST_ALL_SCHOOLS_PERMISSION = "pms.request.all_schools"
+REQUEST_ALL_SHOPS_PERMISSION = "pms.request.all_shops"
 REVIEW_PERMISSION = "pms.requisition.review"
 APPROVE_PERMISSION = "pms.requisition.approve"
 # Which kinds of request a reviewer or approver acts on. The duty permission
@@ -95,6 +98,18 @@ PERMISSIONS = {
             GENERAL_USER, *REVIEWER_ROLES, *APPROVER_ROLES, CHIEF_FINANCIAL_OFFICER, CONTRACT_OFFICER,
             FINANCE, PROCUREMENT_OFFICER, STORE_MANAGER, SYSTEM_ADMINISTRATOR,
         ],
+    },
+    REQUEST_ALL_SCHOOLS_PERMISSION: {
+        "name": "PMS Request All Schools",
+        "description": "Raise requests for any school, not only the schools they are linked to.",
+        "group": "requests",
+        "allowed": [HEAD_OF_ADMIN, RECTOR, FINANCE, CHIEF_FINANCIAL_OFFICER],
+    },
+    REQUEST_ALL_SHOPS_PERMISSION: {
+        "name": "PMS Request All Shops",
+        "description": "Raise requests for any shop, not only the shops they are linked to.",
+        "group": "requests",
+        "allowed": [GENERAL_MANAGER, OPERATIONS_MANAGER],
     },
     REVIEW_PERMISSION: {
         "name": "Requisition Review",
@@ -372,6 +387,7 @@ ADDED_AFTER_RELEASE = frozenset({
     FINANCE_REVIEW_PERMISSION, PROCUREMENT_OFFICER_PERMISSION,
     REVIEW_ACADEMIC_PERMISSION, REVIEW_NON_ACADEMIC_PERMISSION, REVIEW_SHOP_PERMISSION,
     APPROVE_ACADEMIC_PERMISSION, APPROVE_NON_ACADEMIC_PERMISSION, APPROVE_SHOP_PERMISSION,
+    REQUEST_ALL_SCHOOLS_PERMISSION, REQUEST_ALL_SHOPS_PERMISSION,
 })
 
 

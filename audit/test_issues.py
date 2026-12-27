@@ -309,6 +309,21 @@ class AuditRequestWorkspaceTests(APITestCase):
         self.assertNotIn(issue_entry.pk, ids)
 
 
+    def test_history_exports_as_csv_oldest_first_with_follow_on_requests(self):
+        child = make_requisition(self.requester, self.department, title="Fulfilment")
+        child.catalogue_parent = self.requisition
+        child.save(update_fields=["catalogue_parent"])
+        AuditLog.objects.create(module="requisitions", action="create", details="Request raised",
+                                object_type=self.requisition._meta.label, object_id=str(self.requisition.pk))
+        AuditLog.objects.create(module="requisitions", action="approve", details="Child ordered",
+                                object_type=child._meta.label, object_id=str(child.pk))
+        response = self.client.get(reverse("audit-request-history-export", args=[self.requisition.pk]))
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertIn("attachment", response["Content-Disposition"])
+        text = response.content.decode()
+        self.assertIn(f"REQ-{self.requisition.pk:04d}", text)
+        self.assertLess(text.index("Request raised"), text.index("Child ordered"))
+
 class AuditIssueTests(APITestCase):
     @classmethod
     def setUpTestData(cls):
