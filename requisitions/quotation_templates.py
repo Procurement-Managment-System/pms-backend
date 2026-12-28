@@ -275,7 +275,10 @@ def pdf_document(document):
     line("Subject", fields["subject"])
     line("Supplier / business", fields["supplier_name"])
     line("Issued", fields["issue_date"])
-    line("SUBMISSION DEADLINE", fields["submission_deadline"])
+    reserve(32)
+    text(49, y - 12, "SUBMISSION DEADLINE", 9, True)
+    text(49, y - 25, fields["submission_deadline"], 10, True)
+    y -= 31
     line("Opening date / time", fields["opening_datetime"])
     if proposal:
         heading("PROJECT OVERVIEW")
