@@ -529,6 +529,9 @@ class RequisitionItemSerializer(serializers.ModelSerializer):
     catalogue_item_name = serializers.CharField(
         source="catalogue_item.name", read_only=True, default=None
     )
+    catalogue_item_code = serializers.CharField(
+        source="catalogue_item.code", read_only=True, default=None
+    )
     item_name = serializers.SerializerMethodField()
     # A non-catalogue item has no catalogue item: it carries its own name,
     # details and unit instead.
@@ -548,6 +551,7 @@ class RequisitionItemSerializer(serializers.ModelSerializer):
             "id",
             "catalogue_item",
             "catalogue_item_name",
+            "catalogue_item_code",
             "item_type",
             "purpose", "requested_classification", "procurement_class",
             "reviewer_category", "reviewer_department", "approval_group", "review_task",
@@ -1016,21 +1020,44 @@ class RequisitionSerializer(serializers.ModelSerializer):
         request = self.context.get("request")
         return can_approve_requisition(getattr(request, "user", None), obj)
 
+    def _validate_catalogue_department(self, attrs, school, department):
+        """A catalogue request names a department only for a non-academic school request.
+
+        It must be one of the requester's departments at that school; any
+        other request keeps none.
+        """
+        shop = attrs.get('shop', getattr(self.instance, 'shop', None))
+        classification = attrs.get('classification', getattr(self.instance, 'classification', ''))
+        applies = bool(school) and not shop and classification == 'non_academic'
+        if not applies:
+            if attrs.get('department') is not None:
+                raise serializers.ValidationError({'department': 'Choose a department only for a non-academic school request.'})
+            attrs['department'] = None
+            return
+        if department is None:
+            attrs['department'] = None
+            return
+        from departments.catalogue_requester import requester_departments
+        request = self.context.get('request')
+        requester = self.instance.requester if self.instance else getattr(request, 'user', None)
+        if department.pk not in {entry.pk for entry in requester_departments(requester, school)}:
+            raise serializers.ValidationError({'department': 'Choose one of your departments at this school.'})
+        attrs['department'] = department
+
     def validate(self, attrs):
         # Emergency requests must explain why.
         mode = attrs.get('routing_mode', getattr(self.instance, 'routing_mode', 'legacy'))
         if self.instance and mode != self.instance.routing_mode:
             raise serializers.ValidationError({'routing_mode': 'Create a new request to change its workflow version.'})
-        if mode == 'catalogue' and attrs.get('department') is not None:
-            raise serializers.ValidationError({'department': 'Catalogue requests belong to a school or shop, not a requester department.'})
-        if mode == 'catalogue':
-            attrs['department'] = None
         # Shop requests are always Shop services: they carry no academic class.
         if attrs.get('shop', getattr(self.instance, 'shop', None)):
             attrs['classification'] = ''
         school = attrs.get('school', getattr(self.instance, 'school', None))
         department = attrs.get('department', getattr(self.instance, 'department', None))
-        if school and department:
+        if mode == 'catalogue':
+            self._validate_catalogue_department(attrs, school, department)
+            department = attrs['department']
+        elif school and department:
             matches = (department.campuses.filter(pk=school.pk).exists() if department.campuses.exists()
                        else department.campus == school.name)
             if not matches:

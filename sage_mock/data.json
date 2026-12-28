@@ -1,0 +1,40 @@
+{
+  "AP/APVendors": [
+    {"VendorNumber": "V0001", "VendorName": "Kampala Office Supplies Ltd", "ShortName": "KAMOFF", "Status": "Active", "CurrencyCode": "UGX", "TaxGroup": "UGVAT"},
+    {"VendorNumber": "V0002", "VendorName": "Lake Victoria Foods", "ShortName": "LVFOOD", "Status": "Active", "CurrencyCode": "UGX", "TaxGroup": "UGVAT"},
+    {"VendorNumber": "V0003", "VendorName": "Entebbe Lab Equipment", "ShortName": "ENTLAB", "Status": "Active", "CurrencyCode": "USD", "TaxGroup": "UGVAT"},
+    {"VendorNumber": "V0004", "VendorName": "Jinja Stationers", "ShortName": "JINSTA", "Status": "Inactive", "CurrencyCode": "UGX", "TaxGroup": "UGVAT"},
+    {"VendorNumber": "V0005", "VendorName": "Mbarara Building Materials", "ShortName": "MBRBLD", "Status": "Active", "CurrencyCode": "UGX", "TaxGroup": "EXEMPT"}
+  ],
+  "IC/ICItems": [
+    {"ItemNumber": "STA-0001", "Description": "A4 printing paper (ream)", "StockingUnitOfMeasure": "REAM", "Status": "Active"},
+    {"ItemNumber": "STA-0002", "Description": "Blue ballpoint pens (box of 50)", "StockingUnitOfMeasure": "BOX", "Status": "Active"},
+    {"ItemNumber": "FOD-0001", "Description": "Maize flour 50kg", "StockingUnitOfMeasure": "BAG", "Status": "Active"},
+    {"ItemNumber": "LAB-0001", "Description": "Glass beakers 250ml", "StockingUnitOfMeasure": "EACH", "Status": "Active"},
+    {"ItemNumber": "CLN-0001", "Description": "Floor detergent 20L", "StockingUnitOfMeasure": "JERRYCAN", "Status": "Inactive"}
+  ],
+  "GL/GLAccounts": [
+    {"AccountNumber": "5100-100", "Description": "Teaching materials", "StructureCode": "ACCDEP", "AccountSegmentCode1": "5100", "AccountSegmentCode2": "100"},
+    {"AccountNumber": "5200-200", "Description": "Catering supplies", "StructureCode": "ACCDEP", "AccountSegmentCode1": "5200", "AccountSegmentCode2": "200"},
+    {"AccountNumber": "5300-300", "Description": "Laboratory consumables", "StructureCode": "ACCDEP", "AccountSegmentCode1": "5300", "AccountSegmentCode2": "300"},
+    {"AccountNumber": "2100", "Description": "Accounts payable control", "StructureCode": "ACC", "AccountSegmentCode1": "2100"}
+  ],
+  "GL/GLSegmentCodes": [
+    {"SegmentNumber": "2", "SegmentCodeKey": "100", "SegmentCodeDescription": "Academics"},
+    {"SegmentNumber": "2", "SegmentCodeKey": "200", "SegmentCodeDescription": "Catering"},
+    {"SegmentNumber": "2", "SegmentCodeKey": "300", "SegmentCodeDescription": "Science"}
+  ],
+  "PO/POPurchaseOrders": [
+    {"PurchaseOrderNumber": "PO-000001", "Vendor": "V0001"},
+    {"PurchaseOrderNumber": "PO-000002", "Vendor": "V0002"},
+    {"PurchaseOrderNumber": "PO-000003", "Vendor": "V0003"}
+  ],
+  "PO/POGetReceipts": [
+    {"ReceiptNumber": "RC0000001", "PurchaseOrderNumber": "PO-000001", "Vendor": "V0001"}
+  ],
+  "AP/APPostedDocuments": [
+    {"DocumentNumber": "INV-1001", "VendorNumber": "V0001", "DocumentDate": "2026-11-02", "DueDate": "2026-12-02", "DocumentType": "Invoice", "CurrencyCode": "UGX", "VendorCurrencyInvoiceAmount": 1850000, "VendorCurrencyAmountDue": 0, "FunctionalCurrencyInvoiceAmount": 1850000, "FunctionalCurrencyAmountDue": 0, "FullyPaid": true, "PaymentStatus": "Paid", "DatePaymentStatusChanged": "2026-11-28", "DatePaid": "2026-11-28"},
+    {"DocumentNumber": "INV-1002", "VendorNumber": "V0002", "DocumentDate": "2026-12-05", "DueDate": "2027-01-04", "DocumentType": "Invoice", "CurrencyCode": "UGX", "VendorCurrencyInvoiceAmount": 4200000, "VendorCurrencyAmountDue": 4200000, "FunctionalCurrencyInvoiceAmount": 4200000, "FunctionalCurrencyAmountDue": 4200000, "FullyPaid": false, "PaymentStatus": "Open", "DatePaymentStatusChanged": null, "DatePaid": null},
+    {"DocumentNumber": "INV-1003", "VendorNumber": "V0003", "DocumentDate": "2026-12-10", "DueDate": "2027-01-09", "DocumentType": "Invoice", "CurrencyCode": "USD", "VendorCurrencyInvoiceAmount": 640.5, "VendorCurrencyAmountDue": 320.25, "FunctionalCurrencyInvoiceAmount": 2370000, "FunctionalCurrencyAmountDue": 1185000, "FullyPaid": false, "PaymentStatus": "Partially paid", "DatePaymentStatusChanged": "2026-12-20", "DatePaid": null}
+  ]
+}

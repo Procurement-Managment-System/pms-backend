@@ -10,9 +10,7 @@ from openpyxl import Workbook
 from openpyxl.styles import Font
 from rest_framework.exceptions import ValidationError
 
-from departments.models import School
-from .availability import items_for
-from .models import CatalogueCategory, CatalogueItem, ItemAvailability
+from .models import CatalogueCategory, CatalogueItem
 from .services import normalize_rows, extract_rows
 from .workbook_import import read_workbook
 from .testing_helpers import create_test_reviewer_category, route_test_rows
@@ -40,14 +38,9 @@ class CataloguePreparationTests(TestCase):
             sheet.append([None, 'Paper A3', 'Reams'])
         rows, _ = self.read(book)
         self.assertEqual(len(rows), 2)
-        self.assertEqual(rows[0]['school_types'], ['nursery', 'primary'])
+        self.assertNotIn('school_types', rows[0])
         self.assertEqual(rows[0]['categories'], ['Stationery'])
         self.assertEqual(rows[0]['unit'], 'Ream')
-        general = book.create_sheet('Kitchen items')
-        general.append(['a).', 'Stationery'])
-        general.append([None, 'Paper A4', 'Reams'])
-        rows, _ = self.read(book)
-        self.assertEqual(rows[0]['school_types'], [])
 
     def test_payroll_sections_are_excluded_but_staff_purchases_remain(self):
         book = Workbook()
@@ -114,9 +107,7 @@ class CataloguePreparationTests(TestCase):
         correction.catalogue_update_existing = True
         row = extract_rows(correction)[0]
         self.assertEqual((row['item_id'], row['code'], row['unit']), (item.pk, 'KEEP-1', 'Ream'))
-        self.assertEqual(row['school_types'], ['nursery', 'primary'])
-        item.refresh_from_db()
-        self.assertEqual(item.school_types, [])
+        self.assertNotIn('school_types', row)
 
     def test_correction_proposes_payroll_retirement_without_publishing_it(self):
         category = CatalogueCategory.objects.create(name='Staff Allowances', code='CAT-1', type='goods')
@@ -149,8 +140,7 @@ class CataloguePreparationTests(TestCase):
         reviewer_category = create_test_reviewer_category()
         salary = CatalogueItem.objects.create(
             name='Basic Salaries', code='OLD-1', unit='Each', category=category.name,
-            category_record=category, procurement_class='non_academic',
-            reviewer_category=reviewer_category,
+            category_record=category,
         )
         salary.categories.add(category)
         book = Workbook()
@@ -174,32 +164,13 @@ class CataloguePreparationTests(TestCase):
         self.assertFalse(salary.is_active)
         self.assertEqual(salary.code, 'OLD-1')
         paper = CatalogueItem.objects.get(name='Paper')
-        self.assertEqual(paper.school_types, ['primary'])
-        self.assertFalse(hasattr(paper.category_record, 'school_types'))
+        self.assertFalse(hasattr(paper, 'school_types'))
 
-    def test_csv_template_retains_extra_categories_and_types(self):
+    def test_csv_template_retains_extra_categories_and_ignores_school_types(self):
         upload = SimpleUploadedFile('source.csv', b'Category,Item,Categories,School types,Unit\nOffice,Paper,Office | Classroom,"primary,nursery",Ream\n')
         row = extract_rows(upload)[0]
         self.assertEqual(row['categories'], ['Office', 'Classroom'])
-        self.assertEqual(row['school_types'], ['nursery', 'primary'])
-
-    def test_new_schools_automatically_receive_type_items_once(self):
-        category = CatalogueCategory.objects.create(name='Stationery', code='CAT-1', type='goods')
-        item = CatalogueItem.objects.create(name='Paper', category_record=category, school_types=['primary'])
-        item.categories.add(category)
-        school = School.objects.create(name='New school', code='SCH-1', school_type='primary')
-        self.assertEqual(list(items_for(CatalogueItem.objects.all(), [(school.pk, None)])), [item])
-        school.school_type = 'secondary'
-        school.save()
-        self.assertFalse(items_for(CatalogueItem.objects.all(), [(school.pk, None)]).exists())
-
-    def test_explicit_campus_and_type_cannot_match_different_schools(self):
-        primary = School.objects.create(name='Primary campus', code='SCH-P', school_type='primary')
-        secondary = School.objects.create(name='Secondary campus', code='SCH-S', school_type='secondary')
-        category = CatalogueCategory.objects.create(name='Shared', code='CAT-1', type='goods')
-        item = CatalogueItem.objects.create(name='Restricted', category_record=category, school_types=['primary'])
-        ItemAvailability.objects.create(item=item, school=secondary)
-        self.assertFalse(items_for(CatalogueItem.objects.all(), [(primary.pk, None), (secondary.pk, None)]).exists())
+        self.assertNotIn('school_types', row)
 
     def test_prepared_upload_round_trips_links_without_database_writes(self):
         book = Workbook()
@@ -215,5 +186,5 @@ class CataloguePreparationTests(TestCase):
                 rows, _ = read_workbook(SimpleUploadedFile('clean.xlsx', handle.read()))
             self.assertEqual(len(rows), 1)
             self.assertEqual(rows[0]['categories'], ['Office', 'Classroom'])
-            self.assertEqual(rows[0]['school_types'], ['nursery', 'primary'])
+            self.assertNotIn('school_types', rows[0])
             self.assertFalse(json.loads(report.read_text(encoding='utf-8'))['database_changes'])

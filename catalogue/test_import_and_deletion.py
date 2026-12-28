@@ -21,8 +21,7 @@ class ImportAndCategoryDeletionTests(APITestCase):
         self.office = CatalogueCategory.objects.create(name='Office', code='CAT-O', type='goods')
         self.classroom = CatalogueCategory.objects.create(name='Classroom', code='CAT-C', type='goods')
         self.item = CatalogueItem.objects.create(name='Paper', code='ITM-0099', description='Saved description',
-            category='Office', category_record=self.office, unit='Each',
-            procurement_class='academic', reviewer_category=self.reviewer_category)
+            category='Office', category_record=self.office, unit='Each')
         self.item.categories.add(self.office)
         self.url = reverse('frontend-category-detail', args=[self.office.pk])
         self.client.force_authenticate(self.admin)

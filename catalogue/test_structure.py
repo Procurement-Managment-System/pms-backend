@@ -10,8 +10,8 @@ from rest_framework.test import APITestCase
 from departments.models import Department, DepartmentMembership, School
 from requisitions.models import Requisition, RequisitionItem
 from requisitions.services import submittable_errors
-from .availability import items_for, request_pairs, validate_availability
-from .models import CatalogueCategory, CatalogueItem, ItemAvailability, ReviewerCategory
+from .availability import items_for
+from .models import CatalogueCategory, CatalogueItem, ReviewerCategory
 from .services import extract_rows, published_items
 from .usage import with_usage
 from .testing_helpers import route_test_rows
@@ -32,67 +32,74 @@ class CatalogueStructureTests(APITestCase):
                                             school=self.school, is_primary=True)
         self.category = CatalogueCategory.objects.create(name='Lab supplies', code='CAT-0001', type='goods')
         self.item = CatalogueItem.objects.create(name='Beaker', code='ITM-0001', unit='Piece',
-                                                category=self.category.name, category_record=self.category,
-                                                procurement_class='academic', reviewer_category=self.reviewer_category)
+                                                category=self.category.name, category_record=self.category)
         self.item.categories.add(self.category)
         self.client.force_authenticate(self.user)
 
-    def test_school_department_pairs_do_not_create_cross_school_access(self):
-        ItemAvailability.objects.create(item=self.item, school=self.other, department=self.department)
+    def test_items_carry_no_school_scope_or_classification(self):
+        # Items are open to every school, department and shop, and the request decides its class.
         response = self.client.get('/api/catalogue/items/')
         self.assertEqual(response.status_code, 200, response.data)
-        self.assertEqual(response.data['count'], 0)
-        self.assertEqual(self.client.get(f'/api/catalogue/items/{self.item.pk}/').status_code, 404)
+        self.assertEqual(response.data['count'], 1)
+        detail = self.client.get(f'/api/catalogue/items/{self.item.pk}/').data
+        for field in ('availability', 'school_types', 'procurement_class', 'classification_depends_on_use'):
+            self.assertNotIn(field, detail)
         self.client.force_authenticate(self.admin)
         self.assertEqual(self.client.get('/api/catalogue/items/').data['count'], 1)
-        self.assertEqual(self.client.get('/api/catalogue/items/?for_request=true').data['count'], 0)
 
-    def test_categories_carry_no_school_limits_only_items_do(self):
-        # The item is limited to another school; its category stays open to everyone.
-        ItemAvailability.objects.create(item=self.item, school=self.other)
-        self.assertEqual(self.client.get('/api/catalogue/items/').data['count'], 0)
+    def test_categories_carry_no_school_limits(self):
         names = {row['name'] for row in self.client.get('/api/frontend/categories/').data['results']}
         self.assertIn(self.category.name, names)
         detail = self.client.get(f'/api/frontend/categories/{self.category.pk}/').data
         self.assertNotIn('availability', detail)
         self.assertNotIn('school_types', detail)
 
-    def test_school_scoped_finance_user_sees_only_their_school_and_shared_items(self):
+    def test_school_scoped_finance_user_sees_every_item(self):
         from django.contrib.auth.models import Group
         self.user.groups.add(Group.objects.create(name='Finance'))
-        restricted = CatalogueItem.objects.create(name='Other school only', code='ITM-OTHER', unit='Piece', category_record=self.category)
-        restricted.categories.add(self.category)
-        ItemAvailability.objects.create(item=restricted, school=self.other)
+        tagged = CatalogueItem.objects.create(name='Other school tag', code='ITM-OTHER', unit='Piece', category_record=self.category)
+        tagged.categories.add(self.category)
         names = {item['name'] for item in self.client.get('/api/catalogue/items/').data['results']}
-        self.assertIn('Beaker', names)
-        self.assertNotIn('Other school only', names)
-        self.assertEqual(self.client.get(f'/api/catalogue/items/{restricted.pk}/').status_code, 404)
+        self.assertEqual(names, {'Beaker', 'Other school tag'})
+        self.assertEqual(self.client.get(f'/api/catalogue/items/{tagged.pk}/').status_code, 200)
+
+    def test_system_admin_placed_at_a_school_keeps_the_management_view(self):
+        # Placement does not narrow a system administrator's catalogue view.
+        DepartmentMembership.objects.create(user=self.admin, department=self.department, school=self.school)
+        self.category.is_active = False
+        self.category.save(update_fields=['is_active'])
+
+        def category_names():
+            return {row['name'] for row in self.client.get('/api/frontend/categories/').data['results']}
+
+        self.assertNotIn(self.category.name, category_names())
+        self.client.force_authenticate(self.admin)
+        self.assertIn(self.category.name, category_names())
 
     def test_an_inactive_category_hides_its_items(self):
         self.category.is_active = False
         self.category.save(update_fields=['is_active'])
         self.assertFalse(items_for(published_items(), [(self.school.pk, self.department.pk)]).exists())
 
-    def test_nursery_user_sees_nursery_and_shared_but_not_primary(self):
+    def test_every_item_is_listed_for_any_school(self):
         self.school.school_type = 'nursery'
         self.school.save(update_fields=['school_type'])
-        nursery = CatalogueItem.objects.create(name='Nursery', code='ITM-N', unit='Piece', category_record=self.category, school_types=['nursery'])
-        primary = CatalogueItem.objects.create(name='Primary', code='ITM-P', unit='Piece', category_record=self.category, school_types=['primary'])
+        nursery = CatalogueItem.objects.create(name='Nursery', code='ITM-N', unit='Piece', category_record=self.category)
+        primary = CatalogueItem.objects.create(name='Primary', code='ITM-P', unit='Piece', category_record=self.category)
         nursery.categories.add(self.category)
         primary.categories.add(self.category)
         for url in ['/api/catalogue/items/', '/api/catalogue/items/?for_request=true', '/api/frontend/catalogue/']:
             data = self.client.get(url).data
             rows = data.get('results', data) if isinstance(data, dict) else data
-            self.assertEqual({row['name'] for row in rows}, {'Beaker', 'Nursery'})
+            self.assertEqual({row['name'] for row in rows}, {'Beaker', 'Nursery', 'Primary'})
 
-    def test_request_form_lists_only_the_selected_schools_items(self):
+    def test_request_form_lists_every_item_for_any_assigned_destination(self):
         from departments.models import Shop
-        # The requester belongs to a nursery and an international school.
         self.school.school_type = 'nursery'
         self.school.save(update_fields=['school_type'])
         international = School.objects.create(name='International', code='INT', school_type='international')
         DepartmentMembership.objects.create(user=self.user, school=international)
-        nursery = CatalogueItem.objects.create(name='Nursery', code='ITM-N', unit='Piece', category_record=self.category, school_types=['nursery'])
+        nursery = CatalogueItem.objects.create(name='Nursery', code='ITM-N', unit='Piece', category_record=self.category)
         nursery.categories.add(self.category)
 
         def names(url):
@@ -100,17 +107,16 @@ class CatalogueStructureTests(APITestCase):
             return {row['name'] for row in (data.get('results', data) if isinstance(data, dict) else data)}
 
         items = '/api/catalogue/items/?for_request=true'
-        # Without a school: everything any of the user's schools may order.
-        self.assertEqual(names(items), {'Beaker', 'Nursery'})
-        self.assertEqual(names(f'{items}&school={self.school.pk}'), {'Beaker', 'Nursery'})
-        self.assertEqual(names(f'{items}&school={international.pk}'), {'Beaker'})
-        # A school the user is not assigned to, or a malformed value, shows nothing.
+        everything = {'Beaker', 'Nursery'}
+        self.assertEqual(names(items), everything)
+        self.assertEqual(names(f'{items}&school={self.school.pk}'), everything)
+        self.assertEqual(names(f'{items}&school={international.pk}'), everything)
+        # A school the user is not assigned to, or a malformed value, still shows nothing.
         self.assertEqual(names(f'{items}&school={self.other.pk}'), set())
         self.assertEqual(names(f'{items}&school=abc'), set())
-        # A shop sees only items shared without school restrictions.
         shop = Shop.objects.create(name='Uniform shop')
         DepartmentMembership.objects.create(user=self.user, shop=shop)
-        self.assertEqual(names(f'{items}&shop={shop.pk}'), {'Beaker'})
+        self.assertEqual(names(f'{items}&shop={shop.pk}'), everything)
 
     def test_every_school_lists_and_opens_every_active_category(self):
         self.school.school_type = 'nursery'
@@ -121,17 +127,16 @@ class CatalogueStructureTests(APITestCase):
         self.assertIn(other.name, names)
         self.assertEqual(self.client.get(f'/api/frontend/categories/{other.pk}/?for_request=true').status_code, 200)
 
-    def test_direct_request_and_stale_draft_cannot_bypass_availability(self):
+    def test_direct_request_accepts_any_catalogue_item(self):
         request = Requisition.objects.create(requester=self.user, department=self.department,
                                              school=self.school, title='Lab', request_type='goods')
         RequisitionItem.objects.create(requisition=request, catalogue_item=self.item, quantity=2)
-        ItemAvailability.objects.create(item=self.item, school=self.other)
         payload = {'title': 'Lab', 'department': self.department.pk, 'campus': self.school.name,
                    'request_type': 'goods', 'items': [{'catalogue_item': self.item.pk, 'quantity': 2}]}
         response = self.client.post('/api/requisitions/my/', payload, format='json')
-        self.assertEqual(response.status_code, 400, response.data)
-        self.assertIn('items', response.data)
-        self.assertIn('items', submittable_errors(request))
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertEqual(response.data['items'][0]['catalogue_item_code'], 'ITM-0001')
+        self.assertNotIn('items', submittable_errors(request))
 
     def test_units_and_usage_come_from_catalogue_and_submitted_requests(self):
         now = timezone.now()
@@ -150,12 +155,6 @@ class CatalogueStructureTests(APITestCase):
         self.assertEqual(response['usage'], 'High')
         self.assertEqual(response['unit'], 'Piece')
 
-    def test_invalid_department_school_pair_is_rejected(self):
-        from rest_framework.exceptions import ValidationError
-        outside = Department.objects.create(name='Outside', code='OUT', campus='Elsewhere')
-        with self.assertRaises(ValidationError):
-            validate_availability([{'school': self.school.pk, 'department': outside.pk}])
-
     def test_import_reads_units_without_importing_quantities(self):
         book = Workbook()
         book.active.append(['Category', 'Item', 'Unit of measure', 'Quantity'])
@@ -166,7 +165,7 @@ class CatalogueStructureTests(APITestCase):
         self.assertEqual(rows[0]['unit'], 'Piece')
         self.assertNotIn('quantity', rows[0])
 
-    def test_finance_publication_preserves_units_and_paired_availability(self):
+    def test_finance_publication_preserves_units(self):
         from django.contrib.auth.models import Group
         from rest_framework.test import APIRequestFactory
         from .services import submit_catalogue, review_catalogue
@@ -176,10 +175,8 @@ class CatalogueStructureTests(APITestCase):
         request = factory.post('/api/catalogue/submissions/')
         request.user = self.admin
         submission = submit_catalogue(request, route_test_rows([
-            {'name': 'Measuring cylinder', 'category': self.category.name, 'type': 'goods', 'unit': 'Pcs',
-             'availability': [{'school': self.school.pk, 'department': self.department.pk}]},
-            {'name': '', 'category': 'School resources', 'type': 'goods',
-             'availability': [{'school': self.school.pk, 'department': None}]},
+            {'name': 'Measuring cylinder', 'category': self.category.name, 'type': 'goods', 'unit': 'Pcs'},
+            {'name': '', 'category': 'School resources', 'type': 'goods'},
         ], self.reviewer_category))
         self.assertFalse(CatalogueItem.objects.filter(name='Measuring cylinder').exists())
         request = factory.post('/api/catalogue/submissions/review/')
@@ -188,12 +185,9 @@ class CatalogueStructureTests(APITestCase):
         item = CatalogueItem.objects.get(name='Measuring cylinder')
         self.assertEqual(item.unit, 'Piece')
         self.assertTrue(item.code.startswith('ITM-'))
-        self.assertEqual(list(item.availability.values_list('school_id', 'department_id')),
-                         [(self.school.pk, self.department.pk)])
-        # A category row's availability is not kept: categories carry no school limits.
         self.assertTrue(CatalogueCategory.objects.filter(name='School resources').exists())
 
-    def test_excel_school_columns_keep_multiple_assignments(self):
+    def test_excel_school_columns_are_ignored(self):
         book = Workbook()
         book.active.append(['Category', 'Item', 'Unit', 'School', 'Department'])
         book.active.append([self.category.name, 'Test tube', 'Pcs', self.school.code, self.department.code])
@@ -202,5 +196,4 @@ class CatalogueStructureTests(APITestCase):
         book.save(stream)
         rows = extract_rows(SimpleUploadedFile('catalogue.xlsx', stream.getvalue()))
         self.assertEqual(len(rows), 1)
-        self.assertEqual({(row['school'], row['department']) for row in rows[0]['availability']},
-                         {(self.school.pk, self.department.pk), (self.other.pk, self.department.pk)})
+        self.assertNotIn('availability', rows[0])

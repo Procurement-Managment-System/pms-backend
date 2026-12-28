@@ -3,7 +3,7 @@ from django.contrib.auth.models import Group
 from django.test import override_settings
 from rest_framework.test import APITestCase
 
-from catalogue.models import CatalogueCategory, CatalogueItem, ReviewerCategory
+from catalogue.models import CatalogueCategory, CatalogueItem
 from departments.models import Department
 from notifications.models import Notification
 
@@ -21,13 +21,13 @@ class ClarificationTests(APITestCase):
         self.outsider = self.person("outsider", "General User")
         department = Department.objects.create(name="ICT", code="CLR-ICT")
         department.reviewer_staff.add(self.expert)
-        reviewer_category = ReviewerCategory.objects.create(name="ICT", department=department)
         category = CatalogueCategory.objects.create(name="ICT goods", code="CLR-G", type="goods")
         item = CatalogueItem.objects.create(
             name="Laptop", code="CLR-1", unit="Each", type="goods", category=category.name,
-            category_record=category, procurement_class="academic", reviewer_category=reviewer_category,
+            category_record=category,
         )
-        self.req = Requisition.objects.create(title="Laptops", requester=self.requester, request_type="goods")
+        self.req = Requisition.objects.create(title="Laptops", requester=self.requester, request_type="goods",
+                                              department=department)
         RequisitionItem.objects.create(requisition=self.req, catalogue_item=item, quantity=2, unit="Each", estimated_unit_cost=900)
         self.url = f"/api/requisitions/{self.req.pk}/clarifications/"
 
@@ -43,7 +43,7 @@ class ClarificationTests(APITestCase):
     def recipients(self):
         return set(Notification.objects.filter(related_type="requisitions.RequisitionMessage").values_list("recipient__username", flat=True))
 
-    def test_technical_question_reaches_the_item_reviewers_who_can_answer(self):
+    def test_technical_question_reaches_the_request_department_reviewers(self):
         response = self.ask()
         self.assertEqual(response.status_code, 201, response.data)
         self.assertEqual(self.recipients(), {"expert"})
@@ -71,8 +71,8 @@ class ClarificationTests(APITestCase):
             self.assertEqual(self.ask(team).status_code, 201)
             self.assertEqual(self.recipients(), {expected})
 
-    def test_technical_question_without_items_goes_to_all_reviewers(self):
-        self.req.items.all().delete()
+    def test_technical_question_without_a_department_goes_to_all_reviewers(self):
+        Requisition.objects.filter(pk=self.req.pk).update(department=None)
         self.assertEqual(self.ask().status_code, 201)
         self.assertEqual(self.recipients(), {"expert", "other-reviewer"})
 

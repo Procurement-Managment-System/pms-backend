@@ -263,7 +263,10 @@ REST_FRAMEWORK = {
         'core.permissions.IsNotStoreManager',
     ],
     'DEFAULT_THROTTLE_RATES': {
-        'supplier_registration': '5/hour',
+        # Code requests, registration and password resets: each attempt can send an email.
+        'supplier_registration': config('SUPPLIER_REGISTRATION_THROTTLE_RATE', default='5/hour'),
+        # Opening an invitation link only reads it, so it has its own looser budget.
+        'supplier_invitation_lookup': config('SUPPLIER_INVITATION_LOOKUP_THROTTLE_RATE', default='60/hour'),
     },
     'DEFAULT_PAGINATION_CLASS': 'rest_framework.pagination.PageNumberPagination',
     'PAGE_SIZE': 20,
@@ -464,3 +467,5 @@ SAGE_300_API_URL = config("SAGE_300_API_URL", default="")
 SAGE_300_COMPANY = config("SAGE_300_COMPANY", default="")
 SAGE_300_USERNAME = config("SAGE_300_USERNAME", default="")
 SAGE_300_PASSWORD = config("SAGE_300_PASSWORD", default="")
+# Optional CA certificate file for a Sage server with a private certificate (e.g. the local mock).
+SAGE_300_CA_BUNDLE = config("SAGE_300_CA_BUNDLE", default="")

@@ -44,17 +44,17 @@ class Command(BaseCommand):
         workbook = Workbook()
         sheet = workbook.active
         sheet.title = 'Catalogue'
-        sheet.append(['Category', 'Item', 'Unit', 'Type', 'Categories', 'School types', 'Description', 'Code'])
+        sheet.append(['Category', 'Item', 'Unit', 'Type', 'Categories', 'Description', 'Code'])
         for row in sorted(rows, key=lambda item: (name_key(item['category']), name_key(item['name']))):
             sheet.append([row['category'], row['name'], row['unit'], row['type'],
-                          ' | '.join(row['categories']), ','.join(row['school_types']),
+                          ' | '.join(row['categories']),
                           row.get('description', ''), row.get('code', '')])
         sheet.freeze_panes = 'A2'
         sheet.auto_filter.ref = sheet.dimensions
         for cell in sheet[1]:
             cell.font = Font(bold=True, color='FFFFFF')
             cell.fill = PatternFill('solid', fgColor='26334D')
-        for column, width in zip('ABCDEFGH', (38, 55, 20, 15, 55, 28, 65, 20)):
+        for column, width in zip('ABCDEFG', (38, 55, 20, 15, 55, 65, 20)):
             sheet.column_dimensions[column].width = width
         for cells in sheet.iter_rows(min_row=2):
             for cell in cells:
@@ -66,7 +66,6 @@ class Command(BaseCommand):
             'items': len(rows), 'categories': len(categories),
             'missing_or_conflicting_units': sum(not row['unit'] for row in rows),
             'unit_conflicts': [row['name'] for row in rows if row.get('unit_conflict')],
-            'school_types': dict(Counter(','.join(row['school_types']) or 'shared' for row in rows)),
             'notes': notes,
             'publication': 'Not published. Review types and units, then upload for Finance approval.',
             'database_changes': False,

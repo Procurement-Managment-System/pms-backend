@@ -4,6 +4,33 @@ from shared_auth.grants import REQUEST_ALL_SCHOOLS_PERMISSION, REQUEST_ALL_SHOPS
 from .models import DepartmentMembership, School, Shop
 
 
+def _department_memberships(user):
+    return list(DepartmentMembership.objects.filter(
+        user=user, is_active=True, shop__isnull=True, department__isnull=False,
+        department__is_active=True, department__activation_pending=False,
+    ).select_related('department'))
+
+
+def _departments_at(memberships, school_id, physical_campus_id):
+    found = {}
+    for membership in memberships:
+        here = membership.school_id == school_id or (
+            membership.school_id is None and membership.physical_campus_id in (None, physical_campus_id))
+        if here:
+            found[membership.department_id] = membership.department
+    return sorted(found.values(), key=lambda department: department.name.lower())
+
+
+def requester_departments(user, school):
+    """The departments a non-academic request for this school may name.
+
+    Those the user belongs to, placed at this school or not at any one school.
+    """
+    if not user or not school:
+        return []
+    return _departments_at(_department_memberships(user), school.pk, school.physical_campus_id)
+
+
 def requester_destinations(user):
     choices = {}
 
@@ -46,6 +73,10 @@ def requester_destinations(user):
         for shop in Shop.objects.select_related('physical_campus').order_by('name'):
             add(shop=shop)
     records = list(choices.values())
+    memberships = _department_memberships(user)
+    for record in records:
+        departments = _departments_at(memberships, record['school'], record['physical_campus']) if record['school'] and not record['shop'] else []
+        record['departments'] = [{'id': department.pk, 'name': department.name} for department in departments]
     return {**(records[0] if records else {'school': None, 'shop': None, 'campus': '', 'department': '', 'department_name': ''}),
         'assignments': records, 'routing_mode': 'catalogue',
         'message': '' if records else 'Ask your administrator to assign the school or shop you may request for.'}
