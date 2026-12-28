@@ -8,7 +8,7 @@ from .workbook_import import read_workbook
 
 
 class ReviewWorkbookTests(SimpleTestCase):
-    def test_review_workbook_school_access_and_mixed_categories(self):
+    def test_review_workbook_ignores_school_access_and_splits_mixed_categories(self):
         book = Workbook()
         sheet = book.active
         sheet.title = 'Items'
@@ -22,9 +22,9 @@ class ReviewWorkbookTests(SimpleTestCase):
         stream = BytesIO()
         book.save(stream)
         rows, report = read_workbook(SimpleUploadedFile('source.xlsx', stream.getvalue()))
-        self.assertEqual(len(rows), 2)
-        self.assertEqual(rows[0]['name'], 'Paper')
+        # Items are open to every school, so none is held back for school access.
+        self.assertEqual([row['name'] for row in rows], ['Paper', 'Printing', 'Pens'])
         self.assertEqual(rows[0]['category'], 'Office (Goods)')
         self.assertEqual(rows[1]['category'], 'Office (Services)')
-        self.assertEqual(rows[0]['school_types'], ['nursery', 'primary'])
-        self.assertTrue(any('1 items marked Confirm school access' in entry for entry in report))
+        self.assertFalse(any('school_types' in row or 'school applicability' in row for row in rows))
+        self.assertFalse(any('Confirm school access' in entry for entry in report))

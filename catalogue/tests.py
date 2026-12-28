@@ -205,9 +205,7 @@ class CataloguePublicationTests(APITestCase):
             self.client.get(reverse("catalogue-item-list")).data["count"], 1
         )
 
-    def test_unconfigured_reviewer_label_is_saved_and_can_be_mapped_later(self):
-        from .models import ReviewerCategory
-
+    def test_reviewer_category_in_an_upload_is_ignored(self):
         row = {
             "category": "Office supplies",
             "name": "Blue pens",
@@ -215,12 +213,13 @@ class CataloguePublicationTests(APITestCase):
             "unit": "Each",
             "procurement_class": "academic",
             "reviewer_category": "Art and craft",
+            "reviewer_category_label": "Art and craft",
         }
         response = self.client.post(self.url, {"rows": [row]}, format="json")
         self.assertEqual(response.status_code, 201, response.data)
         submitted_row = response.data["rows"][0]
-        self.assertIsNone(submitted_row["reviewer_category"])
-        self.assertEqual(submitted_row["reviewer_category_label"], "Art and craft")
+        self.assertNotIn("reviewer_category", submitted_row)
+        self.assertNotIn("reviewer_category_label", submitted_row)
 
         self.client.force_authenticate(self.finance)
         approved = self.client.post(
@@ -228,20 +227,7 @@ class CataloguePublicationTests(APITestCase):
             {"decision": "approve"},
         )
         self.assertEqual(approved.status_code, 200, approved.data)
-        item = CatalogueItem.objects.get(name="Blue pens")
-        self.assertIsNone(item.reviewer_category_id)
-        self.assertEqual(item.reviewer_category_label, "Art and craft")
-
-        reviewer_category = ReviewerCategory.objects.create(
-            name="Art and craft", department=self.reviewer_category.department,
-        )
-        remapped = normalize_rows([{
-            **row,
-            "item_id": item.pk,
-            "code": item.code,
-        }], require_routing=True)
-        self.assertEqual(remapped[0]["reviewer_category"], reviewer_category.pk)
-        self.assertEqual(remapped[0]["reviewer_category_label"], "")
+        self.assertTrue(CatalogueItem.objects.filter(name="Blue pens").exists())
 
     def test_admin_and_submitter_cannot_approve(self):
         submission = self.submit()

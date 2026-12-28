@@ -54,9 +54,9 @@ class CatalogueWorkflowTests(APITestCase):
         goods = CatalogueCategory.objects.create(name='IT goods', code='CAT-G', type='goods')
         services = CatalogueCategory.objects.create(name='IT services', code='CAT-S', type='services')
         self.book = CatalogueItem.objects.create(name='Learning device', code='CAT-I1', unit='Each', type='goods',
-            category=goods.name, category_record=goods, procurement_class='academic', reviewer_category=self.category)
+            category=goods.name, category_record=goods)
         self.service = CatalogueItem.objects.create(name='Office installation', code='CAT-I2', unit='Day', type='services',
-            category=services.name, category_record=services, procurement_class='non_academic', reviewer_category=self.category)
+            category=services.name, category_record=services)
         today = timezone.localdate()
         self.year = FinancialYear.objects.create(name='Catalogue year', start_date=today - timedelta(days=30), end_date=today + timedelta(days=330))
         self.budget = OrganisationBudget.objects.create(school=self.school, financial_year=self.year, amount=1000,
@@ -77,8 +77,8 @@ class CatalogueWorkflowTests(APITestCase):
             'title': 'Mixed classroom and office work', 'request_type': 'mixed',
             'required_date': (timezone.localdate() + timedelta(days=40)).isoformat(),
             'items': [
-                {'catalogue_item': self.book.pk, 'item_type': 'goods', 'quantity': 2, 'unit': 'Each', 'notes': '16GB memory'},
-                {'catalogue_item': self.service.pk, 'item_type': 'services', 'quantity': 1, 'unit': 'Day', 'notes': 'Install in the reception office'},
+                {'catalogue_item': self.book.pk, 'requested_classification': 'academic', 'item_type': 'goods', 'quantity': 2, 'unit': 'Each', 'notes': '16GB memory'},
+                {'catalogue_item': self.service.pk, 'requested_classification': 'non_academic', 'item_type': 'services', 'quantity': 1, 'unit': 'Day', 'notes': 'Install in the reception office'},
             ]})
         self.assertEqual(response.status_code, 201, response.data)
         return Requisition.objects.get(pk=response.data['id'])
@@ -206,7 +206,7 @@ class CatalogueWorkflowTests(APITestCase):
         self.review(group.review_tasks.get(), 'return')
         line = group.lines.get()
         response = self.call(self.requester, reverse('catalogue-approval-group', args=[group.pk, 'correct']), {
-            'revision': 1, 'items': [{'id': line.pk, 'catalogue_item': self.book.pk, 'item_type': 'goods', 'quantity': 2, 'unit': 'Each', 'notes': ''}]})
+            'revision': 1, 'items': [{'id': line.pk, 'catalogue_item': self.book.pk, 'requested_classification': 'academic', 'item_type': 'goods', 'quantity': 2, 'unit': 'Each', 'notes': ''}]})
         self.assertEqual(response.status_code, 400)
         group.refresh_from_db()
         self.assertEqual(group.status, 'RETURNED')
@@ -264,7 +264,7 @@ class CatalogueWorkflowTests(APITestCase):
         self.decide_group_as(self.academic, academic.pk, {'action': 'approve', 'revision': 1})
         self.review(other.review_tasks.get(), 'return')
         line = other.lines.get()
-        data = {'revision': 1, 'items': [{'id': line.pk, 'catalogue_item': self.service.pk, 'item_type': 'services', 'quantity': 3, 'unit': 'Day', 'notes': 'Corrected service'}]}
+        data = {'revision': 1, 'items': [{'id': line.pk, 'catalogue_item': self.service.pk, 'requested_classification': 'non_academic', 'item_type': 'services', 'quantity': 3, 'unit': 'Day', 'notes': 'Corrected service'}]}
         response = self.call(self.requester, reverse('catalogue-approval-group', args=[other.pk, 'correct']), data)
         self.assertEqual(response.status_code, 200, response.data)
         academic.refresh_from_db(); other.refresh_from_db(); req.refresh_from_db()
@@ -284,11 +284,9 @@ class CatalogueWorkflowTests(APITestCase):
             DepartmentMembership.objects.create(user=user, school=school)
         return user
 
-    def test_items_without_reviewer_category_get_a_general_review(self):
-        self.book.reviewer_category = None
-        self.book.save()
-        # The department reviewers are attached to another school, so only
-        # the school's own reviewer (no department) covers this request.
+    def test_every_item_gets_the_general_review_of_its_school(self):
+        # Reviewers attached to another school do not cover this request,
+        # whatever the items' reviewer categories say.
         other_school = School.objects.create(name='Other school', code='CAT-OTHER')
         for user in (self.expert, self.other_expert):
             DepartmentMembership.objects.create(user=user, school=other_school)
@@ -307,12 +305,6 @@ class CatalogueWorkflowTests(APITestCase):
         self.assertEqual(decided.status_code, 200, decided.data)
         academic.refresh_from_db()
         self.assertEqual(academic.status, 'PENDING')
-        # The other group's IT review is still open, so its alerts stay.
-        from notifications.models import Notification
-        alerts = Notification.objects.filter(title='Catalogue category review required', resolved_at__isnull=True)
-        self.assertTrue(alerts.exists())
-        self.review(req.approval_groups.get(procurement_class='non_academic').review_tasks.get())
-        self.assertFalse(alerts.exists())
 
     def test_items_not_in_the_catalogue_are_reviewed_and_approved_like_any_other(self):
         response = self.call(self.requester, reverse('requisition-list'), {
@@ -320,7 +312,7 @@ class CatalogueWorkflowTests(APITestCase):
             'request_type': 'goods', 'is_non_catalogue': True,
             'required_date': (timezone.localdate() + timedelta(days=40)).isoformat(),
             'items': [
-                {'catalogue_item': self.book.pk, 'item_type': 'goods', 'quantity': 1, 'unit': 'Each', 'notes': '16GB'},
+                {'catalogue_item': self.book.pk, 'requested_classification': 'academic', 'item_type': 'goods', 'quantity': 1, 'unit': 'Each', 'notes': '16GB'},
                 {'catalogue_item': None, 'custom_name': 'Projector stand', 'custom_details': 'Adjustable, 1.5 m',
                  'item_type': 'goods', 'requested_classification': 'non_academic', 'quantity': 2, 'unit': 'Each',
                  'estimated_unit_cost': '75.00'},
@@ -352,8 +344,6 @@ class CatalogueWorkflowTests(APITestCase):
         self.assertIn('academic or non-academic', str(submitted.data))
 
     def test_missing_reviewers_warn_but_do_not_block_submission(self):
-        self.book.reviewer_category = None
-        self.book.save()
         other_school = School.objects.create(name='Other school', code='CAT-OTHER')
         for user in (self.expert, self.other_expert):
             DepartmentMembership.objects.create(user=user, school=other_school)
@@ -430,8 +420,6 @@ class CatalogueWorkflowTests(APITestCase):
         self.assertEqual(self.client.get('/api/reviewer/dashboard/').data['total_requests'], 0)
 
     def test_reviewer_attached_to_no_school_or_shop_reviews_for_all_of_them(self):
-        self.service.reviewer_category = None
-        self.service.save()
         # The department reviewers work at another school; this reviewer belongs nowhere.
         other_school = School.objects.create(name='Other school', code='CAT-OTHER')
         for user in (self.expert, self.other_expert):
@@ -487,14 +475,45 @@ class CatalogueWorkflowTests(APITestCase):
         own_school = self.reviewer_without_department('own-school', self.school)
         self.assertEqual(self.call(own_school, url).status_code, 200)
 
-    def test_reviewer_category_with_inactive_department_still_blocks_submission(self):
+    def test_school_wide_reviewer_covers_its_departments_despite_departments_elsewhere(self):
+        # A Deputy Head placed at the school without a department, who also
+        # sits in a department at another school.
+        req = self.submitted()
+        task = req.approval_groups.get(procurement_class='academic').review_tasks.get()
+        url = reverse('catalogue-review-task', args=[task.pk, 'claim'])
+        other_school = School.objects.create(name='Other school', code='CAT-OTHER')
+        elsewhere = Department.objects.create(name='Elsewhere team', code='CAT-ELSE')
+        deputy = self.reviewer_without_department('deputy', self.school)
+        DepartmentMembership.objects.create(user=deputy, school=other_school, department=elsewhere)
+        self.assertEqual(self.call(deputy, url).status_code, 200)
+
+    def test_request_department_limits_reviewers_not_placed_at_the_school(self):
+        DepartmentMembership.objects.create(user=self.requester, school=self.school, department=self.department)
+        response = self.call(self.requester, reverse('requisition-list'), {
+            'routing_mode': 'catalogue', 'school': self.school.pk, 'classification': 'non_academic',
+            'department': self.department.pk, 'title': 'Office installation', 'request_type': 'services',
+            'required_date': (timezone.localdate() + timedelta(days=40)).isoformat(),
+            'items': [{'catalogue_item': self.service.pk, 'requested_classification': 'non_academic', 'item_type': 'services', 'quantity': 1, 'unit': 'Day',
+                       'notes': 'Install in the reception office'}]})
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertEqual(self.call(self.requester, reverse('requisition-submit', args=[response.data['id']])).status_code, 200)
+        task = Requisition.objects.get(pk=response.data['id']).approval_groups.get().review_tasks.get()
+        self.assertEqual(task.department, self.department)
+        url = reverse('catalogue-review-task', args=[task.pk, 'claim'])
+        elsewhere = Department.objects.create(name='Elsewhere team', code='CAT-ELSE')
+        outsider = self.reviewer_without_department('dept-only')
+        DepartmentMembership.objects.create(user=outsider, department=elsewhere)
+        self.assertEqual(self.call(outsider, url).status_code, 403)
+        member = self.reviewer_without_department('dept-member')
+        DepartmentMembership.objects.create(user=member, department=self.department)
+        self.assertEqual(self.call(member, url).status_code, 200)
+
+    def test_inactive_reviewing_department_does_not_block_submission(self):
         self.department.is_active = False
         self.department.save()
         req = self.draft()
         response = self.call(self.requester, reverse('requisition-submit', args=[req.pk]))
-        self.assertEqual(response.status_code, 400, response.data)
-        self.assertIn('routing_issues', response.data)
-        self.assertFalse(req.approval_groups.exists())
+        self.assertEqual(response.status_code, 200, response.data)
 
     def test_request_classification_routes_every_line_to_one_approver(self):
         req = self.draft()
@@ -610,11 +629,10 @@ class CatalogueWorkflowTests(APITestCase):
 
     def test_catalogue_metadata_changes_do_not_reroute_submitted_lines(self):
         req = self.submitted()
-        original = list(req.items.order_by('pk').values_list('reviewer_category_id', 'procurement_class'))
+        original = list(req.items.order_by('pk').values_list('procurement_class', flat=True))
         self.book.procurement_class = 'non_academic'
-        self.book.reviewer_category = None
         self.book.save()
-        self.assertEqual(list(req.items.order_by('pk').values_list('reviewer_category_id', 'procurement_class')), original)
+        self.assertEqual(list(req.items.order_by('pk').values_list('procurement_class', flat=True)), original)
 
     def test_budget_holder_amendment_keeps_old_funds_until_independent_finance_approval(self):
         req = self.submitted()
@@ -660,41 +678,22 @@ class CatalogueWorkflowTests(APITestCase):
         task.refresh_from_db()
         self.assertEqual(task.claimed_by, self.other_expert)
 
-    def test_department_members_with_reviewer_grant_review_its_categories(self):
+    def test_department_members_with_reviewer_grant_are_listed_for_its_categories(self):
         from departments.structure import ReviewerCategorySerializer
 
         reviewers = lambda: ReviewerCategorySerializer(self.category).data['reviewers']
         self.department.reviewer_staff.remove(self.expert)
-        # Attached to another school, so the no-department rule does not cover this request.
-        DepartmentMembership.objects.create(user=self.expert,
-            school=School.objects.create(name='Other school', code='CAT-OTHER'))
-        req = self.submitted()
-        task = req.approval_groups.first().review_tasks.get()
-        url = reverse('catalogue-review-task', args=[task.pk, 'claim'])
         # An inactive membership (e.g. a removed Auth placement) does not count.
         membership = DepartmentMembership.objects.create(user=self.expert, department=self.department,
             assignment_source=DepartmentMembership.AssignmentSource.AUTH, is_active=False)
         self.assertNotIn(self.expert.pk, reviewers())
-        self.assertEqual(self.call(self.expert, url).status_code, 403)
-
-        # A department-only placement, no school needed.
         membership.is_active = True
         membership.save()
         self.assertIn(self.expert.pk, reviewers())
-        self.assertEqual(self.call(self.expert, url).status_code, 200)
-
         # Membership without the ability to review is not enough.
         self.expert.auth_identity.can_review_requests = False
         self.expert.auth_identity.save()
         self.assertNotIn(self.expert.pk, reviewers())
-
-    def test_same_department_reviewer_cannot_decide_another_category(self):
-        req = self.submitted()
-        outsider = Department.objects.create(name='Other reviewing team', code='CAT-OUT')
-        outsider.reviewer_staff.add(self.other_expert)
-        self.department.reviewer_staff.remove(self.other_expert)
-        task = req.approval_groups.first().review_tasks.get()
-        self.assertEqual(self.call(self.other_expert, reverse('catalogue-review-task', args=[task.pk, 'claim'])).status_code, 403)
 
     def test_approver_must_claim_and_only_the_claimant_decides(self):
         req = self.submitted()
@@ -751,7 +750,7 @@ class CatalogueWorkflowTests(APITestCase):
                          [(req.pk, 'approved', 'approval')])
         self.client.force_authenticate(self.expert)
         rows = self.client.get(url).data['results']
-        self.assertEqual([(row['decision'], row['stage'], row['detail']) for row in rows], [('approved', 'review', 'IT')])
+        self.assertEqual([(row['decision'], row['stage'], row['detail']) for row in rows], [('approved', 'review', 'General review')])
         self.assertEqual(self.client.get(f'{url}?decision=rejected').data['count'], 0)
         self.client.force_authenticate(self.requester)
         self.assertEqual(self.client.get(url).data['count'], 0)
@@ -781,19 +780,102 @@ class CatalogueWorkflowTests(APITestCase):
         self.assertEqual(response.data['school'], self.school.pk)
         self.assertEqual(response.data['routing_mode'], 'catalogue')
         self.assertEqual(response.data['department'], '')
+        self.assertEqual(response.data['departments'], [])
 
-    def test_school_only_requester_sees_own_school_catalogue_without_other_school_access(self):
-        from catalogue.models import ItemAvailability
-        from catalogue.availability import visible_items
-        from types import SimpleNamespace
-        DepartmentMembership.objects.filter(user=self.requester).update(is_primary=False)
-        other = School.objects.create(name='Another school', code='CAT-RESTRICTED')
-        ItemAvailability.objects.create(item=self.book, school=self.school)
-        ItemAvailability.objects.create(item=self.service, school=other)
-        request = SimpleNamespace(user=self.requester, query_params={'for_request': 'true'})
-        visible = visible_items(CatalogueItem.objects.all(), request)
-        self.assertIn(self.book, visible)
-        self.assertNotIn(self.service, visible)
+    def non_academic_draft(self, **fields):
+        return self.call(self.requester, reverse('requisition-list'), {
+            'routing_mode': 'catalogue', 'school': self.school.pk, 'classification': 'non_academic',
+            'title': 'Office installation', 'request_type': 'services',
+            'required_date': (timezone.localdate() + timedelta(days=40)).isoformat(),
+            'items': [{'catalogue_item': self.service.pk, 'requested_classification': 'non_academic', 'item_type': 'services', 'quantity': 1, 'unit': 'Day',
+                       'notes': 'Install in the reception office'}], **fields})
+
+    def test_lookup_lists_the_requesters_departments_at_each_school(self):
+        finance = Department.objects.create(name='Finance office', code='CAT-FIN')
+        elsewhere = School.objects.create(name='Other school', code='CAT-OTHER')
+        DepartmentMembership.objects.create(user=self.requester, school=self.school, department=self.department)
+        DepartmentMembership.objects.create(user=self.requester, department=finance)
+        DepartmentMembership.objects.create(user=self.requester, school=elsewhere,
+            department=Department.objects.create(name='Other school office', code='CAT-OTH'))
+        self.client.force_authenticate(self.requester)
+        response = self.client.get('/api/requisition-lookups/requester/?workflow=catalogue')
+        self.assertEqual(response.status_code, 200, response.data)
+        school = next(entry for entry in response.data['assignments'] if entry['school'] == self.school.pk and not entry['section'])
+        self.assertEqual(school['departments'], [
+            {'id': self.department.pk, 'name': 'Digital Transformation'},
+            {'id': finance.pk, 'name': 'Finance office'},
+        ])
+
+    def test_non_academic_school_request_keeps_the_chosen_department(self):
+        DepartmentMembership.objects.create(user=self.requester, school=self.school, department=self.department)
+        response = self.non_academic_draft(department=self.department.pk)
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertEqual(response.data['department'], self.department.pk)
+        self.assertEqual(response.data['department_name'], 'Digital Transformation')
+
+    def staff(self, username, *, approve=False, **membership):
+        user = get_user_model().objects.create_user(username)
+        AuthIdentity.objects.create(user=user, issuer='https://auth.example.test', subject=username,
+            can_review_requests=not approve, can_approve_requests=approve, grants_checked_at=timezone.now(),
+            permission_codes=ALL_APPROVE_CLASSES if approve else ALL_REVIEW_CLASSES)
+        if membership:
+            DepartmentMembership.objects.create(user=user, **membership)
+        return user
+
+    def test_request_department_decides_its_reviewers_but_not_its_approvers(self):
+        from . import catalogue_workflow as workflow
+        office = Department.objects.create(name='Estates office', code='CAT-EST')
+        DepartmentMembership.objects.create(user=self.requester, school=self.school, department=office)
+        req = Requisition.objects.get(pk=self.non_academic_draft(department=office.pk).data['id'])
+        self.assertEqual(self.call(self.requester, reverse('requisition-submit', args=[req.pk])).status_code, 200)
+        group = req.approval_groups.get()
+        task = group.review_tasks.get()
+        self.assertEqual(task.department, office)
+        self.assertEqual(req.items.get().reviewer_department, office)
+
+        in_office = self.staff('office-reviewer', school=self.school, department=office)
+        other_department = self.staff('it-reviewer', school=self.school, department=self.department)
+        whole_school = self.staff('deputy-reviewer', school=self.school)
+        head = self.staff('office-head', school=self.school, department=self.department)
+        office.head = head
+        office.save()
+        reviewers = set(workflow.eligible_reviewers(task).values_list('pk', flat=True))
+        self.assertTrue({in_office.pk, whole_school.pk, head.pk} <= reviewers)
+        self.assertNotIn(other_department.pk, reviewers)
+
+        office_head = self.staff('office-approver', approve=True, school=self.school, department=office)
+        it_head = self.staff('it-approver', approve=True, school=self.school, department=self.department)
+        unattached = self.staff('central-approver', approve=True)
+        # The Head of Admin approves for every department, wherever they are placed.
+        approvers = set(workflow.group_approvers(group).values_list('pk', flat=True))
+        self.assertTrue({office_head.pk, it_head.pk, unattached.pk, self.academic.pk, self.admin.pk} <= approvers)
+
+    def test_request_without_department_keeps_every_school_reviewer_and_approver(self):
+        from . import catalogue_workflow as workflow
+        req = Requisition.objects.get(pk=self.non_academic_draft().data['id'])
+        self.assertEqual(self.call(self.requester, reverse('requisition-submit', args=[req.pk])).status_code, 200)
+        group = req.approval_groups.get()
+        it_reviewer = self.staff('it-reviewer', school=self.school, department=self.department)
+        it_head = self.staff('it-approver', approve=True, school=self.school, department=self.department)
+        self.assertTrue(workflow.eligible_reviewers(group.review_tasks.get()).filter(pk=it_reviewer.pk).exists())
+        self.assertTrue(workflow.group_approvers(group).filter(pk=it_head.pk).exists())
+
+    def test_department_must_be_one_of_the_requesters(self):
+        response = self.non_academic_draft(department=self.department.pk)
+        self.assertEqual(response.status_code, 400, response.data)
+        self.assertIn('department', response.data)
+
+    def test_academic_request_takes_no_department(self):
+        DepartmentMembership.objects.create(user=self.requester, school=self.school, department=self.department)
+        response = self.non_academic_draft(department=self.department.pk, classification='academic')
+        self.assertEqual(response.status_code, 400, response.data)
+        self.assertIn('department', response.data)
+        response = self.non_academic_draft(department=self.department.pk)
+        self.assertEqual(response.status_code, 201, response.data)
+        changed = self.call(self.requester, reverse('requisition-detail', args=[response.data['id']]),
+                            {'classification': 'academic'}, method='patch')
+        self.assertEqual(changed.status_code, 200, changed.data)
+        self.assertIsNone(changed.data['department'])
 
     def test_shop_request_uses_shop_budget_and_its_linked_approvers(self):
         shop = Shop.objects.create(name='Catalogue shop')
@@ -804,7 +886,7 @@ class CatalogueWorkflowTests(APITestCase):
         self.service.save()
         result = self.call(self.requester, reverse('requisition-list'), {'routing_mode': 'catalogue', 'shop': shop.pk,
             'classification': 'academic', 'title': 'Shop service', 'request_type': 'services', 'required_date': (timezone.localdate()+timedelta(days=40)).isoformat(),
-            'items': [{'catalogue_item': self.service.pk, 'quantity': 1, 'unit': 'Day', 'notes': 'Fit the shop counter', 'estimated_unit_cost': '50.00'}]})
+            'items': [{'catalogue_item': self.service.pk, 'requested_classification': 'non_academic', 'quantity': 1, 'unit': 'Day', 'notes': 'Fit the shop counter', 'estimated_unit_cost': '50.00'}]})
         self.assertEqual(result.status_code, 201, result.data)
         self.assertEqual(result.data['classification'], '')  # shops carry no academic class
         result = self.call(self.requester, reverse('requisition-submit', args=[result.data['id']]))
@@ -883,7 +965,6 @@ class CatalogueRequestClassTests(APITestCase):
         return user
 
     def general_tasks(self):
-        CatalogueItem.objects.filter(pk__in=[self.book.pk, self.service.pk]).update(reviewer_category=None)
         req = self.submitted()
         return (req.approval_groups.get(procurement_class='academic').review_tasks.get(),
                 req.approval_groups.get(procurement_class='non_academic').review_tasks.get())
@@ -926,15 +1007,17 @@ class CatalogueRequestClassTests(APITestCase):
         self.assertEqual(refused.status_code, 403)
         self.assertEqual(self.call(hod, reverse('catalogue-review-task', args=[non_academic.pk, 'claim'])).status_code, 200)
 
-    def test_department_members_review_their_category_on_any_class(self):
+    def test_department_reviewers_review_only_their_classes(self):
         from . import catalogue_workflow as workflow
         from shared_auth.authorization import REVIEW_NON_ACADEMIC_PERMISSION
         it_hod = self.person('it-hod', REVIEW_NON_ACADEMIC_PERMISSION, review=True, school=self.school)
         self.department.reviewer_staff.add(it_hod)
         req = self.submitted()
         task = req.approval_groups.get(procurement_class='academic').review_tasks.get()
-        self.assertEqual(task.department_id, self.department.pk)
-        self.assertTrue(workflow.eligible_reviewers(task).filter(pk=it_hod.pk).exists())
+        self.assertIsNone(task.reviewer_category)
+        self.assertIsNone(task.department)
+        # Department staff still review only their classes: a non-academic reviewer cannot review academic items.
+        self.assertFalse(workflow.eligible_reviewers(task).filter(pk=it_hod.pk).exists())
 
     def test_approvers_decide_only_their_classes(self):
         from . import catalogue_workflow as workflow

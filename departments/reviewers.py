@@ -86,6 +86,47 @@ def destination_scope_q(school=None, shop=None):
     return unattached
 
 
+def whole_destination_q(school=None, shop=None):
+    """Users placed at this school or shop without a department.
+
+    Such a placement (a Deputy Head Teacher's, say) covers every department
+    there, whatever departments the person belongs to elsewhere.
+    """
+    from .models import DepartmentMembership
+
+    memberships = DepartmentMembership.objects.filter(is_active=True, department__isnull=True)
+    if shop is not None:
+        return Q(pk__in=memberships.filter(shop=shop).values("user_id"))
+    if school is not None:
+        scope = Q(school=school)
+        if school.physical_campus_id:
+            scope |= Q(school__isnull=True, physical_campus_id=school.physical_campus_id)
+        return Q(pk__in=memberships.filter(shop__isnull=True).filter(scope).values("user_id"))
+    return Q(pk__in=[])
+
+
+def request_department_q(department_id, school=None):
+    """Who may review a request that names a department.
+
+    Its head, its members (placed at the request's school or at no one
+    school, or on its reviewer staff), people placed at the school without a
+    department (they cover all of its departments), and people attached to no
+    school, shop or department (they act for all of them). No department:
+    everyone.
+    """
+    from .models import Department, DepartmentMembership
+
+    if department_id is None:
+        return Q()
+    placements = DepartmentMembership.objects.filter(is_active=True, department_id=department_id, shop__isnull=True)
+    if school is not None:
+        placements = placements.filter(Q(school=school) | Q(school__isnull=True))
+    staff = Department.reviewer_staff.through.objects.filter(department_id=department_id)
+    head = Department.objects.filter(pk=department_id, head__isnull=False).values("head_id")
+    return (Q(pk__in=placements.values("user_id")) | Q(pk__in=staff.values("user_id")) | Q(pk__in=head)
+            | whole_destination_q(school) | (destination_scope_q() & ~has_department_q()))
+
+
 def task_reviewer_q(department_id, classification, school=None, shop=None):
     """Who may review a catalogue task for this department, request class and destination.
 
@@ -93,7 +134,8 @@ def task_reviewer_q(department_id, classification, school=None, shop=None):
     (academic, non-academic or shop; ``request_class_staff``) and whose
     schools/shops cover the request. A category task: members of its
     department, whatever the class (they review their own category's items),
-    plus those general reviewers when they belong to no department.
+    plus those general reviewers when they belong to no department, or are
+    placed at the request's school or shop without a department.
     Callers add the current Reviewer grant check.
     """
     from shared_auth.grants import request_class_staff
@@ -103,7 +145,8 @@ def task_reviewer_q(department_id, classification, school=None, shop=None):
     )
     if department_id is None:
         return scope
-    return department_reviewer_q(pk=department_id) | (~has_department_q() & scope)
+    whole = ~has_department_q() | whole_destination_q(school, shop)
+    return department_reviewer_q(pk=department_id) | (scope & whole)
 
 
 def department_reviewers(**department_filter):

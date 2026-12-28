@@ -9,7 +9,6 @@ from rest_framework.exceptions import ValidationError
 from .units import normalize_unit, recognized_unit
 from .identity import clean_name, name_key, is_context_heading
 from core.procurement_policy import is_payroll
-from .school_types import SOURCE_TYPES, merge_school_types, validate_school_types
 
 
 def read_workbook(upload):
@@ -17,11 +16,7 @@ def read_workbook(upload):
     rows = []
     aliases = {'category name': 'category', 'item': 'name', 'item name': 'name',
                'item type': 'type', 'item code': 'code',
-               'unit measure': 'unit', 'unit of measure': 'unit', 'uom': 'unit',
-               'procurement classification': 'procurement_class',
-               'classification depends on use': 'classification_depends_on_use',
-               'depends on use': 'classification_depends_on_use',
-               'reviewer category': 'reviewer_category'}
+               'unit measure': 'unit', 'unit of measure': 'unit', 'uom': 'unit'}
     clean = lambda value: re.sub(r'\s+', ' ', str(value or '')).strip()
     try:
         if not upload.size or upload.size > 10 * 1024 * 1024:
@@ -38,7 +33,6 @@ def read_workbook(upload):
             review_catalogue = {'items', 'item schools', 'source review'}.issubset(
                 {sheet.title.strip().casefold() for sheet in workbook.worksheets}
             )
-            unresolved_school_access = 0
             for sheet in workbook.worksheets:
                 if review_catalogue and sheet.title.strip().casefold() != 'items':
                     report.append(f'{sheet.title}: supporting review sheet skipped.')
@@ -72,17 +66,8 @@ def read_workbook(upload):
                         if [aliases.get(v.lower(), v.lower()) for v in values] == header[1]:
                             continue
                         entry = dict(zip(header[1], values))
-                        applicability = entry.pop('school applicability', '').strip()
-                        if applicability:
-                            if applicability.casefold() == 'confirm school access':
-                                unresolved_school_access += 1
-                                continue
-                            if applicability.casefold() == 'all schools':
-                                entry['school_types'] = []
-                            else:
-                                entry['school_types'] = validate_school_types(
-                                    [value.strip().casefold() for value in applicability.split(',') if value.strip()]
-                                )
+                        # Items are open to every school: an applicability column is ignored.
+                        entry.pop('school applicability', None)
                         rows.append(entry)
                 else:
                     category = None
@@ -169,7 +154,6 @@ def read_workbook(upload):
                                    'Section: ' + ' > '.join(headings) + '.']
                         rows.append({'category': category, 'name': f'{operation}: {clean_name(name)}' if operation else clean_name(name),
                                      'type': 'services' if operation else 'goods', 'unit': unit or (operation_unit if operation else ''),
-                                     'school_types': [SOURCE_TYPES[sheet.title.strip().casefold()]] if sheet.title.strip().casefold() in SOURCE_TYPES else [],
                                      'description': ' '.join(details), 'code': ''})
                     report.append(f'{sheet.title}: {len(rows) - before} item rows; {skipped} heading, summary or unnamed rows skipped.')
                     if payroll_skipped:
@@ -178,8 +162,6 @@ def read_workbook(upload):
                     raise ValidationError({'file': 'Use at most 10,000 source item rows.'})
         finally:
             workbook.close()
-        if unresolved_school_access:
-            report.append(f'{unresolved_school_access} items marked Confirm school access were skipped. Confirm their school applicability in the workbook and upload them separately.')
         if review_catalogue:
             category_types = {}
             for row in rows:
@@ -199,7 +181,6 @@ def read_workbook(upload):
         # workbook lists the same item in multiple school budgets.
         unique = {}
         duplicates = 0
-        scope_cache = {}
         for row in rows:
             if is_payroll(row.get('name'), row.get('category')):
                 report.append(f"Excluded payroll entry: {row.get('name') or row.get('category')}.")
@@ -209,15 +190,6 @@ def read_workbook(upload):
             row['category'] = clean_name(row.get('category'))
             if isinstance(row.get('categories'), str):
                 row['categories'] = [clean_name(name) for name in row['categories'].split('|') if clean_name(name)]
-            if isinstance(row.get('school types'), str):
-                row['school_types'] = [value.strip().casefold() for value in row['school types'].split(',') if value.strip()]
-            row['school_types'] = validate_school_types(row.get('school_types', []))
-            if row.get('school') or row.get('department'):
-                from .availability import availability_from_columns, validate_availability
-                scope_key = (row.get('school', ''), row.get('department', ''))
-                if scope_key not in scope_cache:
-                    scope_cache[scope_key] = validate_availability(availability_from_columns(row))
-                row['availability'] = scope_cache[scope_key]
             key = name_key(row.get('name'))
             row['unit'] = normalize_unit(row.get('unit', ''))
             key = key or 'category:' + clean(row.get('category')).casefold()
@@ -227,7 +199,6 @@ def read_workbook(upload):
             else:
                 duplicates += 1
                 current = unique[key]
-                current['school_types'] = merge_school_types(current['school_types'], row['school_types'])
                 if current.get('unit') and row['unit'] and current['unit'] != row['unit']:
                     report.append(f"{row['name']}: conflicting units ({current['unit']}, {row['unit']}); check packaging.")
                     current['unit_conflict'] = True
@@ -239,11 +210,6 @@ def read_workbook(upload):
                 if row.get('code') and current.get('code') and row['code'].casefold() != current['code'].casefold():
                     raise ValidationError({'file': f"{row.get('name')}: repeated items have conflicting codes."})
                 current['code'] = current.get('code') or row.get('code', '')
-                if current.get('availability') and row.get('availability'):
-                    current['availability'] = list({(entry['school'], entry.get('department')): entry
-                        for entry in current['availability'] + row['availability']}.values())
-                elif 'availability' in current or 'availability' in row:
-                    current['availability'] = []
                 for category in [row.get('category', '')] + row.get('categories', []):
                     if category.casefold() not in {name.casefold() for name in current['categories']}:
                         current['categories'].append(category)

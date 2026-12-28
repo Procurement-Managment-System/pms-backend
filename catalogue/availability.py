@@ -1,51 +1,10 @@
-"""Catalogue visibility and validated, paired organisation assignments."""
+"""Catalogue visibility and the organisations a request is for."""
 from django.db.models import Q
 from rest_framework import serializers
 
 from departments.models import Department, School
-from .models import CatalogueCategory, ItemAvailability
+from .models import CatalogueCategory
 from shared_auth.grants import FINANCE_PERMISSION, PROCUREMENT_MANAGER_PERMISSION, SYSTEM_ADMIN_PERMISSION, has_any_pms_permission
-
-
-def validate_availability(value):
-    if not isinstance(value, list) or len(value) > 100:
-        raise serializers.ValidationError('Use at most 100 school assignments.')
-    result, seen = [], set()
-    for entry in value:
-        if not isinstance(entry, dict):
-            raise serializers.ValidationError('Select a school and optional department.')
-        school = serializers.PrimaryKeyRelatedField(
-            queryset=School.objects.filter(is_active=True, activation_pending=False),
-            error_messages={'does_not_exist': 'Select an active school.', 'incorrect_type': 'Select a school.'},
-        ).run_validation(entry.get('school'))
-        department = None
-        if entry.get('department') is not None:
-            department = serializers.PrimaryKeyRelatedField(
-                queryset=Department.objects.filter(is_active=True, activation_pending=False),
-                error_messages={'does_not_exist': 'Select an active department.', 'incorrect_type': 'Select a department.'},
-            ).run_validation(entry['department'])
-            matches = (department.campuses.filter(pk=school.pk).exists()
-                       if department.campuses.exists() else department.campus == school.name)
-            if not matches:
-                raise serializers.ValidationError('Choose a department in this school.')
-        pair = (school.pk, department.pk if department else None)
-        if pair not in seen:
-            result.append({'school': pair[0], 'department': pair[1],
-                           'school_name': school.name, 'department_name': department.name if department else ''})
-            seen.add(pair)
-    return result
-
-
-def replace_availability(item, rows):
-    """Replace a catalogue item's school/department assignments."""
-    item.availability.all().delete()
-    ItemAvailability.objects.bulk_create([ItemAvailability(item=item, school_id=row['school'],
-                                          department_id=row.get('department')) for row in rows])
-
-
-def availability_data(instance):
-    return [{'school': row.school_id, 'department': row.department_id}
-            for row in instance.availability.all()]
 
 
 def organisation_pairs(user):
@@ -82,23 +41,14 @@ def organisation_pairs(user):
 
 
 def _scope_filter(pairs):
-    """Items available to ``pairs``: by their own assignments and school types."""
-    condition = Q(availability__isnull=True, school_types=[])
-    types = dict(School.objects.filter(pk__in={school for school, _ in pairs}).values_list('pk', 'school_type'))
-    for school, department in pairs:
-        scope = Q(availability__isnull=True) | Q(availability__school_id=school, availability__department__isnull=True)
-        if department is not None:
-            scope |= Q(availability__school_id=school, availability__department_id=department)
-        school_type = Q(school_types=[])
-        if types.get(school):
-            school_type |= Q(school_types__contains=[types[school]])
-        condition |= scope & school_type
-    return condition
+    """Catalogue items are not restricted to schools, campuses or departments:
+    every approved item in an active category is open to every organisation."""
+    return Q()
 
 
 def categories_for(pairs):
-    """Categories open to ``pairs``: every active category (categories carry no
-    school, campus or department restrictions; only items do)."""
+    """Categories open to ``pairs``: every active category. Neither categories
+    nor items are restricted to schools, campuses, departments or shops."""
     return CatalogueCategory.objects.filter(is_active=True)
 
 
@@ -123,30 +73,13 @@ def manages_catalogue(request):
     if request.query_params.get('for_request', '').lower() in {'1', 'true'}:
         return False
     if not hasattr(request, '_catalogue_management_access'):
-        has_management_role = has_any_pms_permission(
-            user, SYSTEM_ADMIN_PERMISSION, FINANCE_PERMISSION, PROCUREMENT_MANAGER_PERMISSION,
+        # System administrators see the whole catalogue even when placed at a
+        # school; Finance and Procurement Managers only when unattached.
+        request._catalogue_management_access = has_any_pms_permission(user, SYSTEM_ADMIN_PERMISSION) or (
+            has_any_pms_permission(user, FINANCE_PERMISSION, PROCUREMENT_MANAGER_PERMISSION)
+            and not organisation_pairs(user)
         )
-        request._catalogue_management_access = has_management_role and not organisation_pairs(user)
     return request._catalogue_management_access
-
-
-def availability_from_columns(row):
-    school_value = str(row.get('school', '') or '').strip()
-    department_value = str(row.get('department', '') or '').strip()
-    if not school_value and not department_value:
-        return None
-    schools = School.objects.filter(is_active=True, activation_pending=False).filter(
-        Q(code__iexact=school_value) | Q(name__iexact=school_value))
-    if schools.count() != 1:
-        raise serializers.ValidationError('Choose a valid school code or name.')
-    department = None
-    if department_value:
-        departments = Department.objects.filter(is_active=True, activation_pending=False).filter(
-            Q(code__iexact=department_value) | Q(name__iexact=department_value))
-        if departments.count() != 1:
-            raise serializers.ValidationError('Choose a valid department code or name.')
-        department = departments.get().pk
-    return [{'school': schools.get().pk, 'department': department}]
 
 
 NO_ACCESS = object()
@@ -158,7 +91,7 @@ def selected_destination_pairs(request):
     Returns None when no destination was passed (use all of the user's
     assignments), NO_ACCESS when the user may not request for it, and
     otherwise the pairs the submission check uses: a school's pair, or none
-    for a shop (shops see only items shared without school restrictions).
+    for a shop. Items themselves are open to every school and shop.
     """
     params = request.query_params
     if params.get('for_request', '').lower() not in {'1', 'true'}:
