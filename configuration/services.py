@@ -728,19 +728,9 @@ def workspace_data(financial_year_id=None, user=None):
             "category",
             code=category.code,
             value=category.description,
-            details={
-                "type": category.type,
-                "reviewer_category": category.reviewer_category_id,
-            },
+            details={"type": category.type},
         )
         for category in CatalogueCategory.objects.all()
-    ]
-    from catalogue.models import ReviewerCategory
-    records["Reviewer category options"] = [
-        _row(category, "reviewercategory", owner=category.department.name)
-        for category in ReviewerCategory.objects.filter(
-            department__is_active=True, department__activation_pending=False,
-        ).select_related("department")
     ]
     records["Approval matrix"] = [
         _row(
@@ -1125,7 +1115,6 @@ def _payload(tab, record, target):
             "status": "Active" if base["is_active"] else "Inactive",
             "code": record.get("code", ""),
             "type": details.get("type", "goods").title(),
-            "reviewer_category": details.get("reviewer_category") or None,
             "description": record["value"],
         }
     if prefix == "route":

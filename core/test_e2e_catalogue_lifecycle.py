@@ -58,15 +58,16 @@ class CatalogueLifecycleTests(legacy.P8LifecycleTests):
         goods = CatalogueCategory.objects.create(name="Furniture", code="LIFE-F", type="goods")
         self.chair = CatalogueItem.objects.create(
             name="Lab chair", code="LIFE-CHAIR", unit="Each", type="goods", category=goods.name,
-            category_record=goods, procurement_class="academic", unit_price=Decimal("20.00"))
+            category_record=goods, unit_price=Decimal("20.00"))
 
     def call(self, user, url, data=None, method="post"):
         self.client.force_authenticate(user)
         return getattr(self.client, method)(url, data or {}, format="json")
 
-    def submit_catalogue_request(self):
+    def submit_catalogue_request(self, **fields):
         created = self.call(self.user, reverse("requisition-list"), {
-            "routing_mode": "catalogue", "school": self.school.pk, "title": "Lab chairs", "request_type": "goods",
+            "routing_mode": "catalogue", "school": self.school.pk, "classification": "academic", "title": "Lab chairs", "request_type": "goods",
+            **fields,
             "required_date": (timezone.localdate() + timedelta(days=40)).isoformat(),
             "items": [{"catalogue_item": self.chair.pk, "item_type": "goods", "quantity": 3, "unit": "Each",
                        "notes": "Stackable, steel frame"}]})
@@ -78,11 +79,12 @@ class CatalogueLifecycleTests(legacy.P8LifecycleTests):
         self.assertEqual(parent.status, "SUBMITTED")
         return parent
 
-    def review_and_approve(self, parent):
+    def review_and_approve(self, parent, reviewer=None):
+        reviewer = reviewer or self.reviewer
         group = parent.approval_groups.get()
         task = group.review_tasks.get()
-        self.assertEqual(self.call(self.reviewer, reverse("catalogue-review-task", args=[task.pk, "claim"])).status_code, 200)
-        reviewed = self.call(self.reviewer, reverse("catalogue-review-task", args=[task.pk, "decision"]),
+        self.assertEqual(self.call(reviewer, reverse("catalogue-review-task", args=[task.pk, "claim"])).status_code, 200)
+        reviewed = self.call(reviewer, reverse("catalogue-review-task", args=[task.pk, "decision"]),
                              {"action": "approve", "reason": "", "revision": task.revision})
         self.assertEqual(reviewed.status_code, 200, reviewed.data)
         group.refresh_from_db()
@@ -126,3 +128,35 @@ class CatalogueLifecycleTests(legacy.P8LifecycleTests):
         validate_fulfilment(child, Decimal("60.00"), "goods")
         with self.assertRaisesMessage(ValidationError, "exceeds the approved lines"):
             validate_fulfilment(child, Decimal("60.01"), "goods")
+
+    def test_non_academic_department_request_runs_to_payment_through_its_department(self):
+        from departments.models import Department
+        from requisitions.models import PurchaseOrder
+        estates = Department.objects.create(name="Estates", code="LIFE-EST")
+        it = Department.objects.create(name="IT", code="LIFE-IT")
+        estates.campuses.add(self.school)
+        DepartmentMembership.objects.create(user=self.user, school=self.school, department=estates)
+        # Reviewers placed in departments at the school: only the request's department reviews it.
+        head = grant(make_user("estates-head"), review=True)
+        DepartmentMembership.objects.create(user=head, school=self.school, department=estates)
+        outsider = grant(make_user("it-head"), review=True)
+        DepartmentMembership.objects.create(user=outsider, school=self.school, department=it)
+
+        parent = self.submit_catalogue_request(classification="non_academic", department=estates.pk)
+        self.assertEqual(parent.department, estates)
+        task = parent.approval_groups.get().review_tasks.get()
+        self.assertEqual(self.call(outsider, reverse("catalogue-review-task", args=[task.pk, "claim"])).status_code, 403)
+        child = self.review_and_approve(parent, reviewer=head)
+        self.assertEqual(child.department, estates)
+
+        supplier, supplier_user = self.register_supplier()
+        solicitation = self.source(child, supplier)
+        quote_id = self.quote(supplier_user)
+        real_now = timezone.now
+        with patch("django.utils.timezone.now", side_effect=lambda: real_now() + timedelta(days=8)):
+            order = self.award_and_order(child, solicitation, quote_id, supplier)
+            self.supplier_confirms(order, supplier_user)
+            self.receive(order, child)
+            self.pay(order, child, supplier)
+        self.assertEqual(PurchaseOrder.objects.get(pk=order.pk).department_name, "Estates")
+        self.assertEqual(RequisitionPayment.objects.get(requisition=child).amount, order.total)

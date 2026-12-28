@@ -39,15 +39,14 @@ def catalogue_action_recipients(req):
                 users = workflow.eligible_reviewers(task)
                 if task.claimed_by_id and users.filter(pk=task.claimed_by_id).exists():
                     users = users.filter(pk=task.claimed_by_id)
-                message = (f'{req.title}: review category {task.reviewer_category.name}.'
-                           if task.reviewer_category_id else f'{req.title}: review the items that have no reviewer category.')
-                yield 'Catalogue category review required', message, f'catalogue-review:{task.pk}:{task.revision}', users
+                yield (workflow.REVIEW_ALERT_TITLE, workflow.review_alert_message(req, task),
+                       f'catalogue-review:{task.pk}:{task.revision}', users)
         elif group.status == 'PENDING':
             users = workflow.group_approvers(group)
             if group.claimed_by_id and users.filter(pk=group.claimed_by_id).exists():
                 users = users.filter(pk=group.claimed_by_id)
             yield ('School/shop group ready for approval',
-                   f'{req.title}: category reviews are complete for {group.procurement_class}.',
+                   f'{req.title}: reviews are complete for {group.procurement_class}.',
                    f'catalogue-group:{group.pk}:{group.revision}', users)
     if req.approval_groups.filter(status='APPROVED').exists():
         escalations = req.catalogue_escalations.filter(revision=req.catalogue_revision)

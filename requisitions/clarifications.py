@@ -30,12 +30,10 @@ def team_members(team, requisition):
     """The active staff who answer for ``team`` on this request."""
     if team == ClarificationTeam.TECHNICAL:
         reviewers = assignable_staff(REVIEW_PERMISSION)
-        departments = set(requisition.items.filter(
-            catalogue_item__reviewer_category__isnull=False,
-        ).values_list("catalogue_item__reviewer_category__department_id", flat=True))
-        # The reviewers of the chosen items know them best; before any item is
-        # chosen, or when none has a reviewer, any reviewer may help.
-        relevant = reviewers.filter(department_reviewer_q(pk__in=departments)).exclude(pk=requisition.requester_id)
+        # The reviewers of the request's department know it best; without a
+        # department, or when it has none, any reviewer may help.
+        relevant = (reviewers.filter(department_reviewer_q(pk=requisition.department_id)).exclude(pk=requisition.requester_id)
+                    if requisition.department_id else reviewers.none())
         members = relevant if relevant.exists() else reviewers
     else:
         permission = PROCUREMENT_OFFICER_PERMISSION if team == ClarificationTeam.PROCUREMENT else STORE_PERMISSION

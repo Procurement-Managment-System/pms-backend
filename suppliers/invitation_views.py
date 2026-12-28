@@ -151,7 +151,7 @@ class SupplierInvitationLookupView(generics.GenericAPIView):
     authentication_classes = []
     permission_classes = [AllowAny]
     throttle_classes = [ScopedRateThrottle]
-    throttle_scope = "supplier_registration"
+    throttle_scope = "supplier_invitation_lookup"
     serializer_class = InvitationLookupSerializer
 
     @extend_schema(tags=["SUPPLIERS"], responses={200: InvitationLookupSerializer})

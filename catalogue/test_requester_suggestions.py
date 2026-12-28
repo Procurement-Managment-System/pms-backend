@@ -30,7 +30,7 @@ class RequesterCatalogueSuggestionTests(APITestCase):
         self.assertEqual(response.status_code, 201, response.data)
         return response.data
 
-    def test_requester_suggestion_waits_for_finance_routing_before_publication(self):
+    def test_requester_suggestion_waits_for_finance_approval_before_publication(self):
         suggestion = self.submit()
         self.assertEqual(suggestion["submission_type"], CatalogueSubmission.SubmissionType.REQUESTER_SUGGESTION)
         self.assertEqual(len(suggestion["rows"]), 2)
@@ -44,31 +44,11 @@ class RequesterCatalogueSuggestionTests(APITestCase):
 
         review_url = reverse("catalogue-review", args=[suggestion["id"]])
         self.client.force_authenticate(self.finance)
-        incomplete = self.client.post(review_url, {"decision": "approve"}, format="json")
-        self.assertEqual(incomplete.status_code, 400, incomplete.data)
-        self.assertFalse(CatalogueItem.objects.exists())
-
-        routed_rows = [
-            {
-                **row,
-                "procurement_class": "academic",
-                "reviewer_category": self.reviewer_category.pk,
-            }
-            for row in suggestion["rows"]
-        ]
-        approved = self.client.post(
-            review_url,
-            {"decision": "approve", "rows": routed_rows},
-            format="json",
-        )
+        # Items need no classification: Finance approves the suggestion as sent.
+        approved = self.client.post(review_url, {"decision": "approve"}, format="json")
         self.assertEqual(approved.status_code, 200, approved.data)
         self.assertEqual(CatalogueItem.objects.count(), 2)
         self.assertEqual(CatalogueCategory.objects.get().name, "Laboratory equipment")
-        self.assertTrue(all(
-            item.reviewer_category_id == self.reviewer_category.pk
-            and item.procurement_class == "academic"
-            for item in CatalogueItem.objects.all()
-        ))
 
     def test_only_suggestions_can_use_requester_endpoint_and_revise_returned_suggestions(self):
         self.client.force_authenticate(self.requester)
@@ -96,10 +76,3 @@ class RequesterCatalogueSuggestionTests(APITestCase):
         self.assertEqual(saved.revision_of_id, suggestion["id"])
         self.assertEqual(saved.submission_type, CatalogueSubmission.SubmissionType.REQUESTER_SUGGESTION)
 
-    def test_reviewer_category_choices_are_finance_only_and_active(self):
-        self.client.force_authenticate(self.requester)
-        self.assertEqual(self.client.get(reverse("catalogue-reviewer-categories")).status_code, 403)
-        self.client.force_authenticate(self.finance)
-        response = self.client.get(reverse("catalogue-reviewer-categories"))
-        self.assertEqual(response.status_code, 200, response.data)
-        self.assertEqual(response.data, [{"id": self.reviewer_category.pk, "name": self.reviewer_category.name}])

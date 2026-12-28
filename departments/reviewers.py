@@ -105,6 +105,28 @@ def whole_destination_q(school=None, shop=None):
     return Q(pk__in=[])
 
 
+def request_department_q(department_id, school=None):
+    """Who may review a request that names a department.
+
+    Its head, its members (placed at the request's school or at no one
+    school, or on its reviewer staff), people placed at the school without a
+    department (they cover all of its departments), and people attached to no
+    school, shop or department (they act for all of them). No department:
+    everyone.
+    """
+    from .models import Department, DepartmentMembership
+
+    if department_id is None:
+        return Q()
+    placements = DepartmentMembership.objects.filter(is_active=True, department_id=department_id, shop__isnull=True)
+    if school is not None:
+        placements = placements.filter(Q(school=school) | Q(school__isnull=True))
+    staff = Department.reviewer_staff.through.objects.filter(department_id=department_id)
+    head = Department.objects.filter(pk=department_id, head__isnull=False).values("head_id")
+    return (Q(pk__in=placements.values("user_id")) | Q(pk__in=staff.values("user_id")) | Q(pk__in=head)
+            | whole_destination_q(school) | (destination_scope_q() & ~has_department_q()))
+
+
 def task_reviewer_q(department_id, classification, school=None, shop=None):
     """Who may review a catalogue task for this department, request class and destination.
 

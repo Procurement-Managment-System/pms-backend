@@ -234,7 +234,7 @@ class CatalogueCategoryListView(FinancePublicationRequired, generics.ListAPIView
 
     def get_queryset(self):
         items = visible_items(published_items(), self.request)
-        queryset = categories_with_item_counts(items).select_related('reviewer_category')
+        queryset = categories_with_item_counts(items)
         return visible_categories(queryset, self.request)
 
 
@@ -244,7 +244,7 @@ class CatalogueCategoryDetailView(FinancePublicationRequired, generics.RetrieveA
     queryset = CatalogueCategory.objects.all()
 
     def get_queryset(self):
-        queryset = super().get_queryset().select_related('reviewer_category')
+        queryset = super().get_queryset()
         return queryset if manages_catalogue(self.request) else queryset.filter(pk__in=categories_for(organisation_pairs(self.request.user)).values('pk'))
 
     def delete(self, request, pk):
@@ -405,22 +405,6 @@ class CatalogueSuggestionView(APIView):
             revision_of,
         )
         return Response(CatalogueSubmissionView.representation(submission, request.user), status=201)
-
-
-class CatalogueReviewerCategoriesView(APIView):
-    """Expose only the reviewer-category choices Finance needs for catalogue routing."""
-    permission_classes = [CanAccessFinance]
-    http_method_names = ["get", "head", "options"]
-
-    def get(self, request):
-        from .models import ReviewerCategory
-        return Response([
-            {"id": category.pk, "name": category.name}
-            for category in ReviewerCategory.objects.filter(
-                department__is_active=True,
-                department__activation_pending=False,
-            ).order_by("name", "pk")
-        ])
 
 
 class CatalogueReviewView(CatalogueSubmissionView):

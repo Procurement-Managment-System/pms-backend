@@ -43,7 +43,6 @@ class CatalogueItem(models.Model):
     unit = models.CharField(max_length=50, blank=True)
     # The item's price per unit (UGX); requisition lines take it as their estimate.
     unit_price = models.DecimalField(max_digits=14, decimal_places=2, null=True, blank=True)
-    school_types = models.JSONField(default=list, blank=True)
     type = models.CharField(
         max_length=20,
         choices=ItemType.choices,
@@ -60,13 +59,6 @@ class CatalogueItem(models.Model):
     categories = models.ManyToManyField(
         "CatalogueCategory", blank=True, related_name="catalogue_items"
     )
-    procurement_class = models.CharField(max_length=24, choices=ProcurementClass.choices, blank=True)
-    classification_depends_on_use = models.BooleanField(default=False)
-    reviewer_category = models.ForeignKey(
-        "ReviewerCategory", null=True, blank=True, on_delete=models.PROTECT,
-        related_name="catalogue_items",
-    )
-    reviewer_category_label = models.CharField(max_length=100, blank=True)
     is_active = models.BooleanField(default=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -86,10 +78,6 @@ class CatalogueCategory(models.Model):
     type = models.CharField(max_length=20, choices=CatalogueItem.ItemType.choices)
     is_active = models.BooleanField(default=True)
     description = models.TextField(blank=True)
-    reviewer_category = models.ForeignKey(
-        "ReviewerCategory", null=True, blank=True, on_delete=models.PROTECT,
-        related_name="catalogue_categories",
-    )
 
     class Meta:
         ordering = ["name", "pk"]
@@ -112,24 +100,6 @@ class ReviewerCategory(models.Model):
 
     def __str__(self):
         return self.name
-
-
-class CatalogueAvailability(models.Model):
-    """An explicit school/department pair; no rows means shared availability."""
-
-    school = models.ForeignKey('departments.School', on_delete=models.PROTECT)
-    department = models.ForeignKey('departments.Department', null=True, blank=True, on_delete=models.PROTECT)
-
-    class Meta:
-        abstract = True
-
-
-class ItemAvailability(CatalogueAvailability):
-    item = models.ForeignKey(CatalogueItem, on_delete=models.CASCADE, related_name='availability')
-
-    class Meta:
-        constraints = [models.UniqueConstraint(fields=['item', 'school', 'department'],
-            nulls_distinct=False, name='unique_catalogue_item_availability')]
 
 
 class CatalogueSubmission(models.Model):

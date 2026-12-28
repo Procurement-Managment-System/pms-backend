@@ -1,12 +1,14 @@
 """Suppliers reset a forgotten password with a code emailed to them."""
 
 import re
+from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group
 from django.core import mail
 from django.test import override_settings
 from rest_framework.test import APIClient, APITestCase
+from rest_framework.throttling import ScopedRateThrottle
 
 from .models import Supplier, SupplierAccount
 
@@ -94,7 +96,9 @@ class SupplierPasswordResetTests(APITestCase):
                                    "password": NEW_PASSWORD, "password_confirm": NEW_PASSWORD}, format="json")
         self.assertIsNone(signed_in.get("/api/auth/session/").json().get("user"))
 
+    @patch.dict(ScopedRateThrottle.THROTTLE_RATES, {"supplier_registration": "5/hour"})
     def test_requests_are_rate_limited(self):
+        # Pin the production default; a developer's .env may raise it locally.
         for _ in range(5):
             self.request_code("nobody@example.com")
         self.assertEqual(self.client.post(REQUEST, {"email": "nobody@example.com"}, format="json").status_code, 429)
