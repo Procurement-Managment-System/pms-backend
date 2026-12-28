@@ -126,12 +126,12 @@ class ContractSerializer(RecordActivityMixin, serializers.ModelSerializer):
         supplier = attrs.get("supplier", getattr(self.instance, "supplier", None))
         value = attrs.get("value", getattr(self.instance, "value", None))
         if (
-            kind != "SERVICES" or requisition.is_archived
+            kind != ("GOODS" if requisition.request_type == Requisition.RequestType.GOODS else "SERVICES") or requisition.is_archived
             or requisition.status != Requisition.Status.APPROVED
-            or requisition.request_type not in (Requisition.RequestType.SERVICES, Requisition.RequestType.MIXED)
+            or (not whole and requisition.request_type not in (Requisition.RequestType.SERVICES, Requisition.RequestType.MIXED))
             or department != requisition.department
         ):
-            raise serializers.ValidationError({"requisition": "Link an approved services or mixed request in the same department."})
+            raise serializers.ValidationError({"requisition": "Use the correct contract type and department for the approved request."})
         request = self.context.get("request")
         if self.instance is None and request:
             _check_order_access(request, requisition)
@@ -155,22 +155,22 @@ class ContractSerializer(RecordActivityMixin, serializers.ModelSerializer):
                 [item for item in items if item.item_type == Requisition.RequestType.SERVICES]
                 if requisition.request_type == Requisition.RequestType.MIXED and not whole else items
             )
-            if prices and service_items:
+            if service_items and all(item.pk in prices for item in service_items):
                 expected = sum(prices[item.pk] * item.quantity for item in service_items)
-            elif requisition.request_type == Requisition.RequestType.SERVICES and not solicitation.request_links.exclude(requisition=requisition).exists():
+            elif (whole or requisition.request_type == Requisition.RequestType.SERVICES) and not solicitation.request_links.exclude(requisition=requisition).exists():
                 expected = quote.amount
             else:
-                raise serializers.ValidationError({"value": "The winning quote must cover the services on this request."})
+                raise serializers.ValidationError({"value": "The winning quote must cover the items on this request."})
             if self.instance is None:
                 attrs["award"] = award
                 attrs["winning_quote"] = quote
                 attrs["service_lines"] = [
                     {"requisition_item": item.pk, "name": item.display_name, "quantity": item.quantity,
-                     "unit_price": str(prices[item.pk]) if item.pk in prices else None}
+                     "unit": item.unit, "unit_price": str(prices[item.pk]) if item.pk in prices else None}
                     for item in service_items
                 ]
             if value != expected:
-                raise serializers.ValidationError({"value": "Use the awarded services amount for this request."})
+                raise serializers.ValidationError({"value": "Use the awarded amount for this request."})
         else:
             if not SingleSourcePurchase.objects.filter(requisition=requisition, supplier=supplier).exists():
                 raise serializers.ValidationError({"supplier": "Use the supplier on an approved sourcing decision."})

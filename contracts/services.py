@@ -334,13 +334,15 @@ def service_contract_draft_data(requisition, data):
     if chosen == Award.NextDocument.PURCHASE_ORDER:
         raise ValidationError({"requisition": "This award goes to a purchase order, not a contract."})
     whole = chosen == Award.NextDocument.CONTRACT
+    if not whole and requisition.request_type not in (Requisition.RequestType.SERVICES, Requisition.RequestType.MIXED):
+        raise ValidationError({"requisition": "Choose a contract when finalizing the goods award."})
     items = list(requisition.items.select_related("catalogue_item"))
     service_items = (
         [item for item in items if item.item_type == Requisition.RequestType.SERVICES]
         if requisition.request_type == Requisition.RequestType.MIXED and not whole else items
     )
     if not service_items or (not requisition.department_id and not requisition.fulfilment_group_id):
-        raise ValidationError({"requisition": "Service lines and a department are required."})
+        raise ValidationError({"requisition": "Awarded lines and a department are required."})
     solicitation = purchase_order_solicitation(requisition)
     if solicitation:
         award = finalized_purchase_order_award(solicitation)
@@ -349,12 +351,12 @@ def service_contract_draft_data(requisition, data):
         quote = award.winning_quote
         supplier_id = quote.invitation.supplier_id
         prices = awarded_line_prices(requisition, solicitation, quote, items)
-        if prices:
+        if all(item.pk in prices for item in service_items):
             value = sum(prices[item.pk] * item.quantity for item in service_items)
-        elif requisition.request_type == Requisition.RequestType.SERVICES and not solicitation.request_links.exclude(requisition=requisition).exists():
+        elif (whole or requisition.request_type == Requisition.RequestType.SERVICES) and not solicitation.request_links.exclude(requisition=requisition).exists():
             value = quote.amount
         else:
-            raise ValidationError({"requisition": "The winning quote must cover every service line."})
+            raise ValidationError({"requisition": "The winning quote must cover every awarded line."})
     else:
         decision = getattr(requisition, "single_source_purchase", None)
         if not decision or any(not item.estimated_unit_cost or item.estimated_unit_cost <= 0 for item in service_items):
@@ -373,6 +375,6 @@ def service_contract_draft_data(requisition, data):
         "requisition": requisition.pk,
         "supplier": supplier_id,
         "department": requisition.department_id,
-        "kind": "SERVICES",
+        "kind": "GOODS" if requisition.request_type == Requisition.RequestType.GOODS else "SERVICES",
         "value": value,
     }

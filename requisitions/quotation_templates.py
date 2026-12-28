@@ -1,9 +1,9 @@
 """Editable supplier quotation templates; internal estimates never enter these files."""
 from datetime import date
 from io import BytesIO
-from xml.sax.saxutils import escape
-from zipfile import ZIP_DEFLATED, ZipFile
 from textwrap import wrap
+
+from core.word_templates import TEMPLATES, fill_template
 
 from configuration.services import format_kampala_datetime
 from openpyxl import Workbook
@@ -45,7 +45,7 @@ def excel_document(document):
     sheet.sheet_view.showGridLines = False
     for column, width in zip("ABCDEF", [7, 52, 13, 15, 19, 20]):
         sheet.column_dimensions[column].width = width
-    for row, text in enumerate(["GREENHILL SCHOOLS", *school_header(content), document.title, heading], 1):
+    for row, text in enumerate(["GREENHILL HOLDINGS", *school_header(content), document.title, heading], 1):
         sheet.merge_cells(start_row=row, start_column=1, end_row=row, end_column=6)
         sheet.cell(row, 1, text).data_type = "s"
         sheet.row_dimensions[row].height = 25 if row in (1, 6) else 20
@@ -59,6 +59,8 @@ def excel_document(document):
     sheet["C8"].protection = Protection(locked=False)
     sheet.merge_cells("A9:C9")
     sheet["A9"] = "Required delivery date: " + display_date(content.get("required_delivery_date"))
+    sheet.merge_cells("D9:F9")
+    sheet["D9"] = "Deliver to: " + (content.get("delivery_place") or content.get("location") or school_header(content)[0])
     sheet.merge_cells("A10:C10")
     sheet["A10"] = "Supplier's proposed delivery date:"
     sheet.merge_cells("D10:F10")
@@ -147,57 +149,62 @@ def excel_document(document):
     return output.getvalue(), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
 
-def paragraph(text, bold=False, size=20, color=NAVY, shaded=False):
-    runs = "".join(f'<w:r><w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial"/>{"<w:b/>" if bold else ""}<w:sz w:val="{size}"/><w:color w:val="{color}"/></w:rPr><w:t xml:space="preserve">{escape(line)}</w:t><w:br/></w:r>' for line in str(text).split("\n"))
-    shading = f'<w:shd w:fill="{NAVY}"/>' if shaded else ''
-    return f'<w:p><w:pPr>{shading}<w:spacing w:before="100" w:after="100"/></w:pPr>{runs}</w:p>'
+def document_fields(document):
+    c = document.content
+    schools = school_header(c)
+    def deadline(key):
+        return format_kampala_datetime(c[key]) if c.get(key) else "See invitation"
+
+    fields = {
+        "rfq_reference": document.reference, "rfp_reference": document.reference,
+        "subject": document.title, "issue_date": display_date(c.get("issued_on")),
+        "submission_deadline": deadline("closing_at"), "opening_datetime": deadline("opening_at"),
+        "supplier_name": c.get("supplier_name") or "________________________",
+        "contact_name": c.get("contact_name") or schools[0] or "Procurement",
+        "contact_details": c.get("contact_details") or schools[2] or "Supplier portal",
+    }
+    items = c.get("items", [])
+    if c.get("kind") != "RFP":
+        fields.update(
+            delivery_location=c.get("delivery_place") or c.get("location") or schools[0] or "See invitation",
+            required_delivery_date=display_date(c.get("required_delivery_date")) or "Not specified",
+            specification_attachments=c.get("instructions") or "See invitation",
+        )
+        rows = [{
+            "item_name": item["name"], "item_specification": item_text(item, True).partition("\n")[2],
+            "unit": item.get("unit", ""), "qty": item["quantity"],
+        } for item in items]
+        return fields, rows
+
+    criteria = [f"{entry['name']} ({entry['weight']}%)" for entry in c.get("criteria", [])]
+    if c.get("price_weight") is not None:
+        criteria += [f"Price ({c['price_weight']}%)", f"Quality pass mark: {c.get('pass_mark', '')}/100"]
+    fields.update(
+        project_background_and_objectives=c.get("overview") or c.get("work_title") or document.title,
+        scope_of_services_and_requirements="\n".join(item_text(item, True) for item in items),
+        service_location=c.get("location") or schools[0],
+        duration_and_start_date=c.get("work_window") or "See invitation",
+        evaluation_criteria_and_weightings="; ".join(criteria) or "See invitation",
+        supporting_documents=c.get("instructions") or "See invitation",
+    )
+    rows = [{
+        "deliverable_1": entry["name"], "acceptance_requirement_1": entry.get("acceptance") or "",
+        "target_date_1": display_date(entry.get("target_date") or c.get("finish_by")),
+    } for entry in c.get("deliverables") or items]
+    return fields, rows
 
 
 def word_document(document):
-    content = document.content
-    heading = "REQUEST FOR PROPOSAL" if content.get("kind") == "RFP" else "REQUEST FOR QUOTATION"
-    body = [paragraph("GREENHILL SCHOOLS", True, 36), *[paragraph(value, index == 0) for index, value in enumerate(school_header(content)) if value],
-            paragraph(heading, True, 32, "FFFFFF", shaded=True), paragraph(f"Reference: {document.reference}     Date issued: {display_date(content['issued_on'])}"),
-            paragraph("Submission deadline: " + (format_kampala_datetime(content["closing_at"]) if content.get("closing_at") else "see your invitation"), True, 24),
-            paragraph("Deliver to: " + (content.get("location") or ", ".join(s.get("name", "") for s in content.get("schools", [])) or "as stated by Procurement")),
-            paragraph("Supplier / business name: __________________________________________", True),
-            paragraph("Required delivery date: " + display_date(content.get("required_delivery_date")), True),
-            paragraph("Supplier's proposed delivery date: _________________________________")]
-    widths = [500, 4400, 1000, 1200, 1500, 1500]
-    def cell(text, width, header=False, span=1):
-        shade = f'<w:shd w:fill="{NAVY}"/>' if header else ""
-        return f'<w:tc><w:tcPr><w:tcW w:w="{width}" w:type="dxa"/><w:gridSpan w:val="{span}"/>{shade}</w:tcPr>{paragraph(text, header, 18, "FFFFFF" if header else NAVY)}</w:tc>'
-    borders = ''.join(f'<w:{side} w:val="single" w:sz="6" w:color="{LINE}"/>' for side in ['top', 'left', 'bottom', 'right', 'insideH', 'insideV'])
-    table = [f'<w:tbl><w:tblPr><w:tblW w:w="{sum(widths)}" w:type="dxa"/><w:tblLayout w:type="fixed"/><w:tblBorders>{borders}</w:tblBorders></w:tblPr><w:tblGrid>' + ''.join(f'<w:gridCol w:w="{width}"/>' for width in widths) + '</w:tblGrid>',
-             '<w:tr><w:trPr><w:tblHeader/></w:trPr>' + ''.join(cell(value, width, True) for value, width in zip(HEADINGS, widths)) + '</w:tr>']
-    for number, item in enumerate(content["items"], 1):
-        values = [number, item_text(item, len(content.get("schools", [])) > 1), item["unit"], item["quantity"], "", ""]
-        table.append('<w:tr><w:trPr><w:trHeight w:val="850" w:hRule="atLeast"/></w:trPr>' + ''.join(cell(value, width) for value, width in zip(values, widths)) + '</w:tr>')
-    for label in ["Subtotal", "Discount", "VAT / tax", "Delivery / other charges", "TOTAL COST · UGX"]:
-        table.append('<w:tr>' + cell(label, sum(widths[:5]), span=5) + cell("", widths[5]) + '</w:tr>')
-    body.append(''.join(table) + '</w:tbl>')
-    body.extend(paragraph(text) for text in ["Prices to be completed by the supplier in Uganda shillings (UGX), including all taxes and delivery unless shown separately.",
-                "Payment terms: _____________________     Offer valid until: _____________________"])
-    body.append(paragraph("How to respond", True))
-    body.extend(paragraph(text) for text in [
-        "1. Submit your quotation in the GreenHill supplier portal (the link in your invitation email) before the deadline.",
-        '2. Enter a unit cost for every item you can supply; write "Not quoted" for any you cannot.',
-        "3. Attach this form signed and stamped, with any brochures or certificates asked for.",
-        "4. Ask questions through Clarifications in the portal; late quotations are not considered."])
-    if content.get("instructions"):
-        body.extend([paragraph("Instructions from Procurement", True), paragraph(content["instructions"])])
-    body.extend(paragraph(text, True) for text in ["Authorised supplier representative: _________________________________________",
-                "Signature and stamp: ______________________________     Date: ____________________"])
-    output = BytesIO()
-    with ZipFile(output, "w", ZIP_DEFLATED) as archive:
-        archive.writestr("[Content_Types].xml", '<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>')
-        archive.writestr("_rels/.rels", '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>')
-        archive.writestr("word/document.xml", '<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>' + ''.join(body) + '<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="800" w:right="900" w:bottom="800" w:left="900"/></w:sectPr></w:body></w:document>')
-    return output.getvalue(), "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    proposal = document.content.get("kind") == "RFP"
+    fields, rows = document_fields(document)
+    template = TEMPLATES / ("RFP.docx" if proposal else "RFQ.docx")
+    marker = "{{deliverable_" if proposal else "{{item_name}}"
+    result = fill_template(template.read_bytes(), fields, rows=rows, marker=marker)
+    return result, "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 
 
 def pdf_document(document):
-    """Supplier copy with request requirements and empty pricing cells."""
+    """Mirror the Word sections, keeping commercial responses in the supplier portal."""
     content = document.content
     writer = PdfWriter()
     fonts = {}
@@ -226,100 +233,91 @@ def pdf_document(document):
         stream.set_data('\n'.join(commands).encode('cp1252', errors='replace'))
         page[NameObject('/Contents')] = writer._add_object(stream)
 
-    def continuation():
-        text(42, 797, 'GREENHILL SCHOOLS', 20, True)
-        text(468, 797, 'PROCUREMENT', 9, True)
-        text(468, 783, 'SUPPLIER COPY', 8)
-        text(42, 770, f"{'Request for proposal' if content.get('kind') == 'RFP' else 'Request for quotation'} {document.reference} (continued)", 9, True)
-        return 745
+    fields, rows = document_fields(document)
+    proposal = content.get("kind") == "RFP"
+    title = "REQUEST FOR PROPOSAL" if proposal else "REQUEST FOR QUOTATION"
 
-    def start():
-        text(42, 797, 'GREENHILL SCHOOLS', 20, True)
-        for index, line in enumerate(filter(None, school_header(content))):
-            text(42, 778 - index * 12, line, 9)
-        text(468, 797, 'PROCUREMENT', 9, True)
-        text(468, 783, 'SUPPLIER COPY', 8)
-        text(468, 771, 'SENT' if content.get('sent') else 'PREPARED', 8, True)
-        rect(42, 690, 511, 58, '0.09 0.16 0.27')
-        rect(42, 690, 4, 58, '0.77 0.60 0.29')
-        text(56, 726, 'REQUEST FOR', 11, True, '1 1 1')
-        text(56, 703, 'PROPOSAL' if content.get('kind') == 'RFP' else 'QUOTATION', 19, True, '1 1 1')
-        text(375, 726, 'REFERENCE NUMBER', 8, True, '1 1 1')
-        text(375, 710, document.reference, 10, True, '1 1 1')
-        text(375, 698, 'Issued ' + display_date(content.get('issued_on')), 8, color='1 1 1')
-        # UAT 22 Dec: the deadline, where to deliver and who is asking come first.
-        text(42, 672, 'SUBMISSION DEADLINE', 8, True)
-        text(42, 659, format_kampala_datetime(content["closing_at"]) if content.get("closing_at") else 'See your invitation', 11, True, '0.62 0.16 0.12')
-        if content.get("opening_at"):
-            text(300, 672, 'BIDS OPENED', 8, True)
-            text(300, 659, format_kampala_datetime(content["opening_at"]), 9)
-        text(42, 638, 'REQUESTING SCHOOL / BUSINESS UNIT', 8, True)
-        text(42, 626, ', '.join(s.get('name', '') for s in content.get('schools', [])) or 'Greenhill Schools', 9)
-        text(300, 638, 'DELIVER TO', 8, True)
-        text(300, 626, content.get('location') or ', '.join(s.get('name', '') for s in content.get('schools', [])) or 'As stated by Procurement', 9)
-        text(42, 604, 'SUPPLIER / BUSINESS NAME: __________________________________________', 9, True)
-        rect(42, 563, 511, 29, '0.93 0.95 0.97')
-        text(50, 580, 'REQUIRED DELIVERY DATE', 8, True)
-        text(50, 568, display_date(content.get('required_delivery_date')) or 'Not specified', 9)
-        text(300, 580, 'SUPPLIER PROPOSED DATE', 8, True)
-        text(300, 568, '_________________________', 9)
-        text(42, 543, 'ITEMS & SPECIFICATIONS', 10, True)
-        rect(42, 518, 511, 18, '0.09 0.16 0.27')
-        for x, label in ((48, 'NO.'), (75, 'ITEM / SPECIFICATION'), (330, 'UOM'), (380, 'QTY'), (420, 'UNIT COST'), (485, 'TOTAL COST')):
-            text(x, 524, label, 7, True, '1 1 1')
-        return 518
+    def header():
+        text(42, 795, "GREENHILL HOLDINGS", 17, True)
+        text(42, 779, "PROCUREMENT / " + ("SENT" if content.get("sent") else "PREPARED"), 9, True)
+        text(365, 789, title, 12, True)
+        text(365, 775, document.reference, 9)
+        return 754
 
-    y = start()
-    for number, item in enumerate(content['items'], 1):
-        lines = []
-        for line in item_text(item, len(content.get('schools', [])) > 1).splitlines():
-            lines.extend(wrap(line, width=43, break_long_words=True) or [''])
-        while lines:
-            if y < 115:
-                finish(); page_number += 1; commands.clear(); y = start()
-            count = min(len(lines), max(1, int((y - 95) // 12) - 1))
-            current, lines = lines[:count], lines[count:]
-            height = max(32, len(current) * 12 + 12)
-            rect(42, y - height, 511, height - 1, '0.96 0.97 0.98' if number % 2 == 0 else '1 1 1')
-            text(48, y - 15, str(number).zfill(2), 9)
-            for index, line in enumerate(current):
-                text(75, y - 15 - index * 12, line, 9, bold=index == 0)
-            text(330, y - 15, item.get('unit', ''), 9)
-            text(380, y - 15, item['quantity'], 9)
-            y -= height
-    if y < 180:
-        finish(); page_number += 1; commands.clear(); y = start()
-    for label in ('Subtotal', 'Discount', 'VAT / tax', 'Delivery / other charges', 'TOTAL QUOTATION · UGX'):
-        y -= 18
-        rect(300, y, 253, 17, '0.09 0.16 0.27' if label.startswith('TOTAL') else '0.94 0.96 0.98')
-        text(308, y + 5, label, 8, label.startswith('TOTAL'), '1 1 1' if label.startswith('TOTAL') else '0.10 0.17 0.29')
-    y -= 26
-    terms = content.get("payment_terms") or "Supplier to state"
-    validity = content.get("price_valid_days")
-    closing = format_kampala_datetime(content["closing_at"]) if content.get("closing_at") else "the deadline"
-    lines = [
-        ("TERMS", True),
-        (f"Payment terms: {terms}", False),
-        (f"Offer validity: {validity} days" if validity else "Offer valid until: ______________________ (supplier to state)", False),
-        ("Prices in Uganda shillings (UGX), including all taxes and delivery unless shown separately above.", False),
-        ("", False),
-        ("HOW TO RESPOND", True),
-        (f"1. Submit your quotation in the GreenHill supplier portal (the link in your invitation email) before {closing}.", False),
-        ("2. Enter a unit cost for every item you can supply; write \"Not quoted\" for any you cannot.", False),
-        ("3. Attach this form signed and stamped, with any brochures or certificates asked for.", False),
-        ("4. Ask questions through Clarifications in the portal; late quotations are not considered.", False),
-    ]
-    if content.get('instructions'):
-        lines += [("", False), ("INSTRUCTIONS FROM PROCUREMENT", True)]
-        lines += [(part, False) for original in content['instructions'].splitlines() for part in (wrap(original, width=92) or [''])]
-    lines += [("", False), ("Authorised supplier representative: ____________________________________", True),
-              ("Signature and stamp: ______________________________     Date: ____________________", True)]
-    for line, bold in lines:
-        for part in (wrap(line, width=96) or ['']) if not bold else [line]:
-            if y < 55:
-                finish(); page_number += 1; commands.clear(); y = continuation()
-            text(42, y, part, 9, bold)
-            y -= 14 if bold else 12
+    y = header()
+
+    def reserve(height):
+        nonlocal y, page_number
+        if y - height < 46:
+            finish()
+            page_number += 1
+            commands.clear()
+            y = header()
+
+    def heading(label):
+        nonlocal y
+        reserve(48)
+        y -= 21
+        rect(42, y, 511, 20, "0.14 0.23 0.47")
+        text(50, y + 6, label, 9, True, "1 1 1")
+        y -= 4
+
+    def line(label, value):
+        nonlocal y
+        for part in f"{label}: {value}".splitlines():
+            for segment in wrap(part, 87):
+                reserve(13)
+                y -= 13
+                text(49, y, segment)
+        y -= 5
+
+    heading("DOCUMENT DETAILS / TIMELINE")
+    line("Subject", fields["subject"])
+    line("Supplier / business", fields["supplier_name"])
+    line("Issued", fields["issue_date"])
+    line("SUBMISSION DEADLINE", fields["submission_deadline"])
+    line("Opening date / time", fields["opening_datetime"])
+    if proposal:
+        heading("PROJECT OVERVIEW")
+        line("Overview", fields["project_background_and_objectives"])
+        heading("SCOPE OF SERVICES")
+        line("Requirements", fields["scope_of_services_and_requirements"])
+        heading("DELIVERABLES AND MILESTONES")
+        for row in rows:
+            line("Deliverable", row["deliverable_1"])
+            line("Acceptance requirement", row["acceptance_requirement_1"] or "See scope")
+            line("Target date", row["target_date_1"])
+        heading("PERFORMANCE LOCATION AND DURATION")
+        line("Location", fields["service_location"])
+        line("Duration / start date", fields["duration_and_start_date"])
+        heading("EVALUATION CRITERIA")
+        line("Weightings", fields["evaluation_criteria_and_weightings"])
+        heading("SUPPORTING DOCUMENTS AND CONTACT")
+        line("Attachments / terms of reference", fields["supporting_documents"])
+    else:
+        heading("DELIVERY REQUIREMENTS")
+        line("Deliver to", fields["delivery_location"])
+        line("Required delivery date", fields["required_delivery_date"])
+        heading("ITEMS AND SPECIFICATIONS")
+        for x, label in ((49, "NO."), (80, "ITEM / SPECIFICATION"), (435, "UOM"), (510, "QTY")):
+            text(x, y - 11, label, 8, True)
+        y -= 17
+        for index, row in enumerate(rows, 1):
+            reserve(22)
+            text(49, y - 13, f"{index:02}", 9, True)
+            text(435, y - 13, row["unit"], 8)
+            text(510, y - 13, row["qty"], 8)
+            for part in (row["item_name"] + "\n" + row["item_specification"]).splitlines():
+                for segment in wrap(part, 61):
+                    reserve(13)
+                    y -= 13
+                    text(80, y, segment)
+            y -= 7
+        heading("SUPPORTING SPECIFICATIONS")
+        line("Attachments / schedules", fields["specification_attachments"])
+        heading("PROCUREMENT CONTACT")
+    line("Contact person", fields["contact_name"])
+    line("Email / telephone", fields["contact_details"])
     finish()
     output = BytesIO()
     writer.write(output)

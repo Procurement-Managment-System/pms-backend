@@ -3,13 +3,14 @@
 Procurement uploads GreenHill's own Word contract with placeholders such as
 ``{{supplier_name}}``. Exporting a contract fills them from the contract, so
 Procurement can review and edit the document in Word, then upload the signed
-copy before dispatch. Without an uploaded template a plain GreenHill
-contract is generated.
+copy before dispatch. Without an uploaded template the bundled Holdings template is used.
 """
 import re
 from io import BytesIO
-from xml.sax.saxutils import escape
-from zipfile import BadZipFile, ZIP_DEFLATED, ZipFile
+from decimal import Decimal
+from zipfile import BadZipFile, ZipFile
+
+from core.word_templates import TEMPLATES, fill_template
 
 from configuration.services import organisation_today
 
@@ -55,7 +56,7 @@ def contract_values(contract):
         price = f" at UGX {float(line['unit_price']):,.0f}" if line.get("unit_price") else ""
         lines.append(f"{line.get('name', 'Service')} × {line.get('quantity', '')}{price}")
     return {
-        "contract_reference": contract.reference,
+        "contract_reference": contract.reference if contract.pk else f"Draft / REQ-{requisition.pk:04d}",
         "contract_title": contract.title,
         "date": _date(organisation_today()),
         "supplier_name": supplier.name,
@@ -91,78 +92,46 @@ def validate_template(data):
     return sorted(set(re.findall(r"\{\{\s*([a-z_]+)\s*\}\}", text)) & set(PLACEHOLDERS))
 
 
-def _placeholder_pattern(name):
-    """Matches {{name}} even when Word splits it across formatting runs."""
-    gap = r"(?:<[^>]+>)*"
-    chars = gap.join(re.escape(char) for char in "{{") + gap + r"\s*" + gap
-    chars += gap.join(re.escape(char) for char in name) + gap + r"\s*" + gap
-    chars += gap.join(re.escape(char) for char in "}}")
-    return re.compile(chars)
-
-
-def _xml_text(value):
-    """Escaped text; new lines become Word line breaks inside the same run."""
-    return '</w:t><w:br/><w:t xml:space="preserve">'.join(escape(part) for part in str(value).split("\n"))
-
-
-def fill_template(data, values):
-    source = ZipFile(BytesIO(data))
-    output = BytesIO()
-    with source, ZipFile(output, "w", ZIP_DEFLATED) as target:
-        for item in source.infolist():
-            content = source.read(item.filename)
-            if re.match(r"word/(document|header\d*|footer\d*)\.xml$", item.filename):
-                xml = content.decode("utf-8")
-                for name, value in values.items():
-                    xml = _placeholder_pattern(name).sub(lambda _match, v=value: _xml_text(v), xml)
-                content = xml.encode("utf-8")
-            target.writestr(item, content)
-    return output.getvalue()
-
-
-def _paragraph(text, bold=False, size=22):
-    runs = '<w:br/>'.join(
-        f'<w:r><w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial"/>{"<w:b/>" if bold else ""}<w:sz w:val="{size}"/></w:rPr>'
-        f'<w:t xml:space="preserve">{escape(line)}</w:t></w:r>' for line in str(text).split("\n"))
-    return f'<w:p><w:pPr><w:spacing w:before="80" w:after="80"/></w:pPr>{runs}</w:p>'
-
-
-def default_contract(values):
-    """A plain GreenHill service contract, used until a template is uploaded."""
-    v = values
-    parts = [
-        _paragraph("GREENHILL SCHOOLS", True, 32),
-        _paragraph("SERVICE CONTRACT", True, 28),
-        _paragraph(f"Reference: {v['contract_reference']}     Date: {v['date']}"),
-        _paragraph(f"{v['contract_title']}", True),
-        _paragraph("Between", True),
-        _paragraph(f"Greenhill Schools{(' (' + v['school'] + ')') if v['school'] else ''}, the Client, and"),
-        _paragraph(f"{v['supplier_name']}{(', ' + v['supplier_address']) if v['supplier_address'] else ''}, the Service Provider."),
-        _paragraph("1. Scope of work", True), _paragraph(v["description"] or "—"),
-        _paragraph("2. Services", True), _paragraph(v["service_lines"] or "As described in the scope of work."),
-        _paragraph("3. Contract price", True),
-        _paragraph(f"{v['currency']} {v['value']}, as awarded ({v['award_reference'] or 'direct procurement'}) for {v['requisition_reference']}."),
-        _paragraph("4. Duration", True),
-        _paragraph(f"From {v['start_date']} to {v['end_date']}. Either party gives {v['notice_days']} days' written notice to end the contract."),
-        _paragraph("5. Obligations", True), _paragraph(v["obligations"] or "—"),
-        _paragraph("6. Payment", True),
-        _paragraph("Payment follows Greenhill's verification of the services delivered and a valid invoice."),
-        _paragraph("Signed for Greenhill Schools: ______________________   Date: ____________", True),
-        _paragraph(f"Signed for {v['supplier_name']}: ______________________   Date: ____________", True),
-    ]
-    output = BytesIO()
-    with ZipFile(output, "w", ZIP_DEFLATED) as archive:
-        archive.writestr("[Content_Types].xml", '<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>')
-        archive.writestr("_rels/.rels", '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>')
-        archive.writestr("word/document.xml", '<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>' + "".join(parts) + '<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1000" w:right="1000" w:bottom="1000" w:left="1000"/></w:sectPr></w:body></w:document>')
-    return output.getvalue()
-
-
 def export_contract(contract):
     from .models import ContractTemplate
     values = contract_values(contract)
     template = ContractTemplate.objects.filter(is_active=True).order_by("-uploaded_at", "-pk").first()
     if template:
         with template.file.open("rb") as handle:
-            return fill_template(handle.read(), values), template
-    return default_contract(values), None
+            data = handle.read()
+    else:
+        data = (TEMPLATES / "Contract.docx").read_bytes()
+
+    # Unrecorded legal clauses and signatures are left for the parties to complete.
+    values.update(
+        goods_or_services=contract.get_kind_display(),
+        greenhill_legal_entity_name="Greenhill Holdings",
+        supplier_legal_name=values["supplier_name"],
+        supplier_address_and_representative=", ".join(filter(None, [
+            values["supplier_address"], values["supplier_contact"]])),
+        agreed_scope_of_goods_or_services="\n".join(
+            line.get("name", "") for line in contract.service_lines or []
+        ) or contract.description,
+        contract_value_and_currency=f"{contract.currency} {contract.value:,.2f}",
+        party_obligations_and_performance_clause=contract.obligations,
+        agreed_payment_terms=getattr(contract.winning_quote, "payment_terms", ""),
+        delivery_or_service_location=(
+            contract.description.partition(":")[2].strip()
+            if contract.description.startswith(("Delivery or service location:", "Service location:"))
+            else values["school"]
+        ),
+        milestones_and_acceptance_requirements="\n".join(
+            f"{m.title} ({_date(m.due_date)}) {m.obligation}".strip()
+            for m in contract.milestones.order_by("due_date", "pk")
+        ) if contract.pk else "",
+    )
+    rows = []
+    for line in contract.service_lines or [{}]:
+        rate, qty = line.get("unit_price"), line.get("quantity")
+        rows.append({
+            "item_or_deliverable": line.get("name") or contract.title,
+            "unit": line.get("unit") or "", "qty": qty or "",
+            "unit_rate": f"{Decimal(rate):,.2f}" if rate else "",
+            "line_amount": f"{Decimal(rate) * Decimal(str(qty)):,.2f}" if rate and qty else "",
+        })
+    return fill_template(data, values, rows=rows, marker="{{item_or_deliverable}}"), template

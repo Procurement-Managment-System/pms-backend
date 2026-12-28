@@ -3244,7 +3244,7 @@ class SolicitationAwardFinalizeView(generics.GenericAPIView):
             from .orders import allowed_documents, default_document
             document = request.data.get("next_document") or default_document(award.requisition)
             if document and document not in allowed_documents(award.requisition):
-                raise ValidationError({"next_document": "Goods are ordered on a purchase order. Choose a purchase order."})
+                raise ValidationError({"next_document": "Choose a purchase order or a contract."})
             award.next_document = document
             award.status = Award.Status.FINALIZED
             award.finalized_at = timezone.now()
