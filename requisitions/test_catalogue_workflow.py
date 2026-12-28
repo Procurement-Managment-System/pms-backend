@@ -487,6 +487,27 @@ class CatalogueWorkflowTests(APITestCase):
         own_school = self.reviewer_without_department('own-school', self.school)
         self.assertEqual(self.call(own_school, url).status_code, 200)
 
+    def test_school_wide_reviewer_covers_its_departments_despite_departments_elsewhere(self):
+        # A Deputy Head placed at the school without a department, who also
+        # sits in a department at another school.
+        req = self.submitted()
+        task = req.approval_groups.get(procurement_class='academic').review_tasks.get()
+        url = reverse('catalogue-review-task', args=[task.pk, 'claim'])
+        other_school = School.objects.create(name='Other school', code='CAT-OTHER')
+        elsewhere = Department.objects.create(name='Elsewhere team', code='CAT-ELSE')
+        deputy = self.reviewer_without_department('deputy', self.school)
+        DepartmentMembership.objects.create(user=deputy, school=other_school, department=elsewhere)
+        self.assertEqual(self.call(deputy, url).status_code, 200)
+
+    def test_departments_elsewhere_limit_a_reviewer_not_placed_at_the_school(self):
+        req = self.submitted()
+        task = req.approval_groups.get(procurement_class='academic').review_tasks.get()
+        url = reverse('catalogue-review-task', args=[task.pk, 'claim'])
+        elsewhere = Department.objects.create(name='Elsewhere team', code='CAT-ELSE')
+        reviewer = self.reviewer_without_department('dept-only')
+        DepartmentMembership.objects.create(user=reviewer, department=elsewhere)
+        self.assertEqual(self.call(reviewer, url).status_code, 403)
+
     def test_reviewer_category_with_inactive_department_still_blocks_submission(self):
         self.department.is_active = False
         self.department.save()
