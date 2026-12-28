@@ -730,15 +730,17 @@ class RequisitionSerializer(serializers.ModelSerializer):
 
         if (
             obj.status != Requisition.Status.APPROVED or obj.is_archived
-            or obj.request_type not in (Requisition.RequestType.SERVICES, Requisition.RequestType.MIXED)
             or hasattr(obj, "service_contract")
         ):
             return None
         document = self._sourcing_document(obj)
         if document:
             award = finalized_purchase_order_award(document)
-            if award:
+            if award and award.next_document != Award.NextDocument.PURCHASE_ORDER and (
+                award.next_document == Award.NextDocument.CONTRACT or obj.request_type in ("services", "mixed")
+            ):
                 return {
+                    "next_document": award.next_document,
                     "award_id": award.pk,
                     "winning_quote_id": award.winning_quote_id,
                     "supplier_id": award.winning_quote.invitation.supplier_id,
@@ -748,7 +750,7 @@ class RequisitionSerializer(serializers.ModelSerializer):
                 }
         else:
             decision = getattr(obj, "single_source_purchase", None)
-            if decision:
+            if decision and obj.request_type in ("services", "mixed"):
                 return {
                     "supplier_id": decision.supplier_id,
                     "supplier_name": decision.supplier.name,
@@ -773,7 +775,7 @@ class RequisitionSerializer(serializers.ModelSerializer):
         if hasattr(obj, "purchase_order"):
             return None
         award = finalized_purchase_order_award(document)
-        if award is None:
+        if award is None or award.next_document == Award.NextDocument.CONTRACT:
             return None
         all_items = list(obj.items.select_related("catalogue_item"))
         items = purchase_order_items(obj, all_items)
@@ -781,6 +783,7 @@ class RequisitionSerializer(serializers.ModelSerializer):
         prices = {item.pk: award_prices[item.pk] for item in items if item.pk in award_prices}
         details = {
             "award_id": award.pk,
+            "next_document": award.next_document,
             "award_reference": award.reference,
             "approved_by": award.finalized_by_id,
             "approved_by_name": (

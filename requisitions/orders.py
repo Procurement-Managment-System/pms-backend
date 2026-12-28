@@ -71,9 +71,6 @@ def chosen_document(requisition):
 
 
 def allowed_documents(requisition):
-    """Goods go on a purchase order; services and mixed requests may use either."""
-    if requisition.request_type == Requisition.RequestType.GOODS:
-        return [Award.NextDocument.PURCHASE_ORDER]
     return [Award.NextDocument.PURCHASE_ORDER, Award.NextDocument.CONTRACT]
 
 

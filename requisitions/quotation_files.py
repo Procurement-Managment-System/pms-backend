@@ -42,7 +42,7 @@ def item_data(item):
     category = (catalogue.category_record.name if catalogue.category_record_id else catalogue.category) if catalogue else "Other"
     return {
         "id": item.pk, "requisition_id": request.pk, "reference": f"REQ-{request.pk:04d}",
-        "name": item.display_name, "category": category or "Other",
+        "item_type": item.item_type, "name": item.display_name, "category": category or "Other",
         "details": "\n".join(filter(None, [item.notes, catalogue.description if catalogue else item.custom_details,
                                           request.technical_specifications])),
         "unit": item.unit or (catalogue.unit if catalogue else ""), "quantity": item.quantity,
@@ -55,6 +55,16 @@ def item_data(item):
 class ProposalEntry(serializers.Serializer):
     id = serializers.CharField(max_length=100)
     name = serializers.CharField(max_length=255)
+
+
+class ProposalDeliverable(ProposalEntry):
+    acceptance = serializers.CharField(required=False, allow_blank=True, max_length=255)
+    target_date = serializers.DateField(required=False)
+
+    def validate(self, attrs):
+        if "target_date" in attrs:
+            attrs["target_date"] = attrs["target_date"].isoformat()
+        return attrs
 
 
 class ProposalSubmission(ProposalEntry):
@@ -81,7 +91,7 @@ class QuotationInput(serializers.Serializer):
     location = serializers.CharField(max_length=255, required=False)
     work_window = serializers.CharField(max_length=255, required=False)
     finish_by = serializers.DateField(required=False)
-    deliverables = ProposalEntry(many=True, allow_empty=False, required=False)
+    deliverables = ProposalDeliverable(many=True, allow_empty=False, required=False)
     submission_items = ProposalSubmission(many=True, allow_empty=False, required=False)
     site_visit_at = serializers.DateTimeField(required=False, allow_null=True)
     questions_by = serializers.DateTimeField(required=False, allow_null=True)
@@ -91,8 +101,9 @@ class QuotationInput(serializers.Serializer):
     criteria = ProposalCriterion(many=True, allow_empty=False, required=False)
     required_delivery_date = serializers.DateField(required=False, allow_null=True)
     delivery_place = serializers.CharField(required=False, allow_blank=True, max_length=300)
-    price_valid_days = serializers.IntegerField(required=False, min_value=1)
-    payment_terms = serializers.CharField(required=False, allow_blank=True, max_length=2000)
+    overview = serializers.CharField(required=False, allow_blank=True, max_length=2000)
+    contact_name = serializers.CharField(required=False, allow_blank=True, max_length=150)
+    contact_details = serializers.CharField(required=False, allow_blank=True, max_length=200)
     instructions = serializers.CharField(required=False, allow_blank=True, max_length=5000)
 
     def validate(self, data):
@@ -211,7 +222,7 @@ class QuotationFilesView(QuotationAccess):
             "required_delivery_date": data.get("required_delivery_date").isoformat() if data.get("required_delivery_date") else None,
             "instructions": data.get("instructions", ""),
             "issued_on": organisation_today().isoformat(),
-            **{field: data[field] for field in ("delivery_place", "price_valid_days", "payment_terms") if field in data},
+            **{field: data[field] for field in ("delivery_place", "contact_name", "contact_details", "overview") if field in data},
         }
         document = QuotationDocument.objects.create(title=data["title"], content=content, created_by=request.user)
         QuotationDocumentItem.objects.bulk_create([QuotationDocumentItem(document=document, item=item) for item in chosen])

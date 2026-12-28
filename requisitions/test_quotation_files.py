@@ -51,13 +51,13 @@ class QuotationFilesTests(SolicitationSetup, RequisitionTestBase):
         return self.client.post(BASE, {"title": "Classroom RFQ", **selection,
             "required_delivery_date": "2026-12-11", **extra}, format="json")
 
-    def test_prepared_rfq_preserves_procurement_terms(self):
+    def test_prepared_rfq_leaves_terms_to_supplier(self):
         response = self.prepare(delivery_place="Main campus", price_valid_days=30, payment_terms="Within 30 days")
         self.assertEqual(response.status_code, 201, response.data)
         content = response.data["content"]
         self.assertEqual(content["delivery_place"], "Main campus")
-        self.assertEqual(content["price_valid_days"], 30)
-        self.assertEqual(content["payment_terms"], "Within 30 days")
+        self.assertNotIn("price_valid_days", content)
+        self.assertNotIn("payment_terms", content)
 
     def test_prepared_rfp_checks_criterion_weights(self):
         response = self.prepare(kind="RFP", criteria=[{"id": "c1", "name": "Method", "weight": 30}])
@@ -256,7 +256,7 @@ class QuotationFilesTests(SolicitationSetup, RequisitionTestBase):
         self.assertNotIn("987654", str([[cell.value for cell in row] for row in sheet]))
         self.assertIn("attachment", response["Content-Disposition"])
 
-    def test_word_has_one_table_with_supplier_totals_and_blank_price_cells(self):
+    def test_word_uses_supplied_rfq_with_one_row_per_item(self):
         self.requisition.technical_specifications = 'Manufacturer details required'
         self.requisition.save(update_fields=['technical_specifications'])
         created = self.prepare([self.first.pk, self.second.pk], instructions="Deliver <safely> & promptly")
@@ -266,28 +266,34 @@ class QuotationFilesTests(SolicitationSetup, RequisitionTestBase):
             xml = archive.read("word/document.xml")
         document = ElementTree.fromstring(xml)
         ns = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"}
-        self.assertEqual(len(document.findall(".//w:tbl", ns)), 1)
-        table_rows = document.findall(".//w:tbl/w:tr", ns)
-        self.assertEqual(len(table_rows), 8)
-        for row in table_rows[1:3]:
-            cells = row.findall("w:tc", ns)
-            self.assertFalse(''.join(cells[4].itertext()).strip())
-            self.assertFalse(''.join(cells[5].itertext()).strip())
-        for text in [b"TOTAL COST", b"VAT / tax", b"Payment terms", b"Offer valid until", b"Kibuli Nursery", b"Deliver &lt;safely&gt; &amp; promptly"]:
+        table = document.findall(".//w:tbl", ns)[-1]
+        rows = table.findall("w:tr", ns)
+        self.assertEqual(len(rows), 3)
+        self.assertTrue(all(len(row.findall("w:tc", ns)) == 4 for row in rows))
+        self.assertNotIn(b"{{", xml)
+        self.assertNotIn(b"Payment terms", xml)
+        for text in [b"Request for Quotation", b"Kibuli Nursery", b"Deliver &lt;safely&gt; &amp; promptly"]:
             self.assertIn(text, xml)
         self.assertNotIn(b"987654", xml)
         self.assertIn(b"Manufacturer details required", xml)
 
     def test_proposal_document_uses_proposal_heading_and_preserves_requirements(self):
-        created = self.prepare(kind='RFP')
+        created = self.prepare(kind='RFP', overview="Refit classrooms", deliverables=[
+            {"id": str(i), "name": f"Milestone {i}", "acceptance": f"Inspection {i}", "target_date": "2026-12-02"}
+            for i in range(3)
+        ])
         self.assertEqual(created.status_code, 201, created.data)
         self.assertIn('/RFP/', created.data['reference'])
         response = self.client.get(f'{BASE}{created.data["id"]}/download/?file_format=docx')
         self.assertEqual(response.status_code, 200)
         with ZipFile(BytesIO(response.content)) as archive:
             xml = archive.read('word/document.xml')
-        self.assertIn(b'REQUEST FOR PROPOSAL', xml)
-        self.assertIn(b'w:shd w:fill="1B2942"', xml)
+        self.assertIn(b'Request for Proposal', xml)
+        self.assertIn(b'Deliverables and milestones', xml)
+        self.assertIn(b'Refit classrooms', xml)
+        self.assertIn(b'Inspection 2', xml)
+        self.assertIn(b'02 December 2026', xml)
+        self.assertNotIn(b'{{', xml)
         self.assertNotIn(b'987654', xml)
 
     def test_pdf_is_a_styled_supplier_document_with_request_data(self):
