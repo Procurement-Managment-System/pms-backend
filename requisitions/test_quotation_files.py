@@ -3,7 +3,8 @@ from io import BytesIO
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
 from threading import Barrier
-from unittest import skipUnless
+from types import SimpleNamespace
+from unittest import TestCase, skipUnless
 from unittest.mock import patch
 from zipfile import ZipFile
 from xml.etree import ElementTree
@@ -21,6 +22,45 @@ from .sourcing_documents import document_data
 from .tests import RequisitionTestBase, SolicitationSetup
 
 BASE = "/api/requisitions/quotation-files/"
+
+
+class SupplierTemplateTests(TestCase):
+    def test_extended_pricing_and_independent_proposal_tables(self):
+        from pypdf import PdfReader
+        from .quotation_templates import generate_quotation_file
+
+        for kind in ("RFQ", "RFP"):
+            with self.subTest(kind=kind):
+                document = SimpleNamespace(reference=f"GH/{kind}/99", title="Refurbishment", content={
+                    "kind": kind, "items": [
+                        {"name": f"Line {i}", "quantity": i, "unit": "Day", "estimated_unit_cost": "987654"}
+                        for i in range(1, 6)
+                    ],
+                    "deliverables": [{"name": f"Stage {i}"} for i in range(1, 5)],
+                    "criteria": [{"name": "Experience", "weight": 60}], "price_weight": 40,
+                })
+                word, _ = generate_quotation_file(document, "docx")
+                with ZipFile(BytesIO(word)) as archive:
+                    xml = archive.read("word/document.xml")
+                    self.assertIn(document.reference.encode(), archive.read("word/footer1.xml"))
+                self.assertNotIn(b"{{", xml)
+                self.assertNotIn(b"987654", xml)
+                tables = ElementTree.fromstring(xml).findall(".//{*}tbl")
+                pricing = next(t for t in tables if "UNIT PRICE" in "".join(t.itertext()))
+                rows = pricing.findall("{*}tr")[1:]
+                self.assertEqual(len(rows), 5)
+                for index, row in enumerate(rows, 1):
+                    cells = ["".join(cell.itertext()) for cell in row.findall("{*}tc")]
+                    self.assertEqual(cells, [f"{index:02}", f"Line {index}", "Day", str(index), "", ""])
+                pdf, _ = generate_quotation_file(document, "pdf")
+                pages = [page.extract_text() for page in PdfReader(BytesIO(pdf)).pages]
+                self.assertNotIn("987654", "".join(pages))
+                self.assertIn("Line 5", "".join(pages))
+                if kind == "RFP":
+                    self.assertIn(b"Stage 4", xml)
+                    self.assertIn(b"Experience", xml)
+                    self.assertIn(b"40%", xml)
+                    self.assertIn("FINANCIAL PROPOSAL", pages[1])
 
 
 class QuotationFilesTests(SolicitationSetup, RequisitionTestBase):
