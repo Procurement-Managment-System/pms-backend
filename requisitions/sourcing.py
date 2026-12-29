@@ -24,7 +24,7 @@ from .models import Requisition, SingleSourcePurchase, Solicitation, Solicitatio
 
 
 def invitation_url(invitation):
-    return f"{settings.FRONTEND_URL.rstrip('/')}?supplierInvitation={invitation.token}"
+    return f"{settings.FRONTEND_URL.rstrip('/')}/supplier/sign-in?supplierInvitation={invitation.token}"
 
 
 def ensure_responses_reviewable(solicitation):

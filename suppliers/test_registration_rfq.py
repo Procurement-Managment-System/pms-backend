@@ -62,6 +62,7 @@ class RegistrationRFQTests(APITestCase):
         self.assertEqual(invitation.delivery_status, SolicitationInvitation.DeliveryStatus.SENT)
         self.assertEqual(len(mail.outbox), 1)
         self.assertEqual(mail.outbox[0].to, [self.supplier.email])
+        self.assertIn("/supplier/sign-in?supplierInvitation=", mail.outbox[0].body)
         self.assertIn("?supplierInvitation=", mail.outbox[0].body)
         listing = self.client.get(reverse("supplier-invitation-list"), {"solicitation": solicitation.pk})
         self.assertEqual(listing.data["results"][0]["registered_supplier_status"], "ACTIVE")
