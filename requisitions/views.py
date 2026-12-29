@@ -1,6 +1,7 @@
 import mimetypes
 import re
 
+from core.read_cache import cached_read
 from django.db import transaction
 from django.db.models import Exists, F, OuterRef, Prefetch, Q
 from django.contrib.auth import get_user_model
@@ -456,7 +457,10 @@ class RequisitionAccessMixin:
         if acts_as_admin(user):
             return queryset
         from .catalogue_workflow_api import can_read
-        catalogue_ids = [item.pk for item in queryset.filter(routing_mode='catalogue') if can_read(item, user)]
+        from core.read_cache import remember
+        # Review queues call get_queryset several times in one request.
+        catalogue_ids = remember(("readable-catalogue-requests", user.pk), lambda: tuple(
+            item.pk for item in queryset.filter(routing_mode='catalogue') if can_read(item, user)))
         original_queryset = queryset
         def include_catalogue(legacy):
             return original_queryset.filter(Q(pk__in=legacy.values('pk')) | Q(pk__in=catalogue_ids))
@@ -2342,6 +2346,7 @@ class RequisitionReviewListView(RequisitionAccessMixin, APIView):
         ],
         responses={200: RequisitionPageSerializer, 400: OpenApiTypes.OBJECT},
     )
+    @cached_read
     def get(self, request):
         user = current_user(request)
         requisitions = self.get_review_queryset(user)
@@ -3492,7 +3497,7 @@ class PurchaseOrderListView(generics.GenericAPIView):
         ))
         if not CanAccessProcurement().has_permission(request, self):
             if is_cfo(request.user):
-                orders = orders.filter(delivery_status=PurchaseOrder.DeliveryStatus.SENT)
+                orders = orders.filter(PurchaseOrder.cfo_visible_q())
             elif CanAccessFinance().has_permission(request, self):
                 orders = orders.filter(signing_state="SIGNED", delivery_status="SENT", distribution_recipient_ids__contains=[request.user.pk])
             elif IsStoreManager().has_permission(request, self):
@@ -3589,7 +3594,7 @@ class PurchaseOrderDetailView(generics.GenericAPIView):
         )
         if not CanAccessProcurement().has_permission(request, self) and CanAccessFinance().has_permission(request, self):
             cfo = is_cfo(request.user)
-            if not ((cfo and order.delivery_status == "SENT") or (order.signing_state == "SIGNED" and order.delivery_status == "SENT" and request.user.pk in order.distribution_recipient_ids)):
+            if not ((cfo and order.visible_to_cfo) or (order.signing_state == "SIGNED" and order.delivery_status == "SENT" and request.user.pk in order.distribution_recipient_ids)):
                 raise PermissionDenied("This purchase order has not been shared with you.")
         elif not CanAccessProcurement().has_permission(request, self) and IsStoreManager().has_permission(request, self):
             if order.delivery_status != "SENT" or (order.signing_state == "SIGNED" and request.user.pk not in order.distribution_recipient_ids):

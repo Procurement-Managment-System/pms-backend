@@ -1444,6 +1444,7 @@ class ApprovalStageSerializer(serializers.Serializer):
             "upcoming",
             "not_required",
             "not_reached",
+            "returned",
         ]
     )
     approver = serializers.CharField(allow_null=True)
