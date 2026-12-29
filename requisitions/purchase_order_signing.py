@@ -40,7 +40,7 @@ def order_copy_users():
 
 def can_read(user, order, request):
     return (CanAccessProcurement().has_permission(request, None)
-            or (cfo(user) and order.delivery_status == 'SENT')
+            or (cfo(user) and order.visible_to_cfo)
             or (CanAccessFinance().has_permission(request, None)
                 and order.signing_state == 'SIGNED' and order.delivery_status == 'SENT'
                 and user.pk in order.distribution_recipient_ids)
