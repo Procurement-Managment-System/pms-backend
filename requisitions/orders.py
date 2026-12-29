@@ -52,7 +52,7 @@ def purchase_order_solicitation(requisition):
 def finalized_purchase_order_award(solicitation):
     if solicitation is None or solicitation.effective_status != "CLOSED":
         return None
-    if not BidEvaluation.objects.filter(
+    if solicitation.invitation_mode != solicitation.InvitationMode.DIRECT and not BidEvaluation.objects.filter(
         requisition_id=solicitation.requisition_id, recommendation=BidEvaluation.Recommendation.AWARD,
     ).exists():
         return None

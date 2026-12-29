@@ -43,6 +43,20 @@ class EvaluationRouteTests(SolicitationSetup, RequisitionTestBase):
         }, format="json")
         self.assertEqual(created.status_code, 201, created.data)
 
+    def test_direct_can_choose_contract_without_bid_evaluation(self):
+        from .serializers import RequisitionSerializer
+
+        self.response("DIRECT")
+        self.declare()
+        draft = self.client.post(reverse("solicitation-award-list", args=[self.document.pk]),
+                                 {"winning_quote": self.quote.pk, "justification": "Agreed scope"}, format="json")
+        finalized = self.client.post(reverse("solicitation-award-finalize", args=[self.document.pk, draft.data["id"]]),
+                                     {"next_document": "CONTRACT"}, format="json")
+        self.assertEqual(finalized.status_code, 200, finalized.data)
+        result = RequisitionSerializer(self.requisition).data
+        self.assertEqual(result["contract_award"]["winning_quote_id"], self.quote.pk)
+        self.assertIsNone(result["purchase_order_award"])
+
     def test_competitive_response_requires_opening_and_independent_declaration(self):
         self.response("RFQ")
         url = "/api/procurement/bid-evaluations/"
