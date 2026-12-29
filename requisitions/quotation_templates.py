@@ -322,7 +322,10 @@ def pdf_document(document):
     heading("01 / PROJECT BRIEF" if proposal else "SUPPLIER ENQUIRY")
     line("Project" if proposal else "Subject", fields["project_title" if proposal else "procurement_subject"])
     line("Issue date", fields["issue_date"])
-    line("SUBMISSION DEADLINE", fields["deadline"])
+    reserve(32)
+    text(49, y - 12, "SUBMISSION DEADLINE", 9, True)
+    text(49, y - 25, fields["deadline"], 10, True)
+    y -= 31
     line("Bid opening", fields["opening_datetime"])
     blank = "________________________"
     if proposal:
