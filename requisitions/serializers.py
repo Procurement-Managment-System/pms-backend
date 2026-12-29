@@ -744,7 +744,7 @@ class RequisitionSerializer(serializers.ModelSerializer):
                 award.next_document == Award.NextDocument.CONTRACT or obj.request_type in ("services", "mixed")
             ):
                 return {
-                    "next_document": award.next_document,
+                    **({"next_document": award.next_document} if award.next_document else {}),
                     "award_id": award.pk,
                     "winning_quote_id": award.winning_quote_id,
                     "supplier_id": award.winning_quote.invitation.supplier_id,
@@ -787,7 +787,7 @@ class RequisitionSerializer(serializers.ModelSerializer):
         prices = {item.pk: award_prices[item.pk] for item in items if item.pk in award_prices}
         details = {
             "award_id": award.pk,
-            "next_document": award.next_document,
+            **({"next_document": award.next_document} if award.next_document else {}),
             "award_reference": award.reference,
             "approved_by": award.finalized_by_id,
             "approved_by_name": (
