@@ -204,6 +204,15 @@ def get_first_level(requisition=None):
 
 def _approval_stages(requisition):
     """Validate the configured chain before advancing a request through it."""
+    from core.read_cache import remember
+
+    return list(remember(
+        ("approval-stages", requisition.workflow_route_id),
+        lambda: _load_approval_stages(requisition),
+    ))
+
+
+def _load_approval_stages(requisition):
     route = requisition.workflow_route
     stages = list(
         route.stages.select_related("approval_level").order_by("order", "pk")
@@ -257,7 +266,12 @@ def current_round_reviews(requisition):
 def pending_approval_levels(requisition):
     if requisition.status != Requisition.Status.SUBMITTED:
         return []
-    decided = set(current_round_reviews(requisition).values_list("level_id", flat=True))
+    from core.read_cache import remember
+
+    decided = remember(
+        ("decided-levels", requisition.pk, requisition.submitted_at),
+        lambda: frozenset(current_round_reviews(requisition).values_list("level_id", flat=True)),
+    )
     return [level for level in current_approval_levels(requisition) if level.pk not in decided]
 
 

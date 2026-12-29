@@ -234,7 +234,9 @@ def restore_requisition(requisition_id, request):
 def get_setting(key, default=None, cast=True):
     """Return the value of a system setting (or ``default`` if missing)."""
 
-    setting = SystemSetting.objects.filter(key=key).first()
+    from core.read_cache import remember
+
+    setting = remember(("setting", key), lambda: SystemSetting.objects.filter(key=key).first())
     if setting is None:
         return default
     return setting.cast_value() if cast else setting.value

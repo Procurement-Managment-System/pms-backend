@@ -1,5 +1,6 @@
 from datetime import timedelta
 
+from core.read_cache import cached_read
 from django.db import transaction
 from django.db.models import CharField, Q
 from django.db.models.functions import Cast
@@ -295,6 +296,7 @@ class NotificationListView(NotificationAccessMixin, GenericAPIView):
         tags=["NOTIFICATIONS"], summary="List my notifications",
         parameters=[NotificationFilterSerializer], responses=NotificationSerializer(many=True),
     )
+    @cached_read
     def get(self, request):
         queryset = self.get_queryset()
         page = self.paginate_queryset(queryset)

@@ -339,6 +339,16 @@ def deliver_notification(notification_id):
 
 def approval_deadline(requisition, level):
     """Use the stage SLA, measured from entry into the current approval step."""
+    from core.read_cache import remember
+
+    return remember(
+        ("approval-deadline", requisition.pk, requisition.submitted_at, requisition.current_level_id,
+         getattr(level, "pk", level)),
+        lambda: _approval_deadline(requisition, level),
+    )
+
+
+def _approval_deadline(requisition, level):
     from configuration.models import EscalationRule
     from configuration.services import get_setting
     from requisitions.services import current_approval_levels, current_round_reviews

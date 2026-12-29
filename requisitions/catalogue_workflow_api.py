@@ -1,4 +1,5 @@
 """Authenticated queues and decisions for category tasks and scope budgets."""
+from core.read_cache import cached_read
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.db import transaction
@@ -186,23 +187,26 @@ class RoutingPreviewView(APIView):
 class WorkflowQueueView(APIView):
     permission_classes = [IsRequester, IsNotStoreManager]
 
+    @cached_read
     def get(self, request):
-        result = []
-        for req in Requisition.objects.filter(routing_mode='catalogue').exclude(status='DRAFT').select_related(
-                'requester', 'school', 'shop').prefetch_related('items').order_by('-pk'):
-            if can_read(req, request.user):
-                total = sum(((line.estimated_unit_cost or workflow.ZERO) * line.quantity for line in req.items.all()), workflow.ZERO)
-                result.append({'id': req.pk, 'title': req.title, 'requester': req.requester_id,
-                               'requester_name': req.requester.get_full_name() or req.requester.get_username(),
-                               'destination': req.shop.name if req.shop_id else (req.school.name if req.school_id else ''),
-                               'required_date': req.required_date, 'submitted_at': req.submitted_at,
-                               'is_emergency': req.is_emergency, 'request_type': req.request_type,
-                               'total': str(total) if sees_prices(req, request.user) else None,
-                               'status': req.status, 'current_holder': current_holder(req),
-                               **workflow_data(req, request.user)})
+        readable = [req for req in Requisition.objects.filter(routing_mode='catalogue').exclude(status='DRAFT').select_related(
+                'requester', 'school', 'shop').prefetch_related('items').order_by('-pk') if can_read(req, request.user)]
         from rest_framework.pagination import PageNumberPagination
         paginator = PageNumberPagination()
-        return paginator.get_paginated_response(paginator.paginate_queryset(result, request, view=self))
+        # Build the costly workflow detail only for the rows on this page.
+        page = paginator.paginate_queryset(readable, request, view=self)
+        result = []
+        for req in page:
+            total = sum(((line.estimated_unit_cost or workflow.ZERO) * line.quantity for line in req.items.all()), workflow.ZERO)
+            result.append({'id': req.pk, 'title': req.title, 'requester': req.requester_id,
+                           'requester_name': req.requester.get_full_name() or req.requester.get_username(),
+                           'destination': req.shop.name if req.shop_id else (req.school.name if req.school_id else ''),
+                           'required_date': req.required_date, 'submitted_at': req.submitted_at,
+                           'is_emergency': req.is_emergency, 'request_type': req.request_type,
+                           'total': str(total) if sees_prices(req, request.user) else None,
+                           'status': req.status, 'current_holder': current_holder(req),
+                           **workflow_data(req, request.user)})
+        return paginator.get_paginated_response(result)
 
 
 class ReviewerDashboardView(APIView):

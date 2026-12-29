@@ -182,6 +182,17 @@ def _admin_codes():
 
 
 def pms_permissions(user, *, account_flags=True, any_workspace=False):
+    from core.read_cache import remember
+
+    if not (user and getattr(user, "is_authenticated", False) and user.pk and user.is_active):
+        return frozenset()
+    return remember(
+        ("pms-permissions", user.pk, account_flags, any_workspace),
+        lambda: _pms_permissions(user, account_flags=account_flags, any_workspace=any_workspace),
+    )
+
+
+def _pms_permissions(user, *, account_flags=True, any_workspace=False):
     """Every PMS permission code ``user`` holds: the one answer to "may they?".
 
     * Auth's grant snapshot for a linked account (see ``permission_codes_for_user``).
