@@ -207,7 +207,7 @@ def _overview(committee):
     recommendation = getattr(committee, "recommendation", None)
     excluded = {entry["member_email"].lower() for entry in assignments}
     excluded.update(email.lower() for email in solicitation.invitations.values_list("email", flat=True))
-    excluded.add(solicitation.requisition.requester.email.lower())
+    excluded.add((solicitation.requisition.requester.email or "").lower())
     excluded.update(email.lower() for email in solicitation.request_links.values_list("requisition__requester__email", flat=True) if email)
     return {
         "available_members": [

@@ -45,6 +45,12 @@ class CommitteeSetup(SolicitationSetup):
 @override_settings(EMAIL_BACKEND=LOCMEM, FRONTEND_URL="https://pms.example.test/")
 class CommitteeEmailTests(CommitteeSetup, RequisitionTestBase):
 
+    def test_invited_supplier_email_cannot_be_used_for_committee(self):
+        email = self.solicitation.invitations.first().email
+        result = self.client.post(f"{self.base}assignments/", {"full_name": "Supplier", "email": email}, format="json")
+        self.assertEqual(result.status_code, 409)
+        self.assertEqual(len(mail.outbox), 0)
+
     def test_member_sees_bidder_names_and_request_dates_before_declaration(self):
         self.requisition.required_date = date(2027, 1, 18)
         self.requisition.save(update_fields=["required_date"])
