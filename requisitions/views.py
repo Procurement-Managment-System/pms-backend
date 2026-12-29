@@ -169,7 +169,12 @@ class SolicitationAccessMixin:
     authentication_classes = [SessionAuthentication]
     permission_classes = [CanAccessProcurementOrCFOReadOnly, AuditorReadOnly]
     serializer_class = SolicitationSerializer
-    queryset = Solicitation.objects.select_related("requisition", "created_by", "published_by", "procurement_rule").prefetch_related("invitations__supplier", "request_links__requisition__items__catalogue_item", "request_links__requisition__department", "request_links__requisition__attachments")
+    queryset = Solicitation.objects.annotate(
+        has_responses=Exists(SupplierQuote.objects.filter(invitation__solicitation_id=OuterRef("pk"))),
+        committee_assigned=Exists(Solicitation.objects.filter(
+            pk=OuterRef("pk"), evaluation_committee__assignments__status__in=["INVITED", "OPENED", "IN_PROGRESS", "SUBMITTED"],
+        )),
+    ).select_related("requisition", "created_by", "published_by", "procurement_rule").prefetch_related("invitations__supplier", "request_links__requisition__items__catalogue_item", "request_links__requisition__department", "request_links__requisition__attachments")
 
 
 @extend_schema_view(

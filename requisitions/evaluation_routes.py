@@ -27,6 +27,9 @@ def competitive_document(requisition, document, user):
         raise ValidationError({"solicitation": "Choose a competitive tender for this requisition."})
     ensure_responses_reviewable(document)
     check_officer(requisition, user)
+    committee = getattr(document, "evaluation_committee", None)
+    if committee and committee.assignments.filter(status__in=["INVITED", "OPENED", "IN_PROGRESS", "SUBMITTED"]).exists():
+        raise ValidationError({"solicitation": "This tender has an assigned evaluation committee."})
     if not SupplierQuote.objects.filter(invitation__solicitation=document, status__in=[
         SupplierQuote.Status.SUBMITTED, SupplierQuote.Status.UNDER_EVALUATION,
     ]).exists():

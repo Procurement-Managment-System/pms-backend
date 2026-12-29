@@ -772,8 +772,12 @@ class Solicitation(models.Model):
         from django.utils import timezone
 
         if (self.status == self.Status.PUBLISHED and self.invitation_mode == self.InvitationMode.DIRECT
-                and self.pk and self.invitations.filter(quote__isnull=False).exists()):
-            return "CLOSED"
+                and self.pk):
+            responded = getattr(self, "has_responses", None)
+            if responded is None:
+                responded = self.invitations.filter(quote__isnull=False).exists()
+            if responded:
+                return "CLOSED"
         if self.status == self.Status.PUBLISHED and self.closing_at <= timezone.now():
             return "CLOSED"
         return self.status
