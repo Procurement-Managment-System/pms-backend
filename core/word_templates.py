@@ -22,7 +22,22 @@ def _xml_text(value):
     return '</w:t><w:br/><w:t xml:space="preserve">'.join(escape(part) for part in str(value).split("\n"))
 
 
-def fill_template(data, values, *, rows=None, marker=None):
+def _repeat_rows(xml, marker, rows):
+    examples = [row for row in re.findall(r"<w:tr\b.*?</w:tr>", xml, re.S) if marker in row]
+    if not examples:
+        return xml
+    expanded = []
+    for index, row in enumerate(rows or [{}], 1):
+        copy = examples[0].replace(">01</w:t>", f">{index:02}</w:t>")
+        for key, value in row.items():
+            copy = _placeholder_pattern(key).sub(lambda _: _xml_text(value), copy)
+        expanded.append(copy)
+    for example in examples[1:]:
+        xml = xml.replace(example, "", 1)
+    return xml.replace(examples[0], "".join(expanded), 1)
+
+
+def fill_template(data, values, *, rows=None, marker=None, row_groups=None):
     """Keep Word styles, logo and page fields. Repeat only the designated sample rows."""
 
     source = ZipFile(BytesIO(data))
@@ -32,18 +47,10 @@ def fill_template(data, values, *, rows=None, marker=None):
             content = source.read(item.filename)
             if re.match(r"word/(document|header\d*|footer\d*)\.xml$", item.filename):
                 xml = content.decode("utf-8")
-                if marker and item.filename == "word/document.xml":
-                    examples = [row for row in re.findall(r"<w:tr\b.*?</w:tr>", xml, re.S) if marker in row]
-                    if examples:
-                        expanded = []
-                        for index, row in enumerate(rows or [{}], 1):
-                            copy = examples[0].replace(">01</w:t>", f">{index:02}</w:t>")
-                            for key, value in row.items():
-                                copy = _placeholder_pattern(key).sub(lambda _: _xml_text(value), copy)
-                            expanded.append(copy)
-                        xml = xml.replace(examples[0], "".join(expanded), 1)
-                        for example in examples[1:]:
-                            xml = xml.replace(example, "", 1)
+                if item.filename == "word/document.xml":
+                    groups = {marker: rows} if marker else row_groups or {}
+                    for row_marker, entries in groups.items():
+                        xml = _repeat_rows(xml, row_marker, entries)
                 for name, value in values.items():
                     xml = _placeholder_pattern(name).sub(lambda _match, v=value: _xml_text(v), xml)
                 content = xml.encode("utf-8")
