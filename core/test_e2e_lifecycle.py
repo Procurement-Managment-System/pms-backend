@@ -52,11 +52,7 @@ def role(name, group):
     return user
 
 
-@override_settings(
-    SUPPLIER_REGISTRATION_INVITATION_REQUIRED=False,
-    # Isolate the registration throttle from other tests using the same test client IP.
-    CACHES={"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache", "LOCATION": "p8-lifecycle"}},
-)
+@override_settings(SUPPLIER_REGISTRATION_INVITATION_REQUIRED=False)
 class P8LifecycleTests(BudgetHolderApprovalSetup, TemporaryMediaMixin, APITestCase):
     payload = RequisitionTestBase.payload
 
@@ -122,11 +118,16 @@ class P8LifecycleTests(BudgetHolderApprovalSetup, TemporaryMediaMixin, APITestCa
             "password": "P8-North-Ridge!Secure-Password", "password_confirm": "P8-North-Ridge!Secure-Password",
         }
         self.client.force_authenticate(None)
+        # Model one supplier at a distinct documentation-only address. Both requests
+        # share the real throttle without inheriting other tests' localhost quota.
+        supplier_address = "192.0.2.81"
         with patch("suppliers.services.send_mail") as sent:
             self.assertEqual(self.client.post(reverse("supplier-register-request-code"),
-                                              {"email": payload["email"]}, format="json").status_code, 200)
+                                              {"email": payload["email"]}, format="json",
+                                              REMOTE_ADDR=supplier_address).status_code, 200)
         code = re.search(r"\b(\d{6})\b", sent.call_args.kwargs["message"]).group(1)
-        verified = self.client.post(reverse("supplier-register-verify"), {**payload, "code": code}, format="json")
+        verified = self.client.post(reverse("supplier-register-verify"), {**payload, "code": code},
+                                    format="json", REMOTE_ADDR=supplier_address)
         self.assertEqual(verified.status_code, 201, verified.data)
         supplier = Supplier.objects.get(email=payload["email"])
         self.assertEqual(supplier.status, Supplier.Status.PENDING)
