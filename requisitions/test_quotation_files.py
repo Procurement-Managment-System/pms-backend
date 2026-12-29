@@ -80,7 +80,7 @@ class QuotationFilesTests(SolicitationSetup, RequisitionTestBase):
         suppliers = [supplier.pk for supplier in self.suppliers]
         response = self.publish(draft.data["id"], suppliers[:2])
         self.assertEqual(response.status_code, 400, response.data)
-        self.assertIn("Invite at least 3", str(response.data))
+        self.assertIn("exactly three suppliers", str(response.data))
         response = self.publish(draft.data["id"], suppliers)
         self.assertEqual(response.status_code, 200, response.data)
         self.assertEqual(response.data["kind_display"], "Request for proposal")
@@ -151,7 +151,7 @@ class QuotationFilesTests(SolicitationSetup, RequisitionTestBase):
         self.assertEqual(response.status_code, 200, response.data)
         self.assertEqual(len(response.data["invitations"]), 1)
 
-    def test_sourcing_refuses_publication_without_a_matching_rule(self):
+    def test_restricted_tender_uses_three_suppliers_without_a_matching_rule(self):
         from configuration.models import ProcurementRule
         ProcurementRule.objects.all().update(is_active=False)
         ProcurementRule.objects.create(name="Unrelated rule", code="OTHER-TEST", procurement_method="rfq", min_amount=0, max_amount=1, minimum_quotes=8)
@@ -161,8 +161,35 @@ class QuotationFilesTests(SolicitationSetup, RequisitionTestBase):
         self.assertEqual(draft.status_code, 201, draft.data)
         response = self.client.post(f"{self.url}{draft.data['id']}/publish/",
                                     {"suppliers": [supplier.pk for supplier in self.suppliers]}, format="json")
-        self.assertEqual(response.status_code, 400, response.data)
-        self.assertIn("procurement_rule", response.data)
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(len(response.data["invitations"]), 3)
+
+    def test_direct_proposal_emails_only_the_selected_supplier_without_rules(self):
+        from configuration.models import ProcurementRule
+        from django.core import mail
+        ProcurementRule.objects.update(is_active=False)
+        prepared = self.prepare(kind="RFP")
+        draft = self.draft(kind="DIRECT", prepared_quotation=prepared.data["id"])
+        self.assertEqual(draft.status_code, 201, draft.data)
+        self.assertEqual(draft.data["invitation_mode"], "DIRECT")
+        with self.settings(EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend"):
+            published = self.publish(draft.data["id"], [self.suppliers[0].pk])
+        self.assertEqual(published.status_code, 200, published.data)
+        self.assertIsNone(published.data["public_link"])
+        invites = [message for message in mail.outbox if "supplierInvitation=" in message.body]
+        self.assertEqual([message.to for message in invites], [[self.suppliers[0].email]])
+        self.assertTrue(invites[0].attachments)
+
+    def test_open_proposal_includes_all_active_suppliers_and_public_link_without_rules(self):
+        from configuration.models import ProcurementRule
+        ProcurementRule.objects.update(is_active=False)
+        prepared = self.prepare(kind="RFP")
+        draft = self.draft(kind="OPEN_TENDER", prepared_quotation=prepared.data["id"],
+                           opening_at=(timezone.now() + timedelta(days=8)).isoformat())
+        published = self.publish(draft.data["id"], [])
+        self.assertEqual(published.status_code, 200, published.data)
+        self.assertIn("supplierOnboarding=", published.data["public_link"])
+        self.assertEqual(len(published.data["invitations"]), 3)
 
     def test_items_from_one_request_can_be_sourced_in_separate_rfqs(self):
         first = self.prepare()
