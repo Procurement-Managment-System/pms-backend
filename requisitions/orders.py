@@ -171,6 +171,10 @@ def generate_purchase_order(data, request):
     prices = {item["requisition_item"]: item["unit_price"] for item in overrides}
     if len(prices) != len(overrides) or set(prices) - {item.pk for item in items}:
         raise ValidationError({"line_prices": "Each price must identify a distinct item on this requisition."})
+    if data.pop("priced_items_only", False):
+        if solicitation or single_source or not prices:
+            raise ValidationError({"line_prices": "Select priced items on an unsourced request."})
+        items = [item for item in items if item.pk in prices]
     scoped_quote = solicitation and uses_requisition_quote_subtotal(requisition, solicitation)
     if solicitation and quote is not None:
         award_prices = awarded_line_prices(requisition, solicitation, quote, all_items)
