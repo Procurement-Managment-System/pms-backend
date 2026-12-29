@@ -73,7 +73,15 @@ def matching_procurement_rule(kind, requests):
     )
 
 
-def validate_invitation_mode(kind, mode):
+def uses_standard_method(kind, prepared):
+    return prepared or kind in (
+        Solicitation.Kind.DIRECT, Solicitation.Kind.RESTRICTED_TENDER, Solicitation.Kind.OPEN_TENDER,
+    )
+
+
+def validate_invitation_mode(kind, mode, prepared=False):
+    if prepared and kind == Solicitation.Kind.RFP and mode == Solicitation.InvitationMode.DIRECT:
+        return
     allowed = {
         Solicitation.Kind.RFP: (Solicitation.InvitationMode.INVITED, Solicitation.InvitationMode.OPEN),
         Solicitation.Kind.RFQ: (Solicitation.InvitationMode.INVITED, Solicitation.InvitationMode.OPEN),
@@ -133,9 +141,10 @@ def save_solicitation(serializer, request):
             mode = serializer.instance.invitation_mode
         else:
             mode = Solicitation.default_invitation_mode(kind)
-    validate_invitation_mode(kind, mode)
+    validate_invitation_mode(kind, mode, quotation is not None)
+    rule = None if uses_standard_method(kind, quotation is not None) else matching_procurement_rule(kind, requests)
     serializer.validated_data.update(
-        kind=kind, invitation_mode=mode, procurement_rule=matching_procurement_rule(kind, requests),
+        kind=kind, invitation_mode=mode, procurement_rule=rule,
     )
     opening = serializer.validated_data.get("opening_at", getattr(serializer.instance, "opening_at", None))
     if kind in ["OPEN_TENDER", "RESTRICTED_TENDER"] and (not opening or opening < closing):
@@ -175,9 +184,11 @@ def publish_solicitation(solicitation, suppliers, request, invitation_mode=None)
     if solicitation.closing_at <= timezone.now():
         raise ValidationError({"closing_at": "The closing date must be in the future."})
     mode = invitation_mode or solicitation.invitation_mode
-    validate_invitation_mode(solicitation.kind, mode)
-    rule = matching_procurement_rule(solicitation.kind, requests)
-    if rule is None:
+    prepared = solicitation.prepared_quotation_id is not None
+    validate_invitation_mode(solicitation.kind, mode, prepared)
+    standard = uses_standard_method(solicitation.kind, prepared)
+    rule = None if standard else matching_procurement_rule(solicitation.kind, requests)
+    if not standard and rule is None:
         raise ValidationError({"procurement_rule": "No active procurement rule matches this method and request value."})
     if mode == Solicitation.InvitationMode.OPEN:
         suppliers = list(Supplier.objects.filter(status=Supplier.Status.ACTIVE).exclude(email=""))
@@ -187,7 +198,9 @@ def publish_solicitation(solicitation, suppliers, request, invitation_mode=None)
     suppliers = list(Supplier.objects.select_for_update().filter(pk__in=ids).order_by("pk"))
     if mode == Solicitation.InvitationMode.DIRECT and len(suppliers) != 1:
         raise ValidationError({"suppliers": "Direct procurement requires exactly one supplier."})
-    if mode == Solicitation.InvitationMode.INVITED and len(suppliers) < rule.minimum_quotes:
+    if mode == Solicitation.InvitationMode.INVITED and standard and len(suppliers) != 3:
+        raise ValidationError({"suppliers": "Restricted tender requires exactly three suppliers."})
+    if mode == Solicitation.InvitationMode.INVITED and rule and len(suppliers) < rule.minimum_quotes:
         raise ValidationError({"suppliers": f"Invite at least {rule.minimum_quotes} suppliers under {rule.name}."})
     inactive_suppliers = [
         f"{item.name} ({item.status})"
