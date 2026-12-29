@@ -37,12 +37,13 @@ class PurchaseOrderSerializer(serializers.ModelSerializer):
     requires_cfo_signature = serializers.SerializerMethodField()
     latest_delivery_update = serializers.DictField(read_only=True)
     line_prices = PurchaseOrderPriceSerializer(many=True, required=False, write_only=True)
+    priced_items_only = serializers.BooleanField(required=False, write_only=True)
 
     class Meta:
         model = PurchaseOrder
         fields = [
             "id", "reference", "status", "receiving_status", "requisition", "supplier", "quote", "supplier_name", "supplier_email",
-            "supplier_address", "requisition_title", "department_name", "lines", "line_prices", "total", "currency",
+            "supplier_address", "requisition_title", "department_name", "lines", "line_prices", "priced_items_only", "total", "currency",
             "delivery_address", "expected_delivery_date", "terms", "generated_by", "generated_at",
             "delivery_status", "delivery_attempts", "last_error", "dispatched_at", "dispatched_by",
             "signing_state", "signed_by", "signed_at", "distribution_recipient_ids", "requires_cfo_signature",
