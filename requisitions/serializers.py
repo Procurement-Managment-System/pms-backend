@@ -2037,6 +2037,7 @@ class BidEvaluationSerializer(serializers.ModelSerializer):
         model = BidEvaluation
         fields = [
             "id",
+            "solicitation",
             "requisition",
             "requisition_title",
             "evaluated_by",

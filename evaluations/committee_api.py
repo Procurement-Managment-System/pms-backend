@@ -63,6 +63,8 @@ def _committee(solicitation_id, *, create=False):
     solicitation = Solicitation.objects.filter(pk=solicitation_id).select_related("requisition", "procurement_rule").first()
     if not solicitation:
         return None, _error("not_found", "Solicitation not found.", 404)
+    if solicitation.invitation_mode == Solicitation.InvitationMode.DIRECT:
+        return None, _error("direct_procurement", "Direct responses go to purchase orders.", 409)
     if solicitation.status != Solicitation.Status.PUBLISHED:
         return None, _error("solicitation_not_closed", "The solicitation must be published and closed before evaluation.", 409)
     now = timezone.now()
@@ -527,7 +529,7 @@ class CommitteeRecommendationView(APIView):
             if rec:
                 member_notes.append(f"{assignment.member.full_name}: {rec.decision} — {rec.justification}")
         bid = BidEvaluation.objects.create(
-            requisition=committee.solicitation.requisition, evaluated_by=request.user,
+            solicitation=committee.solicitation, requisition=committee.solicitation.requisition, evaluated_by=request.user,
             criteria="Evaluation committee", score=score,
             source=BidEvaluation.Source.COMMITTEE, member_count=len(submitted),
             recommendation=decision, notes="\n".join([justification, *member_notes]),
