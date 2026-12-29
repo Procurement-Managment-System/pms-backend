@@ -293,13 +293,13 @@ class QuotationFilesTests(SolicitationSetup, RequisitionTestBase):
             xml = archive.read("word/document.xml")
         document = ElementTree.fromstring(xml)
         ns = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"}
-        table = document.findall(".//w:tbl", ns)[-1]
+        table = document.findall(".//w:tbl", ns)[4]
         rows = table.findall("w:tr", ns)
         self.assertEqual(len(rows), 3)
-        self.assertTrue(all(len(row.findall("w:tc", ns)) == 4 for row in rows))
+        self.assertTrue(all(len(row.findall("w:tc", ns)) == 6 for row in rows))
         self.assertNotIn(b"{{", xml)
         self.assertNotIn(b"Payment terms", xml)
-        for text in [b"Request for Quotation", b"Kibuli Nursery", b"Deliver &lt;safely&gt; &amp; promptly"]:
+        for text in [b"Request for quotation", b"Kibuli Nursery", b"Deliver &lt;safely&gt; &amp; promptly"]:
             self.assertIn(text, xml)
         self.assertNotIn(b"987654", xml)
         self.assertIn(b"Manufacturer details required", xml)
@@ -315,7 +315,7 @@ class QuotationFilesTests(SolicitationSetup, RequisitionTestBase):
         self.assertEqual(response.status_code, 200)
         with ZipFile(BytesIO(response.content)) as archive:
             xml = archive.read('word/document.xml')
-        self.assertIn(b'Request for Proposal', xml)
+        self.assertIn(b'Request for proposal', xml)
         self.assertIn(b'Deliverables and milestones', xml)
         self.assertIn(b'Refit classrooms', xml)
         self.assertIn(b'Inspection 2', xml)

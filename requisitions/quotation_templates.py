@@ -152,54 +152,69 @@ def excel_document(document):
 def document_fields(document):
     c = document.content
     schools = school_header(c)
+    proposal = c.get("kind") == "RFP"
+
     def deadline(key):
         return format_kampala_datetime(c[key]) if c.get(key) else "See invitation"
 
+    contact = c.get("contact_details") or ""
     fields = {
-        "rfq_reference": document.reference, "rfp_reference": document.reference,
-        "subject": document.title, "issue_date": display_date(c.get("issued_on")),
-        "submission_deadline": deadline("closing_at"), "opening_datetime": deadline("opening_at"),
-        "supplier_name": c.get("supplier_name") or "________________________",
+        "reference": document.reference, "issue_date": display_date(c.get("issued_on")),
+        "deadline": deadline("closing_at"), "opening_datetime": deadline("opening_at"),
+        "supplier_name": c.get("supplier_name") or "", "currency": c.get("currency") or "UGX",
         "contact_name": c.get("contact_name") or schools[0] or "Procurement",
-        "contact_details": c.get("contact_details") or schools[2] or "Supplier portal",
+        "contact_email": contact if "@" in contact else "",
+        "contact_phone": ("" if "@" in contact else contact) or schools[2],
+        "subtotal": "", "discount": "", "tax": "", "charges": "", "grand_total": "", "offer_validity": "",
     }
     items = c.get("items", [])
-    if c.get("kind") != "RFP":
+    name = "service" if proposal else "item"
+    pricing = [{
+        name + "1": item["name"], "specification1": item_text(item, True).partition("\n")[2],
+        "uom1": item.get("unit") or "", "qty1": item["quantity"], "price1": "", "total1": "",
+    } for item in items]
+    groups = {"{{qty": pricing}
+    if not proposal:
         fields.update(
+            procurement_subject=document.title,
             delivery_location=c.get("delivery_place") or c.get("location") or schools[0] or "See invitation",
             required_delivery_date=display_date(c.get("required_delivery_date")) or "Not specified",
             specification_attachments=c.get("instructions") or "See invitation",
+            proposed_delivery_date="", supplier_quote_reference="",
         )
-        rows = [{
-            "item_name": item["name"], "item_specification": item_text(item, True).partition("\n")[2],
-            "unit": item.get("unit", ""), "qty": item["quantity"],
-        } for item in items]
-        return fields, rows
+        return fields, groups
 
-    criteria = [f"{entry['name']} ({entry['weight']}%)" for entry in c.get("criteria", [])]
-    if c.get("price_weight") is not None:
-        criteria += [f"Price ({c['price_weight']}%)", f"Quality pass mark: {c.get('pass_mark', '')}/100"]
-    fields.update(
-        project_background_and_objectives=c.get("overview") or c.get("work_title") or document.title,
-        scope_of_services_and_requirements="\n".join(item_text(item, True) for item in items),
-        service_location=c.get("location") or schools[0],
-        duration_and_start_date=c.get("work_window") or "See invitation",
-        evaluation_criteria_and_weightings="; ".join(criteria) or "See invitation",
-        supporting_documents=c.get("instructions") or "See invitation",
-    )
-    rows = [{
-        "deliverable_1": entry["name"], "acceptance_requirement_1": entry.get("acceptance") or "",
-        "target_date_1": display_date(entry.get("target_date") or c.get("finish_by")),
+    groups["{{deliverable"] = [{
+        "deliverable1": entry["name"], "acceptance1": entry.get("acceptance") or "",
+        "milestone_date1": display_date(entry.get("target_date") or c.get("finish_by")),
     } for entry in c.get("deliverables") or items]
-    return fields, rows
+    criteria = [{"criterion1": entry["name"], "weight1": f"{entry['weight']}%"} for entry in c.get("criteria", [])]
+    if c.get("price_weight") is not None:
+        criteria.append({"criterion1": "Price", "weight1": f"{c['price_weight']}%"})
+    if c.get("pass_mark") is not None:
+        criteria.append({"criterion1": "Quality pass mark", "weight1": f"{c['pass_mark']}/100"})
+    groups["{{criterion"] = criteria or [{"criterion1": "See invitation", "weight1": ""}]
+    submissions = [entry["name"] + (" (required)" if entry.get("required") else " (optional)")
+                   for entry in c.get("submission_items", [])]
+    fields.update(
+        project_title=c.get("work_title") or document.title,
+        project_background=c.get("overview") or document.title,
+        project_objectives="\n".join(row["deliverable1"] for row in groups["{{deliverable"]),
+        scope_of_services="\n".join(item["name"] for item in items),
+        technical_requirements="\n".join(row["specification1"] for row in pricing if row["specification1"]),
+        service_location=c.get("location") or schools[0], duration_and_start=c.get("work_window") or "See invitation",
+        technical_attachments="\n".join(filter(None, [c.get("instructions"), *submissions])) or "See invitation",
+        supplier_proposal_reference="", pricing_basis_and_assumptions="", exclusions_and_optional_costs="",
+        proposed_start_date="", proposed_completion="", financial_attachments="",
+        supplier_contact_and_role="", supplier_contact_details="",
+    )
+    return fields, groups
 
 
 def word_document(document):
-    proposal = document.content.get("kind") == "RFP"
-    fields, rows = document_fields(document)
-    template = TEMPLATES / ("RFP.docx" if proposal else "RFQ.docx")
-    marker = "{{deliverable_" if proposal else "{{item_name}}"
-    result = fill_template(template.read_bytes(), fields, rows=rows, marker=marker)
+    fields, groups = document_fields(document)
+    template = TEMPLATES / ("RFP.docx" if document.content.get("kind") == "RFP" else "RFQ.docx")
+    result = fill_template(template.read_bytes(), fields, row_groups=groups)
     return result, "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 
 
