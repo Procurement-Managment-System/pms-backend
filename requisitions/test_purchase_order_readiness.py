@@ -16,6 +16,18 @@ from .tests import RequisitionTestBase, SolicitationSetup
 
 
 class PurchaseOrderReadinessTests(SolicitationSetup, RequisitionTestBase):
+    def test_manual_order_includes_only_selected_approved_lines(self):
+        item = self.requisition.items.get()
+        self.requisition.items.create(custom_name="Spare", quantity=1, estimated_unit_cost=10)
+        url = reverse("requisition-purchase-order-generate", args=[self.requisition.pk])
+        payload = {"supplier": self.suppliers[0].pk, "priced_items_only": True, "line_prices": []}
+        self.assertEqual(self.client.post(url, payload, format="json").status_code, 400)
+        payload["line_prices"] = [{"requisition_item": item.pk, "unit_price": "5.00"}]
+        response = self.client.post(url, payload, format="json")
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertEqual([line["requisition_item"] for line in response.data["lines"]], [item.pk])
+        self.assertEqual(response.data["total"], "10.00")
+
     @override_settings(EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend")
     def test_cfo_signature_dispatches_awarded_purchase_order_to_supplier(self):
         from django.core import mail
