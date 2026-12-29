@@ -587,7 +587,10 @@ class CatalogueWorkflowTests(APITestCase):
         self.assertTrue(all(item['estimated_unit_cost'] is None for item in detail['items']))
         # The requester still sees their own request's amounts.
         self.client.force_authenticate(self.requester)
-        self.assertEqual(self.client.get(reverse('requisition-detail', args=[req.pk])).data['items'][0]['estimated_unit_cost'], '120.00')
+        detail = self.client.get(reverse('requisition-detail', args=[req.pk])).data
+        prices = {item['catalogue_item']: item['estimated_unit_cost'] for item in detail['items']}
+        self.assertEqual(prices[self.book.pk], '120.00')
+        self.assertIsNone(prices[self.service.pk])
 
     def test_entered_estimate_must_be_positive(self):
         req = self.draft()
