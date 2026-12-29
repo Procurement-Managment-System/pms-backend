@@ -18,6 +18,7 @@ from django.contrib.auth.models import Group
 from django.core import mail
 from django.core.files.storage import FileSystemStorage
 from django.core.files.uploadedfile import SimpleUploadedFile
+from django.test import override_settings
 from django.urls import reverse
 from django.utils import timezone
 from PIL import Image
@@ -51,7 +52,11 @@ def role(name, group):
     return user
 
 
-@__import__("django.test", fromlist=["override_settings"]).override_settings(SUPPLIER_REGISTRATION_INVITATION_REQUIRED=False)
+@override_settings(
+    SUPPLIER_REGISTRATION_INVITATION_REQUIRED=False,
+    # Isolate the registration throttle from other tests using the same test client IP.
+    CACHES={"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache", "LOCATION": "p8-lifecycle"}},
+)
 class P8LifecycleTests(BudgetHolderApprovalSetup, TemporaryMediaMixin, APITestCase):
     payload = RequisitionTestBase.payload
 
