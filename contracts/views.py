@@ -203,7 +203,7 @@ class ContractView(APIView):
         if requisition := serializer.validated_data.get("requisition"):
             requisition = type(requisition).objects.select_for_update().get(pk=requisition.pk)
             if Contract.objects.filter(requisition=requisition).exists():
-                raise serializers.ValidationError({"requisition": "A service contract already exists for this request."})
+                raise serializers.ValidationError({"requisition": "A contract already exists for this request."})
             serializer.validate_service_requisition(serializer.validated_data, requisition)
         contract = serializer.save(created_by=actor(request))
         if document:
@@ -235,7 +235,33 @@ class ContractView(APIView):
 
 class ContractGenerateView(ContractView):
     permission_classes = [CanAccessProcurement, AuditorReadOnly]
-    http_method_names = ["post", "options"]
+    http_method_names = ["get", "post", "options"]
+
+    def get(self, request, requisition_id):
+        """Download the awarded draft before uploading a signed copy. Never save it."""
+        from django.http import HttpResponse
+        from requisitions.models import Requisition
+        from requisitions.orders import _check_order_access
+        from .services import service_contract_draft_data
+        from .templates import DOCX, export_contract
+
+        requisition = get_object_or_404(Requisition, pk=requisition_id)
+        _check_order_access(request, requisition)
+        data = service_contract_draft_data(requisition, {})
+        draft = Contract(
+            requisition=requisition, department=requisition.department, supplier_id=data["supplier"],
+            kind=data["kind"], value=data["value"], title=data["title"], description=data["description"],
+        )
+        fields = {"supplier": draft.supplier, "department": draft.department,
+                  "kind": draft.kind, "value": draft.value}
+        ContractSerializer(context={"request": request}).validate_service_requisition(fields, requisition)
+        draft.service_lines = fields["service_lines"]
+        draft.winning_quote = fields.get("winning_quote")
+        draft.award = fields.get("award")
+        content, _ = export_contract(draft)
+        response = HttpResponse(content, content_type=DOCX)
+        response["Content-Disposition"] = f'attachment; filename="Contract-REQ-{requisition.pk}.docx"'
+        return response
 
     @transaction.atomic
     def post(self, request, requisition_id):
@@ -245,8 +271,6 @@ class ContractGenerateView(ContractView):
 
         requisition = get_object_or_404(Requisition.objects.select_for_update(), pk=requisition_id)
         _check_order_access(request, requisition)
-        if requisition.request_type not in (Requisition.RequestType.SERVICES, Requisition.RequestType.MIXED):
-            raise serializers.ValidationError({"requisition": "Select a services or mixed requisition."})
         return self.create_contract(request, service_contract_draft_data(requisition, request.data))
 
 

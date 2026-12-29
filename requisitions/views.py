@@ -3244,7 +3244,7 @@ class SolicitationAwardFinalizeView(generics.GenericAPIView):
             from .orders import allowed_documents, default_document
             document = request.data.get("next_document") or default_document(award.requisition)
             if document and document not in allowed_documents(award.requisition):
-                raise ValidationError({"next_document": "Goods are ordered on a purchase order. Choose a purchase order."})
+                raise ValidationError({"next_document": "Choose a purchase order or a contract."})
             award.next_document = document
             award.status = Award.Status.FINALIZED
             award.finalized_at = timezone.now()
@@ -3492,7 +3492,7 @@ class PurchaseOrderListView(generics.GenericAPIView):
         ))
         if not CanAccessProcurement().has_permission(request, self):
             if is_cfo(request.user):
-                orders = orders.filter(delivery_status=PurchaseOrder.DeliveryStatus.SENT)
+                orders = orders.filter(PurchaseOrder.cfo_visible_q())
             elif CanAccessFinance().has_permission(request, self):
                 orders = orders.filter(signing_state="SIGNED", delivery_status="SENT", distribution_recipient_ids__contains=[request.user.pk])
             elif IsStoreManager().has_permission(request, self):
@@ -3589,7 +3589,7 @@ class PurchaseOrderDetailView(generics.GenericAPIView):
         )
         if not CanAccessProcurement().has_permission(request, self) and CanAccessFinance().has_permission(request, self):
             cfo = is_cfo(request.user)
-            if not ((cfo and order.delivery_status == "SENT") or (order.signing_state == "SIGNED" and order.delivery_status == "SENT" and request.user.pk in order.distribution_recipient_ids)):
+            if not ((cfo and order.visible_to_cfo) or (order.signing_state == "SIGNED" and order.delivery_status == "SENT" and request.user.pk in order.distribution_recipient_ids)):
                 raise PermissionDenied("This purchase order has not been shared with you.")
         elif not CanAccessProcurement().has_permission(request, self) and IsStoreManager().has_permission(request, self):
             if order.delivery_status != "SENT" or (order.signing_state == "SIGNED" and request.user.pk not in order.distribution_recipient_ids):

@@ -150,8 +150,30 @@ class AwardNextDocumentTests(AwardBudgetRevisionTests):
     def test_goods_go_on_a_purchase_order(self):
         award = self.award(self.quote("90.00"))
         self.assertEqual(award["next_document"], "PURCHASE_ORDER")
-        self.assertEqual(self.finalize_with(award, "CONTRACT").status_code, 400)
+        self.assertEqual(self.finalize_with(award, "INVALID").status_code, 400)
         self.assertEqual(self.finalize_with(award, "PURCHASE_ORDER").data["next_document"], "PURCHASE_ORDER")
+
+    def test_goods_can_be_awarded_to_a_contract(self):
+        from .serializers import RequisitionSerializer
+        quote = self.quote("90.00")
+        award = self.award(quote)
+        self.assertEqual(self.finalize_with(award, "CONTRACT").data["next_document"], "CONTRACT")
+        SupplierQuote.objects.filter(pk=quote.pk).update(status=SupplierQuote.Status.AWARDED)
+        self.requisition.refresh_from_db()
+        data = RequisitionSerializer(self.requisition).data
+        self.assertIsNone(data["purchase_order_award"])
+        self.assertEqual(data["contract_award"]["next_document"], "CONTRACT")
+        url = reverse("contract-generate", args=[self.requisition.pk])
+        draft = self.client.get(url)
+        self.assertEqual(draft.status_code, 200, getattr(draft, "data", None))
+        self.assertTrue(draft.content.startswith(b"PK"))
+        created = self.client.post(url, {
+            "title": "Goods agreement", "start_date": "2027-01-01", "end_date": "2027-02-01",
+            "description": "Delivery to the school", "obligations": "Supply the awarded items",
+        }, format="json")
+        self.assertEqual(created.status_code, 201, created.data)
+        self.assertEqual(created.data["kind"], "GOODS")
+        self.assertEqual(self.order(quote, "90.00").status_code, 400)
 
     def test_a_mixed_request_chosen_for_a_contract_gets_no_purchase_order(self):
         from .models import Requisition

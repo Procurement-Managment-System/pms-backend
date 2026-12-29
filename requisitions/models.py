@@ -599,6 +599,15 @@ class PurchaseOrder(models.Model):
     def reference(self):
         return f"PO-{self.pk:06d}"
 
+    @staticmethod
+    def cfo_visible_q():
+        """Orders a CFO may see: sent ones, and ones in or past the CFO signing queue."""
+        return Q(delivery_status="SENT") | Q(signing_state__in=["PENDING_CFO", "SIGNED"])
+
+    @property
+    def visible_to_cfo(self):
+        return self.delivery_status == self.DeliveryStatus.SENT or self.signing_state in ("PENDING_CFO", "SIGNED")
+
     @property
     def status(self):
         if self.disputed_at:

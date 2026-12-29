@@ -18,6 +18,7 @@ from django.contrib.auth.models import Group
 from django.core import mail
 from django.core.files.storage import FileSystemStorage
 from django.core.files.uploadedfile import SimpleUploadedFile
+from django.test import override_settings
 from django.urls import reverse
 from django.utils import timezone
 from PIL import Image
@@ -51,7 +52,7 @@ def role(name, group):
     return user
 
 
-@__import__("django.test", fromlist=["override_settings"]).override_settings(SUPPLIER_REGISTRATION_INVITATION_REQUIRED=False)
+@override_settings(SUPPLIER_REGISTRATION_INVITATION_REQUIRED=False)
 class P8LifecycleTests(BudgetHolderApprovalSetup, TemporaryMediaMixin, APITestCase):
     payload = RequisitionTestBase.payload
 
@@ -117,6 +118,12 @@ class P8LifecycleTests(BudgetHolderApprovalSetup, TemporaryMediaMixin, APITestCa
             "password": "P8-North-Ridge!Secure-Password", "password_confirm": "P8-North-Ridge!Secure-Password",
         }
         self.client.force_authenticate(None)
+        # Three lifecycle tests share this helper. Each scenario gets its own
+        # cache, while both requests in it share the normal registration quota.
+        self.enterContext(self.settings(CACHES={"default": {
+            "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
+            "LOCATION": self.id(),
+        }}))
         with patch("suppliers.services.send_mail") as sent:
             self.assertEqual(self.client.post(reverse("supplier-register-request-code"),
                                               {"email": payload["email"]}, format="json").status_code, 200)
