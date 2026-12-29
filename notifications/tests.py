@@ -148,6 +148,20 @@ class FinanceNotificationTests(BudgetHolderApprovalSetup, APITestCase):
         self.assertEqual(response.data["results"][0]["request_url"], f"http://testserver/api/finance/review/{requisition.pk}/")
         self.assertTrue(response.data["results"][0]["action_required"])
 
+    def test_inbox_loads_each_route_once_however_many_alerts(self):
+        from requisitions import services
+
+        for _ in range(4):
+            self.pending()
+        self.client.force_authenticate(self.finance_user)
+        with patch.object(services, "_load_approval_stages", wraps=services._load_approval_stages) as load:
+            response = self.client.get(self.url)
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(len(response.data["results"]), 4)
+        self.assertTrue(all(item["action_required"] for item in response.data["results"]))
+        # All four requests share one route, so it is validated once, not per alert.
+        self.assertEqual(load.call_count, 1)
+
     def test_repeated_workflow_alerts_preserve_read_state_and_delivery(self):
         requisition = self.pending()
         alert = self.alert(requisition)

@@ -178,6 +178,15 @@ def reviewer_assignments_for_request(requisition):
 
 
 def organisational_reviewers(requisition):
+    from core.read_cache import remember
+
+    return list(remember(
+        ("organisational-reviewers", requisition.pk, requisition.department_id, requisition.shop_id),
+        lambda: _organisational_reviewers(requisition),
+    ))
+
+
+def _organisational_reviewers(requisition):
     if requisition.shop_id:
         from requisitions.services import shop_budget_holders
 

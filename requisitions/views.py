@@ -1,6 +1,7 @@
 import mimetypes
 import re
 
+from core.read_cache import cached_read
 from django.db import transaction
 from django.db.models import Exists, F, OuterRef, Prefetch, Q
 from django.contrib.auth import get_user_model
@@ -456,7 +457,10 @@ class RequisitionAccessMixin:
         if acts_as_admin(user):
             return queryset
         from .catalogue_workflow_api import can_read
-        catalogue_ids = [item.pk for item in queryset.filter(routing_mode='catalogue') if can_read(item, user)]
+        from core.read_cache import remember
+        # Review queues call get_queryset several times in one request.
+        catalogue_ids = remember(("readable-catalogue-requests", user.pk), lambda: tuple(
+            item.pk for item in queryset.filter(routing_mode='catalogue') if can_read(item, user)))
         original_queryset = queryset
         def include_catalogue(legacy):
             return original_queryset.filter(Q(pk__in=legacy.values('pk')) | Q(pk__in=catalogue_ids))
@@ -2342,6 +2346,7 @@ class RequisitionReviewListView(RequisitionAccessMixin, APIView):
         ],
         responses={200: RequisitionPageSerializer, 400: OpenApiTypes.OBJECT},
     )
+    @cached_read
     def get(self, request):
         user = current_user(request)
         requisitions = self.get_review_queryset(user)
