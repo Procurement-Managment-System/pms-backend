@@ -6,6 +6,13 @@ from .models import Delegation
 
 
 def request_school(requisition):
+    from core.read_cache import remember
+
+    return remember(("request-school", requisition.pk, requisition.department_id),
+                    lambda: _request_school(requisition))
+
+
+def _request_school(requisition):
     value = getattr(requisition, 'campus', '') or getattr(requisition, 'school', '')
     if value:
         return getattr(value, 'name', value)
@@ -18,6 +25,15 @@ def request_school(requisition):
 
 
 def escalation_rule(requisition, level):
+    from core.read_cache import remember
+
+    return remember(
+        ("escalation-rule", requisition.pk, requisition.workflow_route_id, getattr(level, "pk", level)),
+        lambda: _escalation_rule(requisition, level),
+    )
+
+
+def _escalation_rule(requisition, level):
     from django.db.models import Q
     from configuration.models import EscalationRule
     school = request_school(requisition)
