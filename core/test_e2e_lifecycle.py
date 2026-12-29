@@ -200,6 +200,10 @@ class P8LifecycleTests(BudgetHolderApprovalSetup, TemporaryMediaMixin, APITestCa
         attachment = quotes[0]["attachments"][0]
         download = client.get(attachment["download_url"])
         self.assertEqual(b"".join(download.streaming_content), b"%PDF-1.4 p8 offer")
+        declaration = client.post("/api/procurement/coi-declarations/", {
+            "requisition": request.pk, "status": "none",
+        }, format="json")
+        self.assertEqual(declaration.status_code, 201, declaration.data)
         evaluation = client.post("/api/procurement/bid-evaluations/", {
             "requisition": request.pk, "criteria": "Price and delivery", "score": "90.00",
             "recommendation": "award", "notes": "Lowest compliant offer.",
