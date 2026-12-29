@@ -1164,18 +1164,18 @@ class CatalogueHolderTests(APITestCase):
         procurement.groups.add(Group.objects.get_or_create(name='Procurement Officer')[0])
         req = self.submitted()
         self.assertEqual(self.stages(req), [('Review', 'current'), ('Approval', 'upcoming'),
-                                            ('Finance budget check', 'upcoming'), ('Procurement', 'upcoming')])
+                                            ('Finance budget check', 'upcoming'), ('Sourcing', 'upcoming')])
 
         req = self.school_approved()
         self.assertEqual(self.stages(req), [('Review', 'completed'), ('Approval', 'completed'),
-                                            ('Finance budget check', 'current'), ('Procurement', 'upcoming')])
+                                            ('Finance budget check', 'current'), ('Sourcing', 'upcoming')])
 
         escalation = req.catalogue_escalations.get()
         with self.captureOnCommitCallbacks(execute=True):
             self.call(self.finance, reverse('catalogue-escalation-decision', args=[escalation.pk]),
                 {'action': 'approve', 'reason': '', 'revision': req.catalogue_revision})
         self.assertEqual(self.stages(req), [('Review', 'completed'), ('Approval', 'completed'),
-                                            ('Finance budget check', 'completed'), ('Procurement', 'current')])
+                                            ('Finance budget check', 'completed'), ('Sourcing', 'current')])
 
 
 @override_settings(OIDC_ISSUER='https://auth.example.test', PMS_SSO_ENABLED=True)

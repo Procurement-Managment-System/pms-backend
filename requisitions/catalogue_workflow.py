@@ -921,5 +921,6 @@ def approval_stages(req):
     else:
         state = 'upcoming'
     order += 1
-    rows.append(stage(PROCUREMENT_STAGE_ID, 'Procurement', order, 'Procurement', state))
+    # Named Sourcing: a configured higher approval may itself be called Procurement.
+    rows.append(stage(PROCUREMENT_STAGE_ID, 'Sourcing', order, 'Procurement', state))
     return rows
