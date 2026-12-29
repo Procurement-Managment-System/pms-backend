@@ -753,6 +753,9 @@ def approval_stages(requisition):
     current one, rejected, upcoming, not required (an approval limit finished
     the workflow before it) or not reached (the request was rejected first).
     """
+    if requisition.routing_mode == "catalogue":
+        from .catalogue_workflow import approval_stages as catalogue_stages
+        return catalogue_stages(requisition)
     if requisition.submitted_at is not None:
         reviews = [
             review

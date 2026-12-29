@@ -1151,6 +1151,29 @@ class CatalogueHolderTests(APITestCase):
         self.assertEqual((holder['stage'], holder['label']), ('Sourcing', 'Procurement Officer – Paul'))
         self.assertTrue(Notification.objects.filter(recipient=self.requester, title='Request approved').exists())
 
+    def stages(self, req):
+        self.client.force_authenticate(self.requester)
+        stages = self.client.get(reverse('requisition-tracking', args=[req.pk])).data['approval_stages']
+        return [(stage['name'], stage['state']) for stage in stages]
+
+    def test_progress_follows_the_catalogue_workflow_to_finance_then_procurement(self):
+        procurement = get_user_model().objects.create_user('catalogue-buyer-2')
+        procurement.groups.add(Group.objects.get_or_create(name='Procurement Officer')[0])
+        req = self.submitted()
+        self.assertEqual(self.stages(req), [('Review', 'current'), ('Approval', 'upcoming'),
+                                            ('Finance budget check', 'upcoming'), ('Procurement', 'upcoming')])
+
+        req = self.school_approved()
+        self.assertEqual(self.stages(req), [('Review', 'completed'), ('Approval', 'completed'),
+                                            ('Finance budget check', 'current'), ('Procurement', 'upcoming')])
+
+        escalation = req.catalogue_escalations.get()
+        with self.captureOnCommitCallbacks(execute=True):
+            self.call(self.finance, reverse('catalogue-escalation-decision', args=[escalation.pk]),
+                {'action': 'approve', 'reason': '', 'revision': req.catalogue_revision})
+        self.assertEqual(self.stages(req), [('Review', 'completed'), ('Approval', 'completed'),
+                                            ('Finance budget check', 'completed'), ('Procurement', 'current')])
+
 
 @override_settings(OIDC_ISSUER='https://auth.example.test', PMS_SSO_ENABLED=True)
 class RequestAnyPlacePermissionTests(APITestCase):
