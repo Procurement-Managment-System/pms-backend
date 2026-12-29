@@ -334,9 +334,11 @@ def pdf_document(document):
         line("Technical requirements and standards", fields["technical_requirements"])
         heading("03  DELIVERABLES AND MILESTONES")
         for row in groups["{{deliverable"]:
+            reserve(42)
             line("Deliverable", row["deliverable1"])
-            line("Acceptance requirement", row["acceptance1"] or "See scope")
-            line("Target date", row["milestone_date1"])
+            acceptance = row["acceptance1"] or "See scope"
+            target = row["milestone_date1"] or "See invitation"
+            line("Acceptance requirement", f"{acceptance}  /  Target date: {target}")
         line("Service location", fields["service_location"])
         line("Duration / start date", fields["duration_and_start"])
         heading("04  EVALUATION CRITERIA")
