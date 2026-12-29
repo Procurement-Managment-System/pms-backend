@@ -152,54 +152,69 @@ def excel_document(document):
 def document_fields(document):
     c = document.content
     schools = school_header(c)
+    proposal = c.get("kind") == "RFP"
+
     def deadline(key):
         return format_kampala_datetime(c[key]) if c.get(key) else "See invitation"
 
+    contact = c.get("contact_details") or ""
     fields = {
-        "rfq_reference": document.reference, "rfp_reference": document.reference,
-        "subject": document.title, "issue_date": display_date(c.get("issued_on")),
-        "submission_deadline": deadline("closing_at"), "opening_datetime": deadline("opening_at"),
-        "supplier_name": c.get("supplier_name") or "________________________",
+        "reference": document.reference, "issue_date": display_date(c.get("issued_on")),
+        "deadline": deadline("closing_at"), "opening_datetime": deadline("opening_at"),
+        "supplier_name": c.get("supplier_name") or "", "currency": c.get("currency") or "UGX",
         "contact_name": c.get("contact_name") or schools[0] or "Procurement",
-        "contact_details": c.get("contact_details") or schools[2] or "Supplier portal",
+        "contact_email": contact if "@" in contact else "",
+        "contact_phone": ("" if "@" in contact else contact) or schools[2],
+        "subtotal": "", "discount": "", "tax": "", "charges": "", "grand_total": "", "offer_validity": "",
     }
     items = c.get("items", [])
-    if c.get("kind") != "RFP":
+    name = "service" if proposal else "item"
+    pricing = [{
+        name + "1": item["name"], "specification1": item_text(item, True).partition("\n")[2],
+        "uom1": item.get("unit") or "", "qty1": item["quantity"], "price1": "", "total1": "",
+    } for item in items]
+    groups = {"{{qty": pricing}
+    if not proposal:
         fields.update(
+            procurement_subject=document.title,
             delivery_location=c.get("delivery_place") or c.get("location") or schools[0] or "See invitation",
             required_delivery_date=display_date(c.get("required_delivery_date")) or "Not specified",
             specification_attachments=c.get("instructions") or "See invitation",
+            proposed_delivery_date="", supplier_quote_reference="",
         )
-        rows = [{
-            "item_name": item["name"], "item_specification": item_text(item, True).partition("\n")[2],
-            "unit": item.get("unit", ""), "qty": item["quantity"],
-        } for item in items]
-        return fields, rows
+        return fields, groups
 
-    criteria = [f"{entry['name']} ({entry['weight']}%)" for entry in c.get("criteria", [])]
-    if c.get("price_weight") is not None:
-        criteria += [f"Price ({c['price_weight']}%)", f"Quality pass mark: {c.get('pass_mark', '')}/100"]
-    fields.update(
-        project_background_and_objectives=c.get("overview") or c.get("work_title") or document.title,
-        scope_of_services_and_requirements="\n".join(item_text(item, True) for item in items),
-        service_location=c.get("location") or schools[0],
-        duration_and_start_date=c.get("work_window") or "See invitation",
-        evaluation_criteria_and_weightings="; ".join(criteria) or "See invitation",
-        supporting_documents=c.get("instructions") or "See invitation",
-    )
-    rows = [{
-        "deliverable_1": entry["name"], "acceptance_requirement_1": entry.get("acceptance") or "",
-        "target_date_1": display_date(entry.get("target_date") or c.get("finish_by")),
+    groups["{{deliverable"] = [{
+        "deliverable1": entry["name"], "acceptance1": entry.get("acceptance") or "",
+        "milestone_date1": display_date(entry.get("target_date") or c.get("finish_by")),
     } for entry in c.get("deliverables") or items]
-    return fields, rows
+    criteria = [{"criterion1": entry["name"], "weight1": f"{entry['weight']}%"} for entry in c.get("criteria", [])]
+    if c.get("price_weight") is not None:
+        criteria.append({"criterion1": "Price", "weight1": f"{c['price_weight']}%"})
+    if c.get("pass_mark") is not None:
+        criteria.append({"criterion1": "Quality pass mark", "weight1": f"{c['pass_mark']}/100"})
+    groups["{{criterion"] = criteria or [{"criterion1": "See invitation", "weight1": ""}]
+    submissions = [entry["name"] + (" (required)" if entry.get("required") else " (optional)")
+                   for entry in c.get("submission_items", [])]
+    fields.update(
+        project_title=c.get("work_title") or document.title,
+        project_background=c.get("overview") or document.title,
+        project_objectives="\n".join(row["deliverable1"] for row in groups["{{deliverable"]),
+        scope_of_services="\n".join(item["name"] for item in items),
+        technical_requirements="\n".join(row["specification1"] for row in pricing if row["specification1"]),
+        service_location=c.get("location") or schools[0], duration_and_start=c.get("work_window") or "See invitation",
+        technical_attachments="\n".join(filter(None, [c.get("instructions"), *submissions])) or "See invitation",
+        supplier_proposal_reference="", pricing_basis_and_assumptions="", exclusions_and_optional_costs="",
+        proposed_start_date="", proposed_completion="", financial_attachments="",
+        supplier_contact_and_role="", supplier_contact_details="",
+    )
+    return fields, groups
 
 
 def word_document(document):
-    proposal = document.content.get("kind") == "RFP"
-    fields, rows = document_fields(document)
-    template = TEMPLATES / ("RFP.docx" if proposal else "RFQ.docx")
-    marker = "{{deliverable_" if proposal else "{{item_name}}"
-    result = fill_template(template.read_bytes(), fields, rows=rows, marker=marker)
+    fields, groups = document_fields(document)
+    template = TEMPLATES / ("RFP.docx" if document.content.get("kind") == "RFP" else "RFQ.docx")
+    result = fill_template(template.read_bytes(), fields, row_groups=groups)
     return result, "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 
 
@@ -233,7 +248,7 @@ def pdf_document(document):
         stream.set_data('\n'.join(commands).encode('cp1252', errors='replace'))
         page[NameObject('/Contents')] = writer._add_object(stream)
 
-    fields, rows = document_fields(document)
+    fields, groups = document_fields(document)
     proposal = content.get("kind") == "RFP"
     title = "REQUEST FOR PROPOSAL" if proposal else "REQUEST FOR QUOTATION"
 
@@ -258,7 +273,7 @@ def pdf_document(document):
         nonlocal y
         reserve(48)
         y -= 21
-        rect(42, y, 511, 20, "0.14 0.23 0.47")
+        rect(42, y, 511, 20, "0.09 0.18 0.29")
         text(50, y + 6, label, 9, True, "1 1 1")
         y -= 4
 
@@ -271,56 +286,103 @@ def pdf_document(document):
                 text(49, y, segment)
         y -= 5
 
-    heading("DOCUMENT DETAILS / TIMELINE")
-    line("Subject", fields["subject"])
-    line("Supplier / business", fields["supplier_name"])
-    line("Issued", fields["issue_date"])
-    reserve(32)
-    text(49, y - 12, "SUBMISSION DEADLINE", 9, True)
-    text(49, y - 25, fields["submission_deadline"], 10, True)
-    y -= 31
-    line("Opening date / time", fields["opening_datetime"])
-    if proposal:
-        heading("PROJECT OVERVIEW")
-        line("Overview", fields["project_background_and_objectives"])
-        heading("SCOPE OF SERVICES")
-        line("Requirements", fields["scope_of_services_and_requirements"])
-        heading("DELIVERABLES AND MILESTONES")
-        for row in rows:
-            line("Deliverable", row["deliverable_1"])
-            line("Acceptance requirement", row["acceptance_requirement_1"] or "See scope")
-            line("Target date", row["target_date_1"])
-        heading("PERFORMANCE LOCATION AND DURATION")
-        line("Location", fields["service_location"])
-        line("Duration / start date", fields["duration_and_start_date"])
-        heading("EVALUATION CRITERIA")
-        line("Weightings", fields["evaluation_criteria_and_weightings"])
-        heading("SUPPORTING DOCUMENTS AND CONTACT")
-        line("Attachments / terms of reference", fields["supporting_documents"])
-    else:
-        heading("DELIVERY REQUIREMENTS")
-        line("Deliver to", fields["delivery_location"])
-        line("Required delivery date", fields["required_delivery_date"])
-        heading("ITEMS AND SPECIFICATIONS")
-        for x, label in ((49, "NO."), (80, "ITEM / SPECIFICATION"), (435, "UOM"), (510, "QTY")):
+    def contact():
+        heading("PROCUREMENT CONTACT")
+        line(fields["contact_name"], " / ".join(filter(None, [fields["contact_email"], fields["contact_phone"]])) or "Supplier portal")
+
+    def pricing():
+        nonlocal y
+        heading("05  SERVICE PRICING" if proposal else "02  ITEMS, SPECIFICATIONS AND PRICING")
+        description = "SERVICE / DELIVERABLE" if proposal else "ITEM / SPECIFICATION"
+        for x, label in ((49, "NO."), (78, description), (304, "UOM"), (355, "QTY"), (403, "UNIT PRICE"), (484, "LINE TOTAL")):
             text(x, y - 11, label, 8, True)
         y -= 17
-        for index, row in enumerate(rows, 1):
-            reserve(22)
+        for index, row in enumerate(groups["{{qty"], 1):
+            reserve(27)
+            rect(42, y - 17, 511, 17, "0.94 0.96 0.95")
             text(49, y - 13, f"{index:02}", 9, True)
-            text(435, y - 13, row["unit"], 8)
-            text(510, y - 13, row["qty"], 8)
-            for part in (row["item_name"] + "\n" + row["item_specification"]).splitlines():
-                for segment in wrap(part, 61):
+            text(304, y - 13, row["uom1"], 8)
+            text(355, y - 13, row["qty1"], 8)
+            text(403, y - 13, "____________", 8)
+            text(484, y - 13, "____________", 8)
+            name = row["service1" if proposal else "item1"]
+            for part in (name + "\n" + row["specification1"]).splitlines():
+                for segment in wrap(part, 40):
                     reserve(13)
                     y -= 13
-                    text(80, y, segment)
+                    text(78, y, segment)
             y -= 7
-        heading("SUPPORTING SPECIFICATIONS")
-        line("Attachments / schedules", fields["specification_attachments"])
-        heading("PROCUREMENT CONTACT")
-    line("Contact person", fields["contact_name"])
-    line("Email / telephone", fields["contact_details"])
+        reserve(85)
+        for label in ("Subtotal", "Discount", "VAT / tax", "Delivery / other charges", "Grand total"):
+            y -= 15
+            text(308, y, label, 9, label == "Grand total")
+            text(448, y, "__________________")
+        y -= 6
+
+    heading("01 / PROJECT BRIEF" if proposal else "SUPPLIER ENQUIRY")
+    line("Project" if proposal else "Subject", fields["project_title" if proposal else "procurement_subject"])
+    line("Issue date", fields["issue_date"])
+    reserve(32)
+    text(49, y - 12, "SUBMISSION DEADLINE", 9, True)
+    text(49, y - 25, fields["deadline"], 10, True)
+    y -= 31
+    line("Bid opening", fields["opening_datetime"])
+    blank = "________________________"
+    if proposal:
+        heading("01  CONTEXT AND INTENDED OUTCOMES")
+        line("Project background", fields["project_background"])
+        line("Objectives and expected outcomes", fields["project_objectives"])
+        heading("02  SCOPE AND TECHNICAL REQUIREMENTS")
+        line("Scope of services", fields["scope_of_services"])
+        line("Technical requirements and standards", fields["technical_requirements"])
+        heading("03  DELIVERABLES AND MILESTONES")
+        for row in groups["{{deliverable"]:
+            reserve(42)
+            line("Deliverable", row["deliverable1"])
+            acceptance = row["acceptance1"] or "See scope"
+            target = row["milestone_date1"] or "See invitation"
+            line("Acceptance requirement", f"{acceptance}  /  Target date: {target}")
+        line("Service location", fields["service_location"])
+        line("Duration / start date", fields["duration_and_start"])
+        heading("04  EVALUATION CRITERIA")
+        for row in groups["{{criterion"]:
+            line(row["criterion1"], row["weight1"])
+        line("Supporting documents and terms of reference", fields["technical_attachments"])
+        contact()
+        finish()
+        page_number += 1
+        commands.clear()
+        y = header()
+        heading("02 / FINANCIAL PROPOSAL - COMMERCIAL SCHEDULE")
+        line("Supplier / service provider", fields["supplier_name"] or blank)
+        line("Supplier proposal reference", blank)
+        line("Project", fields["project_title"])
+        line("Proposal currency", fields["currency"])
+        pricing()
+        heading("06  BASIS OF PRICING")
+        line("Cost breakdown and assumptions", blank)
+        line("Exclusions and optional costs", blank)
+        heading("07  IMPLEMENTATION AND VALIDITY")
+        line("Proposed commencement", blank)
+        line("Proposed completion / duration", blank)
+        line("Offer validity", blank)
+        line("Financial attachments", blank)
+        heading("08  SUPPLIER CONTACT")
+        line("Contact name and role", blank)
+        line("Email / telephone", blank)
+    else:
+        heading("01  SUPPLIER AND DELIVERY")
+        line("Supplier / business name", fields["supplier_name"] or blank)
+        line("Delivery location", fields["delivery_location"])
+        line("Required delivery date", fields["required_delivery_date"])
+        line("Quotation currency", fields["currency"])
+        pricing()
+        heading("03  QUOTATION PARTICULARS")
+        line("Supplier proposed delivery", blank)
+        line("Offer validity", blank)
+        line("Supplier quotation reference", blank)
+        line("Specifications / attachments", fields["specification_attachments"])
+        contact()
     finish()
     output = BytesIO()
     writer.write(output)
