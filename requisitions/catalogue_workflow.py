@@ -828,3 +828,98 @@ def correct_group(group_id, user, data, revision):
     refresh_request(req)
     notify_tasks(req)
     return group
+
+
+# Synthetic stage ids: negative, so they never match an approval level's id.
+REVIEW_STAGE_ID, APPROVAL_STAGE_ID, PROCUREMENT_STAGE_ID = -1, -2, -3
+
+
+def approval_stages(req):
+    """Where a catalogue request stands, in the order its workflow runs.
+
+    Review (when items need one), the school/shop approval, each higher
+    approval of this round by level order (Finance validation, CFO, Board…),
+    then Procurement. The older approval-level reviews say nothing about these
+    requests, so the request tracker reads this instead.
+    """
+    decisions = list(req.catalogue_decisions.select_related('actor').order_by('created_at', 'pk'))
+
+    def last(**match):
+        found = [item for item in decisions if all(getattr(item, key) == value for key, value in match.items())]
+        return found[-1] if found else None
+
+    def stage(stage_id, name, order, role, state, decision=None, comment=''):
+        actor = decision.actor if decision else None
+        return {'id': stage_id, 'name': name, 'order': order, 'is_parallel': False, 'role': role, 'state': state,
+                'approver': (actor.get_full_name().strip() or actor.get_username()) if actor else None,
+                'approver_id': actor.pk if actor else None,
+                'acted_at': decision.created_at if decision else None,
+                'comment': comment or (decision.reason if decision else '')}
+
+    def stopped(statuses):
+        return 'rejected' if 'REJECTED' in statuses else 'returned' if 'RETURNED' in statuses else None
+
+    groups = list(req.approval_groups.order_by('pk'))
+    group_status = {group.status for group in groups}
+    tasks = list(CatalogueReviewTask.objects.filter(group__requisition=req).exclude(status='CANCELLED').order_by('pk'))
+    escalations = list(req.catalogue_escalations.filter(revision=req.catalogue_revision)
+                       .select_related('level').order_by('level__order', 'pk'))
+    rows = []
+    order = 0
+
+    if tasks:
+        task_status = {task.status for task in tasks}
+        if task_status & {'OPEN', 'CLAIMED'}:
+            state = 'current'
+        else:
+            state = stopped(task_status) or 'completed'
+        decision = next((item for item in reversed(decisions) if item.task_id), None)
+        order += 1
+        rows.append(stage(REVIEW_STAGE_ID, 'Review', order, 'Reviewer', state, decision))
+
+    # The approver's own return or rejection; a higher stage's rejection also rejects the groups.
+    approver_stop = stopped({group.status for group in groups
+                             if group.status in ('RETURNED', 'REJECTED') and group.approver_id
+                             and last(group_id=group.pk, task_id=None, escalation_id=None)})
+    if 'PENDING' in group_status:
+        state = 'current'
+    elif 'APPROVED' in group_status:
+        state = 'completed'
+    elif approver_stop:
+        state = approver_stop
+    else:
+        # Still in review, or returned by a reviewer for correction.
+        state = 'not_reached' if req.status == 'REJECTED' else 'upcoming'
+    decision = next((item for item in reversed(decisions) if item.group_id and not item.task_id and not item.escalation_id), None)
+    order += 1
+    rows.append(stage(APPROVAL_STAGE_ID, 'Approval', order, 'Approver', state, decision))
+
+    approved_group = 'APPROVED' in group_status
+    blocked = False
+    for escalation in escalations:
+        if escalation.status == 'APPROVED':
+            state = 'completed'
+        elif escalation.status in ('REJECTED', 'RETURNED'):
+            state = escalation.status.lower()
+        elif blocked:
+            state = 'not_reached'
+        elif approved_group and all(item.status == 'APPROVED' for item in escalations
+                                    if item.level.order < escalation.level.order):
+            state = 'current'
+        else:
+            state = 'upcoming'
+        if escalation.status in ('REJECTED', 'RETURNED'):
+            blocked = True
+        order += 1
+        rows.append(stage(escalation.level_id, escalation.level.name, order, escalation.level.role, state,
+                          last(escalation_id=escalation.pk)))
+
+    if req.status == 'REJECTED' or blocked:
+        state = 'not_reached'
+    elif req.fulfilment_requests.exists():
+        state = 'current'
+    else:
+        state = 'upcoming'
+    order += 1
+    rows.append(stage(PROCUREMENT_STAGE_ID, 'Procurement', order, 'Procurement', state))
+    return rows
