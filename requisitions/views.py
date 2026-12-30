@@ -338,11 +338,18 @@ class BidEvaluationListCreateView(generics.ListCreateAPIView):
 
     @transaction.atomic
     def perform_create(self, serializer):
-        from .evaluation_routes import competitive_document
+        from .evaluation_routes import competitive_document, notify_evaluation
         requisition = serializer.validated_data["requisition"]
         solicitation = competitive_document(requisition, serializer.validated_data.get("solicitation"), self.request.user)
         ensure_quote_negotiations_resolved(requisition.pk)
+        if serializer.validated_data.get("recommendation") == "review":
+            raise ValidationError({"recommendation": "Only a committee can submit split recommendations."})
+        quote = serializer.validated_data.get("recommended_quote")
+        if quote and (not solicitation or quote.invitation.solicitation_id != solicitation.pk
+                      or serializer.validated_data["recommendation"] != "award"):
+            raise ValidationError({"recommended_quote": "Choose a quote from this tender for an award recommendation."})
         serializer.save(evaluated_by=self.request.user, solicitation=solicitation)
+        notify_evaluation(serializer.instance)
         record_audit(
             action=AuditLog.Action.CREATE, module=MODULE, request=self.request,
             instance=serializer.instance,
@@ -3185,7 +3192,8 @@ class SolicitationAwardListCreateView(generics.GenericAPIView):
     @extend_schema(tags=["AWARDS"], summary="Create a draft award", request=AwardCreateSerializer, responses={201: AwardSerializer, 400: OpenApiTypes.OBJECT})
     def post(self, request, pk):
         solicitation = get_object_or_404(Solicitation, pk=pk)
-        from .evaluation_routes import check_direct_response
+        from .evaluation_routes import check_direct_response, check_award_authority
+        check_award_authority(solicitation, request.user)
         if solicitation.effective_status != "CLOSED":
             raise ValidationError({"solicitation": "Only closed solicitations can receive an award."})
         ensure_responses_reviewable(solicitation)
@@ -3199,16 +3207,18 @@ class SolicitationAwardListCreateView(generics.GenericAPIView):
             check_direct_response(solicitation, request.user)
             evaluation = None
         else:
-            recommendations = BidEvaluation.objects.filter(
-                requisition=solicitation.requisition, recommendation=BidEvaluation.Recommendation.AWARD,
-            )
-            if evaluation:
-                recommendations = recommendations.filter(pk=evaluation.pk)
+            recommendations = BidEvaluation.objects.filter(requisition=solicitation.requisition)
+            if solicitation.awards.filter(status=Award.Status.FINALIZED).exists():
+                raise AwardConflict("This tender already has a finalized award.")
             if solicitation.requisition.solicitations.exclude(pk=pk).exists():
                 recommendations = recommendations.filter(solicitation=solicitation)
-            evaluation = recommendations.first()
-            if not evaluation:
+            latest = recommendations.first()
+            if evaluation and evaluation != latest:
+                raise ValidationError({"bid_evaluation": "Review the latest evaluation for this tender."})
+            evaluation = latest
+            if not evaluation or evaluation.recommendation not in ("award", "review"):
                 raise ValidationError({"bid_evaluation": "An award recommendation for this sourcing document is required."})
+            check_award_authority(solicitation, request.user, evaluation)
         from configuration.models import RecordCodeSequence
         with transaction.atomic():
             RecordCodeSequence.objects.get_or_create(prefix="AWD")
@@ -3255,7 +3265,16 @@ class SolicitationAwardFinalizeView(generics.GenericAPIView):
         from .sourcing import transition_quote_status
         from notifications.models import NotificationEvent
         with transaction.atomic():
-            award = Award.objects.select_for_update().select_related("winning_quote", "solicitation").get(pk=award_id, solicitation_id=pk)
+            from .evaluation_routes import check_award_authority
+            document = get_object_or_404(Solicitation.objects.select_for_update(), pk=pk)
+            award = get_object_or_404(Award.objects.select_for_update(), pk=award_id, solicitation=document)
+            check_award_authority(document, request.user, award.bid_evaluation)
+            if document.invitation_mode != Solicitation.InvitationMode.DIRECT:
+                latest = document.bid_evaluations.first()
+                if not award.bid_evaluation_id or (latest and latest.pk != award.bid_evaluation_id):
+                    raise AwardConflict("A draft based on the latest evaluation is required.")
+            if document.awards.filter(status=Award.Status.FINALIZED).exclude(pk=award.pk).exists():
+                raise AwardConflict("This tender already has a finalized award.")
             if award.status == Award.Status.FINALIZED:
                 raise AwardConflict("Award has already been finalized.")
             if award.solicitation.invitation_mode == Solicitation.InvitationMode.DIRECT:
@@ -3311,11 +3330,11 @@ class SolicitationAwardFinalizeView(generics.GenericAPIView):
         notify_users(
             procurement_users,
             event="general",
-            title="Supplier award approved; purchase order ready",
+            title="Supplier award finalized",
             message=(
                 f"Award {award.reference} for {award.winning_quote.invitation.supplier.name} "
                 f"was approved by {request.user.get_full_name() or request.user.get_username()}. "
-                "Create the purchase order for this requisition."
+                "Review the award and prepare the next document."
             ),
             related=award,
         )

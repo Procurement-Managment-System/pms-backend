@@ -132,7 +132,7 @@ class CanAccessProcurementOrCFOReadOnly(BasePermission):
 
 
 class CanManageSupplierAwards(BasePermission):
-    """Allow procurement staff and CFOs to complete supplier award sign-off."""
+    """Allow award review. Write actions also enforce the sourcing method and CFO authority."""
 
     message = "Procurement or CFO award access is required."
 
