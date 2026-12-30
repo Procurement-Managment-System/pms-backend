@@ -209,11 +209,14 @@ class P8LifecycleTests(BudgetHolderApprovalSetup, TemporaryMediaMixin, APITestCa
             "recommendation": "award", "notes": "Lowest compliant offer.",
         }, format="json")
         self.assertEqual(evaluation.status_code, 201, evaluation.data)
+        cfo = role("p8-cfo", "CFO")
+        client = self.as_user(cfo)
         award = client.post(reverse("solicitation-award-list", args=[solicitation.pk]),
                             {"winning_quote": quote_id, "justification": "Lowest compliant offer"}, format="json")
         self.assertEqual(award.status_code, 201, award.data)
         finalized = client.post(reverse("solicitation-award-finalize", args=[solicitation.pk, award.data["id"]]), {}, format="json")
         self.assertEqual(finalized.status_code, 200, finalized.data)
+        client = self.as_user(self.procurement)
         generated = client.post(reverse("requisition-purchase-order-generate", args=[request.pk]), {
             "supplier": supplier.pk, "quote": quote_id, "delivery_address": "Main store", "terms": "Deliver within 7 days",
             "expected_delivery_date": (organisation_today() + timedelta(days=7)).isoformat(),
@@ -226,7 +229,6 @@ class P8LifecycleTests(BudgetHolderApprovalSetup, TemporaryMediaMixin, APITestCa
         for user, address in ((self.store, "p8-store@example.test"), (self.invoice_recorder, "p8-finance@example.test")):
             user.email = address
             user.save(update_fields=["email"])
-        cfo = role("p8-cfo", "CFO")
         cfo.email = "p8-cfo@example.test"
         cfo.save(update_fields=["email"])
         requested = self.as_user(self.procurement).post(
