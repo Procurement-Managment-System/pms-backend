@@ -63,6 +63,8 @@ def _committee(solicitation_id, *, create=False):
     solicitation = Solicitation.objects.filter(pk=solicitation_id).select_related("requisition", "procurement_rule").first()
     if not solicitation:
         return None, _error("not_found", "Solicitation not found.", 404)
+    if solicitation.invitation_mode == Solicitation.InvitationMode.DIRECT:
+        return None, _error("direct_procurement", "Direct responses go to purchase orders.", 409)
     if solicitation.status != Solicitation.Status.PUBLISHED:
         return None, _error("solicitation_not_closed", "The solicitation must be published and closed before evaluation.", 409)
     now = timezone.now()
@@ -203,7 +205,15 @@ def _overview(committee):
             "scores": score_rows,
         })
     recommendation = getattr(committee, "recommendation", None)
+    excluded = {entry["member_email"].lower() for entry in assignments}
+    excluded.update(email.lower() for email in solicitation.invitations.values_list("email", flat=True))
+    excluded.add((solicitation.requisition.requester.email or "").lower())
+    excluded.update(email.lower() for email in solicitation.request_links.values_list("requisition__requester__email", flat=True) if email)
     return {
+        "available_members": [
+            member for member in EvaluationCommitteeMember.objects.filter(is_active=True).values("full_name", "email")
+            if member["email"].lower() not in excluded
+        ],
         "solicitation": {"id": solicitation.pk, "reference": solicitation.reference, "title": solicitation.title or solicitation.requisition.title,
                          "kind": solicitation.kind, "closing_at": solicitation.closing_at.isoformat()},
         "status": _status(committee), "technical_weight": str(committee.technical_weight),
@@ -213,7 +223,7 @@ def _overview(committee):
         "deadline": committee.deadline.isoformat() if committee.deadline else None,
         "minimum_members": committee.minimum_members, "assignments": assignments,
         "consolidated": _consolidated(committee),
-        "recommendation": ({"decision": recommendation.decision, "quote": recommendation.quote_id,
+        "recommendation": ({"bid_evaluation": recommendation.bid_evaluation_id, "decision": recommendation.decision, "quote": recommendation.quote_id,
                             "justification": recommendation.justification, "recorded_at": recommendation.recorded_at.isoformat()}
                            if recommendation else None),
     }
@@ -447,10 +457,17 @@ class CommitteeAssignmentCreateView(APIView):
         if not name or "@" not in email:
             return _error("invalid_member", "A valid member name and email are required.")
         solicitation = committee.solicitation
-        if SupplierAccount.objects.filter(user__email__iexact=email, supplier__solicitation_invitations__solicitation=solicitation).exists():
+        if (solicitation.invitations.filter(email__iexact=email).exists() or
+                SupplierAccount.objects.filter(user__email__iexact=email, supplier__solicitation_invitations__solicitation=solicitation).exists()):
             return _error("supplier_conflict", "A supplier account associated with an invited supplier cannot evaluate this solicitation.", 409)
         if email in {user_email.lower() for user_email in [solicitation.requisition.requester.email, *solicitation.request_links.values_list("requisition__requester__email", flat=True)] if user_email}:
             return _error("requester_conflict", "The requester cannot evaluate this solicitation.", 409)
+        if solicitation.requisition.requester_id == request.user.pk or solicitation.request_links.filter(requisition__requester=request.user).exists():
+            return _error("requester_conflict", "The requester cannot assign evaluators.", 403)
+        if solicitation.requisition.coi_declarations.filter(declared_by=request.user).exclude(status="none").exists():
+            return _error("officer_conflict", "A recused officer cannot assign evaluators.", 403)
+        if solicitation.bid_evaluations.exists() or CommitteeRecommendation.objects.filter(committee=committee).exists():
+            return _error("committee_closed", "Results already sent to the CFO.", 409)
         if not committee.criteria.exists():
             return _error("criteria_required", "Set evaluation criteria before inviting committee members.", 409)
         if committee.assignments.filter(member__email__iexact=email).exists():
@@ -493,6 +510,7 @@ class CommitteeAssignmentActionView(APIView):
             assignment.save(update_fields=["status"])
             EvaluationAccessToken.objects.filter(assignment=assignment, revoked_at__isnull=True).update(revoked_at=timezone.now())
             _audit(request, AuditLog.Action.UPDATE, assignment, "Committee assignment revoked.")
+            _forward_results(committee, request)
         return Response(_overview(committee))
 
 
@@ -505,37 +523,44 @@ class CommitteeRecommendationView(APIView):
         committee, error = _committee(pk)
         if error:
             return error
-        if _status(committee) not in ("COMPLETE", "RECOMMENDED"):
-            return _error("committee_incomplete", "The committee must meet its minimum submission count before recording a recommendation.", 409)
-        if CommitteeRecommendation.objects.filter(committee=committee).exists():
-            return _error("recommendation_recorded", "A committee recommendation has already been recorded.", 409)
-        decision, quote_id = request.data.get("decision"), request.data.get("quote")
-        justification = str(request.data.get("justification", "")).strip()
-        if decision not in ("award", "reject", "rebid") or not justification:
-            return _error("invalid_recommendation", "Decision and justification are required.")
-        quote = SupplierQuote.objects.filter(pk=quote_id, invitation__solicitation=committee.solicitation).first() if quote_id else None
-        if decision == "award" and not quote:
-            return _error("invalid_quote", "Award recommendation must select a quote from this solicitation.")
-        if decision != "award":
-            quote = None
-        rows = _consolidated(committee)
-        score = Decimal(next((r["weighted_total"] for r in rows if quote and r["quote"] == quote.pk), "0"))
-        member_notes = []
-        submitted = list(committee.assignments.filter(status="SUBMITTED").select_related("member", "recommendation"))
-        for assignment in submitted:
-            rec = getattr(assignment, "recommendation", None)
-            if rec:
-                member_notes.append(f"{assignment.member.full_name}: {rec.decision} — {rec.justification}")
-        bid = BidEvaluation.objects.create(
-            requisition=committee.solicitation.requisition, evaluated_by=request.user,
-            criteria="Evaluation committee", score=score,
-            source=BidEvaluation.Source.COMMITTEE, member_count=len(submitted),
-            recommendation=decision, notes="\n".join([justification, *member_notes]),
-        )
-        CommitteeRecommendation.objects.create(committee=committee, decision=decision, quote=quote,
-                                               justification=justification, recorded_by=request.user, bid_evaluation=bid)
-        _audit(request, AuditLog.Action.CREATE, bid, "Evaluation committee recommendation recorded.")
+        # Compatibility for committees completed before automatic routing.
+        if not _forward_results(committee, request):
+            return _error("committee_incomplete", "Only completed, unrecorded results can be forwarded.", 409)
         return Response(_overview(committee))
+
+
+def _forward_results(committee, request):
+    """Forward all submitted votes unchanged. A split vote has no endorsed supplier."""
+    from requisitions.evaluation_routes import notify_evaluation
+
+    committee = EvaluationCommittee.objects.select_for_update().get(pk=committee.pk)
+    if _status(committee) != "COMPLETE":
+        return False
+    submitted = list(committee.assignments.filter(status="SUBMITTED").select_related(
+        "member", "recommendation", "invited_by").order_by("pk"))
+    rows = _consolidated(committee)
+    suppliers = {row["quote"]: row["supplier_name"] for row in rows}
+    votes = {(a.recommendation.decision, a.recommendation.quote_id) for a in submitted}
+    decision, quote_id = next(iter(votes)) if len(votes) == 1 else ("review", None)
+    coordinator = submitted[0].invited_by or committee.solicitation.created_by
+    summary = "Committee members agreed." if len(votes) == 1 else "Members differed. No single supplier was endorsed."
+    lines = [summary]
+    for member in submitted:
+        vote = member.recommendation
+        lines.append(f"{member.member.full_name}: {vote.get_decision_display()} {suppliers.get(vote.quote_id, '')} - {vote.justification}")
+    lines.extend(f"{row['supplier_name']}: {row['weighted_total']}/100" for row in rows)
+    bid = BidEvaluation.objects.create(
+        solicitation=committee.solicitation, requisition=committee.solicitation.requisition,
+        evaluated_by=coordinator, criteria="Evaluation committee",
+        score=next((row["weighted_total"] for row in rows if row["quote"] == quote_id), 0),
+        recommended_quote_id=quote_id, source=BidEvaluation.Source.COMMITTEE, member_count=len(submitted),
+        recommendation=decision, notes="\n".join(lines),
+    )
+    CommitteeRecommendation.objects.create(committee=committee, decision=decision, quote_id=quote_id,
+        justification=summary, recorded_by=coordinator, bid_evaluation=bid)
+    notify_evaluation(bid)
+    _audit(request, AuditLog.Action.CREATE, bid, "Committee results forwarded to the CFO.")
+    return True
 
 
 class CommitteeMemberView(APIView):
@@ -585,6 +610,7 @@ class CommitteeMemberView(APIView):
             assignment.save(update_fields=["status"])
             _notify_procurement(NotificationEvent.COMMITTEE_RECUSAL, "Committee member recused",
                                 f"{assignment.member.full_name} recused from {assignment.committee.solicitation.reference}.", assignment.committee)
+            _forward_results(assignment.committee, request)
         elif assignment.status == "OPENED":
             assignment.status = CommitteeAssignment.Status.IN_PROGRESS
             assignment.save(update_fields=["status"])
@@ -681,7 +707,7 @@ class CommitteeMemberSubmitView(APIView):
         _audit(request, AuditLog.Action.UPDATE, assignment, "Committee evaluation submitted.")
         _notify_procurement(NotificationEvent.COMMITTEE_SUBMITTED, "Committee evaluation submitted",
                             f"{assignment.member.full_name} submitted an evaluation for {committee.solicitation.reference}.", committee)
-        if _status(committee) == "COMPLETE":
+        if _forward_results(committee, request):
             _notify_procurement(NotificationEvent.COMMITTEE_COMPLETE, "Evaluation committee complete",
                                 f"The committee for {committee.solicitation.reference} has completed evaluation.", committee)
         return Response(_member_payload(assignment))

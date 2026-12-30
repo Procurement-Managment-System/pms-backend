@@ -521,7 +521,7 @@ class ConcurrentSolicitationTests(SolicitationSetup, APITransactionTestCase):
 
 @override_settings(EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend")
 class SolicitationAwardTests(SolicitationSetup, APITransactionTestCase):
-    def test_procurement_officer_can_save_draft_award_in_autocommit(self):
+    def test_only_cfo_can_save_competitive_draft_award_in_autocommit(self):
         from configuration.models import RecordCodeSequence
         from .models import Award, BidEvaluation, Solicitation, SupplierQuote
 
@@ -556,6 +556,9 @@ class SolicitationAwardTests(SolicitationSetup, APITransactionTestCase):
         RecordCodeSequence.objects.update_or_create(prefix="AWD", defaults={"value": 7})
 
         self.assertTrue(connection.get_autocommit())
+        cfo = make_user("award-cfo")
+        cfo.groups.add(Group.objects.get_or_create(name="CFO")[0])
+        self.client.force_authenticate(cfo)
         response = self.client.post(
             reverse("solicitation-award-list", args=[solicitation_id]),
             {

@@ -149,10 +149,12 @@ class SolicitationSerializer(serializers.ModelSerializer):
     document = serializers.SerializerMethodField()
     shared_attachment_ids = serializers.ListField(child=serializers.IntegerField(min_value=1), required=False)
     public_link = serializers.SerializerMethodField()
+    has_responses = serializers.BooleanField(read_only=True)
+    committee_assigned = serializers.BooleanField(read_only=True)
 
     class Meta:
         model = Solicitation
-        fields = ["id", "reference", "title", "requisition", "requisitions", "requisition_ids", "requisition_title", "prepared_quotation", "kind", "kind_display", "invitation_mode", "procurement_rule", "instructions", "opening_at", "closing_at", "document", "shared_attachment_ids", "status", "effective_status", "created_by", "created_at", "published_by", "published_at", "invitations", "public_link"]
+        fields = ["id", "reference", "title", "requisition", "requisitions", "requisition_ids", "requisition_title", "prepared_quotation", "kind", "kind_display", "invitation_mode", "procurement_rule", "instructions", "opening_at", "closing_at", "document", "shared_attachment_ids", "status", "effective_status", "created_by", "created_at", "published_by", "published_at", "invitations", "public_link", "has_responses", "committee_assigned"]
         read_only_fields = ["id", "status", "created_by", "created_at", "published_by", "published_at", "procurement_rule"]
         extra_kwargs = {field: {"required": False} for field in ("kind", "invitation_mode")}
         extra_kwargs["requisition"] = {"validators": [], "required": False}
@@ -2033,12 +2035,24 @@ class BidEvaluationSerializer(serializers.ModelSerializer):
         source="requisition.title", read_only=True
     )
 
+    committee_members = serializers.SerializerMethodField()
+
+    def get_committee_members(self, obj) -> list[str]:
+        if obj.source != BidEvaluation.Source.COMMITTEE:
+            return []
+        from evaluations.models import CommitteeAssignment
+        return list(CommitteeAssignment.objects.filter(
+            committee__recommendation__bid_evaluation=obj, status="SUBMITTED",
+        ).order_by("pk").values_list("member__full_name", flat=True))
+
     class Meta:
         model = BidEvaluation
         fields = [
             "id",
+            "solicitation",
             "requisition",
             "requisition_title",
+            "recommended_quote", "committee_members",
             "evaluated_by",
             "evaluator_name",
             "evaluation_date",
@@ -2060,6 +2074,13 @@ class BidEvaluationSerializer(serializers.ModelSerializer):
             "created_at",
             "updated_at",
         ]
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        if instance.source == BidEvaluation.Source.COMMITTEE and not data["recommended_quote"]:
+            # Historical committees stored the quote only on their recommendation.
+            data["recommended_quote"] = instance.committeerecommendation_set.values_list("quote_id", flat=True).first()
+        return data
 
     def validate_score(self, value):
         if value is None or value < 0 or value > 100:

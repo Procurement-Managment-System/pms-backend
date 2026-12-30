@@ -1992,6 +1992,8 @@ class SupplierAwardAcceptanceTests(APITestCase):
         self.procurement.groups.add(
             Group.objects.get_or_create(name="Procurement Officer")[0]
         )
+        self.cfo = User.objects.create_user(username="supplier-award-cfo", is_staff=True)
+        self.cfo.groups.add(Group.objects.get_or_create(name="CFO")[0])
         self.requisition = Requisition.objects.create(
             requester=User.objects.create_user(username="sup-007-requester"),
             title="Awarded supply",
@@ -2057,7 +2059,7 @@ class SupplierAwardAcceptanceTests(APITestCase):
         )
 
     def _post_award(self, quote, justification="Best offer"):
-        self.client.force_authenticate(self.procurement)
+        self.client.force_authenticate(self.cfo)
         return self.client.post(
             reverse("solicitation-award-list", args=[self.solicitation.pk]),
             {"winning_quote": quote.pk, "justification": justification},
@@ -2065,7 +2067,7 @@ class SupplierAwardAcceptanceTests(APITestCase):
         )
 
     def _finalize_award(self, award_id):
-        self.client.force_authenticate(self.procurement)
+        self.client.force_authenticate(self.cfo)
         return self.client.post(
             reverse("solicitation-award-finalize", args=[self.solicitation.pk, award_id]),
             {}, format="json",
@@ -2166,6 +2168,10 @@ class SupplierAwardAcceptanceTests(APITestCase):
 
     def test_sup_007_first_bid_evaluation_moves_submitted_quotes(self):
         self.client.force_authenticate(self.procurement)
+        declaration = self.client.post("/api/procurement/coi-declarations/", {
+            "requisition": self.requisition.pk, "status": "none",
+        }, format="json")
+        self.assertEqual(declaration.status_code, 201, declaration.data)
         response = self.client.post(reverse("bid-evaluation-list"), {
             "requisition": self.requisition.pk, "criteria": "Price", "score": "90",
             "recommendation": BidEvaluation.Recommendation.AWARD,
@@ -2333,7 +2339,7 @@ class SupplierAwardAcceptanceTests(APITestCase):
             score="90",
             recommendation=BidEvaluation.Recommendation.AWARD,
         )
-        self.client.force_authenticate(self.procurement)
+        self.client.force_authenticate(self.cfo)
         create = self.client.post(
             reverse("solicitation-award-list", args=[self.solicitation.pk]),
             {

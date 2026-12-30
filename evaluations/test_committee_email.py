@@ -45,6 +45,12 @@ class CommitteeSetup(SolicitationSetup):
 @override_settings(EMAIL_BACKEND=LOCMEM, FRONTEND_URL="https://pms.example.test/")
 class CommitteeEmailTests(CommitteeSetup, RequisitionTestBase):
 
+    def test_invited_supplier_email_cannot_be_used_for_committee(self):
+        email = self.solicitation.invitations.first().email
+        result = self.client.post(f"{self.base}assignments/", {"full_name": "Supplier", "email": email}, format="json")
+        self.assertEqual(result.status_code, 409)
+        self.assertEqual(len(mail.outbox), 0)
+
     def test_member_sees_bidder_names_and_request_dates_before_declaration(self):
         self.requisition.required_date = date(2027, 1, 18)
         self.requisition.save(update_fields=["required_date"])
@@ -231,7 +237,10 @@ class CommitteeJustificationTests(CommitteeSetup, RequisitionTestBase):
         url = f"/api/evaluations/committee/{token}/"
         self.client.force_authenticate(user=None)
         self.assertEqual(self.client.post(f"{url}declaration/", {"status": "none"}, format="json").status_code, 200)
-        criterion = self.solicitation.evaluation_committee.criteria.get()
+        committee = self.solicitation.evaluation_committee
+        committee.minimum_members = 1
+        committee.save(update_fields=["minimum_members"])
+        criterion = committee.criteria.get()
         recommendation = {"recommendation": {"decision": "award", "quote": quote.pk, "justification": "Best quality"}}
 
         saved = self.client.put(f"{url}scores/", {"scores": [{"quote": quote.pk, "criterion": criterion.pk, "score": 80, "comment": " "}]}, format="json")
@@ -242,3 +251,48 @@ class CommitteeJustificationTests(CommitteeSetup, RequisitionTestBase):
         self.client.put(f"{url}scores/", {"scores": [{"quote": quote.pk, "criterion": criterion.pk, "score": 80,
                                                      "comment": "Sturdy frames, matches the sample."}]}, format="json")
         self.assertEqual(self.client.post(f"{url}submit/", recommendation, format="json").status_code, 200)
+        committee.refresh_from_db()
+        bid = committee.recommendation.bid_evaluation
+        self.assertEqual(bid.recommended_quote_id, quote.pk)
+        self.assertEqual(bid.source, "COMMITTEE")
+        self.assertFalse(self.solicitation.awards.exists())
+        from requisitions.serializers import BidEvaluationSerializer
+        self.assertEqual(BidEvaluationSerializer(bid).data["committee_members"],
+                         [committee.assignments.get().member.full_name])
+
+    def test_split_results_exclude_recused_member_and_go_to_cfo_once(self):
+        quote = SupplierQuote.objects.create(invitation=self.solicitation.invitations.first(), amount=100, response="Offer")
+        committee = self.solicitation.evaluation_committee
+        committee.minimum_members = 2
+        committee.save(update_fields=["minimum_members"])
+        criterion = committee.criteria.get()
+        for name in ("Ann", "Ben", "Chris"):
+            response = self.client.post(f"{self.base}assignments/", {
+                "full_name": name, "email": f"{name.lower()}@example.test",
+            }, format="json")
+            self.assertEqual(response.status_code, 201, response.data)
+        urls = ["/api/evaluations/committee/" + message.body.split("/committee-evaluation/")[1].split()[0] + "/"
+                for message in mail.outbox if "/committee-evaluation/" in message.body]
+        self.assertEqual(len(urls), 3)
+        self.client.force_authenticate(user=None)
+        for url, decision in zip(urls, ("award", "rebid", "recused")):
+            scores = {"scores": [{"quote": quote.pk, "criterion": criterion.pk, "score": 85, "comment": "Fits"}]}
+            self.assertEqual(self.client.put(f"{url}scores/", scores, format="json").status_code, 409)
+            declaration = self.client.post(f"{url}declaration/", {
+                "status": "recused" if decision == "recused" else "none", "details": "Supplier is a relative",
+            }, format="json")
+            self.assertEqual(declaration.status_code, 200, declaration.data)
+            if decision == "recused":
+                self.assertNotEqual(self.client.put(f"{url}scores/", scores, format="json").status_code, 200)
+                continue
+            self.assertEqual(self.client.put(f"{url}scores/", scores, format="json").status_code, 200)
+            result = self.client.post(f"{url}submit/", {"recommendation": {
+                "decision": decision, "quote": quote.pk if decision == "award" else None, "justification": "Review",
+            }}, format="json")
+            self.assertEqual(result.status_code, 200, result.data)
+            self.assertFalse(self.solicitation.bid_evaluations.exists())
+        bid = self.solicitation.bid_evaluations.get()
+        self.assertEqual(bid.recommendation, "review")
+        self.assertIsNone(bid.recommended_quote_id)
+        self.assertEqual(bid.member_count, 2)
+        self.assertNotIn("Chris", bid.notes)

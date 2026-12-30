@@ -22,6 +22,8 @@ class AwardBudgetRevisionTests(SolicitationSetup, RequisitionTestBase):
     def setUp(self):
         super().setUp()
         # Two items at UGX 100 each: UGX 200 approved.
+        self.cfo = make_user("award-cfo")
+        self.cfo.groups.add(Group.objects.get_or_create(name="CFO")[0])
         self.finance = make_user("award-finance")
         self.finance.groups.add(Group.objects.get_or_create(name="Finance")[0])
         self.assertTrue(has_pms_permission(self.finance, FINANCE_REVIEW_PERMISSION))
@@ -46,7 +48,7 @@ class AwardBudgetRevisionTests(SolicitationSetup, RequisitionTestBase):
         return quote
 
     def award(self, quote):
-        self.client.force_authenticate(self.officer)
+        self.client.force_authenticate(self.cfo)
         response = self.client.post(
             reverse("solicitation-award-list", args=[self.solicitation.pk]),
             {"winning_quote": quote.pk, "justification": "Best quality"}, format="json",
@@ -55,7 +57,7 @@ class AwardBudgetRevisionTests(SolicitationSetup, RequisitionTestBase):
         return response.data
 
     def finalize(self, award):
-        self.client.force_authenticate(self.officer)
+        self.client.force_authenticate(self.cfo)
         return self.client.post(
             reverse("solicitation-award-finalize", args=[self.solicitation.pk, award["id"]]), {}, format="json")
 
@@ -143,7 +145,7 @@ class AwardNextDocumentTests(AwardBudgetRevisionTests):
     """UAT 22 Dec: one post-award stage, a purchase order or a contract."""
 
     def finalize_with(self, award, document):
-        self.client.force_authenticate(self.officer)
+        self.client.force_authenticate(self.cfo)
         return self.client.post(reverse("solicitation-award-finalize", args=[self.solicitation.pk, award["id"]]),
                                 {"next_document": document}, format="json")
 
@@ -164,6 +166,7 @@ class AwardNextDocumentTests(AwardBudgetRevisionTests):
         self.assertIsNone(data["purchase_order_award"])
         self.assertEqual(data["contract_award"]["next_document"], "CONTRACT")
         url = reverse("contract-generate", args=[self.requisition.pk])
+        self.client.force_authenticate(self.officer)
         draft = self.client.get(url)
         self.assertEqual(draft.status_code, 200, getattr(draft, "data", None))
         self.assertTrue(draft.content.startswith(b"PK"))
