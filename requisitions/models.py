@@ -771,6 +771,13 @@ class Solicitation(models.Model):
     def effective_status(self):
         from django.utils import timezone
 
+        if (self.status == self.Status.PUBLISHED and self.invitation_mode == self.InvitationMode.DIRECT
+                and self.pk):
+            responded = getattr(self, "has_responses", None)
+            if responded is None:
+                responded = self.invitations.filter(quote__isnull=False).exists()
+            if responded:
+                return "CLOSED"
         if self.status == self.Status.PUBLISHED and self.closing_at <= timezone.now():
             return "CLOSED"
         return self.status
@@ -1143,6 +1150,9 @@ class BidEvaluation(models.Model):
         REJECT = "reject", "Reject"
         REBID = "rebid", "Rebid"
 
+    solicitation = models.ForeignKey(
+        Solicitation, null=True, blank=True, on_delete=models.PROTECT, related_name="bid_evaluations",
+    )
     requisition = models.ForeignKey(
         Requisition,
         on_delete=models.CASCADE,

@@ -149,10 +149,12 @@ class SolicitationSerializer(serializers.ModelSerializer):
     document = serializers.SerializerMethodField()
     shared_attachment_ids = serializers.ListField(child=serializers.IntegerField(min_value=1), required=False)
     public_link = serializers.SerializerMethodField()
+    has_responses = serializers.BooleanField(read_only=True)
+    committee_assigned = serializers.BooleanField(read_only=True)
 
     class Meta:
         model = Solicitation
-        fields = ["id", "reference", "title", "requisition", "requisitions", "requisition_ids", "requisition_title", "prepared_quotation", "kind", "kind_display", "invitation_mode", "procurement_rule", "instructions", "opening_at", "closing_at", "document", "shared_attachment_ids", "status", "effective_status", "created_by", "created_at", "published_by", "published_at", "invitations", "public_link"]
+        fields = ["id", "reference", "title", "requisition", "requisitions", "requisition_ids", "requisition_title", "prepared_quotation", "kind", "kind_display", "invitation_mode", "procurement_rule", "instructions", "opening_at", "closing_at", "document", "shared_attachment_ids", "status", "effective_status", "created_by", "created_at", "published_by", "published_at", "invitations", "public_link", "has_responses", "committee_assigned"]
         read_only_fields = ["id", "status", "created_by", "created_at", "published_by", "published_at", "procurement_rule"]
         extra_kwargs = {field: {"required": False} for field in ("kind", "invitation_mode")}
         extra_kwargs["requisition"] = {"validators": [], "required": False}
@@ -2037,6 +2039,7 @@ class BidEvaluationSerializer(serializers.ModelSerializer):
         model = BidEvaluation
         fields = [
             "id",
+            "solicitation",
             "requisition",
             "requisition_title",
             "evaluated_by",

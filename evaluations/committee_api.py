@@ -63,6 +63,8 @@ def _committee(solicitation_id, *, create=False):
     solicitation = Solicitation.objects.filter(pk=solicitation_id).select_related("requisition", "procurement_rule").first()
     if not solicitation:
         return None, _error("not_found", "Solicitation not found.", 404)
+    if solicitation.invitation_mode == Solicitation.InvitationMode.DIRECT:
+        return None, _error("direct_procurement", "Direct responses go to purchase orders.", 409)
     if solicitation.status != Solicitation.Status.PUBLISHED:
         return None, _error("solicitation_not_closed", "The solicitation must be published and closed before evaluation.", 409)
     now = timezone.now()
@@ -203,7 +205,15 @@ def _overview(committee):
             "scores": score_rows,
         })
     recommendation = getattr(committee, "recommendation", None)
+    excluded = {entry["member_email"].lower() for entry in assignments}
+    excluded.update(email.lower() for email in solicitation.invitations.values_list("email", flat=True))
+    excluded.add((solicitation.requisition.requester.email or "").lower())
+    excluded.update(email.lower() for email in solicitation.request_links.values_list("requisition__requester__email", flat=True) if email)
     return {
+        "available_members": [
+            member for member in EvaluationCommitteeMember.objects.filter(is_active=True).values("full_name", "email")
+            if member["email"].lower() not in excluded
+        ],
         "solicitation": {"id": solicitation.pk, "reference": solicitation.reference, "title": solicitation.title or solicitation.requisition.title,
                          "kind": solicitation.kind, "closing_at": solicitation.closing_at.isoformat()},
         "status": _status(committee), "technical_weight": str(committee.technical_weight),
@@ -447,7 +457,8 @@ class CommitteeAssignmentCreateView(APIView):
         if not name or "@" not in email:
             return _error("invalid_member", "A valid member name and email are required.")
         solicitation = committee.solicitation
-        if SupplierAccount.objects.filter(user__email__iexact=email, supplier__solicitation_invitations__solicitation=solicitation).exists():
+        if (solicitation.invitations.filter(email__iexact=email).exists() or
+                SupplierAccount.objects.filter(user__email__iexact=email, supplier__solicitation_invitations__solicitation=solicitation).exists()):
             return _error("supplier_conflict", "A supplier account associated with an invited supplier cannot evaluate this solicitation.", 409)
         if email in {user_email.lower() for user_email in [solicitation.requisition.requester.email, *solicitation.request_links.values_list("requisition__requester__email", flat=True)] if user_email}:
             return _error("requester_conflict", "The requester cannot evaluate this solicitation.", 409)
@@ -527,7 +538,7 @@ class CommitteeRecommendationView(APIView):
             if rec:
                 member_notes.append(f"{assignment.member.full_name}: {rec.decision} — {rec.justification}")
         bid = BidEvaluation.objects.create(
-            requisition=committee.solicitation.requisition, evaluated_by=request.user,
+            solicitation=committee.solicitation, requisition=committee.solicitation.requisition, evaluated_by=request.user,
             criteria="Evaluation committee", score=score,
             source=BidEvaluation.Source.COMMITTEE, member_count=len(submitted),
             recommendation=decision, notes="\n".join([justification, *member_notes]),

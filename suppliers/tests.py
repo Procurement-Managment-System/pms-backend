@@ -2166,6 +2166,10 @@ class SupplierAwardAcceptanceTests(APITestCase):
 
     def test_sup_007_first_bid_evaluation_moves_submitted_quotes(self):
         self.client.force_authenticate(self.procurement)
+        declaration = self.client.post("/api/procurement/coi-declarations/", {
+            "requisition": self.requisition.pk, "status": "none",
+        }, format="json")
+        self.assertEqual(declaration.status_code, 201, declaration.data)
         response = self.client.post(reverse("bid-evaluation-list"), {
             "requisition": self.requisition.pk, "criteria": "Price", "score": "90",
             "recommendation": BidEvaluation.Recommendation.AWARD,
