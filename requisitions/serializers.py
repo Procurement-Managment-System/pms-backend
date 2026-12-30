@@ -2035,6 +2035,16 @@ class BidEvaluationSerializer(serializers.ModelSerializer):
         source="requisition.title", read_only=True
     )
 
+    committee_members = serializers.SerializerMethodField()
+
+    def get_committee_members(self, obj) -> list[str]:
+        if obj.source != BidEvaluation.Source.COMMITTEE:
+            return []
+        from evaluations.models import CommitteeAssignment
+        return list(CommitteeAssignment.objects.filter(
+            committee__recommendation__bid_evaluation=obj, status="SUBMITTED",
+        ).order_by("pk").values_list("member__full_name", flat=True))
+
     class Meta:
         model = BidEvaluation
         fields = [
@@ -2042,6 +2052,7 @@ class BidEvaluationSerializer(serializers.ModelSerializer):
             "solicitation",
             "requisition",
             "requisition_title",
+            "recommended_quote", "committee_members",
             "evaluated_by",
             "evaluator_name",
             "evaluation_date",
@@ -2063,6 +2074,13 @@ class BidEvaluationSerializer(serializers.ModelSerializer):
             "created_at",
             "updated_at",
         ]
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        if instance.source == BidEvaluation.Source.COMMITTEE and not data["recommended_quote"]:
+            # Historical committees stored the quote only on their recommendation.
+            data["recommended_quote"] = instance.committeerecommendation_set.values_list("quote_id", flat=True).first()
+        return data
 
     def validate_score(self, value):
         if value is None or value < 0 or value > 100:

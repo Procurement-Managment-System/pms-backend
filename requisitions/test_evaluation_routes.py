@@ -1,10 +1,11 @@
 from datetime import timedelta
 
+from django.contrib.auth.models import Group
 from django.urls import reverse
 from django.utils import timezone
 
 from .models import BidEvaluation, ConflictOfInterestDeclaration, Solicitation, SupplierQuote
-from .tests import RequisitionTestBase, SolicitationSetup
+from .tests import RequisitionTestBase, SolicitationSetup, make_user
 
 
 class EvaluationRouteTests(SolicitationSetup, RequisitionTestBase):
@@ -68,3 +69,31 @@ class EvaluationRouteTests(SolicitationSetup, RequisitionTestBase):
         saved = self.client.post(url, self.payload, format="json")
         self.assertEqual(saved.status_code, 201, saved.data)
         self.assertEqual(saved.data["solicitation"], self.document.pk)
+
+    def test_competitive_award_requires_independent_cfo_at_both_steps(self):
+        self.response("RFQ")
+        Solicitation.objects.filter(pk=self.document.pk).update(
+            published_at=timezone.now()-timedelta(days=2), closing_at=timezone.now()-timedelta(days=1))
+        self.declare()
+        cfo = make_user("independent-cfo")
+        cfo.groups.add(Group.objects.get_or_create(name="CFO")[0])
+        evaluation = self.client.post("/api/procurement/bid-evaluations/",
+            {**self.payload, "recommended_quote": self.quote.pk}, format="json")
+        self.assertEqual(evaluation.status_code, 201, evaluation.data)
+        self.assertEqual(evaluation.data["recommended_quote"], self.quote.pk)
+        url = reverse("solicitation-award-list", args=[self.document.pk])
+        body = {"winning_quote": self.quote.pk, "bid_evaluation": evaluation.data["id"], "justification": "Best offer"}
+        self.assertEqual(self.client.post(url, body, format="json").status_code, 403)
+        from notifications.models import Notification
+        self.assertTrue(Notification.objects.filter(recipient=cfo, title="Supplier recommendation awaiting CFO award").exists())
+        self.client.force_authenticate(cfo)
+        self.assertEqual(self.client.get("/api/procurement/bid-evaluations/").status_code, 200)
+        self.assertEqual(self.client.get(reverse("solicitation-quotes", args=[self.document.pk])).status_code, 200)
+        draft = self.client.post(url, body, format="json")
+        self.assertEqual(draft.status_code, 201, draft.data)
+        finalize = reverse("solicitation-award-finalize", args=[self.document.pk, draft.data["id"]])
+        self.client.force_authenticate(self.officer)
+        self.assertEqual(self.client.post(finalize).status_code, 403)
+        self.client.force_authenticate(cfo)
+        ConflictOfInterestDeclaration.objects.create(requisition=self.requisition, declared_by=cfo, status="recused")
+        self.assertEqual(self.client.post(finalize).status_code, 403)

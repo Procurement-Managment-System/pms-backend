@@ -250,7 +250,7 @@ class CommitteeMemberRecommendation(models.Model):
 
 class CommitteeRecommendation(models.Model):
     committee = models.OneToOneField(EvaluationCommittee, on_delete=models.PROTECT, related_name="recommendation")
-    decision = models.CharField(max_length=8, choices=CommitteeMemberRecommendation.Decision.choices)
+    decision = models.CharField(max_length=8, choices=[*CommitteeMemberRecommendation.Decision.choices, ("review", "Split committee recommendation")])
     quote = models.ForeignKey("requisitions.SupplierQuote", null=True, blank=True, on_delete=models.PROTECT)
     justification = models.TextField()
     recorded_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
