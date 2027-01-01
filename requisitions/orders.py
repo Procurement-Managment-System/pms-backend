@@ -52,8 +52,10 @@ def purchase_order_solicitation(requisition):
 def finalized_purchase_order_award(solicitation):
     if solicitation is None or solicitation.effective_status != "CLOSED":
         return None
+    # A split committee ("review") is settled by the CFO's finalized award, so it counts like "award".
     if solicitation.invitation_mode != solicitation.InvitationMode.DIRECT and not BidEvaluation.objects.filter(
-        requisition_id=solicitation.requisition_id, recommendation=BidEvaluation.Recommendation.AWARD,
+        requisition_id=solicitation.requisition_id,
+        recommendation__in=[BidEvaluation.Recommendation.AWARD, BidEvaluation.Recommendation.REVIEW],
     ).exists():
         return None
     return Award.objects.filter(
@@ -438,7 +440,9 @@ def deliver_purchase_order(order_id, request, *, cfo_signed=False):
         selected, cfos = purchase_order_copy_recipients(order.distribution_recipient_ids)
         recipients = {user.pk: user for user in (*selected, *cfos)}
         copy_emails = list(dict.fromkeys(user.email for user in recipients.values()))
-        portal_url = settings.FRONTEND_URL.rstrip("/")
+        from .award_emails import supplier_portal_url
+
+        portal_url = supplier_portal_url()
         filename = f"{order.reference}.pdf"
         email = procurement_email(
             f"Purchase Order {order.reference}",

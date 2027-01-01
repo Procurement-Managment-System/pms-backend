@@ -143,6 +143,7 @@ class SolicitationSerializer(serializers.ModelSerializer):
     requisition_title = serializers.CharField(source="requisition.title", read_only=True)
     effective_status = serializers.CharField(read_only=True)
     invitations = SolicitationInvitationSerializer(many=True, read_only=True)
+    can_close_early = serializers.SerializerMethodField()
     requisitions = serializers.ListField(child=serializers.PrimaryKeyRelatedField(queryset=Requisition.objects.all()), write_only=True, required=False, allow_empty=False)
     requisition_ids = serializers.SerializerMethodField()
     reference = serializers.CharField(read_only=True)
@@ -154,7 +155,7 @@ class SolicitationSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Solicitation
-        fields = ["id", "reference", "title", "requisition", "requisitions", "requisition_ids", "requisition_title", "prepared_quotation", "kind", "kind_display", "invitation_mode", "procurement_rule", "instructions", "opening_at", "closing_at", "document", "shared_attachment_ids", "status", "effective_status", "created_by", "created_at", "published_by", "published_at", "invitations", "public_link", "has_responses", "committee_assigned"]
+        fields = ["id", "reference", "title", "requisition", "requisitions", "requisition_ids", "requisition_title", "prepared_quotation", "kind", "kind_display", "invitation_mode", "procurement_rule", "instructions", "opening_at", "closing_at", "document", "shared_attachment_ids", "status", "effective_status", "created_by", "created_at", "published_by", "published_at", "invitations", "public_link", "has_responses", "committee_assigned", "can_close_early"]
         read_only_fields = ["id", "status", "created_by", "created_at", "published_by", "published_at", "procurement_rule"]
         extra_kwargs = {field: {"required": False} for field in ("kind", "invitation_mode")}
         extra_kwargs["requisition"] = {"validators": [], "required": False}
@@ -191,6 +192,11 @@ class SolicitationSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError({"requisitions": "The first request must match the primary request."})
         return attrs
 
+
+    def get_can_close_early(self, obj) -> bool:
+        from .sourcing import early_close_blocker
+
+        return early_close_blocker(obj) is None
 
 class SolicitationPublishSerializer(serializers.Serializer):
     suppliers = serializers.PrimaryKeyRelatedField(queryset=Supplier.objects.all(), many=True, allow_empty=True, default=list)

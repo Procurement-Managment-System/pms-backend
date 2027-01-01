@@ -209,10 +209,18 @@ def allocate_payment(payment, items):
         return
     previous = {entry["requisition_item_id"]: entry["total"] for entry in PaymentItemAllocation.objects.filter(
         payment__requisition=payment.requisition).exclude(payment=payment).values("requisition_item_id").annotate(total=Sum("amount"))}
-    weights = [(row, max(ZERO, row.estimated_unit_cost * row.quantity - previous.get(row.pk, ZERO)))
-               for row in sorted(items, key=lambda item: item.pk)]
+    from .services import _payable_unit_cost
+
+    rows = sorted(items, key=lambda item: item.pk)
+    values = {row.pk: (_payable_unit_cost(row) or ZERO) * row.quantity for row in rows}
+    weights = [(row, max(ZERO, values[row.pk] - previous.get(row.pk, ZERO))) for row in rows]
     total = sum((amount for _, amount in weights), ZERO)
-    if total <= ZERO or payment.amount > total:
+    if payment.amount > total:
+        # A higher award amount approved by Finance can take payments past the line estimates.
+        # The caller has already held the payment to that approved amount, so split it by line value.
+        weights = [(row, values[row.pk]) for row in rows]
+        total = sum((amount for _, amount in weights), ZERO)
+    if total <= ZERO:
         raise ValidationError({"amount": "Payment exceeds the remaining item values. Review the approved prices."})
     splits = []
     for row, weight in weights:
