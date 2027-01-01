@@ -128,7 +128,8 @@ def assigned_workspaces(user):
 
     A supplier, an invited Board member and a Store Manager get only their own
     workspace. Owning a school or reviewing for a school or shop also opens the
-    Budget Holder or Reviewer workspace.
+    Budget Holder or Reviewer workspace, and being chosen as the officer of an
+    open contract opens the Contract Officer workspace.
     """
     from shared_auth import authorization as a
     from shared_auth.grants import has_pms_permission, is_supplier_account, reviewed_shop_ids
@@ -153,6 +154,9 @@ def assigned_workspaces(user):
             from departments.reviewers import reviewer_scopes
 
             return reviewer_scopes(user).exists() or bool(reviewed_shop_ids(user))
+        if workspace == "contract-officer":
+            # Chosen as the officer of a contract that is still being worked on.
+            return user.assigned_contracts.exclude(status__in=("REJECTED", "TERMINATED", "CLOSED")).exists()
         return False
 
     return [workspace for workspace in WORKSPACE_ORDER if holds(workspace)]

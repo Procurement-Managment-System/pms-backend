@@ -57,7 +57,7 @@ class SupplierEmailCopyTests(TestCase):
             "Total: UGX 125,000.00",
             "Expected delivery: 3 December 2026",
             "Questions about this order: reply to this email.",
-            "To acknowledge or dispute this order, sign in to the supplier portal: https://portal.example.test",
+            "To acknowledge or dispute this order, sign in to the supplier portal: https://portal.example.test/supplier/sign-in",
         ])
         # Dispatch attaches the system-rendered PDF, not the editable workbook.
         for message in mail.outbox:
@@ -66,3 +66,8 @@ class SupplierEmailCopyTests(TestCase):
             self.assertEqual(attachment.mimetype, "application/pdf")
             self.assertTrue(attachment.content.startswith(b"%PDF-1.4"))
         self.assertIn("Expected delivery: As agreed", mail.outbox[1].body)
+
+    def test_award_outcome_links_suppliers_to_their_sign_in_page(self):
+        from requisitions.award_emails import supplier_portal_url
+
+        self.assertEqual(supplier_portal_url(), "https://portal.example.test/supplier/sign-in")

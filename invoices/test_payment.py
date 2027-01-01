@@ -166,3 +166,36 @@ class InvoicePaymentTests(APITestCase):
         self.assertEqual(self.client.get(route).status_code, 200)
         self.assertEqual(self.client.get(reverse("finance-po-payment-readiness", args=[order.pk + 1000])).status_code, 404)
         self.assertEqual(self.confirm(request).status_code, 201)
+
+
+@override_settings(PMS_OPEN_ACCESS=False)
+class PayableAmountTests(InvoicePaymentTests):
+    """The most that can be paid matches what purchase orders are held to."""
+
+    def test_a_line_raised_without_an_estimate_is_paid_at_its_catalogue_price(self):
+        from catalogue.models import CatalogueCategory, CatalogueItem
+        category = CatalogueCategory.objects.create(name="Stationery", code="CAT-PAY")
+        chalk = CatalogueItem.objects.create(name="Chalk", code="ITM-PAY", unit="box", category_record=category,
+                                             unit_price=Decimal("10.00"))
+        request, _ = self.procurement()
+        request.items.update(estimated_unit_cost=None, catalogue_item=chalk)
+        self.assertEqual(self.confirm(request, amount="100.00").status_code, 201)
+        self.assertEqual(self.confirm(request, amount="0.01", reference="PAY-2").status_code, 400)
+
+    def test_finance_approved_award_amount_raises_what_can_be_paid(self):
+        request, _ = self.procurement()  # 10 x UGX 10 = UGX 100 approved
+        with patch("requisitions.award_budget.revised_amount", return_value=Decimal("125.00")):
+            self.assertEqual(self.confirm(request, amount="125.00").status_code, 201)
+
+    def test_lines_without_any_price_are_named(self):
+        request, _ = self.procurement()
+        request.items.update(estimated_unit_cost=None)
+        response = self.confirm(request)
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("Item 1", str(response.data["amount"]))
+
+    test_fin_004_advisory_payment_accepts_all_statuses_and_audits_invoice_check = None
+    test_fin_004_enforced_payment_rejects_non_ok_and_allows_verified_coverage = None
+    test_fin_004_invoice_check_includes_prior_payments_and_is_stable_on_retry = None
+    test_fin_004_po_readiness_values_accepted_goods_and_payments = None
+    test_fin_004_invoice_payment_routes_require_finance_and_readiness_404s = None

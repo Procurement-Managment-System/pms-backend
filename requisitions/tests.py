@@ -477,6 +477,53 @@ class SolicitationTests(SolicitationSetup, RequisitionTestBase):
 
 @unittest.skipUnless(connection.vendor == "postgresql", "Verifies PostgreSQL solicitation locks.")
 @override_settings(EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend")
+class SolicitationEarlyCloseTests(SolicitationSetup, RequisitionTestBase):
+    def respond(self, solicitation, invitations):
+        from .models import SupplierQuote
+        for index, invitation in enumerate(invitations):
+            SupplierQuote.objects.create(invitation=invitation, amount="95.00", response="Seven days.", reference=f"QUO-9{index}")
+
+    def close(self, solicitation):
+        return self.client.post(reverse("solicitation-close", args=[solicitation.pk]), format="json")
+
+    def test_closes_once_every_invited_supplier_has_responded(self):
+        from audit.models import AuditLog
+        solicitation = self.published()
+        self.assertFalse(self.client.get(f"{self.url}{solicitation.pk}/").data["can_close_early"])
+        self.respond(solicitation, solicitation.invitations.all())
+        self.assertTrue(self.client.get(f"{self.url}{solicitation.pk}/").data["can_close_early"])
+        response = self.close(solicitation)
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertFalse(response.data["can_close_early"])
+        self.assertEqual(response.data["effective_status"], "CLOSED")
+        solicitation.refresh_from_db()
+        self.assertLessEqual(solicitation.closing_at, timezone.now())
+        self.assertTrue(AuditLog.objects.filter(details__startswith="Closed early").exists())
+        self.assertEqual(self.close(solicitation).status_code, 400)
+
+    def test_refuses_while_a_supplier_has_not_responded(self):
+        solicitation = self.published()
+        invitations = list(solicitation.invitations.order_by("pk"))
+        self.respond(solicitation, invitations[:2])
+        response = self.close(solicitation)
+        self.assertEqual(response.status_code, 400)
+        self.assertIn(invitations[2].supplier.name, str(response.data["detail"]))
+        self.assertEqual(solicitation.effective_status, "PUBLISHED")
+
+    def test_open_invitations_keep_their_published_closing_time(self):
+        from .models import Solicitation
+        solicitation = self.published()
+        Solicitation.objects.filter(pk=solicitation.pk).update(invitation_mode="OPEN")
+        self.respond(solicitation, solicitation.invitations.all())
+        self.assertEqual(self.close(solicitation).status_code, 400)
+
+    def test_requester_cannot_close_their_own_request(self):
+        solicitation = self.published()
+        self.respond(solicitation, solicitation.invitations.all())
+        self.client.force_authenticate(self.user)
+        self.assertEqual(self.close(solicitation).status_code, 403)
+
+
 class ConcurrentSolicitationTests(SolicitationSetup, APITransactionTestCase):
     def together(self, url, data, *, authenticated=True):
         barrier = Barrier(2)
@@ -7416,6 +7463,33 @@ class CombinedSourcingTests(SolicitationSetup, RequisitionTestBase):
 
     def combined(self, **extra):
         return self.client.post(self.url, {"requisitions": [self.requisition.pk, self.second.pk], "title": "Combined learning requirements", "kind": "RFQ", "procurement_rule": self.rule.pk, "instructions": "Quote for every lot, identify delivery dates and taxes.", "closing_at": (timezone.now() + timedelta(days=7)).isoformat(), **extra}, format="json")
+
+    def test_line_without_estimate_is_valued_at_its_catalogue_price(self):
+        from .sourcing import sourcing_request_total
+        self.second.items.update(estimated_unit_cost=None)
+        self.goods_item.unit_price = Decimal("4000.00"); self.goods_item.save()
+        self.assertEqual(sourcing_request_total([self.requisition, self.second]), Decimal("8200.00"))
+        pk = self.combined().data["id"]
+        self.assertEqual(self.publish(pk).status_code, 200)
+
+    def test_publish_names_items_without_any_price(self):
+        self.second.items.update(estimated_unit_cost=None)
+        self.goods_item.unit_price = None; self.goods_item.save()
+        pk = self.combined().data["id"]
+        response = self.publish(pk)
+        self.assertEqual(response.status_code, 400)
+        message = str(response.data["procurement_rule"])
+        self.assertIn(f"{self.goods_item.name} (Second approved request)", message)
+        self.assertNotIn("No active", message)
+
+    def test_publish_states_the_value_no_rule_covers(self):
+        pk = self.combined().data["id"]
+        self.rule.max_amount = 10; self.rule.save()
+        from configuration.models import ProcurementRule
+        ProcurementRule.objects.filter(procurement_method="rfq").exclude(pk=self.rule.pk).update(is_active=False)
+        response = self.publish(pk)
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("No active Request for quotation procurement rule covers UGX 400", str(response.data["procurement_rule"]))
 
     @override_settings(EMAIL_BACKEND="django.core.mail.backends.console.EmailBackend")
     def test_unconfigured_email_is_not_reported_as_delivered(self):

@@ -10,6 +10,7 @@ from .sourcing_downloads import SolicitationDownloadView, SupplierDocumentDownlo
 from .views import (
     SolicitationListCreateView,
     SolicitationDetailView,
+    SolicitationCloseView,
     SolicitationPublishView,
     SolicitationRetryView,
     SolicitationQuotesView,
@@ -106,6 +107,7 @@ urlpatterns = [
     path("solicitations/", SolicitationListCreateView.as_view(), name="solicitation-list"),
     path("solicitations/<int:pk>/", SolicitationDetailView.as_view(), name="solicitation-detail"),
     path("solicitations/<int:pk>/publish/", SolicitationPublishView.as_view(), name="solicitation-publish"),
+    path("solicitations/<int:pk>/close/", SolicitationCloseView.as_view(), name="solicitation-close"),
     path("solicitations/<int:pk>/retry-invitations/", SolicitationRetryView.as_view(), name="solicitation-retry"),
     path("solicitations/<int:pk>/quotes/", SolicitationQuotesView.as_view(), name="solicitation-quotes"),
     path("quotes/<int:pk>/negotiations/", ProcurementQuoteNegotiationView.as_view(), name="quote-negotiations"),

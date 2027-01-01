@@ -372,6 +372,7 @@ def service_contract_draft_data(requisition, data):
         "start_date": data.get("start_date"),
         "end_date": data.get("end_date"),
         "obligations": data.get("obligations", ""),
+        "contract_officer": data.get("contract_officer") or None,
         "requisition": requisition.pk,
         "supplier": supplier_id,
         "department": requisition.department_id,

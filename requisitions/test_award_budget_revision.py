@@ -121,6 +121,37 @@ from django.test import override_settings
 
 
 @override_settings(EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend")
+class SplitCommitteeAwardTests(AwardBudgetRevisionTests):
+    """A split committee leaves the choice to the CFO; the finalized award still leads to the order."""
+
+    def setUp(self):
+        super().setUp()
+        BidEvaluation.objects.filter(requisition=self.requisition).update(recommendation="review")
+
+    def test_cfo_award_after_a_split_committee_opens_the_purchase_order_step(self):
+        quote = self.quote("90.00")
+        award = self.award(quote)
+        self.assertEqual(self.finalize(award).status_code, 200)
+        self.client.force_authenticate(self.officer)
+        detail = self.client.get(reverse("requisition-detail", args=[self.requisition.pk]))
+        self.assertEqual(detail.data["purchase_order_award"]["award_id"], award["id"])
+        self.assertEqual(self.order(quote, "90.00").status_code, 201)
+
+    def test_a_rebid_recommendation_still_has_no_order(self):
+        quote = self.quote("90.00")
+        award = self.award(quote)
+        self.assertEqual(self.finalize(award).status_code, 200)
+        BidEvaluation.objects.filter(requisition=self.requisition).update(recommendation="rebid")
+        self.client.force_authenticate(self.officer)
+        detail = self.client.get(reverse("requisition-detail", args=[self.requisition.pk]))
+        self.assertIsNone(detail.data["purchase_order_award"])
+
+    test_award_within_the_approved_amount_needs_no_finance_step = None
+    test_award_above_the_approved_amount_waits_for_finance_then_orders_at_the_award_price = None
+    test_finance_can_reject_the_higher_amount_with_a_reason = None
+    test_only_finance_decides_the_higher_amount = None
+
+
 class AwardOutcomeEmailTests(AwardBudgetRevisionTests):
     """UAT 22 Dec: award and unsuccessful-bid emails reach the suppliers."""
 

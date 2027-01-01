@@ -1439,16 +1439,35 @@ class PaymentConflict(APIException):
     default_code = "payment_conflict"
 
 
+def _payable_unit_cost(item):
+    """A line's estimate, or its catalogue item's approved price when it was raised without one."""
+    cost = item.estimated_unit_cost
+    if (cost is None or cost <= 0) and item.catalogue_item_id:
+        cost = item.catalogue_item.unit_price
+    return cost if cost is not None and cost > 0 and item.quantity > 0 else None
+
+
+def unpriced_payment_lines(requisition):
+    return [item.display_name for item in requisition.items.select_related("catalogue_item")
+            if _payable_unit_cost(item) is None]
+
+
 def payment_summary(requisition):
-    """Financial totals without altering approval or delivery workflow state."""
-    items = list(requisition.items.all())
-    complete = bool(items) and all(
-        item.quantity > 0 and item.estimated_unit_cost is not None and item.estimated_unit_cost > 0
-        for item in items
-    )
+    """Financial totals without altering approval or delivery workflow state.
+
+    The most that can be paid is what purchase orders are held to: the request's approval,
+    raised to any higher award amount Finance approved.
+    """
+    from .award_budget import revised_amount
+
+    items = list(requisition.items.select_related("catalogue_item"))
+    costs = [_payable_unit_cost(item) for item in items]
     approved = requisition.budget_reserved_amount
-    if approved is None and complete:
-        approved = requisition_total(requisition)
+    if approved is None and items and None not in costs:
+        approved = sum((cost * item.quantity for cost, item in zip(costs, items)), Decimal("0.00"))
+    revised = revised_amount(requisition)
+    if revised is not None:
+        approved = max(approved, revised) if approved is not None else revised
     paid = sum((payment.amount for payment in requisition.payments.all()), Decimal("0.00"))
     return {
         "approved_amount": approved,
@@ -1509,13 +1528,15 @@ def confirm_completed_payment(data, *, request):
                 return _existing_payment_confirmation(existing, requisition_id, data)
             if requisition.status not in _APPROVED_STATUSES:
                 raise ValidationError({"procurement_reference": "Payment can only be confirmed after all procurement approval stages are complete."})
-            items = list(requisition.items.all())
-            if not items or any(
-                item.quantity <= 0 or item.estimated_unit_cost is None or item.estimated_unit_cost <= 0
-                for item in items
-            ):
-                raise ValidationError({"amount": "The approved procurement record needs complete positive item costs."})
             totals = payment_summary(requisition)
+            if totals["approved_amount"] is None:
+                unpriced = unpriced_payment_lines(requisition)
+                raise ValidationError({"amount": (
+                    "The approved amount for this request is unknown, so the payment cannot be checked against it. "
+                    + (f"These items have no estimated cost or catalogue price: {', '.join(unpriced)}. "
+                       if unpriced else "The request has no items. ")
+                    + "Set a price on the catalogue item, or a cost on the request line."
+                )})
             if data["amount"] > totals["outstanding_amount"]:
                 raise ValidationError({"amount": "The payment exceeds the remaining approved procurement amount."})
             paid = totals["paid_amount"] + data["amount"]
@@ -1542,7 +1563,7 @@ def confirm_completed_payment(data, *, request):
             payment.evidence.name = payment.evidence.field.generate_filename(payment, data["evidence"].name)
             payment.save(force_insert=True)
             from .budget_ledger import allocate_payment
-            allocate_payment(payment, items)
+            allocate_payment(payment, list(requisition.items.select_related("catalogue_item")))
             evidence_name = payment.evidence.name
             evidence_name = storage.save(evidence_name, data["evidence"])
             if evidence_name != payment.evidence.name:

@@ -121,7 +121,7 @@ from .serializers import (
     AwardSerializer,
     PurchaseOrderDeliveryUpdateSerializer,
 )
-from .sourcing import ensure_responses_reviewable, save_solicitation, publish_solicitation, retry_invitations, supplier_invitation, submit_supplier_quote
+from .sourcing import close_solicitation_early, ensure_responses_reviewable, save_solicitation, publish_solicitation, retry_invitations, supplier_invitation, submit_supplier_quote
 from .negotiations import ensure_quote_negotiations_resolved
 from .services import (
     record_single_source_purchase,
@@ -174,7 +174,7 @@ class SolicitationAccessMixin:
         committee_assigned=Exists(Solicitation.objects.filter(
             pk=OuterRef("pk"), evaluation_committee__assignments__status__in=["INVITED", "OPENED", "IN_PROGRESS", "SUBMITTED"],
         )),
-    ).select_related("requisition", "created_by", "published_by", "procurement_rule").prefetch_related("invitations__supplier", "request_links__requisition__items__catalogue_item", "request_links__requisition__department", "request_links__requisition__attachments")
+    ).select_related("requisition", "created_by", "published_by", "procurement_rule").prefetch_related("invitations__supplier", "invitations__quote", "request_links__requisition__items__catalogue_item", "request_links__requisition__department", "request_links__requisition__attachments")
 
 
 @extend_schema_view(
@@ -224,6 +224,16 @@ class SolicitationPublishView(SolicitationAccessMixin, generics.GenericAPIView):
         solicitation = publish_solicitation(self.get_object(), serializer.validated_data["suppliers"], request,
                 invitation_mode=serializer.validated_data.get("invitation_mode"))
         return Response(self.get_serializer(solicitation).data)
+
+
+class SolicitationCloseView(SolicitationAccessMixin, generics.GenericAPIView):
+    @extend_schema(
+        tags=["RFQ / RFP"], summary="Close an invited RFQ/RFP early", request=None, responses={200: SolicitationSerializer},
+        description="Allowed only for a published RFQ/RFP sent to invited suppliers, once every invited supplier has responded.",
+    )
+    def post(self, request, pk):
+        close_solicitation_early(self.get_object(), request)
+        return Response(self.get_serializer(self.get_queryset().get(pk=pk)).data)
 
 
 class SolicitationRetryView(SolicitationAccessMixin, generics.GenericAPIView):
