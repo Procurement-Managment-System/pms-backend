@@ -55,14 +55,35 @@ def _check_procurement(request, requisition, prepared_quotation=None):
         raise ValidationError({"requisition": "A Purchase Order already exists for this request."})
 
 
-def matching_procurement_rule(kind, requests):
-    from configuration.models import ProcurementRule
-    from .services import approval_request_total
+def sourcing_request_total(requests):
+    """The value of the requests being sourced, in UGX.
 
-    try:
-        total = sum(approval_request_total(item) for item in requests)
-    except ValidationError:
-        return None
+    A line saved without an estimate takes its catalogue item's current approved
+    price, so items priced after the request was raised can still be sourced.
+    """
+    total = Decimal("0.00")
+    unpriced = []
+    for requisition in requests:
+        for item in requisition.items.select_related("catalogue_item"):
+            cost = item.estimated_unit_cost
+            if (cost is None or cost <= 0) and item.catalogue_item_id:
+                cost = item.catalogue_item.unit_price
+            if item.quantity <= 0 or cost is None or cost <= 0:
+                unpriced.append(f"{item.display_name} ({requisition.title})" if len(requests) > 1 else item.display_name)
+            else:
+                total += item.quantity * cost
+    if unpriced:
+        raise ValidationError({"procurement_rule": (
+            "The procurement rule depends on the request value, but these items have no quantity or estimated cost, "
+            "and no catalogue price: " + ", ".join(unpriced)
+            + ". Set a price on the catalogue item, or a cost on the request line."
+        )})
+    return total
+
+
+def procurement_rule_for_total(kind, total):
+    from configuration.models import ProcurementRule
+
     return (
         ProcurementRule.objects.filter(
             is_active=True, procurement_method=kind.lower(), currency="UGX", min_amount__lte=total,
@@ -71,6 +92,14 @@ def matching_procurement_rule(kind, requests):
         .order_by("-min_amount", "pk")
         .first()
     )
+
+
+def matching_procurement_rule(kind, requests):
+    """The rule for a draft, or None while the request value is incomplete."""
+    try:
+        return procurement_rule_for_total(kind, sourcing_request_total(requests))
+    except ValidationError:
+        return None
 
 
 def uses_standard_method(kind, prepared):
@@ -187,9 +216,15 @@ def publish_solicitation(solicitation, suppliers, request, invitation_mode=None)
     prepared = solicitation.prepared_quotation_id is not None
     validate_invitation_mode(solicitation.kind, mode, prepared)
     standard = uses_standard_method(solicitation.kind, prepared)
-    rule = None if standard else matching_procurement_rule(solicitation.kind, requests)
-    if not standard and rule is None:
-        raise ValidationError({"procurement_rule": "No active procurement rule matches this method and request value."})
+    rule = None
+    if not standard:
+        total = sourcing_request_total(requests)
+        rule = procurement_rule_for_total(solicitation.kind, total)
+        if rule is None:
+            raise ValidationError({"procurement_rule": (
+                f"No active {solicitation.get_kind_display()} procurement rule covers UGX {total:,.0f}. "
+                "Ask an administrator to add or activate one in Procurement rules."
+            )})
     if mode == Solicitation.InvitationMode.OPEN:
         suppliers = list(Supplier.objects.filter(status=Supplier.Status.ACTIVE).exclude(email=""))
     ids = [supplier.pk for supplier in suppliers]
@@ -368,6 +403,44 @@ def deliver_invitation(invitation_id, url, request):
         action=AuditLog.Action.OTHER, module="requisitions", request=request, instance=solicitation,
         details=f"Supplier {invitation.supplier_id} invitation delivery: {invitation.delivery_status}.",
     )
+
+
+def early_close_blocker(solicitation):
+    """Why this RFQ/RFP cannot be closed early, or ``None`` when it can."""
+    if solicitation.status != Solicitation.Status.PUBLISHED:
+        return "Only a published RFQ or RFP can be closed."
+    if solicitation.closing_at <= timezone.now():
+        return "This RFQ or RFP has already closed."
+    if (solicitation.kind not in (Solicitation.Kind.RFQ, Solicitation.Kind.RFP)
+            or solicitation.invitation_mode != Solicitation.InvitationMode.INVITED):
+        return ("Only an RFQ or RFP sent to invited suppliers can be closed early. "
+                "Open invitations and tenders close at their published time.")
+    waiting = sorted(item.supplier.name for item in solicitation.invitations.all() if not hasattr(item, "quote"))
+    if waiting:
+        return ("It can be closed early only after every invited supplier has responded. "
+                "Still waiting for: " + ", ".join(waiting) + ".")
+    return None
+
+
+@transaction.atomic
+def close_solicitation_early(solicitation, request):
+    """Close an invited RFQ/RFP before its deadline once every invited supplier has responded.
+
+    Responses cannot be changed after submission, so nobody loses a chance to bid.
+    Open invitations and tenders keep their published closing and opening times.
+    """
+    requisition = Requisition.objects.select_for_update().get(pk=solicitation.requisition_id)
+    solicitation = Solicitation.objects.select_for_update().get(pk=solicitation.pk)
+    _check_procurement(request, requisition, solicitation.prepared_quotation)
+    blocker = early_close_blocker(solicitation)
+    if blocker:
+        raise ValidationError({"detail": blocker})
+    before = snapshot(solicitation)
+    solicitation.closing_at = timezone.now()
+    solicitation.save(update_fields=["closing_at"])
+    record_audit(action=AuditLog.Action.UPDATE, module="requisitions", request=request, instance=solicitation,
+                 details="Closed early after every invited supplier responded.", changes=diff(before, snapshot(solicitation)))
+    return solicitation
 
 
 @transaction.atomic

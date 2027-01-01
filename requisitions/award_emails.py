@@ -15,8 +15,9 @@ from core.email import email_transport_configured, send_procurement_mail
 logger = logging.getLogger(__name__)
 
 
-def _portal_url():
-    return settings.FRONTEND_URL.rstrip("/") + "/"
+def supplier_portal_url():
+    """Where an emailed supplier signs in: the supplier sign-in page, not the staff home page."""
+    return settings.FRONTEND_URL.rstrip("/") + "/supplier/sign-in"
 
 
 def send_award_outcome_emails(award):
@@ -50,7 +51,7 @@ def send_award_outcome_emails(award):
                 fail_silently=False, branding={
                     "title": "Award outcome", "reference": reference,
                     "greeting": f"Hello {supplier.name},", "summary": message,
-                    "action_url": _portal_url(), "action_label": "Open the supplier portal",
+                    "action_url": supplier_portal_url(), "action_label": "Open the supplier portal",
                 })
             if sent != 1:
                 raise ValueError("The email server did not accept the message.")

@@ -403,6 +403,10 @@ class SupplierApiNoLeakTests(APITestCase):
             "supplier-purchase-order-list",  # Active supplier may list own dispatched POs.
             "supplier-purchase-order-detail",  # Active supplier may view own dispatched POs.
             "supplier-purchase-order-acknowledge",  # Active supplier may acknowledge own POs.
+            "supplier-contract-list",  # Active supplier sees its own approved contracts.
+            "supplier-contract-detail",
+            "supplier-contract-acknowledge",  # Active supplier may acknowledge own approved contracts.
+            "supplier-contract-document",
             "supplier-purchase-order-dispute",  # Active supplier may dispute own POs.
             "supplier-public-tender-claim",  # Active supplier may join an open public tender.
         }

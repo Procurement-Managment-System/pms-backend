@@ -43,6 +43,7 @@ class ContractSerializer(RecordActivityMixin, serializers.ModelSerializer):
     supplier_name = serializers.CharField(source="supplier.name", read_only=True)
     department_name = serializers.CharField(source="department.name", read_only=True, default=None)
     added_by = serializers.SerializerMethodField()
+    contract_officer_name = serializers.SerializerMethodField()
 
     class Meta:
         model = Contract
@@ -70,15 +71,30 @@ class ContractSerializer(RecordActivityMixin, serializers.ModelSerializer):
             "status",
             "display_status",
             "added_by",
+            "contract_officer",
+            "contract_officer_name",
+            "supplier_acknowledged_at",
+            "supplier_acknowledgement_note",
             "created_at",
             "updated_at",
             "pending_changes",
             "pending_evidence",
         ]
-        read_only_fields = ["status", "award", "winning_quote", "service_lines", "created_at", "updated_at"]
+        read_only_fields = ["status", "supplier_acknowledged_at", "supplier_acknowledgement_note", "award", "winning_quote", "service_lines", "created_at", "updated_at"]
 
     def get_added_by(self, obj):
         return person(obj.created_by)
+
+    def get_contract_officer_name(self, obj):
+        return person(obj.contract_officer) if obj.contract_officer_id else None
+
+    def validate_contract_officer(self, user):
+        from shared_auth.grants import is_supplier_account
+        from core.permissions import is_store_manager
+
+        if user is not None and (not user.is_active or is_supplier_account(user) or is_store_manager(user)):
+            raise serializers.ValidationError("Choose an active GreenHill staff member as the contract officer.")
+        return user
 
     def validate(self, attrs):
         start = attrs.get("start_date", getattr(self.instance, "start_date", None))

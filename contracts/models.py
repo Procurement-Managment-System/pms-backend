@@ -53,6 +53,25 @@ class Contract(models.Model):
         null=True,
         related_name="created_contracts",
     )
+    # Chosen by procurement for this contract. They manage it (edit, approve,
+    # milestones, evidence, closing) without holding the Contract Officer role.
+    contract_officer = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="assigned_contracts",
+    )
+    # The supplier confirms, from the supplier portal, that it accepts the approved contract.
+    supplier_acknowledged_at = models.DateTimeField(null=True, blank=True)
+    supplier_acknowledged_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="acknowledged_contracts",
+    )
+    supplier_acknowledgement_note = models.TextField(blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
