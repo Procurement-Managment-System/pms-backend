@@ -1,4 +1,7 @@
 from django.urls import path
+from contracts.supplier import (
+    SupplierContractAcknowledgeView, SupplierContractDetailView, SupplierContractDocumentView, SupplierContractListView,
+)
 
 from .sage_sync import SageSupplierPreviewView
 
@@ -91,6 +94,12 @@ urlpatterns = [
     path("suppliers/me/quotations/<int:pk>/", SupplierQuotationDetailView.as_view(), name="supplier-quotation-detail"),
     path("suppliers/me/quotations/<int:pk>/negotiations/", SupplierQuoteNegotiationView.as_view(), name="supplier-quotation-negotiations"),
     path("suppliers/me/quotations/<int:quotation_id>/attachments/<int:attachment_id>/download/", SupplierQuotationAttachmentDownloadView.as_view(), name="supplier-quotation-attachment-download"),
+    path("suppliers/me/contracts/", SupplierContractListView.as_view(), name="supplier-contract-list"),
+    path("suppliers/me/contracts/<int:pk>/", SupplierContractDetailView.as_view(), name="supplier-contract-detail"),
+    path("suppliers/me/contracts/<int:pk>/acknowledge/", SupplierContractAcknowledgeView.as_view(),
+         name="supplier-contract-acknowledge"),
+    path("suppliers/me/contracts/<int:pk>/documents/<int:document_id>/download/", SupplierContractDocumentView.as_view(),
+         name="supplier-contract-document"),
     path("suppliers/me/awards/", SupplierAwardListView.as_view(), name="supplier-award-list"),
     path("suppliers/me/awards/<int:pk>/", SupplierAwardDetailView.as_view(), name="supplier-award-detail"),
     path(

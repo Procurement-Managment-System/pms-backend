@@ -21,6 +21,7 @@ from .models import (
     ContractMilestone,
     ServiceEvidence,
 )
+from .serializers import person
 from .serializers import (
     ChangeSerializer,
     ContractSerializer,
@@ -40,6 +41,30 @@ from shared_auth.grants import (
 CONTRACT_ACCESS_PERMISSIONS = (SYSTEM_ADMIN_PERMISSION, CONTRACT_PERMISSION, CFO_PERMISSION)
 
 
+def manages_all_contracts(user):
+    """Contract officers, procurement, the CFO and administrators work on every contract."""
+    if settings.PMS_OPEN_ACCESS:
+        return True
+    return bool(
+        user and user.is_authenticated and user.is_active
+        and has_any_pms_permission(user, *CONTRACT_ACCESS_PERMISSIONS, PROCUREMENT_MANAGER_PERMISSION)
+    )
+
+
+def visible_contracts(user, queryset=None):
+    """The contracts ``user`` may open: every one, or those they are the contract officer of."""
+    queryset = Contract.objects.all() if queryset is None else queryset
+    if manages_all_contracts(user) or is_auditor(user):
+        return queryset
+    if not (user and user.is_authenticated):
+        return queryset.none()
+    return queryset.filter(contract_officer=user)
+
+
+def contract_or_404(request, queryset, pk):
+    return get_object_or_404(visible_contracts(request.user, queryset), pk=pk)
+
+
 class ContractAccess(BasePermission):
     message = "Contract management access is required."
 
@@ -54,23 +79,25 @@ class ContractAccess(BasePermission):
                     or not is_store_manager(request.user)
                 )
             )
-        if view is not None and (
-            (isinstance(view, ContractView) and request.method in ("GET", "HEAD"))
-            or (
-                isinstance(view, ContractResourceView)
-                and request.method == "POST"
-                and view.kwargs.get("resource") == "milestones"
-            )
-        ) and CanAccessProcurement().has_permission(request, view):
-            return True
         user = request.user
-        return bool(
+        if not (
             user.is_authenticated
             and user.is_active
             and IsNotSupplier().has_permission(request, view)
             and IsNotStoreManager().has_permission(request, view)
-            and has_any_pms_permission(user, *CONTRACT_ACCESS_PERMISSIONS)
-        )
+        ):
+            return False
+        if manages_all_contracts(user):
+            return True
+        # Someone chosen as a contract's officer manages that contract (each view
+        # limits them to it), but does not register contracts or set the template.
+        if not user.assigned_contracts.exists():
+            return False
+        if isinstance(view, (ContractExtractView, ContractGenerateView)):
+            return False
+        if isinstance(view, ContractTemplateView) or (isinstance(view, ContractView) and not view.kwargs.get("pk")):
+            return request.method in ("GET", "HEAD", "OPTIONS")
+        return True
 
 
 def actor(request):
@@ -100,16 +127,31 @@ def reason_from(request):
     return reason.strip()
 
 
-def notify(contract, title, message):
+def notify(contract, title, message, also=()):
     from django.contrib.auth import get_user_model
     from notifications.services import notify_users
 
-    recipients = users_with_permission(*CONTRACT_ACCESS_PERMISSIONS).distinct()
+    recipients = list(users_with_permission(*CONTRACT_ACCESS_PERMISSIONS).distinct())
+    for extra in (contract.contract_officer, *also):
+        if extra is not None and all(user.pk != extra.pk for user in recipients):
+            recipients.append(extra)
     notify_users(
         recipients,
         event="general",
         title=title,
         message=f"{contract.reference}: {message}",
+        related=contract,
+    )
+
+
+def notify_officer(contract):
+    from notifications.services import notify_users
+
+    notify_users(
+        [contract.contract_officer],
+        event="general",
+        title="You are the contract officer",
+        message=f"{contract.reference}: you manage {contract.title}. Open Contracts to review it.",
         related=contract,
     )
 
@@ -132,8 +174,23 @@ class ContractLookupView(APIView):
     permission_classes = [ContractAccess, AuditorReadOnly]
 
     def get(self, request, resource):
+        if resource == "officers":
+            return Response(contract_officer_choices())
         model = Supplier if resource == "suppliers" else Department
         return Response(list(model.objects.order_by("name").values("id", "name")))
+
+
+def contract_officer_choices():
+    """Active GreenHill staff who can be chosen to manage a contract."""
+    from django.contrib.auth import get_user_model
+    from shared_auth.grants import is_supplier_account
+
+    people = get_user_model().objects.filter(is_active=True).order_by("first_name", "last_name", "username")
+    return [
+        {"id": user.pk, "name": person(user)}
+        for user in people
+        if not is_supplier_account(user) and not is_store_manager(user)
+    ]
 
 
 class ContractView(APIView):
@@ -153,7 +210,7 @@ class ContractView(APIView):
             ),
         )
         if pk is not None:
-            obj = get_object_or_404(rows, pk=pk)
+            obj = contract_or_404(request, rows, pk)
             return Response(
                 {
                     **ContractSerializer(obj).data,
@@ -179,7 +236,7 @@ class ContractView(APIView):
                 }
             )
         # One database-backed register supplies all contract screens and summaries.
-        return Response(ContractSerializer(rows, many=True).data)
+        return Response(ContractSerializer(visible_contracts(request.user, rows), many=True).data)
 
     @transaction.atomic
     def post(self, request):
@@ -209,20 +266,32 @@ class ContractView(APIView):
         if document:
             document.save(contract=contract, uploaded_by=actor(request))
         event(contract, request, "CREATED")
+        if contract.contract_officer_id:
+            notify_officer(contract)
         return Response(ContractSerializer(contract).data, status=201)
 
     @transaction.atomic
     def patch(self, request, pk):
-        contract = get_object_or_404(Contract.objects.select_for_update(), pk=pk)
-        if contract.status not in {Contract.Status.DRAFT, Contract.Status.RETURNED}:
+        contract = contract_or_404(request, Contract.objects.select_for_update(), pk)
+        # Procurement can hand a contract to another officer at any stage before it ends.
+        only_officer = set(request.data) <= {"contract_officer", "reason"} and "contract_officer" in request.data
+        open_statuses = {Contract.Status.DRAFT, Contract.Status.RETURNED}
+        if only_officer:
+            open_statuses |= {Contract.Status.PENDING, Contract.Status.APPROVED}
+        if contract.status not in open_statuses:
             raise serializers.ValidationError(
                 "Only drafts and returned contracts can be edited. Propose a variation for an approved contract."
             )
         reason = reason_from(request)
+        if "contract_officer" in request.data and not manages_all_contracts(request.user):
+            raise PermissionDenied("Only procurement can change who the contract officer is.")
         before = snapshot(contract)
+        previous_officer = contract.contract_officer_id
         serializer = ContractSerializer(contract, data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
         serializer.save()
+        if contract.contract_officer_id and contract.contract_officer_id != previous_officer:
+            notify_officer(contract)
         event(
             contract,
             request,
@@ -279,7 +348,7 @@ class ContractActionView(APIView):
 
     @transaction.atomic
     def post(self, request, pk):
-        obj = get_object_or_404(Contract.objects.select_for_update(), pk=pk)
+        obj = contract_or_404(request, Contract.objects.select_for_update(), pk)
         action = request.data.get("action")
         transitions = {
             "SUBMIT": ({"DRAFT", "RETURNED"}, "PENDING"),
@@ -322,6 +391,11 @@ class ContractActionView(APIView):
             obj, request, action, reason, {"status": {"from": before, "to": obj.status}}
         )
         notify(obj, "Contract update", f"{action.title()}: {reason}")
+        if action == "APPROVE":
+            from .supplier import tell_supplier_contract_approved
+
+            contract_id = obj.pk
+            transaction.on_commit(lambda: tell_supplier_contract_approved(contract_id), robust=True)
         if action == "CLOSE" and obj.requisition_id:
             from requisitions.models import PurchaseOrder, Requisition
             from requisitions.services import receive_requisition
@@ -355,7 +429,7 @@ class ContractResourceView(APIView):
 
     @transaction.atomic
     def post(self, request, pk, resource):
-        contract = get_object_or_404(Contract.objects.select_for_update(), pk=pk)
+        contract = contract_or_404(request, Contract.objects.select_for_update(), pk)
         if resource not in self.resources:
             raise serializers.ValidationError("Unknown contract resource.")
         if contract.status in {"REJECTED", "TERMINATED", "CLOSED"}:
@@ -375,6 +449,8 @@ class ContractResourceView(APIView):
                 else {"proposed_by": actor(request)} if resource == "changes" else {}
             )
         )
+        if resource == "milestones":
+            check_milestone_total(contract, serializer.validated_data.get("amount"))
         if (
             resource == "milestones"
             and not contract.start_date
@@ -401,12 +477,69 @@ class ContractResourceView(APIView):
         return Response(serializer.data, status=201)
 
 
+def check_milestone_total(contract, amount, excluding=None):
+    """Milestone amounts may not add up to more than the contract value."""
+    others = contract.milestones.exclude(pk=excluding).exclude(amount__isnull=True)
+    total = sum((m.amount for m in others), 0) + (amount or 0)
+    if total > contract.value:
+        raise serializers.ValidationError(
+            {"amount": f"Milestones would total UGX {total:,.0f}, more than the contract value of UGX {contract.value:,.0f}."}
+        )
+
+
+class MilestoneView(APIView):
+    """Change or remove a milestone.
+
+    Before approval (draft or returned) every milestone can change. Once approved,
+    only a milestone not yet completed and without evidence can, and none is removed.
+    """
+
+    permission_classes = [ContractAccess, AuditorReadOnly]
+
+    def _milestone(self, request, pk, item_id):
+        contract = contract_or_404(request, Contract.objects.select_for_update(), pk)
+        milestone = get_object_or_404(contract.milestones.select_for_update(), pk=item_id)
+        return contract, milestone
+
+    @transaction.atomic
+    def patch(self, request, pk, item_id):
+        contract, milestone = self._milestone(request, pk, item_id)
+        if contract.status not in {"DRAFT", "RETURNED", "APPROVED"}:
+            raise serializers.ValidationError("Milestones can no longer change on this contract.")
+        if contract.status == "APPROVED" and (milestone.completed_at or milestone.evidence.exists()):
+            raise serializers.ValidationError("This milestone is complete or has evidence, so it can no longer change.")
+        serializer = MilestoneSerializer(milestone, data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        due = serializer.validated_data.get("due_date", milestone.due_date)
+        if not contract.start_date <= due <= contract.end_date:
+            raise serializers.ValidationError({"due_date": "Milestone must fall within the contract period."})
+        check_milestone_total(contract, serializer.validated_data.get("amount", milestone.amount), excluding=milestone.pk)
+        before = MilestoneSerializer(milestone).data
+        serializer.save()
+        event(contract, request, "MILESTONE_EDITED", request.data.get("reason", "") if isinstance(request.data.get("reason", ""), str) else "",
+              {"id": milestone.pk, "before": {k: str(v) for k, v in before.items()},
+               "after": {k: str(v) for k, v in serializer.data.items()}})
+        return Response(serializer.data)
+
+    @transaction.atomic
+    def delete(self, request, pk, item_id):
+        contract, milestone = self._milestone(request, pk, item_id)
+        if contract.status not in {"DRAFT", "RETURNED"}:
+            raise serializers.ValidationError("Milestones can only be removed before the contract is approved.")
+        if milestone.evidence.exists() or milestone.completed_at:
+            raise serializers.ValidationError("This milestone has evidence, so it cannot be removed.")
+        details = {"id": milestone.pk, "title": milestone.title, "amount": str(milestone.amount)}
+        milestone.delete()
+        event(contract, request, "MILESTONE_REMOVED", changes=details)
+        return Response(status=204)
+
+
 class ResourceActionView(APIView):
     permission_classes = [ContractAccess, AuditorReadOnly]
 
     @transaction.atomic
     def post(self, request, pk, resource, item_id):
-        contract = get_object_or_404(Contract.objects.select_for_update(), pk=pk)
+        contract = contract_or_404(request, Contract.objects.select_for_update(), pk)
         if contract.status != "APPROVED":
             raise serializers.ValidationError(
                 "This action requires an approved contract."
@@ -503,6 +636,7 @@ class ContractFileView(APIView):
             from rest_framework.exceptions import NotFound
 
             raise NotFound()
+        contract_or_404(request, Contract.objects.all(), pk)
         obj = get_object_or_404(model, pk=item_id, contract_id=pk)
         return FileResponse(
             obj.file.open("rb"),
@@ -566,8 +700,8 @@ class ContractExportView(APIView):
     def get(self, request, pk):
         from django.http import HttpResponse
         from .templates import DOCX, export_contract
-        contract = get_object_or_404(Contract.objects.select_related(
-            "supplier", "department", "requisition__school", "requisition__shop", "award"), pk=pk)
+        contract = contract_or_404(request, Contract.objects.select_related(
+            "supplier", "department", "requisition__school", "requisition__shop", "award"), pk)
         content, template = export_contract(contract)
         event(contract, request, "EXPORTED",
               f"Exported with {'template ' + template.name if template else 'the default GreenHill contract'}.")
