@@ -412,6 +412,9 @@ class FinanceNotificationTests(BudgetHolderApprovalSetup, APITestCase):
 
     def test_sequential_finance_sla_starts_when_finance_is_reached(self):
         self.route.stages.update(is_parallel=False)
+        # Cover the backdated submission even during the first days of January.
+        self.year.start_date -= timedelta(days=3)
+        self.year.save(update_fields=["start_date"])
         with patch("django.utils.timezone.now", return_value=timezone.now() - timedelta(days=3)):
             requisition = self.pending()
         self.assertFalse(Notification.objects.filter(recipient=self.finance_user).exists())
