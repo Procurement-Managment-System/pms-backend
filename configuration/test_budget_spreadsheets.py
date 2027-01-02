@@ -1,5 +1,6 @@
 import io
-from datetime import datetime
+from datetime import date, datetime, timezone
+from unittest.mock import patch
 from decimal import Decimal
 from xml.etree import ElementTree as ET
 from zipfile import ZipFile
@@ -134,7 +135,8 @@ class MonthlyBudgetImportTests(APITestCase):
         self.assertEqual(BudgetLine.objects.count(), 3)
         self.assertEqual(response.data["rows"][0]["source"], rows[0]["source"])
         req = Requisition.objects.create(requester=self.general, department=self.department, title="Kitchen supplies", request_type="goods")
-        self.assertEqual(request_budget(req)["allocated"], Decimal("480.00"))
+        with patch("requisitions.budget.organisation_today", return_value=date(2026, 1, 15)):
+            self.assertEqual(request_budget(req)["allocated"], Decimal("480.00"))
         self.client.force_authenticate(self.head)
         response = self.client.get("/api/requisitions/budget/", {"financial_year": self.year.pk})
         self.assertEqual(response.status_code, 200, response.data)
@@ -187,12 +189,11 @@ class MonthlyBudgetImportTests(APITestCase):
             self.assertEqual(Decimal(str(response.data["allocated"])), Decimal(amount))
         # The same imported allocation funds Finance validation and the next approval stage.
         from approvals.models import ApprovalLevel
-        from django.utils import timezone
         from requisitions.models import RequisitionItem, RequisitionReview
         head_level = ApprovalLevel.objects.create(name="Department review", role="Department Head", order=1)
         finance_level = ApprovalLevel.objects.create(name="Finance review", role="Finance", order=2)
         cfo_level = ApprovalLevel.objects.create(name="CFO decision", role="Chief Financial Officer", order=3)
-        req = Requisition.objects.create(requester=self.general, school=self.school, department=self.department, title="School purchase", request_type="goods", status="SUBMITTED", submitted_at=timezone.now(), current_level=finance_level)
+        req = Requisition.objects.create(requester=self.general, school=self.school, department=self.department, title="School purchase", request_type="goods", status="SUBMITTED", submitted_at=datetime(2026, 1, 15, tzinfo=timezone.utc), current_level=finance_level)
         RequisitionItem.objects.create(requisition=req, custom_name="Supplies", quantity=1, estimated_unit_cost="100.00")
         RequisitionReview.objects.create(requisition=req, reviewer=self.head, level=head_level, decision="approved")
         self.client.force_authenticate(self.finance)
