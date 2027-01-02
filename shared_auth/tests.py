@@ -15,7 +15,7 @@ from django.test import Client, TestCase, override_settings
 from django.utils import timezone
 from joserfc import jwt
 from joserfc.jwk import RSAKey
-from requests import Response
+from requests import ReadTimeout, Response
 
 from suppliers.models import Supplier, SupplierAccount
 
@@ -403,6 +403,17 @@ class StaffSingleSignOnTests(TestCase):
                 self.expire_recheck()
                 self.userinfo_status, self.userinfo = status, claims
                 self.assertFalse(self.session().json()["authenticated"])
+
+    def test_timeout_backoff_denies_access_until_verified(self):
+        self.sign_in()
+        self.expire_recheck()
+        with patch("shared_auth.sessions.requests.get", side_effect=ReadTimeout) as fetch:
+            self.assertEqual(self.session().status_code, 503)
+            self.assertEqual(self.session().status_code, 503)
+            self.assertEqual(fetch.call_count, 1)
+        self.assertEqual(self.client.session[SSO_SESSION_KEY]["checked_at"], 0)
+        with patch("django.core.cache.backends.locmem.time.time", return_value=time() + 4):
+            self.assertTrue(self.session().json()["authenticated"])
 
     def test_provider_outage_denies_access_and_allows_retry(self):
         self.sign_in()

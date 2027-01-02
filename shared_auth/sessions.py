@@ -1,10 +1,12 @@
 import logging
+from hashlib import sha256
 from time import time
 from urllib.parse import urlsplit
 
 import requests
 from django.conf import settings
 from django.contrib.auth import logout
+from django.core.cache import cache
 from django.http import JsonResponse
 from django.utils.cache import add_never_cache_headers
 from django.utils.deprecation import MiddlewareMixin
@@ -23,6 +25,7 @@ logger = logging.getLogger(__name__)
 
 SSO_SESSION_KEY = "greenhill_sso"
 RECHECK_SECONDS = 60
+TIMEOUT_BACKOFF_SECONDS = 3
 
 
 def describe_auth_failure(error):
@@ -107,6 +110,12 @@ class GreenHillSessionMiddleware(MiddlewareMixin):
         if now - sso["checked_at"] < RECHECK_SECONDS:
             return None
 
+        # Only suppress repeat failures. A cached entry never authorizes a request.
+        session_digest = sha256(request.session.session_key.encode()).hexdigest()
+        backoff_key = f"userinfo-timeout:{session_digest}"
+        if cache.get(backoff_key):
+            return self._unavailable()
+
         try:
             metadata = oauth.greenhill.load_server_metadata()
             response = requests.get(
@@ -127,6 +136,8 @@ class GreenHillSessionMiddleware(MiddlewareMixin):
             if not isinstance(claims, dict):
                 return self._unavailable()
         except (requests.RequestException, KeyError, ValueError) as error:
+            if isinstance(error, requests.Timeout):
+                cache.set(backoff_key, True, TIMEOUT_BACKOFF_SECONDS)
             logger.warning("GreenHill session recheck failed (%s)", describe_auth_failure(error))
             return self._unavailable()
 
